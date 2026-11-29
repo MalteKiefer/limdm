@@ -4,7 +4,7 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## 0.27.0 (unreleased)
+## 0.27.0 (2026-11-29)
 
 This release fixes the findings of a full code audit of 0.26.1: every finding was confirmed by two independent reviews before it was fixed.
 
