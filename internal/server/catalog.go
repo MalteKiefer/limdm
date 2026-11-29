@@ -256,8 +256,10 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 	if err != nil {
 		return nil, err
 	}
-	reqs := map[string]api.RequestState{} // app -> Status and Install
-	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (app) app, status, install AND status='approved' FROM catalog_requests WHERE device_id=$1 AND app IS NOT NULL AND flatpak=''
+	// app -> Status and Install. Install holds only until the agent reported
+	// the app installed: the install runs once, a removal by the user is final.
+	reqs := map[string]api.RequestState{}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (app) app, status, install AND status='approved' AND install_state <> 'installed' FROM catalog_requests WHERE device_id=$1 AND app IS NOT NULL AND flatpak=''
 		ORDER BY app, created_at DESC`, deviceID)
 	if err != nil {
 		return nil, err
@@ -274,7 +276,7 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 	rows.Close()
 	c := &api.Catalog{Apps: []api.CatalogApp{}, RestrictFlathub: set.RestrictFlathub, StoresReadOnly: set.StoresReadOnly,
 		Remotes: remotes, OnlyManagedRemotes: set.OnlyManagedRemotes}
-	rows, err = tx.Query(ctx, `SELECT DISTINCT ON (flatpak) flatpak, app_name, status, coalesce(app, ''), install AND status='approved' FROM catalog_requests
+	rows, err = tx.Query(ctx, `SELECT DISTINCT ON (flatpak) flatpak, app_name, status, coalesce(app, ''), install AND status='approved' AND install_state <> 'installed' FROM catalog_requests
 		WHERE device_id=$1 AND flatpak <> '' AND created_at > now() - interval '90 days' ORDER BY flatpak, created_at DESC`, deviceID)
 	if err != nil {
 		return nil, err

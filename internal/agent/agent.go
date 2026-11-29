@@ -95,8 +95,9 @@ type State struct {
 	EscrowNotified      time.Time                 `json:"escrow_notified"`
 	Company             string                    `json:"company,omitempty"`
 	BrandingHash        string                    `json:"branding_hash,omitempty"`
-	Catalog             *api.Catalog              `json:"catalog,omitempty"`      // software catalog for the desktop app
-	AppRequests         []api.AppRequest          `json:"app_requests,omitempty"` // requests not yet sent
+	Catalog             *api.Catalog              `json:"catalog,omitempty"`            // software catalog for the desktop app
+	AppRequests         []api.AppRequest          `json:"app_requests,omitempty"`       // requests not yet sent
+	ApprovedInstalled   map[string]bool           `json:"approved_installed,omitempty"` // available apps seen installed after an approval with install (applyCatalog)
 	LastContact         time.Time                 `json:"last_contact"`
 	DoneCommands        map[int64]time.Time       `json:"done_commands,omitempty"`  // executed command IDs: the server redelivers until it has the result
 	RemovePending       map[string]bool           `json:"remove_pending,omitempty"` // removed users whose account lock still has to succeed

@@ -232,8 +232,8 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 	fl := installedFlatpaks(flatpaks)
 	var due []api.CatalogApp
 	for _, app := range c.Apps {
-		wanted := app.Mode == api.AppRequired || (app.Request == "approved" && app.Install)
-		if !wanted || a.appState(app, fl).Installed {
+		installed := a.appState(app, fl).Installed
+		if !a.autoInstall(app, installed) || installed {
 			continue
 		}
 		if j := a.store.job(app.ID); j != nil && (j.Err == "" || time.Since(j.At) < appRetry) {
@@ -266,6 +266,28 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 		}()
 	}
 	a.cacheCatalogIcons(c)
+}
+
+// autoInstall: the agent installs required apps and apps approved with
+// install. An available app (approved for everyone) is installed once: once
+// it was there, a removal by the user is final.
+func (a *Agent) autoInstall(app api.CatalogApp, installed bool) bool {
+	if app.Mode == api.AppRequired {
+		return true
+	}
+	if app.Request != "approved" || !app.Install {
+		return false
+	}
+	if app.Mode != api.AppAvailable {
+		return true
+	}
+	if installed {
+		if a.state.ApprovedInstalled == nil {
+			a.state.ApprovedInstalled = map[string]bool{}
+		}
+		a.state.ApprovedInstalled[app.ID] = true
+	}
+	return !a.state.ApprovedInstalled[app.ID]
 }
 
 // applyRemotes manages Flatpak remotes in the system and in users'
