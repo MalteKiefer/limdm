@@ -19,7 +19,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// The Logs area of the console (docs/logs.md): search across the devices
+// The Logs area of the console (https://docs.limdm.com/operations/logs/): search across the devices
 // of the caller's scope or one device, histogram, context, facets,
 // export, alert rules, and the state of the store and the archive.
 //

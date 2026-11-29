@@ -18,7 +18,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Wipe tiers (docs/wipe.md). A device whose root file system is on LUKS is
+// Wipe tiers (https://docs.limdm.com/security/wipe/). A device whose root file system is on LUKS is
 // wiped by erasing the LUKS headers (protect.go). Any other device gets the
 // best erase the disks that back / support, read only probes decide:
 //

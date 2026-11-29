@@ -50,7 +50,7 @@ func (a *Agent) maintenance(now time.Time) {
 		}
 	}
 	// Schedule once: a new shutdown call would replace and postpone the pending one.
-	// never on Proxmox VE: a reboot stops every guest (docs/proxmox.md)
+	// never on Proxmox VE: a reboot stops every guest (https://docs.limdm.com/installation/agent/proxmox/)
 	if inWin && u.Reboot && !onPVE() && !a.rebootPending(now) && a.host.rebootRequired() {
 		if err := a.scheduleReboot(now, u.RebootDefer); err != nil {
 			a.problem(api.TypeUpdates, "reboot after updates: %v", err)

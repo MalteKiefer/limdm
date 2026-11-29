@@ -66,7 +66,7 @@ ISO/IEC 27001:2022 Annex A.
   rpm, Arch and Alpine, systemd and OpenRC. Console in English and German.
 
 Upgrading from 0.15: stop every server instance first, see
-[docs/operations.md](docs/operations.md#upgrading-from-015-to-016).
+[Upgrades](https://docs.limdm.com/operations/upgrades/#upgrading-from-015-to-016).
 
 ## Quick start
 
@@ -87,39 +87,13 @@ curl -fsSL https://mdm.example.com/install.sh | sudo LIMDM_TOKEN=lmt_... sh
 ```
 
 Host installation with deb, rpm, Arch or Alpine packages behind Caddy, OIDC and all options:
-[docs/installation.md](docs/installation.md).
+[Installation](https://docs.limdm.com/installation/).
 
 ## Documentation
 
-An index of all documents is in [docs/README.md](docs/README.md).
-
-| Topic | Content |
-|---|---|
-| [Installation](docs/installation.md) | Supported systems, Docker Compose, deb/rpm with Caddy, PostgreSQL, ports, files, first sign in |
-| [Configuration](docs/configuration.md) | Environment variables, Settings tabs, OIDC, roles, install script variables |
-| [Console](docs/console.md) | The console app under `/app/`, its areas, former addresses, roles and permissions |
-| [Concepts](docs/concepts.md) | Declarations, library, blueprints, conditions, inheritance, versions, device states |
-| [Tenants](docs/tenants.md) | Multi tenancy for MSPs and groups of companies, super admins, shared objects |
-| [Declarations](docs/declarations.md) | Reference of every library item type and field |
-| [Agent](docs/agent.md) | Install script, `enroll.conf`, `limdm-agent`, `limdm` and `limdm-desktop`, files on the device, updates |
-| [Desktop login](docs/desktop-login.md) | SSO login and session mode, reconfirmation, offline grace |
-| [Disk encryption](docs/disk-encryption.md) | Recovery key escrow, rotation, TPM 2.0 binding |
-| [Network profiles](docs/network.md) | WLAN, 802.1X, WireGuard and OpenVPN profiles, EAP-TLS device certificates, CRL |
-| [Patching](docs/patching.md) | Update rules per source, update rings and waves, pending updates, CVEs, rollback |
-| [Vulnerabilities](docs/vulnerabilities.md) | CVE findings of the fleet with severity, CVSS, CISA KEV, remediation and risk acceptance |
-| [Software catalog](docs/software.md) | Self service apps in the desktop app, requests, Flathub and vendor repositories |
-| [Compliance](docs/compliance.md) | Checks with IDs, custom checks, frameworks, policies, exceptions, webhook, evidence |
-| [Remote shell](docs/remote-shell.md) | Audited support terminal from the console to a device |
-| [Containers and VMs](docs/workloads.md) | Docker, Podman, LXC, LXD, Incus, Proxmox and libvirt per device with versions; start, shut down, restart |
-| [Notifications](docs/notifications.md) | Email, Slack, Discord and webhook channels, events |
-| [Security](docs/security.md) | Architecture, mTLS, signed commands, sessions, four eyes, audit log, privacy; report vulnerabilities to security@limdm.com ([SECURITY.md](SECURITY.md)) |
-| [Keys](docs/keys.md) | Key inventory, HSM, rotation runbooks, compromise |
-| [High availability](docs/high-availability.md) | Several server instances on one database |
-| [Agent API](docs/api.md) | Endpoints, problem details, integrity of commands and items |
-| [Admin API](docs/admin-api.md) | REST API, API tokens, OpenAPI, Prometheus metrics |
-| [Operations](docs/operations.md) | Upgrades, backup, health checks, releases, syslog, retention, troubleshooting |
-| [Development](docs/development.md) | Building, tests, release process |
-| [Brand guidelines](docs/brand-guidelines.md) | Console design and customer branding |
+The documentation lives at **[docs.limdm.com](https://docs.limdm.com/)**: installation,
+concepts, the console, every library item, compliance, patching, security, operations and
+the admin API. The console's help and its **Docs** links open the matching page there.
 
 ## Limitations
 
@@ -131,7 +105,7 @@ An index of all documents is in [docs/README.md](docs/README.md).
   recommendations as reference.
 * Server keys can live in a PKCS#11 HSM only with the separate `-tags pkcs11` build. Agent
   keys live in the TPM 2.0 when one exists, else in a file; the TPM attestation does not check
-  the EK certificate against vendor roots ([agent.md](docs/agent.md#tpm-bound-device-key)).
+  the EK certificate against vendor roots ([TPM bound device key](https://docs.limdm.com/installation/agent/enrollment/#tpm-bound-device-key)).
 * The client secret of the desktop login declaration is sealed on the server but stored in
   plain text on the device (0600, root only).
 * SUSE support, TPM binding and printers are not yet verified on real SUSE, TPM and CUPS

@@ -21,7 +21,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Log collection (com.limdm.logging, docs/logs.md). Every logEvery the
+// Log collection (com.limdm.logging, https://docs.limdm.com/operations/logs/). Every logEvery the
 // agent reads what is new in the journal, the container logs and the
 // declared files, filters, masks and rate limits the lines and appends them
 // to a spool on disk. The spool is shipped segment by segment over the mTLS

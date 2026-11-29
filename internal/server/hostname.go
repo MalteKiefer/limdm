@@ -12,7 +12,7 @@ import (
 
 func init() {
 	typeLabels[api.TypeHostname] = "Host name"
-	typeInfo[api.TypeHostname] = struct{ Desc, Anchor string }{"Host name from reverse DNS, DNS, the serial number, a template or a fixed name, with /etc/hosts and /etc/mailname.", "comlimdmhostname"}
+	typeInfo[api.TypeHostname] = struct{ Desc, Doc string }{"Host name from reverse DNS, DNS, the serial number, a template or a fixed name, with /etc/hosts and /etc/mailname.", "library/system/hostname/"}
 	sources := []tr{{"Reverse DNS (PTR of the primary address)", "Reverse DNS (PTR der primären Adresse)"}, {"DNS name in the search domains", "DNS Name in den Suchdomains"},
 		{"Serial number (DMI)", "Seriennummer (DMI)"}, {"Template", "Vorlage"}, {"Fixed name", "Fester Name"}}
 	schemaHints[api.TypeHostname] = map[string]schemaHint{

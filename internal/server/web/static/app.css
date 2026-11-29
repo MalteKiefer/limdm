@@ -1,4 +1,4 @@
-/* LiMDM sign in and error pages, API reference. Tokens follow docs/brand-guidelines.md. No inline styles: CSP forbids them. */
+/* LiMDM sign in and error pages, API reference. Tokens follow https://docs.limdm.com/development/brand/. No inline styles: CSP forbids them. */
 :root {
   --accent: #0f6e6e; --accent-ink: #fff; --accent-soft: #e2f0ef;
   --bg: #f5f6f7; --surface: #fff; --surface-2: #f1f3f5; --line: #e2e5e9; --line-strong: #cdd2d8;

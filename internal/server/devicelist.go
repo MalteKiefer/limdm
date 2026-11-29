@@ -14,7 +14,7 @@ import (
 )
 
 // The list conventions of the admin API, implemented for devices as the
-// reference (docs/api.md, "Lists"):
+// reference (https://docs.limdm.com/api/agent-api/, "Lists"):
 //   filter  the query language below; every token must match
 //   sort    a field, "-" in front for descending
 //   cursor  opaque keyset cursor from next_cursor

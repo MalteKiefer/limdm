@@ -21,7 +21,7 @@ import (
 // PKCS#11 key provider (go build -tags pkcs11, needs cgo): the private keys
 // stay in the token, the server only asks it to sign. Keys are found by
 // label (limdm-<name>) and must exist: create them with the token's tools
-// (docs/keys.md). Supported: ECDSA P-256/P-384 (CAs) and Ed25519
+// (https://docs.limdm.com/installation/keys/). Supported: ECDSA P-256/P-384 (CAs) and Ed25519
 // (command key, release key; PKCS#11 3.0 CKM_EDDSA).
 
 func init() { openPKCS11 = openHSMKey }

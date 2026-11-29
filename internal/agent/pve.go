@@ -17,7 +17,7 @@ import (
 // firewall. os-release says Debian, so a node is recognised by /etc/pve
 // (pmxcfs) or the pveversion command. The rules that keep a node intact
 // (full upgrades only, no removal of proxmox-ve, host name and firewall
-// left alone, no automatic reboot) are described in docs/proxmox.md.
+// left alone, no automatic reboot) are described in https://docs.limdm.com/installation/agent/proxmox/.
 
 // pveRoot prefixes every path below; tests point it at a temporary tree.
 var pveRoot = ""

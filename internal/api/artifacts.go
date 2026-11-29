@@ -11,7 +11,7 @@ import (
 	"strings"
 )
 
-// Uploaded packages (docs/packages.md). An admin uploads a file to the
+// Uploaded packages (https://docs.limdm.com/console/software/packages/). An admin uploads a file to the
 // server's package store; this declaration references it by SHA-256. The
 // declaration is signed with the command key like every library item, so
 // the hash the agent checks before installing comes from signed data.

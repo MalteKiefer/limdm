@@ -1,5 +1,5 @@
 # Italian translation of the LiMDM desktop app (packaging/limdm-desktop-ui).
-# Glossary: docs/i18n.md. Checked by TestPoFiles in internal/locale.
+# Glossary: https://docs.limdm.com/development/i18n/. Checked by TestPoFiles in internal/locale.
 msgid ""
 msgstr ""
 "Project-Id-Version: limdm-desktop-ui\n"

@@ -23,7 +23,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Package repository (docs/packages.md). Admins upload packages, scripts
+// Package repository (https://docs.limdm.com/console/software/packages/). Admins upload packages, scripts
 // and files; the server keeps them content addressed per tenant in a local
 // directory (LIMDM_ARTIFACT_DIR) or an S3 bucket. A com.limdm.artifacts
 // library item references an upload by SHA-256 inside the signed payload;
@@ -96,7 +96,7 @@ func init() {
 	for _, p := range []string{"GET /software/packages", "POST /software/packages", "POST /software/packages/{id}/delete"} {
 		tenantRoutes[p] = true
 	}
-	typeInfo[api.TypeArtifacts] = struct{ Desc, Anchor string }{"Uploaded packages, scripts and files to install (Software, Packages).", "comlimdmartifacts-list"}
+	typeInfo[api.TypeArtifacts] = struct{ Desc, Doc string }{"Uploaded packages, scripts and files to install (Software, Packages).", "library/software/artifacts/"}
 	typeLabels[api.TypeArtifacts] = "Uploaded packages"
 	for k, v := range map[string]string{
 		"artifact.upload": "Package uploaded", "artifact.delete": "Package deleted", "artifact.settings": "Package settings changed",
@@ -311,7 +311,7 @@ func (s *Server) savePackageConfig(ctx context.Context, actor string, cur, c Pac
 			return err
 		}
 		if n > 0 {
-			return &userError{http.StatusConflict, "Delete the uploads or move them to the new store before switching it (docs/packages.md)."}
+			return &userError{http.StatusConflict, "Delete the uploads or move them to the new store before switching it (https://docs.limdm.com/console/software/packages/)."}
 		}
 	}
 	doc, _ := json.Marshal(c)

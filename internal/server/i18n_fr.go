@@ -1,7 +1,7 @@
 package server
 
 // French texts of the server, keyed by the English source (i18n.go,
-// docs/i18n.md). TestCatalogsComplete checks it has every German text and
+// https://docs.limdm.com/development/i18n/). TestCatalogsComplete checks it has every German text and
 // every schema hint.
 var frCatalog = map[string]string{
 	"%d h ago":                            "il y a %d h",
@@ -215,8 +215,8 @@ var frCatalog = map[string]string{
 	"Deferral length (minutes)":              "Durée du report (minutes)",
 	"Deferrals":                              "Reports",
 	"Delete account":                         "Supprimer le compte",
-	"Delete the uploads or move them to the new store before switching it (docs/packages.md).": "Supprimez les fichiers téléversés ou déplacez les vers le nouveau stockage avant de le changer (docs/packages.md).",
-	"Delivery results of notification channels, for troubleshooting.":                          "Résultats d’envoi des canaux de notification, pour le dépannage.",
+	"Delete the uploads or move them to the new store before switching it (https://docs.limdm.com/console/software/packages/).": "Supprimez les fichiers téléversés ou déplacez les vers le nouveau stockage avant de le changer (https://docs.limdm.com/console/software/packages/).",
+	"Delivery results of notification channels, for troubleshooting.":                                                           "Résultats d’envoi des canaux de notification, pour le dépannage.",
 	"Deny": "Refuser",
 	"Deny allows only the rules below plus DNS, DHCP, NTP and the LiMDM server.": "Refuser n’autorise que les règles ci-dessous ainsi que DNS, DHCP, NTP et le serveur LiMDM.",
 	"Deny inbound traffic except the listed ports.":                              "Refuser le trafic entrant sauf sur les ports listés.",

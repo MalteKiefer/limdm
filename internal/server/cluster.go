@@ -21,7 +21,7 @@ import (
 )
 
 // High availability: several server instances share one PostgreSQL
-// database (docs/high-availability.md). State that must agree between them
+// database (https://docs.limdm.com/installation/high-availability/). State that must agree between them
 // lives in the database; changes reach the other instances with
 // LISTEN/NOTIFY (settings, remote shell relay). Background jobs run on the
 // instance holding their advisory lock (Background), critical sections are
@@ -317,7 +317,7 @@ func (s *Server) checkSharedKeys(ctx context.Context) error {
 		if (cur == sCur && prev == sPrev) || (sPrev != "" && cur == sPrev && prev == "") {
 			continue
 		}
-		return fmt.Errorf("%s in %s differs from the one the other server instances use: give every instance the same CA directory (docs/high-availability.md, docs/keys.md)", k, s.cfg.CADir)
+		return fmt.Errorf("%s in %s differs from the one the other server instances use: give every instance the same CA directory (https://docs.limdm.com/installation/high-availability/, https://docs.limdm.com/installation/keys/)", k, s.cfg.CADir)
 	}
 	return nil
 }
@@ -334,7 +334,7 @@ func checkAuditSwitch(ctx context.Context, db *pgxpool.Pool, caDir string) error
 		return err
 	}
 	if switched {
-		return fmt.Errorf("%s/%s is missing although the audit chain already uses keyed hashes: give every instance the same CA directory (docs/high-availability.md)", caDir, auditKeyedFile)
+		return fmt.Errorf("%s/%s is missing although the audit chain already uses keyed hashes: give every instance the same CA directory (https://docs.limdm.com/installation/high-availability/)", caDir, auditKeyedFile)
 	}
 	return nil
 }

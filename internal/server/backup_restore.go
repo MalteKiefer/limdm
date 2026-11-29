@@ -34,7 +34,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Reading, verifying and restoring archives (docs/backup.md).
+// Reading, verifying and restoring archives (https://docs.limdm.com/operations/backup/).
 
 // readArchive decrypts an archive and passes every data entry to fn (nil
 // reads only). It checks every entry against the manifest and the manifest
@@ -276,7 +276,7 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 			if o.SkipCA {
 				return nil
 			}
-			// next to the CA directory; the operator moves them (docs/backup.md)
+			// next to the CA directory; the operator moves them (https://docs.limdm.com/operations/backup/)
 			return writeStaged(filepath.Join(artDir, filepath.FromSlash(rest)), body)
 		}
 		return nil
@@ -501,7 +501,7 @@ func (s *Server) replay(ctx context.Context, actor string, head int64, entries [
 
 // ---- command line ----
 
-// BackupCommand runs limdm-server backup SUBCOMMAND (docs/backup.md).
+// BackupCommand runs limdm-server backup SUBCOMMAND (https://docs.limdm.com/operations/backup/).
 func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(backupUsage)
@@ -666,7 +666,7 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 	if dir := filepath.Join(filepath.Dir(o.CADir), "artifacts.restore"); dirExists(dir) {
 		fmt.Fprintf(out, "uploaded packages restored to %s: move them into LIMDM_ARTIFACT_DIR\n", dir)
 	}
-	fmt.Fprintln(out, "next: start one instance, check /readyz and the audit chain, then open the agent port (docs/backup.md)")
+	fmt.Fprintln(out, "next: start one instance, check /readyz and the audit chain, then open the agent port (https://docs.limdm.com/operations/backup/)")
 	return nil
 }
 

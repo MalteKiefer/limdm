@@ -21,7 +21,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Log management (docs/logs.md). Agents with com.limdm.logging send batches
+// Log management (https://docs.limdm.com/operations/logs/). Agents with com.limdm.logging send batches
 // of lines to POST /api/v1/logs; the lines go to device_logs, partitioned
 // by day. The logs job (Background, one instance) keeps the partitions:
 // two days ahead, none older than the retention (Settings, Logs), archived

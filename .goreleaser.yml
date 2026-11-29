@@ -118,7 +118,7 @@ nfpms:
         dst: /usr/lib/limdm/limdm-desktop-ui
         file_info:
           mode: 0o755
-      # translations of the GTK app, read as .po at runtime (docs/i18n.md);
+      # translations of the GTK app, read as .po at runtime (https://docs.limdm.com/development/i18n/);
       # the CLI, the tray and the agent embed theirs (internal/locale)
       - src: packaging/locale/*.po
         dst: /usr/share/limdm/locale/

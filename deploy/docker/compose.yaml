@@ -51,7 +51,7 @@ services:
       - dbsocket:/var/run/postgresql
       # local backup target: add a target with the directory /backups under
       # Settings, Backup (mkdir backups && sudo chown 65532 backups first),
-      # or use S3, B2, SFTP or WebDAV (docs/backup.md)
+      # or use S3, B2, SFTP or WebDAV (https://docs.limdm.com/operations/backup/)
       - ./backups:/backups
     ports:
       - "80:80"

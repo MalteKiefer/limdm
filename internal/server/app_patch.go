@@ -16,7 +16,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Patch management (docs/patching.md): update rings and waves, the update
+// Patch management (https://docs.limdm.com/patching/): update rings and waves, the update
 // gate a device gets at its check in, the pending update list and last
 // runs the agent reports, and the fleet view of open security updates and
 // CVEs.

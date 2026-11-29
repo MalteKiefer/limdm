@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// Patch management (docs/patching.md): update rules per source, update
+// Patch management (https://docs.limdm.com/patching/): update rules per source, update
 // rings, the pending update list and the outcome of the last run per source.
 
 // Update sources.

@@ -2,7 +2,7 @@
 Description=LiMDM device agent
 Wants=network-online.target limdm-watchdog.timer
 After=network-online.target
-# "systemctl stop" is refused (tamper protection); see docs/agent.md
+# "systemctl stop" is refused (tamper protection); see https://docs.limdm.com/installation/agent/
 RefuseManualStop=yes
 
 [Service]

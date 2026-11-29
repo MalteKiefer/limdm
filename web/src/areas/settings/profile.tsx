@@ -212,7 +212,7 @@ export function HelpPage() {
         title={t('settings.help.title')}
         sub={t('settings.help.sub')}
         actions={
-          <a className="btn" href={`${q.data?.docs ?? 'https://github.com/MalteKiefer/limdm/blob/main/docs/'}concepts.md`} target="_blank" rel="noopener noreferrer">
+          <a className="btn" href={`${q.data?.docs ?? 'https://docs.limdm.com/'}concepts/`} target="_blank" rel="noopener noreferrer">
             <ExternalLink size={14} aria-hidden /> {t('settings.help.docs')}
           </a>
         }

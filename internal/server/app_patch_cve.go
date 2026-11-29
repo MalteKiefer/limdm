@@ -22,7 +22,7 @@ import (
 )
 
 // CVE data for Debian, Ubuntu, Arch and Alpine
-// (docs/patching.md#cve-data-for-debian-ubuntu-arch-and-alpine). Their
+// (https://docs.limdm.com/patching/cve-data/#cve-data-for-debian-ubuntu-arch-and-alpine). Their
 // package managers do not know which CVEs an update fixes, so the server
 // imports the distributions' security data once a day (leader only) and
 // matches the installed package versions the devices report against the
