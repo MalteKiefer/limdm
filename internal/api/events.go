@@ -58,6 +58,7 @@ var EventFormats = map[string]string{
 	"wipe_restart_failed_still_running":                "wipe restart failed: the device is still running, power it off",
 	"wipe_erase_failed_best_effort":                    "wipe erase of %s failed, deleting what best effort reaches: %v",
 	"wipe_finished":                                    "wipe finished: %s",
+	"wipe_resumed":                                     "wipe resumed after an agent restart: %s",
 	"wipe_power_off_failed":                            "wipe power off failed: %s: %v",
 	"disabled":                                         "disabled %s",
 	"disabled_flatpak_remote":                          "disabled Flatpak remote %s (%s)",

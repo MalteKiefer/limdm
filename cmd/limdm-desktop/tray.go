@@ -124,7 +124,7 @@ func (t *tray) refresh() {
 	icon, mark, line := iconOK, "✓ ", tr("Device is compliant")
 	switch {
 	case st.Wiped:
-		icon, mark, line = iconBad, "✕ ", tr("This device was wiped by IT and restarts now")
+		icon, mark, line = iconBad, "✕ ", tr("This device was wiped by IT and restarts or shuts down now")
 	case st.RemoteShell != "":
 		icon, mark, line = iconWarn, "! ", tr("IT remote support session running")
 	case st.Locked:

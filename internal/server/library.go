@@ -225,8 +225,10 @@ var migrations = []struct {
 		// approvals of "on request" apps. "Approve for everyone" made the app
 		// available instead: the user installs it, not the agent. Runs once,
 		// so later approvals with install stay as decided.
+		// Flatpak requests keep their decision (app is set on approval too, so
+		// flatpak tells them apart): an install there was chosen explicitly.
 		_, err := tx.Exec(ctx, `UPDATE catalog_requests q SET install = false
-			WHERE install AND install_state <> 'installed'
+			WHERE install AND install_state <> 'installed' AND q.flatpak = ''
 			  AND NOT EXISTS (SELECT 1 FROM catalog_apps a WHERE a.slug = q.app AND a.mode = 'request')`)
 		return err
 	}},

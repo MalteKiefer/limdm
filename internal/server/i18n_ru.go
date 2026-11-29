@@ -1575,6 +1575,7 @@ var ruCatalog = map[string]string{
 	"wipe restart failed: the device is still running, power it off": "перезагрузка после стирания не удалась: устройство всё ещё работает, выключите его",
 	// wipe-tiers
 	"wipe erase of %s failed, deleting what best effort reaches: %v": "стирание %s не удалось, удаляется по возможности всё доступное: %v",
-	"wipe finished: %s":             "стирание завершено: %s",
-	"wipe power off failed: %s: %v": "выключение после стирания не удалось: %s: %v",
+	"wipe finished: %s":                       "стирание завершено: %s",
+	"wipe power off failed: %s: %v":           "выключение после стирания не удалось: %s: %v",
+	"wipe resumed after an agent restart: %s": "стирание продолжено после перезапуска агента: %s",
 }

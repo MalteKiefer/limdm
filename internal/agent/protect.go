@@ -174,7 +174,8 @@ func (a *Agent) wipe() (string, error) {
 		return out, nil
 	}
 	// erasing a USB stick or a second disk leaves an unencrypted system
-	// readable: planWipe answers luks only when the root is on LUKS
+	// readable: planWipe answers luks only when every data file system is on
+	// LUKS
 	vols, root := luksVolumes(), info.Disk
 	var report []string
 	var errs []error
@@ -187,9 +188,9 @@ func (a *Agent) wipe() (string, error) {
 		rootErased = rootErased || v.Path == root
 		report = append(report, v.Path+": key slots erased, data unrecoverable")
 	}
-	if rootErased {
+	if rootErased && len(errs) == 0 { // a failed volume: the command result names it
 		a.event("device wiped")
-	} else { // the command result tells the console
+	} else if !rootErased { // the command result tells the console
 		errs = append(errs, fmt.Errorf("%s holds the root file system and was not erased: its data stays readable with a passphrase", root))
 	}
 	// Restart after the result was reported, also when an erase failed: the
@@ -248,9 +249,25 @@ func readWiped() (time.Time, string) {
 	if err != nil {
 		return time.Time{}, ""
 	}
-	at, method, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
-	t, _ := time.Parse(time.RFC3339, strings.TrimSpace(at))
-	return t, strings.TrimSpace(method)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	t, _ := time.Parse(time.RFC3339, strings.TrimSpace(lines[0]))
+	if len(lines) < 2 {
+		return t, ""
+	}
+	return t, strings.TrimSpace(lines[1])
+}
+
+// readWipePasses are the temporary ATA passwords of a running wipe, by disk
+// (lines "pass <disk> <password>" of wipedFile).
+func readWipePasses() map[string]string {
+	b, _ := os.ReadFile(wipedFile)
+	m := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "pass" {
+			m[f[1]] = f[2]
+		}
+	}
+	return m
 }
 
 // wipeRebootAfter leaves time to report the result.

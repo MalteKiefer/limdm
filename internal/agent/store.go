@@ -278,6 +278,9 @@ func (a *Agent) autoInstall(app api.CatalogApp, installed bool) bool {
 		return true
 	}
 	if app.Request != "approved" || !app.Install {
+		// the server sends Install until the agent reported the install: a
+		// later approval with install installs again
+		delete(a.state.ApprovedInstalled, app.ID)
 		return false
 	}
 	if app.Mode != api.AppAvailable {

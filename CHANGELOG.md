@@ -4,6 +4,20 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.26.2 (2026-11-29)
+
+### Fixed
+- Wipe: the plan covers every local file system with data (/, /home, /var, /srv, /opt), every data disk of /etc/fstab (also when not mounted; boot and recovery partitions, network, pseudo and removable or USB disks excluded) and the active swap partitions (a hibernation image holds the volume keys), not only the root: LUKS is used only when all of them are encrypted on every disk they span. Otherwise every disk that supports it is erased by firmware, the disks behind / last; disks without firmware erase or on remote storage get best effort, which then runs first. A local file system the agent cannot map to a disk (ZFS) means best effort. Before, /home on a second disk stayed readable while the result said forensic.
+- Wipe, best effort: the key slots of the device's own LUKS volumes are erased first (failures get their own event), so a LUKS root next to a plain data disk without firmware erase stays unreadable; btrfs snapshots (snapper, timeshift in the top level subvolume, timeshift rsync) are deleted before the files, and snapshots that remain are reported; network mounts below /home (automounted NFS homes) are not deleted on the server.
+- Wipe: a forensic method without a disk to erase (a wipe resumed after an agent restart) runs best effort and records it, so a further restart resumes again instead of only rebooting. A resumed wipe keeps the temporary ATA passwords the server already has; the console gets a "wipe resumed" event without them.
+- Wipe: nvme-cli steps are retried with --force toggled (nvme-cli 1.x does not know it for format, newer versions may ask for confirmation).
+- Wipe: "device wiped" is logged only when every LUKS volume was erased.
+- Wipe method probe every six hours of wall clock time instead of hourly (hdparm -I may wake a disk from standby), and again after the clock was set back.
+- Approve and install: after the install was reported, a later approval with install installs the app again.
+- Recovery key escrow also covers volumes that /etc/crypttab names by PARTUUID=, LABEL=, PARTLABEL= (quoted or not, labels with special characters) or a /dev link (also LVM and other device mapper volumes), resolved through the udev links without a disk scan.
+- Migration 13 no longer clears install on Flatpak requests (servers that already ran it keep its result; approve those again).
+- Desktop, tray and CLI say the wiped device restarts or shuts down.
+
 ## 0.26.1 (2026-11-29)
 
 ### Changed

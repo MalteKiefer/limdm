@@ -1196,6 +1196,7 @@ var deCatalog = map[string]string{
 	"wipe restart failed: the device is still running, power it off": "Neustart nach Löschung fehlgeschlagen: das Gerät läuft noch, bitte ausschalten",
 	// wipe-tiers
 	"wipe erase of %s failed, deleting what best effort reaches: %v": "Löschen von %s fehlgeschlagen, lösche nach bestem Bemühen, was erreichbar ist: %v",
-	"wipe finished: %s":             "Löschung abgeschlossen: %s",
-	"wipe power off failed: %s: %v": "Ausschalten nach Löschung fehlgeschlagen: %s: %v",
+	"wipe finished: %s":                       "Löschung abgeschlossen: %s",
+	"wipe power off failed: %s: %v":           "Ausschalten nach Löschung fehlgeschlagen: %s: %v",
+	"wipe resumed after an agent restart: %s": "Löschung nach Neustart des Agents fortgesetzt: %s",
 }

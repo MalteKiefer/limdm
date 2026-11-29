@@ -1575,6 +1575,7 @@ var itCatalog = map[string]string{
 	"wipe restart failed: the device is still running, power it off": "riavvio dopo la cancellazione non riuscito: il dispositivo è ancora acceso, spegnerlo",
 	// wipe-tiers
 	"wipe erase of %s failed, deleting what best effort reaches: %v": "cancellazione di %s non riuscita, si elimina al meglio ciò che è raggiungibile: %v",
-	"wipe finished: %s":             "cancellazione completata: %s",
-	"wipe power off failed: %s: %v": "spegnimento dopo la cancellazione non riuscito: %s: %v",
+	"wipe finished: %s":                       "cancellazione completata: %s",
+	"wipe power off failed: %s: %v":           "spegnimento dopo la cancellazione non riuscito: %s: %v",
+	"wipe resumed after an agent restart: %s": "cancellazione ripresa dopo il riavvio dell'agente: %s",
 }

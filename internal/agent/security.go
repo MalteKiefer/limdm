@@ -708,15 +708,69 @@ func escrowVolumes() []luksVolume {
 	return slices.DeleteFunc(vols, func(v luksVolume) bool { return !sys[v.Path] && !inCrypttab(tab, v) })
 }
 
+// specLink is the udev link of a device spec (UUID=, PARTUUID=, LABEL=,
+// PARTLABEL=, quoted or not, or a /dev path), "" when it names none. udev
+// encodes characters outside [A-Za-z0-9#+-.:=@_] in link names as \xNN.
+func specLink(spec string) string {
+	if strings.HasPrefix(spec, "/dev/") {
+		return spec
+	}
+	k, v, ok := strings.Cut(spec, "=")
+	dir := map[string]string{"UUID": "by-uuid", "PARTUUID": "by-partuuid", "LABEL": "by-label", "PARTLABEL": "by-partlabel"}[strings.ToUpper(k)]
+	if v = strings.Trim(v, `"'`); !ok || dir == "" || v == "" {
+		return ""
+	}
+	if dir == "by-uuid" || dir == "by-partuuid" {
+		v = strings.ToLower(v)
+	}
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; c >= 0x80 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("#+-.:=@_", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, `\x%02x`, c)
+		}
+	}
+	return "/dev/disk/" + dir + "/" + b.String()
+}
+
+// specDevice resolves a device spec through the udev links to its kernel
+// device path, "" when it cannot. No blkid scan: escrowVolumes runs several
+// times per cycle.
+func specDevice(spec string) string {
+	link := specLink(spec)
+	if link == "" {
+		return ""
+	}
+	p, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return ""
+	}
+	return p
+}
+
+// crypttabDevice resolves a crypttab source (specDevice). A variable for
+// tests.
+var crypttabDevice = specDevice
+
 // inCrypttab: the volume is the source device of a crypttab line (path,
-// UUID= or /dev/disk/by-uuid/).
+// UUID=, /dev/disk/by-uuid/, or anything crypttabDevice resolves to the same
+// kernel device: lsblk names dm devices /dev/mapper/x, links end at /dev/dm-N).
 func inCrypttab(tab string, v luksVolume) bool {
+	dev := v.Path
+	if p, err := filepath.EvalSymlinks(v.Path); err == nil {
+		dev = p
+	}
 	for _, l := range strings.Split(tab, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
-		if dev := f[1]; dev == v.Path || strings.EqualFold(dev, "UUID="+v.UUID) || strings.EqualFold(dev, "/dev/disk/by-uuid/"+v.UUID) {
+		src := f[1]
+		if src == v.Path || strings.EqualFold(src, "UUID="+v.UUID) || strings.EqualFold(src, "/dev/disk/by-uuid/"+v.UUID) {
+			return true
+		}
+		if r := crypttabDevice(src); r != "" && (r == dev || r == v.Path) {
 			return true
 		}
 	}
@@ -765,7 +819,7 @@ func (a *Agent) notifyEscrow() {
 // recovery key and hands it to the agent for escrow.
 func CreateRecoveryKeys(readPass func(prompt string) (string, error), all bool) error {
 	if exists(wipedFile) {
-		return errors.New("this device was wiped by IT and restarts now")
+		return errors.New("this device was wiped by IT and restarts or shuts down now")
 	}
 	var st State
 	if b, err := os.ReadFile(stateFile); err == nil {

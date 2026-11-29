@@ -363,7 +363,7 @@ class Window(Adw.ApplicationWindow):
 
     def _wiped(self):
         return Adw.StatusPage(icon_name="system-reboot-symbolic", title=_("Device Wiped"),
-                              description=_("This device was wiped by IT and restarts now."))
+                              description=_("This device was wiped by IT and restarts or shuts down now."))
 
     def page_overview(self):
         st = self.info.get("status")
