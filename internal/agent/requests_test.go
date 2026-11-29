@@ -27,6 +27,12 @@ func TestRequestDecisions(t *testing.T) {
 	}
 }
 
+func TestNotifyText(t *testing.T) {
+	if got := notifyText("<a href=\"https://evil.example\">Update</a>\n\x1b[1mNow & here"); got != "&lt;a href=&#34;https://evil.example&#34;&gt;Update&lt;/a&gt;[1mNow &amp; here" {
+		t.Fatalf("%q", got)
+	}
+}
+
 func TestAutoInstall(t *testing.T) {
 	a := &Agent{}
 	req := api.CatalogApp{ID: "slack", Mode: api.AppOnRequest, Request: "approved", Install: true}

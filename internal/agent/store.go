@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
@@ -723,6 +725,7 @@ func requestDecisions(old, cur *api.Catalog) []requestDecision {
 func (a *Agent) announceDecisions(old, cur *api.Catalog) bool {
 	install := false
 	for _, d := range requestDecisions(old, cur) {
+		d.Name = notifyText(d.Name)
 		switch {
 		case d.Status == "denied":
 			a.notifyUsers(normal, "App request declined", "IT declined your request for %s.", d.Name)
@@ -734,6 +737,17 @@ func (a *Agent) announceDecisions(old, cur *api.Catalog) bool {
 		}
 	}
 	return install
+}
+
+// notifyText makes a name a user typed (a request for a new app) plain text
+// in a notification: notify-send bodies take markup such as links.
+func notifyText(s string) string {
+	return html.EscapeString(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
 }
 
 // trackRequests notes since when a request waits for IT: pollLoop asks
