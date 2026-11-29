@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -560,12 +561,46 @@ func (a *Agent) missingEscrow() []luksVolume {
 		return nil
 	}
 	var out []luksVolume
-	for _, v := range luksVolumes() {
+	for _, v := range escrowVolumes() {
 		if _, ok := a.state.Escrowed[v.UUID]; !ok && !hasPending(a.state.PendingKeys, v.UUID) {
 			out = append(out, v)
 		}
 	}
 	return out
+}
+
+// escrowVolumes are the LUKS volumes recovery key escrow is about: those
+// the system opens at boot (crypttab) and those below / and /home. An
+// encrypted USB stick stays the user's own; wipe and lost mode still act on
+// every LUKS volume.
+func escrowVolumes() []luksVolume {
+	vols := luksVolumes()
+	if len(vols) == 0 {
+		return nil
+	}
+	sys := map[string]bool{}
+	for _, p := range []string{"/", "/home"} {
+		if v, err := luksBacking(p); err == nil && v != "" {
+			sys[v] = true
+		}
+	}
+	tab := readFile("/etc/crypttab")
+	return slices.DeleteFunc(vols, func(v luksVolume) bool { return !sys[v.Path] && !inCrypttab(tab, v) })
+}
+
+// inCrypttab: the volume is the source device of a crypttab line (path,
+// UUID= or /dev/disk/by-uuid/).
+func inCrypttab(tab string, v luksVolume) bool {
+	for _, l := range strings.Split(tab, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		if dev := f[1]; dev == v.Path || strings.EqualFold(dev, "UUID="+v.UUID) || strings.EqualFold(dev, "/dev/disk/by-uuid/"+v.UUID) {
+			return true
+		}
+	}
+	return false
 }
 
 func runRecoveryEscrow(a *Agent) (string, string) {
@@ -575,7 +610,7 @@ func runRecoveryEscrow(a *Agent) (string, string) {
 	if exists(wipedFile) {
 		return na, "device wiped by IT, it restarts"
 	}
-	vols := luksVolumes()
+	vols := escrowVolumes()
 	if len(vols) == 0 {
 		return na, "no LUKS volumes"
 	}
@@ -622,7 +657,7 @@ func CreateRecoveryKeys(readPass func(prompt string) (string, error), all bool) 
 	if err := withEscrowRequests(func(ks []pendingKey) ([]pendingKey, error) { req = ks; return ks, nil }); err != nil {
 		return err
 	}
-	vols := luksVolumes()
+	vols := escrowVolumes()
 	if len(vols) == 0 {
 		return errors.New("no LUKS volumes found")
 	}

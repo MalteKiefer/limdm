@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -22,8 +23,8 @@ import (
 // set again with the recovery key (see docs/disk-encryption.md).
 //
 // wipe: erases the LUKS headers (cryptsetup luksErase), which makes the data
-// unrecoverable, and forces a restart two minutes later (see wipeReboot). Devices without LUKS are refused: there is
-// no fast way to guarantee deletion.
+// unrecoverable, and forces a restart two minutes later (see wipeReboot). Devices without LUKS, or whose root file
+// system is not on LUKS, are refused: there is no fast way to guarantee deletion.
 
 const lostPrefix = "This device was reported lost and is locked by IT (LiMDM).\n"
 
@@ -165,33 +166,78 @@ func (a *Agent) wipe() (string, error) {
 	if len(vols) == 0 {
 		return "", errors.New("no LUKS volumes: the data cannot be erased reliably, use lost mode instead")
 	}
+	// erasing a USB stick or a second disk leaves an unencrypted system readable
+	root, err := luksBacking("/")
+	if err != nil {
+		return "", fmt.Errorf("finding the disk of the root file system: %w", err)
+	}
+	if root == "" {
+		return "", errors.New("the root file system is not on a LUKS volume: the data cannot be erased reliably, use lost mode instead")
+	}
 	var report []string
 	var errs []error
+	rootErased := false
 	for _, v := range vols {
 		if out, err := sh("cryptsetup", "luksErase", "--batch-mode", v.Path); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %s", v.Path, lastLines(out, 1)))
 			continue
 		}
+		rootErased = rootErased || v.Path == root
 		report = append(report, v.Path+": key slots erased, data unrecoverable")
 	}
-	a.event("device wiped")
-	// restart after the result was reported with the next check in
-	if len(report) > 0 {
-		now := wipeNow().UTC()
-		if err := os.WriteFile(wipedFile, []byte(now.Format(time.RFC3339)), 0o600); err != nil {
-			a.event("wipe restart failed: %s: %v", "recording the wipe time", err) // the restart still follows, from now
-		}
-		report = append(report, "restart scheduled at "+now.Add(wipeRebootAfter).Format("15:04:05 MST"))
-		go a.wipeReboot()
+	if rootErased {
+		a.event("device wiped")
+	} else { // the command result tells the console
+		errs = append(errs, fmt.Errorf("%s holds the root file system and was not erased: its data stays readable with a passphrase", root))
 	}
+	// Restart after the result was reported, also when an erase failed: the
+	// disks then need their passphrase again. The marker lives on tmpfs, so
+	// the restart clears it.
+	now := wipeNow().UTC()
+	if err := errors.Join(os.MkdirAll(filepath.Dir(wipedFile), 0o700), os.WriteFile(wipedFile, []byte(now.Format(time.RFC3339)), 0o600)); err != nil {
+		a.event("wipe restart failed: %s: %v", "recording the wipe time", err) // the restart still follows, from now
+	}
+	report = append(report, "restart scheduled at "+now.Add(wipeRebootAfter).Format("15:04:05 MST"))
+	go a.wipeReboot()
 	a.syncNow = true
+	select { // report the result with a quick check in, not after the next full cycle
+	case a.quick <- struct{}{}:
+	default:
+	}
 	return strings.Join(report, "\n"), errors.Join(errs...)
+}
+
+// luksBacking is the LUKS volume below the file system that holds path, ""
+// when it is not encrypted. A variable for tests.
+var luksBacking = func(path string) (string, error) {
+	src, err := sh("findmnt", "-nvo", "SOURCE", "-T", path)
+	if err != nil {
+		return "", err
+	}
+	out, err := sh("lsblk", "-snrpo", "PATH,FSTYPE", strings.TrimSpace(src))
+	if err != nil {
+		return "", err
+	}
+	return luksIn(out), nil
+}
+
+// luksIn picks the LUKS volume from lsblk -s output: the device and every
+// device it is built on (LVM, the crypt mapping, the partition).
+func luksIn(lsblk string) string {
+	for _, l := range strings.Split(lsblk, "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[1] == "crypto_LUKS" {
+			return f[0]
+		}
+	}
+	return ""
 }
 
 // wipedFile records when a wipe erased the disk; while it exists the agent
 // forces a restart (also when it starts again before the restart happened)
-// and asks nobody for a recovery key. A variable for tests.
-var wipedFile = stateDir + "/wiped"
+// and asks nobody for a recovery key. It lives on tmpfs: a device whose
+// root volume survived (an erase failed) must not restart forever. A
+// variable for tests.
+var wipedFile = "/run/limdm/wiped"
 
 // wipeRebootAfter leaves time to report the result.
 const wipeRebootAfter = 2 * time.Minute
@@ -238,8 +284,9 @@ func (a *Agent) wipeReboot() {
 	}
 	deadline := at.Add(wipeRebootAfter)
 	a.event("wipe restart scheduled at %s", deadline.UTC().Format(time.RFC3339))
-	// Round(0) drops the monotonic reading, which stands still during suspend
-	for wipeNow().Round(0).Before(deadline) {
+	// Round(0) drops the monotonic reading, which stands still during suspend.
+	// The result should reach the console first: up to a minute longer.
+	for now := wipeNow().Round(0); now.Before(deadline) || !a.wipeSent.Load() && now.Before(deadline.Add(time.Minute)); now = wipeNow().Round(0) {
 		wipeSleep(5 * time.Second)
 	}
 	for _, st := range wipeSteps {

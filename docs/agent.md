@@ -604,12 +604,16 @@ converging and the inventory and sends the hashes of the last full cycle, so a l
 wipe or message reaches the device within one poll (at most about 70 seconds, usually much
 less) plus one round trip, not after minutes of package and inventory queries. Its results
 are reported by a second quick check in right away; the full cycle follows within a minute.
-For five minutes after a poll that found something the agent polls every 10 seconds, so
+A quick check in reuses the last full cycle only while it is younger than the check in
+interval; after that the next check in is a full one, so commands arriving every few seconds
+never hold back converging, the inventory or certificate renewal. While check ins fail, quick
+ones wait for the backoff like any other. For five minutes after a poll that found something the agent polls every 10 seconds, so
 follow ups (an unlock after a lock) arrive within seconds.
 
 The desktop tray and the LiMDM app ask the agent every 15 seconds; the agent refreshes what
-it tells them after every command and every check in, and reports the lock, lost mode and
-wipe state live. Failed check ins back off the same way: the interval doubles per failure up to
+it tells them at start (so the recovery key dialog works before the first cycle ends), after
+every command and every check in, and reports the lock, lost mode and wipe state live. The
+journal lines come only on request (`limdm log`, the log page and the tray's log dialog). Failed check ins back off the same way: the interval doubles per failure up to
 15 minutes, with up to 50 % random delay, so a fleet does not return in the same seconds
 after a server outage. When the server answers 503 or 429 (overloaded, too many parallel
 package downloads) the agent honors `Retry-After` (at most 30 minutes, plus jitter) for check

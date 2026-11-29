@@ -13,7 +13,10 @@ Library item `com.limdm.diskencryption`, assigned in a blueprint:
 {"escrow": true, "rotate_after_view": true, "require_all": true, "exclude": ["/boot"]}
 ```
 
-The compliance check `disk.recovery` fails while a LUKS volume has no escrowed key. With
+The compliance check `disk.recovery` fails while a LUKS volume has no escrowed key. Escrow
+covers the volumes the system opens at boot (`/etc/crypttab`) and those below `/` and
+`/home`; an encrypted USB stick or another LUKS disk the user attaches is not asked for. Wipe
+and lost mode still act on every LUKS volume. With
 `require_all` the check `disk.encryption` needs every local volume on LUKS except the mount
 points in `exclude` (an entry covers everything below it); without it only `/` counts. Every
 field with its limits: [declarations.md](declarations.md#comlimdmdiskencryption).
@@ -160,17 +163,22 @@ with the recovery key at boot and set a new passphrase, for example with
 `cryptsetup luksAddKey` using the recovery key, then rotate the viewed recovery key.
 
 **Wipe** erases the LUKS headers of all volumes (`cryptsetup luksErase`), which makes the data
-unrecoverable, and restarts the device two minutes later, after reporting the result. The
+unrecoverable, and restarts the device two minutes later, after reporting the result (the
+agent reports it with a quick check in right away and waits up to one more minute for it).
+The restart also follows when an erase failed: the disks then need their passphrase again.
+The
 restart is forced: sleep is blocked until then, a device that slept through the two minutes
 restarts as soon as it wakes up, inhibitors are ignored, and the agent tries one way after
 the other: `systemctl reboot --force` (30 seconds), `systemctl reboot --force --force` (15
 seconds), `reboot -f` (15 seconds), then the kernel directly through `/proc/sysrq-trigger`
 (sync, remount read only, reboot). The command result names the planned restart time; every
 attempt and its error is an agent event in the device's activity and in the journal. While
-`/var/lib/limdm/wiped` exists the agent asks nobody for a recovery key (the key slots are gone
-on purpose) and the tray and the LiMDM app show that IT wiped the device and it restarts.
-After the restart the disk cannot be unlocked any more. Devices
-without LUKS are refused, because there is no fast way to guarantee deletion; use lost mode.
+`/run/limdm/wiped` exists the agent asks nobody for a recovery key (the key slots are gone
+on purpose) and the tray and the LiMDM app show that IT wiped the device and it restarts. The
+marker is on tmpfs, so the restart removes it. After the restart the disk cannot be unlocked
+any more. Devices without LUKS, and devices whose root file system is not on a LUKS volume
+(only a USB stick or a second disk is encrypted), are refused, because there is no fast way
+to guarantee deletion; use lost mode. The result names the root volume when its erase failed.
 
 ## Limits
 

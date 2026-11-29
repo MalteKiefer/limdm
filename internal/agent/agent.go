@@ -153,6 +153,7 @@ type Agent struct {
 	checkinFailures             int       // failed check ins in a row (checkinWait)
 	osqueryTried                time.Time // last osquery install attempt
 	syncNow                     bool
+	wipeSent                    atomic.Bool    // every result, the wipe's too, reached the server (wipeReboot waits for it)
 	renewNow, renewNetNow       bool           // the server asked for new certificates (CA rotation)
 	proxySet                    bool           // a proxy declaration set the environment of this process
 	wl                          *api.Workloads // last workload inventory and when it was read (workloads.go)
@@ -605,6 +606,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer signal.Stop(wake)
 	a.desktop = &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
 	a.store.jobs = map[string]*appJob{}
+	// the stored declarations (never synced: the baseline) say which disks
+	// need a recovery key: the desktop asks for it now, not after the first
+	// cycle, which takes minutes on a new device
+	a.publishDesktop()
 	go a.serveDesktop(ctx)
 	go a.pollLoop(ctx)
 	go a.logLoop(ctx)       // logs.go, idle without com.limdm.logging
@@ -799,6 +804,9 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	a.publishDesktop() // contact and offline lock state, before commands and updates run
 	// drop only what was sent: entries added meanwhile (unlock events, desktop) stay
 	a.state.Results = a.state.Results[len(req.Results):]
+	if len(a.state.Results) == 0 && exists(wipedFile) {
+		a.wipeSent.Store(true)
+	}
 	a.state.ScriptResults = a.state.ScriptResults[len(req.ScriptResults):]
 	a.evMu.Lock()
 	// by content, not by count: a full queue drops its oldest routine line
