@@ -35,6 +35,7 @@ The documents for LiMDM 0.18 and the unreleased changes in the changelog. Start 
 | [packages.md](packages.md) | Uploaded packages, scripts and files, delivery and verification |
 | [network.md](network.md) | WLAN, 802.1X, WireGuard and OpenVPN profiles, EAP-TLS certificates, CRL |
 | [disk-encryption.md](disk-encryption.md) | LUKS recovery keys, escrow, rotation, TPM 2.0, lost devices |
+| [wipe.md](wipe.md) | Wipe tiers: LUKS, NVMe and ATA firmware erase, best effort; what forensic means |
 | [remote-shell.md](remote-shell.md) | Audited remote support shell |
 | [workloads.md](workloads.md) | Containers and VMs per device (Docker, Podman, LXC, LXD, Incus, Proxmox, libvirt), start, shut down, restart |
 | [proxmox.md](proxmox.md) | Proxmox VE nodes: detection, full upgrades, protected packages, host name, firewall, reboots, checks, CVEs |

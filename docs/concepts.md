@@ -214,7 +214,7 @@ One off actions from the device page or the device list:
 | `script` | root shell script with parameters and a timeout, only on devices enrolled with `allow_scripts` (no protection against admins, see below) | admin |
 | `allow_uninstall` | allow removing the agent package for one hour | admin |
 | `lost`, `found` | lost mode and its end ([disk-encryption.md](disk-encryption.md#lost-or-stolen-devices)) | admin |
-| `wipe` | erase the device | admin |
+| `wipe` | erase the device ([wipe.md](wipe.md)) | admin |
 
 `lost` and `wipe` are confirmed by typing the host name and are sent to one device at a
 time. With four eyes approval on, `wipe`, `lost` and `script` wait for a second admin
