@@ -174,7 +174,8 @@ func (a *Agent) wipe() (string, error) {
 		return out, nil
 	}
 	// erasing a USB stick or a second disk leaves an unencrypted system
-	// readable: planWipe answers luks only when the root is on LUKS
+	// readable: planWipe answers luks only when every data file system is on
+	// LUKS
 	vols, root := luksVolumes(), info.Disk
 	var report []string
 	var errs []error
@@ -187,9 +188,9 @@ func (a *Agent) wipe() (string, error) {
 		rootErased = rootErased || v.Path == root
 		report = append(report, v.Path+": key slots erased, data unrecoverable")
 	}
-	if rootErased {
+	if rootErased && len(errs) == 0 { // a failed volume: the command result names it
 		a.event("device wiped")
-	} else { // the command result tells the console
+	} else if !rootErased { // the command result tells the console
 		errs = append(errs, fmt.Errorf("%s holds the root file system and was not erased: its data stays readable with a passphrase", root))
 	}
 	// Restart after the result was reported, also when an erase failed: the

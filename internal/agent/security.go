@@ -708,32 +708,49 @@ func escrowVolumes() []luksVolume {
 	return slices.DeleteFunc(vols, func(v luksVolume) bool { return !sys[v.Path] && !inCrypttab(tab, v) })
 }
 
-// crypttabDevice resolves a crypttab source (PARTUUID=, LABEL=, a
-// /dev/disk/by-* link) to its device path, "" when it cannot. A variable for
-// tests.
+// crypttabDevice resolves a crypttab source (UUID=, PARTUUID=, LABEL=,
+// PARTLABEL=, a /dev link) to its kernel device path through the udev links,
+// "" when it cannot. No blkid scan: escrowVolumes runs several times per
+// cycle. A variable for tests.
 var crypttabDevice = func(spec string) string {
-	switch {
-	case strings.HasPrefix(spec, "/dev/"):
-		if p, err := filepath.EvalSymlinks(spec); err == nil {
-			return p
+	if k, v, ok := strings.Cut(spec, "="); ok {
+		dir := map[string]string{"UUID": "by-uuid", "PARTUUID": "by-partuuid", "LABEL": "by-label", "PARTLABEL": "by-partlabel"}[strings.ToUpper(k)]
+		if dir == "" || v == "" || strings.Contains(v, "/") {
+			return ""
 		}
-	case strings.Contains(spec, "="):
-		if out, err := sh("findfs", spec); err == nil {
-			return strings.TrimSpace(out)
+		if dir == "by-uuid" || dir == "by-partuuid" {
+			v = strings.ToLower(v)
 		}
+		spec = "/dev/disk/" + dir + "/" + v
 	}
-	return ""
+	if !strings.HasPrefix(spec, "/dev/") {
+		return ""
+	}
+	p, err := filepath.EvalSymlinks(spec)
+	if err != nil {
+		return ""
+	}
+	return p
 }
 
 // inCrypttab: the volume is the source device of a crypttab line (path,
-// UUID=, /dev/disk/by-uuid/, or anything crypttabDevice resolves to it).
+// UUID=, /dev/disk/by-uuid/, or anything crypttabDevice resolves to the same
+// kernel device: lsblk names dm devices /dev/mapper/x, links end at /dev/dm-N).
 func inCrypttab(tab string, v luksVolume) bool {
+	dev := v.Path
+	if p, err := filepath.EvalSymlinks(v.Path); err == nil {
+		dev = p
+	}
 	for _, l := range strings.Split(tab, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
-		if dev := f[1]; dev == v.Path || strings.EqualFold(dev, "UUID="+v.UUID) || strings.EqualFold(dev, "/dev/disk/by-uuid/"+v.UUID) || crypttabDevice(dev) == v.Path {
+		src := f[1]
+		if src == v.Path || strings.EqualFold(src, "UUID="+v.UUID) || strings.EqualFold(src, "/dev/disk/by-uuid/"+v.UUID) {
+			return true
+		}
+		if r := crypttabDevice(src); r != "" && (r == dev || r == v.Path) {
 			return true
 		}
 	}

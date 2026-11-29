@@ -508,7 +508,7 @@ func New(log *slog.Logger) (*Agent, error) {
 	// the agent restarted before the erase ran: start it again
 	if _, m := readWiped(); m != "" && m != wipeLUKS {
 		info, plan := planWipe()
-		_ = a.startWipe(info, plan)
+		a.event("wipe resumed after an agent restart: %s", a.startWipe(info, plan)) // new temporary ATA passwords
 	} else if exists(wipedFile) { // wiped, but the restart did not happen yet
 		go a.wipeReboot()
 	}

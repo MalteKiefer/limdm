@@ -18,16 +18,18 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Wipe tiers (https://docs.limdm.com/security/wipe/). A device whose root file system is on LUKS is
-// wiped by erasing the LUKS headers (protect.go). Any other device gets the
-// best erase the disks that back / support, read only probes decide:
+// Wipe tiers (https://docs.limdm.com/security/wipe/). A device whose data file systems are all on
+// LUKS is wiped by erasing the LUKS headers (protect.go). Any other device
+// gets the best erase the disks behind its data support, read only probes
+// decide:
 //
 //  1. NVMe: nvme sanitize (crypto erase, else block erase), else nvme format
 //     (crypto erase, else user data erase). Forensic.
 //  2. SATA with ATA security, not frozen, not enabled: ATA secure erase
 //     (enhanced if supported) with a random temporary password. Forensic.
-//  3. Best effort: deletes the homes, network and VPN secrets, SSH keys and
-//     the LiMDM device key, trims and powers off. Not forensic.
+//  3. Best effort: erases every LUKS header, deletes btrfs snapshots, the
+//     homes, network and VPN secrets, SSH keys and the LiMDM device key,
+//     trims and powers off. Not forensic.
 //
 // Several disks (md RAID, LVM or btrfs over several disks) get a firmware
 // erase only when every one of them supports one. The running system loses
@@ -63,6 +65,7 @@ var (
 	wipeReadDir = os.ReadDir
 	wipeGlob    = filepath.Glob
 	wipeLock    = func() error { return syscall.Mlockall(syscall.MCL_CURRENT | syscall.MCL_FUTURE) }
+	wipeVolumes = luksVolumes
 )
 
 // wipeReportWait caps how long the erase waits for the server to have the
@@ -83,28 +86,104 @@ func pairs(line string) map[string]string {
 
 type blockDev struct{ Path, FSType, Type, Rota string }
 
-// wipeMounts are the mounts whose data a wipe must reach: the system and the
-// usual places of user and service data. A path that is no mount of its own
-// resolves to the file system that holds it (findmnt -T), counted once.
-var wipeMounts = []string{"/", "/home", "/var", "/srv", "/opt"}
+// wipeStack is one file system with the block devices it is built on.
+type wipeStack struct {
+	devs []blockDev
+	luks string // the first LUKS device, "" when there is none
+	enc  bool   // every way down to a disk passes a LUKS device
+}
+
+// lsblkNode is a node of lsblk -sJ: children are the devices it is built on.
+type lsblkNode struct {
+	Path     string          `json:"path"`
+	FSType   string          `json:"fstype"`
+	Type     string          `json:"type"`
+	Rota     json.RawMessage `json:"rota"` // true/false, "1"/"0" in older util-linux
+	Children []lsblkNode     `json:"children"`
+}
+
+// parseStack reads lsblk -snJpo PATH,FSTYPE,TYPE,ROTA output.
+func parseStack(out string) (wipeStack, error) {
+	var tree struct {
+		Devs []lsblkNode `json:"blockdevices"`
+	}
+	if err := json.Unmarshal([]byte(out), &tree); err != nil {
+		return wipeStack{}, err
+	}
+	st := wipeStack{enc: len(tree.Devs) > 0}
+	var walk func(n lsblkNode, enc bool)
+	walk = func(n lsblkNode, enc bool) {
+		rota := "0"
+		if r := strings.Trim(string(n.Rota), `"`); r == "true" || r == "1" {
+			rota = "1"
+		}
+		st.devs = append(st.devs, blockDev{n.Path, n.FSType, n.Type, rota})
+		if n.FSType == "crypto_LUKS" {
+			enc = true
+			if st.luks == "" {
+				st.luks = n.Path
+			}
+		}
+		if len(n.Children) == 0 {
+			st.enc = st.enc && enc
+		}
+		for _, c := range n.Children {
+			walk(c, enc)
+		}
+	}
+	for _, n := range tree.Devs {
+		walk(n, false)
+	}
+	return st, nil
+}
+
+// wipeMounts are the mounts whose data a wipe must reach: the system, the
+// usual places of user and service data and every mount point of
+// /etc/fstab (configured data disks; USB sticks are not there). A path that
+// is no mount of its own resolves to the file system that holds it
+// (findmnt -T), counted once.
+func wipeMounts() []string { return fstabMounts(readFile("/etc/fstab")) }
+
+// fstabMounts adds the data mount points of an fstab to the fixed ones. The
+// boot partitions hold no data and are never encrypted; swap and bind
+// mounts have no file system of their own.
+func fstabMounts(tab string) []string {
+	mnts := []string{"/", "/home", "/var", "/srv", "/opt"}
+	for _, l := range strings.Split(tab, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 4 || strings.HasPrefix(f[0], "#") || !strings.HasPrefix(f[1], "/") || slices.Contains(mnts, f[1]) ||
+			f[1] == "/boot" || f[1] == "/efi" || strings.HasPrefix(f[1], "/boot/") || f[2] == "swap" || f[2] == "none" ||
+			slices.Contains(strings.Split(f[3], ","), "bind") {
+			continue
+		}
+		mnts = append(mnts, f[1])
+	}
+	return mnts
+}
+
+// wipeNoDisk are file systems without local data (network, memory).
+var wipeNoDisk = []string{"nfs", "nfs4", "cifs", "smb3", "smbfs", "tmpfs", "ramfs", "9p", "virtiofs", "fuse.sshfs", "proc", "sysfs", "devtmpfs"}
 
 // wipeStacks lists, for every local file system behind wipeMounts (every
 // device of a multi device btrfs on its own), the block devices it is built
 // on: the device itself, LVM, crypt, md, partition and disk. The root file
-// system comes first; other mounts that are not on a local block device
-// (NFS, tmpfs) are skipped.
-func wipeStacks() ([][]blockDev, error) {
+// system comes first. Network and memory file systems are skipped; a local
+// one the agent cannot map to disks (ZFS, an automount not mounted yet) is
+// returned in unresolved, so the wipe cannot claim to have reached it.
+func wipeStacks() (stacks []wipeStack, unresolved []string, err error) {
 	seen := map[string]bool{}
-	var stacks [][]blockDev
-	for _, mnt := range wipeMounts {
+	for _, mnt := range wipeMounts() {
 		out, err := wipeProbe("findmnt", "-nvPo", "SOURCE,FSTYPE,UUID", "-T", mnt)
 		if err != nil {
 			if mnt == "/" {
-				return nil, err
+				return nil, nil, err
 			}
-			continue
+			continue // no such path
 		}
 		m := pairs(out)
+		if slices.Contains(wipeNoDisk, m["FSTYPE"]) {
+			continue
+		}
 		srcs := []string{m["SOURCE"]}
 		if m["FSTYPE"] == "btrfs" && m["UUID"] != "" {
 			if es, err := wipeReadDir("/sys/fs/btrfs/" + m["UUID"] + "/devices"); err == nil && len(es) > 0 {
@@ -119,35 +198,22 @@ func wipeStacks() ([][]blockDev, error) {
 				continue
 			}
 			seen[src] = true
-			out, err := wipeProbe("lsblk", "-snPpo", "PATH,FSTYPE,TYPE,ROTA", src)
-			if err != nil {
+			out, err := wipeProbe("lsblk", "-snJpo", "PATH,FSTYPE,TYPE,ROTA", src)
+			var st wipeStack
+			if err == nil {
+				st, err = parseStack(out)
+			}
+			if err != nil || len(st.devs) == 0 {
 				if mnt == "/" {
-					return nil, err
+					return nil, nil, errors.Join(err, errors.New(src+": no block device"))
 				}
+				unresolved = append(unresolved, mnt+" ("+m["FSTYPE"]+" on "+src+")")
 				continue
 			}
-			var st []blockDev
-			for _, l := range strings.Split(out, "\n") {
-				if p := pairs(l); p["PATH"] != "" {
-					st = append(st, blockDev{p["PATH"], p["FSTYPE"], p["TYPE"], p["ROTA"]})
-				}
-			}
-			if len(st) > 0 {
-				stacks = append(stacks, st)
-			}
+			stacks = append(stacks, st)
 		}
 	}
-	return stacks, nil
-}
-
-// luksOf is the LUKS device in a stack, "" when the stack is not encrypted.
-func luksOf(st []blockDev) string {
-	for _, d := range st {
-		if d.FSType == "crypto_LUKS" {
-			return d.Path
-		}
-	}
-	return ""
+	return stacks, unresolved, nil
 }
 
 var nvmeNS = regexp.MustCompile(`^(/dev/nvme\d+)n\d+$`)
@@ -233,19 +299,26 @@ func planWipe() (api.WipeInfo, []diskErase) {
 	best := func(detail string) (api.WipeInfo, []diskErase) {
 		return api.WipeInfo{Method: wipeBestEffort, Detail: detail}, nil
 	}
-	stacks, err := wipeStacks()
+	stacks, unresolved, err := wipeStacks()
 	if err != nil {
 		return best("the disk of the root file system was not found: " + lastLines(err.Error(), 1))
 	}
+	if len(stacks) == 0 {
+		return best("the disk of the root file system was not found")
+	}
+	if len(unresolved) > 0 { // best effort, which also erases every LUKS header
+		return best("not on a disk the agent can erase: " + strings.Join(unresolved, ", "))
+	}
 	// LUKS only when every file system with data is on it: erasing the root
 	// headers leaves a plain /home or a plain btrfs mirror readable
-	if len(stacks) > 0 && !slices.ContainsFunc(stacks, func(st []blockDev) bool { return luksOf(st) == "" }) {
-		return api.WipeInfo{Method: wipeLUKS, Forensic: true, Disk: luksOf(stacks[0])}, nil
+	if len(stacks) > 0 && !slices.ContainsFunc(stacks, func(st wipeStack) bool { return !st.enc }) {
+		return api.WipeInfo{Method: wipeLUKS, Forensic: true, Disk: stacks[0].luks}, nil
 	}
 	var disks []string
 	hdd := false
-	for _, st := range stacks {
-		for _, d := range st {
+	// the root disk last: later steps still load binaries from it
+	for _, st := range append(slices.Clone(stacks[1:]), stacks[0]) {
+		for _, d := range st.devs {
 			if d.Type == "disk" && !slices.Contains(disks, d.Path) {
 				disks = append(disks, d.Path)
 				hdd = hdd || d.Rota == "1"
@@ -299,7 +372,7 @@ func wipeInventory() *api.WipeInfo {
 	defer wipeCache.Unlock()
 	if wipeCache.at.IsZero() || time.Since(wipeCache.at) > 6*time.Hour {
 		wipeCache.info, _ = planWipe()
-		wipeCache.at = time.Now()
+		wipeCache.at = time.Now().Round(0) // wall clock: suspend counts
 	}
 	info := wipeCache.info
 	return &info
@@ -376,9 +449,30 @@ func nvmeAlt(args []string) []string {
 	return append(slices.Clone(args), "--force")
 }
 
-// wipeSnapshotGlobs find btrfs snapshots (snapper, timeshift): they keep
-// full copies of what best effort deletes.
-var wipeSnapshotGlobs = []string{"/.snapshots/*/snapshot", "/home/.snapshots/*/snapshot", "/timeshift-btrfs/snapshots/*/@*"}
+// wipeSnapshotGlobs find btrfs snapshots: snapper below the mounts, timeshift
+// in the top level subvolume (mounted at a temporary dir, see btrfsTop).
+// They keep full copies of what best effort deletes.
+var wipeSnapshotGlobs = []string{"/.snapshots/*/snapshot", "/home/.snapshots/*/snapshot", "%top%/timeshift-btrfs/snapshots/*/@*"}
+
+// btrfsTop mounts the top level subvolume of a btrfs root, where timeshift
+// keeps its snapshots, and returns the mount dir ("" when / is no btrfs or
+// the mount fails) and how to unmount it.
+func btrfsTop() (string, func()) {
+	none := func() {}
+	out, err := wipeProbe("findmnt", "-nvPo", "SOURCE,FSTYPE,UUID", "-T", "/")
+	m := pairs(out)
+	if err != nil || m["FSTYPE"] != "btrfs" {
+		return "", none
+	}
+	dir := filepath.Join(filepath.Dir(wipedFile), "btrfs-top")
+	if os.MkdirAll(dir, 0o700) != nil {
+		return "", none
+	}
+	if _, err := wipeRun(time.Minute, "mount", "-o", "subvolid=5", m["SOURCE"], dir); err != nil {
+		return "", none
+	}
+	return dir, func() { _, _ = wipeRun(time.Minute, "umount", dir) }
+}
 
 // bestEffortPaths are what the best effort wipe deletes, without the device
 // key, which goes last.
@@ -390,12 +484,15 @@ func bestEffortPaths() []string {
 	}
 	return append(paths,
 		"/etc/NetworkManager/system-connections", "/etc/wireguard", "/etc/openvpn", "/etc/ipsec.secrets", "/etc/ipsec.d/private",
-		"/etc/swanctl/private", "/etc/wpa_supplicant", "/var/lib/iwd", "/etc/krb5.keytab", loginFile, netDir)
+		"/etc/swanctl/private", "/etc/wpa_supplicant", "/var/lib/iwd", "/etc/krb5.keytab", "/timeshift/snapshots", loginFile, netDir)
 }
 
 // startWipe records the wipe and starts the erase in the background; the
 // returned text is the command result the server gets before the erase.
 func (a *Agent) startWipe(info api.WipeInfo, plan []diskErase) string {
+	if info.Forensic && len(plan) == 0 { // nothing to erase by firmware (a resumed plan that found LUKS): best effort, which erases the LUKS headers
+		info.Method, info.Forensic, info.Detail = wipeBestEffort, false, "resumed: the LUKS key slots are erased"
+	}
 	now := wipeNow().UTC()
 	lines := []string{fmt.Sprintf("wipe started: %s, forensic %s, at %s", info.Method, map[bool]string{true: "yes", false: "no"}[info.Forensic], now.Format(time.RFC3339))}
 	if info.Disk != "" {
@@ -430,9 +527,6 @@ func (a *Agent) wipeErase(info api.WipeInfo, plan []diskErase) {
 		wipeSleep(5 * time.Second)
 	}
 	method := info.Method
-	if info.Forensic && len(plan) == 0 { // nothing to erase by firmware (a resumed plan that found LUKS)
-		method = wipeBestEffort
-	}
 	if method != wipeBestEffort {
 		// the binary and its libraries stay in memory once the disk is gone
 		if err := wipeLock(); err != nil {
@@ -449,7 +543,22 @@ func (a *Agent) wipeErase(info api.WipeInfo, plan []diskErase) {
 	best := method == wipeBestEffort
 	if best {
 		var left []string
+		// the key slots first: a mixed device (LUKS root, plain data disk
+		// without firmware erase) keeps nothing readable on the LUKS part;
+		// the open mappings keep working for what follows
+		for _, v := range wipeVolumes() {
+			if _, err := wipeRun(time.Minute, "cryptsetup", "luksErase", "--batch-mode", v.Path); err != nil {
+				left = append(left, v.Path+" (key slots)")
+			}
+		}
+		top, umount := btrfsTop()
 		for _, g := range wipeSnapshotGlobs {
+			if strings.HasPrefix(g, "%top%") {
+				if top == "" {
+					continue
+				}
+				g = top + strings.TrimPrefix(g, "%top%")
+			}
 			snaps, _ := wipeGlob(g)
 			for _, snap := range snaps { // the running root (a snapper default subvolume) refuses, which is fine
 				if _, err := wipeRun(10*time.Minute, "btrfs", "subvolume", "delete", snap); err != nil {
@@ -457,6 +566,7 @@ func (a *Agent) wipeErase(info api.WipeInfo, plan []diskErase) {
 				}
 			}
 		}
+		umount()
 		if len(left) > 0 {
 			a.event("wipe erase of %s failed, deleting what best effort reaches: %v", "snapshots", fmt.Errorf("left: %s", strings.Join(left, ", ")))
 		}

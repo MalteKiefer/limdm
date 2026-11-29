@@ -1575,6 +1575,7 @@ var frCatalog = map[string]string{
 	"wipe restart failed: the device is still running, power it off": "échec du redémarrage après effacement : l'appareil fonctionne encore, éteignez-le",
 	// wipe-tiers
 	"wipe erase of %s failed, deleting what best effort reaches: %v": "échec de l'effacement de %s, suppression au mieux de ce qui est accessible : %v",
-	"wipe finished: %s":             "effacement terminé : %s",
-	"wipe power off failed: %s: %v": "échec de l'extinction après effacement : %s : %v",
+	"wipe finished: %s":                       "effacement terminé : %s",
+	"wipe power off failed: %s: %v":           "échec de l'extinction après effacement : %s : %v",
+	"wipe resumed after an agent restart: %s": "effacement repris après le redémarrage de l'agent : %s",
 }

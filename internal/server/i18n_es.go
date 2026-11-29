@@ -1575,6 +1575,7 @@ var esCatalog = map[string]string{
 	"wipe restart failed: the device is still running, power it off": "falló el reinicio tras el borrado: el dispositivo sigue encendido, apáguelo",
 	// wipe-tiers
 	"wipe erase of %s failed, deleting what best effort reaches: %v": "falló el borrado de %s, se elimina como mejor esfuerzo lo que se alcanza: %v",
-	"wipe finished: %s":             "borrado terminado: %s",
-	"wipe power off failed: %s: %v": "falló el apagado tras el borrado: %s: %v",
+	"wipe finished: %s":                       "borrado terminado: %s",
+	"wipe power off failed: %s: %v":           "falló el apagado tras el borrado: %s: %v",
+	"wipe resumed after an agent restart: %s": "borrado reanudado tras reiniciar el agente: %s",
 }

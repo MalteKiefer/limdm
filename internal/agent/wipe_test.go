@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -49,6 +50,25 @@ func (fakeDir) Type() fs.FileMode          { return 0 }
 func (fakeDir) Info() (fs.FileInfo, error) { return nil, errors.New("fake") }
 func lsblkLine(path, fstype, typ, rota string) string {
 	return `PATH="` + path + `" FSTYPE="` + fstype + `" TYPE="` + typ + `" ROTA="` + rota + `"` + "\n"
+}
+
+// lsblkTree turns lsblkLine lines into lsblk -sJ output, each line built on
+// the next (a chain; branches need explicit JSON).
+func lsblkTree(lines string) string {
+	var nodes []string
+	for _, l := range strings.Split(strings.TrimSpace(lines), "\n") {
+		p := pairs(l)
+		nodes = append(nodes, fmt.Sprintf(`{"path":%q,"fstype":%q,"type":%q,"rota":%s`, p["PATH"], p["FSTYPE"], p["TYPE"], map[string]string{"1": "true", "0": "false"}[p["ROTA"]]))
+	}
+	out := ""
+	for i := len(nodes) - 1; i >= 0; i-- {
+		if out == "" {
+			out = nodes[i] + "}"
+		} else {
+			out = nodes[i] + `,"children":[` + out + "]}"
+		}
+	}
+	return `{"blockdevices":[` + out + "]}"
 }
 
 // TestPlanWipe picks the tier from the read only probes.
@@ -106,6 +126,9 @@ func TestPlanWipe(t *testing.T) {
 					key = strings.Join(append([]string{name}, args...), " ")
 				}
 				if out, ok := c.probes[key]; ok {
+					if name == "lsblk" && !strings.HasPrefix(out, "{") {
+						out = lsblkTree(out)
+					}
 					return out, nil
 				}
 				return "", errors.New(key + ": not found")
@@ -126,9 +149,13 @@ func TestPlanWipe(t *testing.T) {
 // off command was accepted (the device went down while waiting).
 func wipeFakes(t *testing.T, fail func(cmd string) bool) (a *Agent, calls func() []string, done chan struct{}) {
 	oldRun, oldWrite, oldNow, oldSleep, oldFile, oldLock, oldGlob := wipeRun, wipeWrite, wipeNow, wipeSleep, wipedFile, wipeLock, wipeGlob
+	oldVols, oldProbe := wipeVolumes, wipeProbe
 	t.Cleanup(func() {
 		wipeRun, wipeWrite, wipeNow, wipeSleep, wipedFile, wipeLock, wipeGlob = oldRun, oldWrite, oldNow, oldSleep, oldFile, oldLock, oldGlob
+		wipeVolumes, wipeProbe = oldVols, oldProbe
 	})
+	wipeVolumes = func() []luksVolume { return nil }
+	wipeProbe = func(string, ...string) (string, error) { return "", errors.New("no probes in erase tests") }
 	wipedFile = filepath.Join(t.TempDir(), "wiped")
 	a = &Agent{log: slog.New(slog.DiscardHandler)}
 	var mu sync.Mutex
@@ -248,9 +275,9 @@ func TestBestEffortPaths(t *testing.T) {
 			"/root/.[^.]*": {"/root/.bashrc"}, "/etc/ssh/ssh_host_*": {"/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_rsa_key.pub"}}[p], nil
 	}
 	allowed := []string{"/home/", "/root/", "/etc/ssh/ssh_host_", "/etc/NetworkManager/system-connections", "/etc/wireguard", "/etc/openvpn",
-		"/etc/ipsec.secrets", "/etc/ipsec.d/private", "/etc/swanctl/private", "/etc/wpa_supplicant", "/var/lib/iwd", "/etc/krb5.keytab", loginFile, netDir}
+		"/etc/ipsec.secrets", "/etc/ipsec.d/private", "/etc/swanctl/private", "/etc/wpa_supplicant", "/var/lib/iwd", "/etc/krb5.keytab", "/timeshift/snapshots", loginFile, netDir}
 	paths := bestEffortPaths()
-	if len(paths) != 7+11 {
+	if len(paths) != 7+12 {
 		t.Fatalf("paths %q", paths)
 	}
 	for _, p := range paths {
@@ -266,13 +293,22 @@ func TestPlanWipeDataMounts(t *testing.T) {
 	oldProbe := wipeProbe
 	defer func() { wipeProbe = oldProbe }()
 	luksRoot := lsblkLine("/dev/mapper/root", "ext4", "crypt", "0") + lsblkLine("/dev/nvme0n1p2", "crypto_LUKS", "part", "0") + lsblkLine("/dev/nvme0n1", "", "disk", "0")
+	// LVM of the root grown onto a plain disk: one way down passes LUKS, one does not
+	mixedLVM := `{"blockdevices":[{"path":"/dev/mapper/vg-home","fstype":"ext4","type":"lvm","rota":"1","children":[` +
+		`{"path":"/dev/mapper/luks-2","fstype":"LVM2_member","type":"crypt","rota":"1","children":[{"path":"/dev/sda1","fstype":"crypto_LUKS","type":"part","rota":"1","children":[{"path":"/dev/sda","fstype":"","type":"disk","rota":"1"}]}]},` +
+		`{"path":"/dev/sdb","fstype":"LVM2_member","type":"disk","rota":"1"}]}]}`
 	for _, c := range []struct {
-		name, home string
-		method     string
-		disks      int
+		name, home, srv string
+		method          string
+		disks           int
 	}{
-		{"plain home disk", lsblkLine("/dev/sda1", "ext4", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"), wipeATAEnhanced, 2},
-		{"luks home disk", lsblkLine("/dev/mapper/home", "ext4", "crypt", "1") + lsblkLine("/dev/sda1", "crypto_LUKS", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"), wipeLUKS, 0},
+		{"plain home disk", lsblkLine("/dev/sda1", "ext4", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"), "", wipeATAEnhanced, 2},
+		{"luks home disk", lsblkLine("/dev/mapper/home", "ext4", "crypt", "1") + lsblkLine("/dev/sda1", "crypto_LUKS", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"), "", wipeLUKS, 0},
+		{"lvm half on luks", mixedLVM, "", wipeBestEffort, 0}, // sdb has no hdparm answer
+		{"zfs srv", lsblkLine("/dev/mapper/home", "ext4", "crypt", "1") + lsblkLine("/dev/sda1", "crypto_LUKS", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"),
+			`SOURCE="tank/srv" FSTYPE="zfs" UUID="z"`, wipeBestEffort, 0},
+		{"nfs srv", lsblkLine("/dev/mapper/home", "ext4", "crypt", "1") + lsblkLine("/dev/sda1", "crypto_LUKS", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"),
+			`SOURCE="nas:/srv" FSTYPE="nfs4" UUID=""`, wipeLUKS, 0},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			wipeProbe = func(name string, args ...string) (string, error) {
@@ -282,9 +318,16 @@ func TestPlanWipeDataMounts(t *testing.T) {
 				case "findmnt /home":
 					return `SOURCE="/dev/mapper/home" FSTYPE="ext4" UUID="h"`, nil
 				case "lsblk /dev/mapper/root":
-					return luksRoot, nil
+					return lsblkTree(luksRoot), nil
 				case "lsblk /dev/mapper/home":
-					return c.home, nil
+					if strings.HasPrefix(c.home, "{") {
+						return c.home, nil
+					}
+					return lsblkTree(c.home), nil
+				case "findmnt /srv":
+					if c.srv != "" {
+						return c.srv, nil
+					}
 				case "nvme /dev/nvme0n1":
 					return `{"oacs":2,"fna":4,"sanicap":1}`, nil
 				case "hdparm /dev/sda":
@@ -295,6 +338,9 @@ func TestPlanWipeDataMounts(t *testing.T) {
 			info, plan := planWipe()
 			if info.Method != c.method || len(plan) != c.disks {
 				t.Fatalf("got %+v plan %v, want %s with %d disks", info, plan, c.method, c.disks)
+			}
+			if len(plan) > 1 && plan[len(plan)-1].Disk != "/dev/nvme0n1" { // later steps load binaries from the root disk
+				t.Fatalf("root disk not last: %v", plan)
 			}
 		})
 	}
@@ -327,13 +373,24 @@ func TestEraseDiskNVMeFlags(t *testing.T) {
 // and removes btrfs snapshots first.
 func TestWipeForensicWithoutPlan(t *testing.T) {
 	a, calls, done := wipeFakes(t, func(cmd string) bool { return cmd == "btrfs subvolume delete /.snapshots/1/snapshot" })
+	top := filepath.Join(filepath.Dir(wipedFile), "btrfs-top")
 	wipeGlob = func(p string) ([]string, error) {
-		return map[string][]string{"/home/*": {"/home/alice"}, "/.snapshots/*/snapshot": {"/.snapshots/1/snapshot", "/.snapshots/2/snapshot"}}[p], nil
+		return map[string][]string{"/home/*": {"/home/alice"}, "/.snapshots/*/snapshot": {"/.snapshots/1/snapshot", "/.snapshots/2/snapshot"},
+			top + "/timeshift-btrfs/snapshots/*/@*": {top + "/timeshift-btrfs/snapshots/2026/@home"}}[p], nil
+	}
+	wipeVolumes = func() []luksVolume { return []luksVolume{{"/dev/nvme0n1p3", "u"}} }
+	wipeProbe = func(name string, args ...string) (string, error) {
+		return `SOURCE="/dev/mapper/root" FSTYPE="btrfs" UUID="r"`, nil
 	}
 	a.startWipe(api.WipeInfo{Method: wipeLUKS, Forensic: true}, nil)
 	<-done
+	if _, m := readWiped(); m != wipeBestEffort { // a later restart resumes instead of only rebooting
+		t.Fatalf("marker method %q", m)
+	}
 	got := strings.Join(calls(), "\n")
-	for _, want := range []string{"btrfs subvolume delete /.snapshots/2/snapshot", "rm -rf --one-file-system --preserve-root -- /home/alice", "rm -f -- " + identityFile} {
+	for _, want := range []string{"cryptsetup luksErase --batch-mode /dev/nvme0n1p3", "mount -o subvolid=5 /dev/mapper/root " + top,
+		"btrfs subvolume delete " + top + "/timeshift-btrfs/snapshots/2026/@home", "umount " + top,
+		"btrfs subvolume delete /.snapshots/2/snapshot", "rm -rf --one-file-system --preserve-root -- /home/alice", "rm -f -- " + identityFile} {
 		if !strings.Contains(got, want) {
 			t.Errorf("%q missing in\n%s", want, got)
 		}
@@ -344,5 +401,14 @@ func TestWipeForensicWithoutPlan(t *testing.T) {
 	ev := strings.Join(a.pendingEvents(), "\n")
 	if !strings.Contains(ev, "wipe finished: best-effort") || !strings.Contains(ev, "left: /.snapshots/1/snapshot") {
 		t.Fatalf("events %q", ev)
+	}
+}
+
+// TestFstabMounts: data mounts count, boot partitions, swap and binds do not.
+func TestFstabMounts(t *testing.T) {
+	tab := "# comment /x\nUUID=a / btrfs defaults 0 0\nUUID=b /boot ext4 defaults 0 2\nUUID=c /boot/efi vfat umask=0077 0 1\n" +
+		"UUID=d none swap sw 0 0\nUUID=e /data ext4 defaults,nofail 0 2\n/data/x /srv/x none bind 0 0\n/srv/y /srv/y2 ext4 bind 0 0\nnas:/v /mnt/nas nfs4 defaults 0 0\n"
+	if got := fstabMounts(tab); !slices.Equal(got, []string{"/", "/home", "/var", "/srv", "/opt", "/data", "/mnt/nas"}) {
+		t.Fatalf("mounts %q", got)
 	}
 }
