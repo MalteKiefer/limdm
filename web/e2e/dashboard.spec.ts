@@ -93,10 +93,17 @@ test('activity: timeline, filter, verify the chain', async ({ page }) => {
 test('reports: compliance history and presets', async ({ page }) => {
   await page.goto('/app/reports')
   await expect(page.getByRole('heading', { name: 'Compliance zum Stichtag' })).toBeVisible()
-  await expect(page.getByRole('link', { name: /Herunterladen: Inventar/ })).toHaveAttribute('href', '/api/v1/exports/inventory.csv')
+  // exports download through the API client (session and CSRF), not plain links
+  const inventory = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/exports/inventory.csv')
+  const saved = page.waitForEvent('download')
+  await page.getByRole('button', { name: /Herunterladen: Inventar/ }).click()
+  await inventory
+  await saved
   await page.getByLabel('Bericht', { exact: true }).selectOption('audit.jsonl')
   await page.getByLabel('Letzte Tage').fill('7')
-  await expect(page.getByRole('link', { name: 'Bericht erzeugen' })).toHaveAttribute('href', /audit\.jsonl\?from=/)
+  const audit = page.waitForRequest((r) => /\/api\/v1\/exports\/audit\.jsonl\?from=/.test(r.url()))
+  await page.getByRole('button', { name: 'Bericht erzeugen' }).click()
+  await audit
 })
 
 test('reports: schedule a saved report and run it now', async ({ page }) => {
