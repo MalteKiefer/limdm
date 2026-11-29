@@ -727,16 +727,23 @@ func (s *Server) channelViews(ctx context.Context) ([]channelView, error) {
 	return out, nil
 }
 
-// addChannel stores a new enabled channel of the tenant the request acts
-// for (global in the global view). The console form and the admin API both
-// call it.
-func (s *Server) addChannel(ctx context.Context, sess session, c channel) (int64, error) {
+// cleanChannel trims the input and drops the SMTP settings of other kinds;
+// the language stays, Slack and Discord texts are translated too.
+func cleanChannel(c channel) channel {
 	c.Name, c.Enabled = strings.TrimSpace(c.Name), true
 	if c.Kind == "email" {
 		c.Config.Host, c.Config.User, c.Config.From = strings.TrimSpace(c.Config.Host), strings.TrimSpace(c.Config.User), strings.TrimSpace(c.Config.From)
 	} else {
-		c.Secret, c.Config = strings.TrimSpace(c.Secret), channelConfig{}
+		c.Secret, c.Config = strings.TrimSpace(c.Secret), channelConfig{Lang: c.Config.Lang}
 	}
+	return c
+}
+
+// addChannel stores a new enabled channel of the tenant the request acts
+// for (global in the global view). The console form and the admin API both
+// call it.
+func (s *Server) addChannel(ctx context.Context, sess session, c channel) (int64, error) {
+	c = cleanChannel(c)
 	if err := validateChannel(c); err != nil {
 		return 0, &userError{http.StatusUnprocessableEntity, err.Error()}
 	}
