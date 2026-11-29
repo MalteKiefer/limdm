@@ -95,8 +95,9 @@ type State struct {
 	EscrowNotified      time.Time                 `json:"escrow_notified"`
 	Company             string                    `json:"company,omitempty"`
 	BrandingHash        string                    `json:"branding_hash,omitempty"`
-	Catalog             *api.Catalog              `json:"catalog,omitempty"`      // software catalog for the desktop app
-	AppRequests         []api.AppRequest          `json:"app_requests,omitempty"` // requests not yet sent
+	Catalog             *api.Catalog              `json:"catalog,omitempty"`            // software catalog for the desktop app
+	AppRequests         []api.AppRequest          `json:"app_requests,omitempty"`       // requests not yet sent
+	ApprovedInstalled   map[string]bool           `json:"approved_installed,omitempty"` // available apps seen installed after an approval with install (applyCatalog)
 	LastContact         time.Time                 `json:"last_contact"`
 	DoneCommands        map[int64]time.Time       `json:"done_commands,omitempty"`  // executed command IDs: the server redelivers until it has the result
 	RemovePending       map[string]bool           `json:"remove_pending,omitempty"` // removed users whose account lock still has to succeed
@@ -153,6 +154,7 @@ type Agent struct {
 	checkinFailures             int       // failed check ins in a row (checkinWait)
 	osqueryTried                time.Time // last osquery install attempt
 	syncNow                     bool
+	wipeSent                    atomic.Bool    // every result, the wipe's too, reached the server (wipeReboot waits for it)
 	renewNow, renewNetNow       bool           // the server asked for new certificates (CA rotation)
 	proxySet                    bool           // a proxy declaration set the environment of this process
 	wl                          *api.Workloads // last workload inventory and when it was read (workloads.go)
@@ -162,6 +164,7 @@ type Agent struct {
 	lastError    string
 	lastChecks   []api.CheckResult
 	lastStatus   *api.Status      // of the last full cycle, reused by a quick check in
+	lastFullAt   time.Time        // when that full cycle ran
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
 	lastSystem   DesktopSystem    // from the last inventory, for limdm info
 	shell        atomic.Pointer[runningShell]
@@ -494,7 +497,8 @@ func New(log *slog.Logger) (*Agent, error) {
 	}
 	fallbackDNS.Store(a.state.FallbackDNS && !cfg.NoFallbackDNS)
 	a.compose()
-	if exists(wipedFile) { // wiped, but the restart did not happen yet
+	_ = os.Remove(stateDir + "/wiped") // the persistent marker of 0.25: it outlived the restart
+	if exists(wipedFile) {             // wiped, but the restart did not happen yet
 		go a.wipeReboot()
 	}
 	return a, nil
@@ -604,6 +608,10 @@ func (a *Agent) Run(ctx context.Context) error {
 	defer signal.Stop(wake)
 	a.desktop = &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
 	a.store.jobs = map[string]*appJob{}
+	// the stored declarations (never synced: the baseline) say which disks
+	// need a recovery key: the desktop asks for it now, not after the first
+	// cycle, which takes minutes on a new device
+	a.publishDesktop()
 	go a.serveDesktop(ctx)
 	go a.pollLoop(ctx)
 	go a.logLoop(ctx)       // logs.go, idle without com.limdm.logging
@@ -616,10 +624,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			continue
 		}
 		quick = false
-		interval := time.Duration(a.pol.CheckinSeconds) * time.Second
-		if interval <= 0 {
-			interval = 5 * time.Minute
-		}
+		interval := a.checkinInterval()
 		// jitter spreads the fleet: after a blueprint change every device would
 		// otherwise check in at the same moment
 		wait := checkinWait(interval, a.checkinFailures)
@@ -627,6 +632,10 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.syncNow, wait = false, 5*time.Second+time.Duration(mrand.Int64N(int64(55*time.Second))) //nolint:gosec // scheduling jitter
 		}
 		wait = a.busy.wait(wait)
+		qc := a.quick
+		if a.checkinFailures > 0 { // the server is unreachable: quick check ins wait for the backoff too
+			qc = nil
+		}
 		select {
 		case <-ctx.Done():
 			a.saveState()
@@ -634,10 +643,26 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-time.After(wait):
 		case <-wake:
 		case <-a.kick:
-		case <-a.quick:
+		case <-qc:
 			quick = true
 		}
 	}
+}
+
+// quickAllowed: a quick check in reuses the last full status, which must
+// exist and be younger than the check in interval. Pending commands every
+// few seconds would otherwise starve the full cycle (converging, inventory,
+// certificate renewal).
+func (a *Agent) quickAllowed() bool {
+	return a.lastStatus != nil && time.Since(a.lastFullAt) < a.checkinInterval()
+}
+
+// checkinInterval is the declared time between full check ins.
+func (a *Agent) checkinInterval() time.Duration {
+	if d := time.Duration(a.pol.CheckinSeconds) * time.Second; d > 0 {
+		return d
+	}
+	return 5 * time.Minute
 }
 
 // checkToDecl links compliance checks to the declaration whose goal they verify.
@@ -714,13 +739,13 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 func (a *Agent) cycle(ctx context.Context, quick bool) {
 	defer a.saveState()
 	defer a.publishDesktop()
-	quick = quick && a.lastStatus != nil
+	quick = quick && a.quickAllowed()
 	var status api.Status
 	if quick {
 		status = *a.lastStatus
 	} else {
 		status = a.collectStatus(ctx)
-		a.lastStatus = &status
+		a.lastStatus, a.lastFullAt = &status, time.Now()
 	}
 	statusHash := statusHashOf(status)
 	req := api.CheckinRequest{AgentVersion: Version, Arch: runtime.GOARCH, DeclarationsToken: a.state.DeclToken,
@@ -781,6 +806,9 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	a.publishDesktop() // contact and offline lock state, before commands and updates run
 	// drop only what was sent: entries added meanwhile (unlock events, desktop) stay
 	a.state.Results = a.state.Results[len(req.Results):]
+	if len(a.state.Results) == 0 && exists(wipedFile) {
+		a.wipeSent.Store(true)
+	}
 	a.state.ScriptResults = a.state.ScriptResults[len(req.ScriptResults):]
 	a.evMu.Lock()
 	// by content, not by count: a full queue drops its oldest routine line

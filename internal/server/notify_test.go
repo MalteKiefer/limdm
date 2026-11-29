@@ -48,6 +48,15 @@ func TestValidateChannel(t *testing.T) {
 	}
 }
 
+func TestCleanChannelKeepsLang(t *testing.T) {
+	for _, kind := range []string{"slack", "discord"} {
+		c := cleanChannel(channel{Name: " ops ", Kind: kind, Secret: " https://x ", Config: channelConfig{Host: "smtp.example.com", Lang: "de"}})
+		if c.Config.Lang != "de" || c.Config.Host != "" || c.Name != "ops" || c.Secret != "https://x" {
+			t.Errorf("%s: %+v", kind, c)
+		}
+	}
+}
+
 func TestNotificationFormats(t *testing.T) {
 	n := notice{Type: "device.tamper", Severity: "critical", Title: "Tamper attempt on pinetree", Text: "agent stopped @everyone",
 		URL: "https://mdm.example.com/devices/d1", At: time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)}

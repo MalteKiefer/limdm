@@ -220,6 +220,16 @@ var migrations = []struct {
 			UPDATE devices SET packages = '[]' WHERE packages <> '[]'`)
 		return err
 	}},
+	{13, func(ctx context.Context, tx pgx.Tx) error {
+		// The install column came with default true for older rows, meant for
+		// approvals of "on request" apps. "Approve for everyone" made the app
+		// available instead: the user installs it, not the agent. Runs once,
+		// so later approvals with install stay as decided.
+		_, err := tx.Exec(ctx, `UPDATE catalog_requests q SET install = false
+			WHERE install AND install_state <> 'installed'
+			  AND NOT EXISTS (SELECT 1 FROM catalog_apps a WHERE a.slug = q.app AND a.mode = 'request')`)
+		return err
+	}},
 }
 
 func columnExists(ctx context.Context, tx pgx.Tx, table, column string) (bool, error) {

@@ -884,7 +884,8 @@ type Volume struct {
 	// Role "esp": the EFI system partition (or a vfat /boot), which the
 	// firmware reads and which cannot be encrypted.
 	Role string `json:"role,omitempty"`
-	// Removable: removable or hotplugged media such as a USB stick.
+	// Removable: removable or USB media such as a USB stick; never a
+	// system mount (/, /usr, /var, /home ...).
 	Removable bool `json:"removable,omitempty"`
 }
 

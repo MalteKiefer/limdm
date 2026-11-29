@@ -1719,6 +1719,32 @@ func TestAgentUpdates(t *testing.T) {
 	if state != "installed" || installErr != "" {
 		t.Fatalf("install result: %q %q", state, installErr)
 	}
+	// installed once: a removal by the user is not undone
+	tx8, _ := db.Begin(ctx)
+	cat, _ = s.deviceCatalog(ctx, tx8, "d4", []blueprintRec{{ID: 1}}, nil)
+	tx8.Rollback(ctx)
+	for _, a := range cat.Apps {
+		if a.ID == "slack" && (a.Request != "approved" || a.Install) {
+			t.Fatalf("installed request still asks for the install: %+v", a)
+		}
+	}
+	// migration 13: an older approval of an app that is available now stops installing
+	var oldReq int64
+	if err := db.QueryRow(ctx, `INSERT INTO catalog_requests(device_id, app, username, status, install)
+		SELECT 'd4', slug, 'eve', 'approved', true FROM catalog_apps WHERE mode='available' LIMIT 1 RETURNING id`).Scan(&oldReq); err != nil {
+		t.Fatal(err)
+	}
+	tx9, _ := db.Begin(ctx)
+	if err := migrations[len(migrations)-1].run(ctx, tx9); err != nil {
+		t.Fatal(err)
+	}
+	tx9.Commit(ctx)
+	var oldInstall bool
+	db.QueryRow(ctx, `SELECT install FROM catalog_requests WHERE id=$1`, oldReq).Scan(&oldInstall)
+	if oldInstall {
+		t.Fatal("approval of an available app still installs after the migration")
+	}
+	db.Exec(ctx, `DELETE FROM catalog_requests WHERE id=$1`, oldReq)
 
 	// an app from a vendor repository keeps its repository through the editor
 	vpn := `{"id":"vendor-vpn","name":"Vendor VPN","mode":"available","enabled":true,"sources":[{"kind":"package","debian":"vendor-vpn",

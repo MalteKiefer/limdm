@@ -293,7 +293,8 @@ class Window(Adw.ApplicationWindow):
     # ---- data ----
 
     def refresh(self):
-        in_background(lambda: agent({"op": "info"}, timeout=20), self._loaded)
+        logs = self.current == "log"  # the journal lines cost two journalctl runs: only for the log page
+        in_background(lambda: agent({"op": "info", "logs": logs}, timeout=20), self._loaded)
 
     def _loaded(self, res, err):
         if err or not res or res.get("error") and not res.get("status"):
@@ -343,6 +344,7 @@ class Window(Adw.ApplicationWindow):
     # ---- pages ----
 
     def show(self, key):
+        fetch_logs = key == "log" and self.current != "log"
         self.current, self.shown = key, self.info
         for i, p in enumerate(PAGES):
             if p[0] == key:
@@ -351,6 +353,8 @@ class Window(Adw.ApplicationWindow):
         build = getattr(self, "page_" + key)
         self.content.set_content(build())
         self.split.set_show_content(True)
+        if fetch_logs:
+            self.refresh()
 
     def _unreachable(self):
         page = Adw.StatusPage(icon_name="network-offline-symbolic", title=_("Agent Not Reachable"),
@@ -892,8 +896,10 @@ class Window(Adw.ApplicationWindow):
                 self.refresh()
             elif "too many" in res.get("error", ""):
                 self.toast(_("Too many attempts. Try again later."))
-            else:
+            elif res.get("error") == "passphrase not accepted":
                 self.toast(_("The passphrase was not accepted."))
+            else:  # the agent says why (starting, could not store the key)
+                self.toast(tr_data(res.get("error")) or _("no answer"))
             return False
 
         in_background(lambda: agent({"op": "escrow", "uuid": uuid, "passphrase": pw}), done)

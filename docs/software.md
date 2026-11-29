@@ -106,7 +106,8 @@ in right away. An admin decides under **Configuration, Software, Requests** or o
   available app. Nothing is installed without the user.
 * **Approve and install** (Freigeben und installieren): the agent installs the app at once
   on the requesting device. The request then shows **installing**, **installed** or
-  **install failed** with the error; a failed install is tried again after an hour.
+  **install failed** with the error; a failed install is tried again after an hour. The
+  install runs once: when the user removes the app later, it stays removed.
 * **Deny**: the user may ask again.
 
 Timing: while a request is open the agent polls the server every 10 seconds instead of every

@@ -85,11 +85,16 @@ var aptSim = func(args ...string) (string, error) {
 	return run(5*time.Minute, "apt-get", append([]string{"-s", "-o", "Debug::NoLocking=1"}, args...)...)
 }
 
-// aptRemovals lists the packages an apt-get -s run removes ("Remv name [version]").
+// aptRemovals lists the packages an apt-get -s run removes ("Remv name
+// [version]", with --purge "Purg name [version]").
 func aptRemovals(sim string) []string {
 	var out []string
 	for _, line := range strings.Split(sim, "\n") {
-		if rest, ok := strings.CutPrefix(line, "Remv "); ok {
+		rest, ok := strings.CutPrefix(line, "Remv ")
+		if !ok {
+			rest, ok = strings.CutPrefix(line, "Purg ")
+		}
+		if ok {
 			name, _, _ := strings.Cut(rest, " ")
 			out = append(out, name)
 		}

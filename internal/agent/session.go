@@ -271,7 +271,9 @@ func notifyAs(company, urgency, title, body string, args ...any) bool {
 	sent := false
 	for _, s := range graphicalSessions() {
 		lang := locale.FromEnv(s.env)
-		cmd := append([]string{"-u", s.user, "--", "env"}, s.env...)
+		// run sets LC_ALL=C, which garbles non ASCII text; the texts are
+		// translated already, notify-send only needs a UTF-8 locale
+		cmd := append([]string{"-u", s.user, "--", "env", "LC_ALL=C.UTF-8"}, s.env...)
 		cmd = append(cmd, "notify-send", "--urgency="+urgency, "--app-name="+company)
 		if _, err := os.Stat(brandingLogo); err == nil {
 			cmd = append(cmd, "--icon="+brandingLogo)

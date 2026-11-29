@@ -94,7 +94,7 @@ func TestAptGuard(t *testing.T) {
 	if err := aptGuard("dist-upgrade", "-y"); err != nil || len(sims) != 1 || sims[0][0] != "dist-upgrade" {
 		t.Fatalf("harmless upgrade: %v %v", err, sims)
 	}
-	sim = "Remv proxmox-ve [8.4.0]\nRemv pve-manager [8.4.1]\nRemv libfoo [1]\nInst libfoo2 (2 Debian:12.10/stable [amd64])\n"
+	sim = "Remv proxmox-ve [8.4.0]\nPurg pve-manager [8.4.1]\nRemv libfoo [1]\nInst libfoo2 (2 Debian:12.10/stable [amd64])\n"
 	if got := aptRemovals(sim); strings.Join(got, ",") != "proxmox-ve,pve-manager,libfoo" {
 		t.Fatalf("removals %v", got)
 	}

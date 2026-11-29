@@ -1103,13 +1103,19 @@ Console: **Boot loader password**.
 * systemd-boot and Limine (8 and later, `limine.conf`) have no password. The agent turns their
   editor off instead (`editor no` in `loader.conf`, `editor_enabled: no` at the top of
   `limine.conf`, marked with a `# LiMDM` comment), so nobody changes the kernel command line at
-  boot. The configs are looked up in `/boot`, `/efi` and `/boot/efi`. Removing the item removes
-  only the lines the agent added. The password fields stay required, for devices with GRUB.
+  boot. The configs are looked up in `/boot`, `/efi` and `/boot/efi` and replaced atomically.
+  A Limine EFI binary with an enrolled config hash (`limine enroll-config`) would refuse to
+  boot after the change: the agent then leaves `limine.conf` alone and reports it; turn the
+  editor off yourself and enroll the config again. Removing the item removes only the lines the
+  agent added. The password fields stay required, for devices with GRUB.
 * extlinux and syslinux (Alpine with BIOS): `ALLOWOPTIONS 0` at the top of `extlinux.conf`, so
   only the configured entries boot, without options. `update-extlinux` rewrites the file on
   kernel updates; the agent sets the line again in its next cycle.
-* A unified kernel image started through systemd-stub with Secure Boot on needs nothing: the
-  stub uses only the signed command line in the image.
+* A unified kernel image started through systemd-stub with Secure Boot on needs nothing when
+  no other loader is found: the stub uses only the signed command line in the image. The
+  agent reads the running image from the ESP and counts it only with a `.cmdline` section;
+  GRUB or an editor that is on still fails the check, since their other entries can start a
+  kernel with any command line.
 
 ### `com.limdm.diskencryption`
 

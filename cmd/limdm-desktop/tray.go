@@ -199,6 +199,9 @@ func showDetails(last agent.DesktopResponse) {
 
 func showLog(last agent.DesktopResponse) {
 	d := dialogsFor(last)
+	if resp, err := call(agent.DesktopRequest{Op: "info", Logs: true}); err == nil { // the periodic refresh carries no journal lines
+		last = resp
+	}
 	lines := last.Log
 	if len(lines) > 15 {
 		lines = lines[len(lines)-15:]

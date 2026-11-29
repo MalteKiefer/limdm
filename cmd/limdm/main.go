@@ -399,7 +399,7 @@ func logLines(args []string) error {
 	if err := fs.Parse(rest); err != nil {
 		return err
 	}
-	resp, err := call(agent.DesktopRequest{Op: "info"})
+	resp, err := call(agent.DesktopRequest{Op: "info", Logs: true})
 	if err != nil {
 		return err
 	}

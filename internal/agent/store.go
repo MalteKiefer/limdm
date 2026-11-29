@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
@@ -232,8 +234,8 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 	fl := installedFlatpaks(flatpaks)
 	var due []api.CatalogApp
 	for _, app := range c.Apps {
-		wanted := app.Mode == api.AppRequired || (app.Request == "approved" && app.Install)
-		if !wanted || a.appState(app, fl).Installed {
+		installed := a.appState(app, fl).Installed
+		if !a.autoInstall(app, installed) || installed {
 			continue
 		}
 		if j := a.store.job(app.ID); j != nil && (j.Err == "" || time.Since(j.At) < appRetry) {
@@ -266,6 +268,28 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 		}()
 	}
 	a.cacheCatalogIcons(c)
+}
+
+// autoInstall: the agent installs required apps and apps approved with
+// install. An available app (approved for everyone) is installed once: once
+// it was there, a removal by the user is final.
+func (a *Agent) autoInstall(app api.CatalogApp, installed bool) bool {
+	if app.Mode == api.AppRequired {
+		return true
+	}
+	if app.Request != "approved" || !app.Install {
+		return false
+	}
+	if app.Mode != api.AppAvailable {
+		return true
+	}
+	if installed {
+		if a.state.ApprovedInstalled == nil {
+			a.state.ApprovedInstalled = map[string]bool{}
+		}
+		a.state.ApprovedInstalled[app.ID] = true
+	}
+	return !a.state.ApprovedInstalled[app.ID]
 }
 
 // applyRemotes manages Flatpak remotes in the system and in users'
@@ -701,6 +725,7 @@ func requestDecisions(old, cur *api.Catalog) []requestDecision {
 func (a *Agent) announceDecisions(old, cur *api.Catalog) bool {
 	install := false
 	for _, d := range requestDecisions(old, cur) {
+		d.Name = notifyText(d.Name)
 		switch {
 		case d.Status == "denied":
 			a.notifyUsers(normal, "App request declined", "IT declined your request for %s.", d.Name)
@@ -712,6 +737,17 @@ func (a *Agent) announceDecisions(old, cur *api.Catalog) bool {
 		}
 	}
 	return install
+}
+
+// notifyText makes a name a user typed (a request for a new app) plain text
+// in a notification: notify-send bodies take markup such as links.
+func notifyText(s string) string {
+	return html.EscapeString(strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s))
 }
 
 // trackRequests notes since when a request waits for IT: pollLoop asks

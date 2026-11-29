@@ -4,6 +4,28 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.25.2 (2026-11-29)
+
+### Fixed
+- Wipe: the wiped marker lived in `/var/lib/limdm` and survived the restart, so a device whose root volume was not erased restarted after every boot and never asked for escrow again. It lives in `/run/limdm` now; the old file is removed at start.
+- Wipe is refused when the root file system is not on a LUKS volume (only a USB stick or a second disk encrypted) instead of reporting the data as unrecoverable; the result names the root volume when its erase failed.
+- Wipe restarts the device also when every erase failed, so the disks need their passphrase again.
+- Wipe reports its result with a quick check in right away; the restart waits up to one more minute for it.
+- Approve and install installed the app again after the user removed it, every cycle. The install now runs once; apps approved for everyone are not installed again after a removal. Approvals from before 0.25.0 for apps that are available now no longer start installing (migration 13).
+- A server that kept answering "pending" starved the agent's full cycle (converging, inventory, certificate renewal); quick check ins reuse the last full cycle only within the check in interval.
+- While check ins failed, pending polls still started a quick check in every few seconds; they wait for the backoff now.
+- Desktop notifications garbled umlauts and other non ASCII text.
+- Slack and Discord channels lost their language when saved and sent English texts.
+- Recovery key escrow asked for encrypted USB sticks and other attached LUKS disks every few minutes; it covers volumes in `/etc/crypttab` and below `/` and `/home`. Wipe and lost mode still act on every LUKS volume.
+- The desktop answered "agent is starting" until the first cycle ended (minutes on a new device), so the recovery key button did nothing; the socket serves the escrow state from the start.
+- The tray and the LiMDM app showed every escrow error as a wrong passphrase and the tray offered to try again after "could not store the key"; they show the agent's reason now and ask again only for a rejected passphrase.
+- Every desktop info request ran two `journalctl` processes; journal lines come only on request (`limdm log`, the log page, the tray's log dialog).
+- `boot.password` passed on any device booted from a unified kernel image under Secure Boot, even with GRUB unprotected or a loader editor on. GRUB and the editors are checked first and together; the UKI counts only where no other loader exists and when the running image has a `.cmdline` section.
+- The boot loader item stopped at a failing editor before setting the GRUB password, could rewrite an unreadable config, wrote non atomically, and edited `limine.conf` even when a Limine binary had an enrolled config hash, which stops the boot; it leaves such a config alone and reports it.
+- Volumes on eMMC and some SD controllers counted as removable (lsblk `HOTPLUG`), so an unencrypted root passed `require_all`. Removable means `RM` or USB transport now, and system mounts are never removable.
+- On Proxmox VE, `apt-get autoremove --purge` and package downgrades bypassed the guard that keeps `proxmox-ve` and `pve-manager`.
+- The name of a requested app went unescaped into the notification markup.
+
 ## 0.25.1 (2026-11-28)
 
 ### Added

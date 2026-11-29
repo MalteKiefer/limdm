@@ -538,7 +538,10 @@ func TestDesktopInfoAndSync(t *testing.T) {
 	if info.Status == nil || info.Status.Version != "1.0" || len(info.Status.Failing) != 1 {
 		t.Fatalf("info: %+v", info)
 	}
-	if r := d.serve(1000, DesktopRequest{Op: "info", remote: true}); r.Status == nil || r.Log != nil || r.LogLines != nil {
+	if info.Log != nil || info.LogLines != nil {
+		t.Fatalf("info without logs requested carries journal lines: %+v", info)
+	}
+	if r := d.serve(1000, DesktopRequest{Op: "info", Logs: true, remote: true}); r.Status == nil || r.Log != nil || r.LogLines != nil {
 		t.Fatalf("info from a remote session must carry status but no journal: %+v", r)
 	}
 	if !slices.Contains(desktopChangingOps, "shell-end") {
@@ -1251,5 +1254,23 @@ func TestBootEditors(t *testing.T) {
 	}
 	if st, _ := bootEditorResult(nil); st != na {
 		t.Error("no loader")
+	}
+	zeros := strings.Repeat("0", 128)
+	if hashEnrolled([]byte("MZ..."+limineSig+zeros+"tail")) || hashEnrolled([]byte("grub")) || hashEnrolled([]byte(limineSig+"ab")) {
+		t.Error("Limine without an enrolled hash taken as enrolled")
+	}
+	if !hashEnrolled([]byte("MZ..." + limineSig + "a1" + zeros[2:] + "tail")) {
+		t.Error("enrolled config hash not found")
+	}
+	// \EFI\Linux\arch.efi as an EFI variable: attributes, UTF-16LE, NUL
+	v := "\x07\x00\x00\x00"
+	for _, c := range `\EFI\Linux\arch.efi` {
+		v += string(c) + "\x00"
+	}
+	if got := efiPath(v + "\x00\x00"); got != "EFI/Linux/arch.efi" {
+		t.Errorf("efiPath %q", got)
+	}
+	if got := efiPath("\x07\x00\x00\x00.\x00.\x00/\x00e\x00"); got != "e" {
+		t.Errorf("efiPath leaves the ESP: %q", got)
 	}
 }

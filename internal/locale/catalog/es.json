@@ -210,6 +210,7 @@
  "recovery key for %s (run: limdm recovery-key)": "clave de recuperación para %s (ejecute: limdm recovery-key)",
  "recovery key for %s created; it reaches IT with the next sync": "clave de recuperación para %s creada; llega a TI con la próxima sincronización",
  "Recovery Key Required": "Se requiere una clave de recuperación",
+ "Recovery Key Not Stored": "Clave de recuperación no guardada",
  "Recovery Key Stored": "Clave de recuperación guardada",
  "Recovery keys": "Claves de recuperación",
  "Remote scripts": "Scripts remotos",

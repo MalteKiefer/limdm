@@ -282,13 +282,18 @@ func escrow(st agent.DesktopResponse, d *dialogs, company string) bool {
 				break
 			}
 			heading, body := tr("Wrong Passphrase"), tr("The passphrase was not accepted.")
+			retry := try < 2
 			switch {
 			case err != nil:
-				heading, body = tr("Agent Not Reachable"), tr("The LiMDM agent does not respond. Try again later.")
+				heading, body, retry = tr("Agent Not Reachable"), tr("The LiMDM agent does not respond. Try again later."), false
 			case strings.Contains(resp.Error, "too many"):
-				heading, body = tr("Too Many Attempts"), tr("Try again later.")
+				heading, body, retry = tr("Too Many Attempts"), tr("Try again later."), false
+			case resp.Error != "passphrase not accepted":
+				// the agent says why (starting, could not store the key):
+				// trying again would not help and could add another key slot
+				heading, body, retry = tr("Recovery Key Not Stored"), tr(resp.Error), false
 			}
-			if err != nil || try >= 2 || strings.Contains(resp.Error, "too many") {
+			if !retry {
 				d.message(heading, body, true)
 				return false
 			}

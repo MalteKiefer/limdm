@@ -57,6 +57,27 @@ func TestPollStartsQuickCheckin(t *testing.T) {
 	}
 }
 
+// TestQuickAllowed: quick check ins reuse the last full status only while
+// it is younger than the check in interval.
+func TestQuickAllowed(t *testing.T) {
+	a := &Agent{}
+	if a.quickAllowed() {
+		t.Fatal("quick without a full cycle")
+	}
+	a.lastStatus, a.lastFullAt = &api.Status{}, time.Now()
+	if !a.quickAllowed() {
+		t.Fatal("fresh full cycle not reused")
+	}
+	a.lastFullAt = time.Now().Add(-6 * time.Minute)
+	if a.quickAllowed() {
+		t.Fatal("full cycle older than the default interval still reused")
+	}
+	a.pol.CheckinSeconds = 3600
+	if !a.quickAllowed() {
+		t.Fatal("declared interval ignored")
+	}
+}
+
 // TestWipeReboot runs the restart sequence with a fake clock and runner:
 // it waits for the deadline, logs each failed way, and stops once a way
 // takes the device down (here: the goroutine ends inside the wait).
@@ -69,7 +90,10 @@ func TestWipeReboot(t *testing.T) {
 	start := time.Date(2026, 11, 28, 13, 4, 0, 0, time.UTC)
 	os.WriteFile(wipedFile, []byte(start.Format(time.RFC3339)), 0o600)
 
+	sent := true           // the wipe result reached the server
+	var firstTry time.Time // clock at the first restart attempt
 	run := func(fail func(cmd string) bool) (calls, writes []string, events []string) {
+		firstTry = time.Time{}
 		var mu sync.Mutex
 		clock := start
 		wipeNow = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
@@ -91,6 +115,9 @@ func TestWipeReboot(t *testing.T) {
 			if name == "systemctl" && args[0] == "mask" {
 				return "", nil
 			}
+			if firstTry.IsZero() {
+				firstTry = clock
+			}
 			if fail(cmd) {
 				return "", errors.New("refused")
 			}
@@ -107,6 +134,7 @@ func TestWipeReboot(t *testing.T) {
 			return nil
 		}
 		a := &Agent{log: slog.New(slog.DiscardHandler)}
+		a.wipeSent.Store(sent)
 		done := make(chan struct{})
 		go func() { defer close(done); a.wipeReboot() }()
 		<-done
@@ -132,6 +160,35 @@ func TestWipeReboot(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(events, "\n"), "the device is still running") {
 		t.Fatalf("final failure not reported: %q", events)
+	}
+
+	// the result did not reach the server: a minute longer, then restart anyway
+	deadline := start.Add(wipeRebootAfter)
+	if run(func(string) bool { return false }); !firstTry.Equal(deadline) {
+		t.Fatalf("restart with the result sent at %v, want %v", firstTry, deadline)
+	}
+	sent = false
+	if run(func(string) bool { return false }); firstTry.Before(deadline.Add(time.Minute)) || firstTry.After(deadline.Add(time.Minute+5*time.Second)) {
+		t.Fatalf("restart without the result sent at %v, want %v", firstTry, deadline.Add(time.Minute))
+	}
+}
+
+func TestLuksIn(t *testing.T) {
+	lvm := "/dev/mapper/vg-root lvm2 \n/dev/mapper/luks-1 LVM2_member\n/dev/nvme0n1p3 crypto_LUKS\n/dev/nvme0n1 \n"
+	if got := luksIn(lvm); got != "/dev/nvme0n1p3" {
+		t.Fatalf("LVM on LUKS: %q", got)
+	}
+	if got := luksIn("/dev/sda2 ext4\n/dev/sda \n"); got != "" {
+		t.Fatalf("plain root: %q", got)
+	}
+	tab := "# <name> <device>\nluks-a UUID=AB-12 none luks\ndata /dev/sdb1 /etc/key\nswap /dev/disk/by-uuid/cd-34 none\n"
+	for v, want := range map[luksVolume]bool{
+		{"/dev/nvme0n1p3", "ab-12"}: true, {"/dev/sdb1", "x"}: true, {"/dev/sdc1", "cd-34"}: true,
+		{"/dev/sdd1", "usb-1"}: false, {"/dev/sde1", "<device>"}: false,
+	} {
+		if inCrypttab(tab, v) != want {
+			t.Errorf("%v in crypttab: want %v", v, want)
+		}
 	}
 }
 
