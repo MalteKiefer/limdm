@@ -181,6 +181,7 @@ export default {
   'config.problem.noRules': 'Ветви нужно хотя бы одно правило.',
   'config.problem.badRule': 'Оператор не подходит к признаку.',
   'config.problem.noValue': 'Нет значения.',
+  'config.problem.badShape': 'JSON не является допустимой схемой: у узлов, ветвей или правил нет ожидаемых полей.',
   'config.field.os.id': 'Операционная система',
   'config.field.os.version': 'Версия системы',
   'config.field.arch': 'Архитектура',

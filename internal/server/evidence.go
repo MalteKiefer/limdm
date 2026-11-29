@@ -68,6 +68,9 @@ type evidenceBundle struct {
 	Exceptions      []apiException   `json:"exceptions"`
 	History         []statsDay       `json:"history"` // fleet history per day, global view only
 	Changes         []evidenceChange `json:"changes"` // check result changes within the window
+	// ChangesTruncated: the window held more than maxEvidenceChanges; the
+	// newest are included
+	ChangesTruncated bool `json:"changes_truncated,omitempty"`
 }
 
 type evidenceSignature struct {
@@ -144,13 +147,17 @@ func (s *Server) buildEvidence(ctx context.Context, sess session, days int) (evi
 	}
 	scope, sargs = scopeCond(sess, 1)
 	rows, err = s.db.Query(ctx, `SELECT c.device_id, c.check_id, c.status, c.detail, c.at, c.catalog_version FROM compliance_changes c
-		JOIN devices d ON d.id = c.device_id WHERE c.at >= now() - make_interval(days => $1) AND `+scope+` ORDER BY c.id LIMIT `+strconv.Itoa(maxEvidenceChanges), append([]any{days}, sargs...)...)
+		JOIN devices d ON d.id = c.device_id WHERE c.at >= now() - make_interval(days => $1) AND `+scope+` ORDER BY c.id DESC LIMIT `+strconv.Itoa(maxEvidenceChanges+1), append([]any{days}, sargs...)...)
 	if err != nil {
 		return b, err
 	}
 	if b.Changes, err = pgx.CollectRows(rows, pgx.RowToStructByPos[evidenceChange]); err != nil {
 		return b, err
 	}
+	if len(b.Changes) > maxEvidenceChanges {
+		b.Changes, b.ChangesTruncated = b.Changes[:maxEvidenceChanges], true
+	}
+	slices.Reverse(b.Changes) // oldest first
 	return b, nil
 }
 

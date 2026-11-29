@@ -194,26 +194,30 @@ func TestCVEImportAndMatch(t *testing.T) {
 		t.Fatalf("feeds: %d %s", code, body)
 	}
 	off := s.rt.Load()
-	if due, err := s.cveFeedsDue(ctx); err != nil || due {
+	if due, err := s.cveFeedsDue(ctx); err != nil || len(due) > 0 {
 		t.Fatalf("due while every feed is off: %v %v", due, err)
 	}
 	on := *off
 	on.set.CVEFeeds = CVEFeedSettings{Debian: true, Ubuntu: true}
 	s.rt.Store(&on)
-	if due, err := s.cveFeedsDue(ctx); err != nil || due {
+	if due, err := s.cveFeedsDue(ctx); err != nil || len(due) > 0 {
 		t.Fatalf("due right after an import: %v %v", due, err)
 	}
 	db.Exec(ctx, `UPDATE cve_feeds SET fetched_at = now() - interval '2 days', error_at = NULL`)
-	if due, err := s.cveFeedsDue(ctx); err != nil || !due {
+	if due, err := s.cveFeedsDue(ctx); err != nil || len(due) == 0 {
 		t.Fatalf("not due after two days: %v %v", due, err)
+	}
+	db.Exec(ctx, `UPDATE cve_feeds SET fetched_at = now() WHERE distro = 'debian'`)
+	if due, err := s.cveFeedsDue(ctx); err != nil || !slices.Equal(due, []string{"ubuntu"}) {
+		t.Fatalf("only the old feed is due: %v %v", due, err)
 	}
 	on.set.CVEFeeds.Arch = true // switched on, never imported, but no Arch device: skipped
 	db.Exec(ctx, `UPDATE cve_feeds SET fetched_at = now()`)
-	if due, err := s.cveFeedsDue(ctx); err != nil || due {
+	if due, err := s.cveFeedsDue(ctx); err != nil || len(due) > 0 {
 		t.Fatalf("a feed without devices is due: %v %v", due, err)
 	}
 	db.Exec(ctx, `UPDATE devices SET inventory='{"os_id":"arch"}' WHERE id='d3'`)
-	if due, err := s.cveFeedsDue(ctx); err != nil || !due {
+	if due, err := s.cveFeedsDue(ctx); err != nil || len(due) == 0 {
 		t.Fatalf("a new feed is not due: %v %v", due, err)
 	}
 	s.rt.Store(off)

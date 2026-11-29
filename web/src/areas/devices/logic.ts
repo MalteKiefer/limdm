@@ -91,7 +91,7 @@ export function parseAttrs(text: string): { attrs: Record<string, string>; error
     if (!line.trim()) continue
     const i = line.indexOf('=')
     const k = line.slice(0, i).trim()
-    if (i < 0 || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k) || k in attrs) return { attrs, error: line.trim() }
+    if (i < 0 || !/^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(k) || Object.hasOwn(attrs, k)) return { attrs, error: line.trim() }
     attrs[k] = line.slice(i + 1).trim()
   }
   return { attrs }
@@ -140,4 +140,20 @@ export const accountActionable = (a: { name: string; system?: boolean; source?: 
 export function filterRules<R extends { match: string; comment?: string; service?: string }>(rules: R[], q: string): R[] {
   const s = q.trim().toLowerCase()
   return s ? rules.filter((r) => [r.match, r.comment, r.service].some((v) => v?.toLowerCase().includes(s))) : rules
+}
+
+/** Length in UTF-8 bytes, as the server's len() counts text limits. */
+export const utf8Len = (s: string) => new TextEncoder().encode(s).length
+
+/** s cut to at most max UTF-8 bytes, never inside a character. */
+export function clipUtf8(s: string, max: number) {
+  if (utf8Len(s) <= max) return s
+  let out = ''
+  let n = 0
+  for (const ch of s) {
+    n += utf8Len(ch)
+    if (n > max) break
+    out += ch
+  }
+  return out
 }

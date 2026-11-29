@@ -34,7 +34,8 @@ func (g Geo) Place() string {
 	}
 }
 
-// remoteIP is the public peer address of r, or "" for private and loopback peers.
+// remoteIP is the peer address of r (private ones too), or "" when it does
+// not parse. Only public addresses get a location (publicAddr).
 func remoteIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/binary"
+	"encoding/json"
 	"io"
 	"log/slog"
 	"net"
@@ -264,6 +265,13 @@ func TestShellTranscriptAndSettings(t *testing.T) {
 	if !set.allows("helpdesk") || set.allows("auditor") {
 		t.Fatal("roles with helpdesk")
 	}
+	if set.rootFor("admin") {
+		t.Fatal("root without allow_root")
+	}
+	set.AllowRoot = true
+	if !set.rootFor("admin") || set.rootFor("helpdesk") {
+		t.Fatal("allow_root must cover admins only")
+	}
 	for _, bad := range []RemoteShellSettings{{MaxMinutes: 4}, {MaxMinutes: 500}, {MaxMinutes: 10, IdleMinutes: 20}, {IdleMinutes: 121, MaxMinutes: 480}} {
 		if bad.validate() == nil {
 			t.Errorf("accepted %+v", bad)
@@ -271,5 +279,32 @@ func TestShellTranscriptAndSettings(t *testing.T) {
 	}
 	if (RemoteShellSettings{MaxMinutes: 5}).validate() != nil {
 		t.Error("max 5 with default idle must be valid")
+	}
+}
+
+// A paste larger than one NOTIFY payload is split into input messages
+// that each fit and together carry the whole text; a second console leg
+// on one instance gets no mailbox.
+func TestRelayConsoleParts(t *testing.T) {
+	in := strings.Repeat("<\x01ä", 3000)
+	msg, _ := json.Marshal(map[string]string{"i": in})
+	var got strings.Builder
+	for _, p := range relayConsoleParts(msg) {
+		b, _ := json.Marshal(relayMsg{S: "0123456789abcdef0123456789abcdef", To: "h", K: "k", D: p})
+		var m struct{ I string }
+		if len(b) >= 8000 || json.Unmarshal(p, &m) != nil {
+			t.Fatalf("part of %d bytes", len(b))
+		}
+		got.WriteString(m.I)
+	}
+	if got.String() != in {
+		t.Fatal("input changed")
+	}
+	if parts := relayConsoleParts([]byte(`{"r":[80,24]}`)); len(parts) != 1 {
+		t.Fatal("short message split")
+	}
+	s := &Server{}
+	if s.openBox("s1", "c") == nil || s.openBox("s1", "c") != nil {
+		t.Fatal("second console mailbox on one instance")
 	}
 }

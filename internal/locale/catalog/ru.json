@@ -282,6 +282,7 @@
  "The passphrase you type when the computer starts, for %s.": "Парольная фраза, которую вы вводите при запуске компьютера, для %s.",
  "the password contains invalid characters": "пароль содержит недопустимые символы",
  "the password must not contain the user name": "пароль не должен содержать имя пользователя",
+ "the password does not meet the password rules of this device: mix upper and lower case letters, digits and symbols, and avoid dictionary words": "пароль не соответствует правилам этого устройства: сочетайте заглавные и строчные буквы, цифры и символы и избегайте словарных слов",
  "the restart cannot be postponed any further": "перезапуск больше нельзя отложить",
  "The terminal opened by %s has ended.": "Терминал, открытый %s, закрыт.",
  "This device is locked because it could not reach the LiMDM server for too long.\nConnect it to the network; it unlocks automatically once the server is reachable.\n": "Это устройство заблокировано, так как слишком долго не могло связаться с сервером LiMDM.\nПодключите его к сети; оно разблокируется автоматически, как только сервер станет доступен.\n",

@@ -352,8 +352,8 @@ func TestParseNftDockerHost(t *testing.T) {
 	// counters change, the identity stays
 	again, _, _ := parseNft(dockerNftJSON, strings.Replace(dockerNftText, "packets 3 bytes 180", "packets 9 bytes 999", 1))
 	again = finish(again, pol)
-	if byRaw(t, again, "dport 8080").ID != web.ID {
-		t.Fatal("ID changed with the counters")
+	if r := byRaw(t, again, "dport 8080"); r.ID != web.ID || r.Raw != web.Raw || r.Raw != "tcp dport 8080 counter accept" {
+		t.Fatalf("identity changed with the counters: %q", r.Raw)
 	}
 }
 

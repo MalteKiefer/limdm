@@ -261,7 +261,7 @@ func (s *Server) updateTenant(ctx context.Context, sess session, t, in tenant, l
 	}
 	detail := fmt.Sprintf("name=%q disabled=%v company=%q color=%q logo_bytes=%d keep_logo=%v require_tpm=%v", t.Name, t.Disabled, t.CompanyName, t.Color, len(logo), keepLogo, t.RequireTPM)
 	err := s.auditAction(ctx, sess.Email, "tenant.update", strconv.FormatInt(t.ID, 10), detail, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE tenants SET name=$2, disabled=$3, company_name=$4, color=$5, logo=CASE WHEN $7 THEN logo ELSE $6 END, require_tpm=$8 WHERE id=$1`,
+		_, err := tx.Exec(ctx, `UPDATE tenants SET name=$2, disabled=$3, company_name=$4, color=$5, logo=CASE WHEN $7 THEN logo ELSE coalesce($6, ''::bytea) END, require_tpm=$8 WHERE id=$1`,
 			t.ID, t.Name, t.Disabled, t.CompanyName, t.Color, logo, keepLogo, t.RequireTPM)
 		return err
 	})

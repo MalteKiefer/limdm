@@ -326,3 +326,17 @@ func TestPasswordPolicy(t *testing.T) {
 		t.Error("minimum length")
 	}
 }
+
+func TestRequireDBTLSFallbacks(t *testing.T) {
+	for url, ok := range map[string]bool{
+		"postgres://limdm@localhost/limdm?sslmode=disable":                 true,
+		"postgres://limdm@localhost,127.0.0.1/limdm?sslmode=disable":       true,
+		"postgres://limdm@localhost,db2.example.net/limdm?sslmode=disable": false,
+		"postgres://limdm@db1.example.net/limdm?sslmode=require":           false,
+		"postgres://limdm@db1.example.net/limdm?sslmode=verify-full":       true,
+	} {
+		if _, err := pgxPoolConfig(url, 4); (err == nil) != ok {
+			t.Errorf("%s: %v", url, err)
+		}
+	}
+}

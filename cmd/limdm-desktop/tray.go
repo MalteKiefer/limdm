@@ -63,9 +63,13 @@ func (t *tray) loop() {
 	tick := time.NewTicker(refreshEvery)
 	defer tick.Stop()
 	t.refresh()
+	var later <-chan time.Time // refresh after a sync, on this goroutine: refresh writes t.last
 	for {
 		select {
 		case <-tick.C:
+			t.refresh()
+		case <-later:
+			later = nil
 			t.refresh()
 		case <-t.open.ClickedCh:
 			go openApp("overview", t.last, showDetails)
@@ -86,7 +90,7 @@ func (t *tray) loop() {
 					d.message(tr("Sync Started"), tr("The device reports to the server within a minute."), false)
 				}
 			}()
-			time.AfterFunc(20*time.Second, t.refresh)
+			later = time.After(20 * time.Second)
 		case <-t.recovery.ClickedCh:
 			go func(last agent.DesktopResponse) {
 				if _, err := prompt(); err != nil {

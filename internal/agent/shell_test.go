@@ -9,7 +9,7 @@ import (
 )
 
 func TestPrivilegedAccounts(t *testing.T) {
-	sudoers := "# alice ALL=(ALL) ALL\nDefaults:carol !requiretty\nUser_Alias OPS = bob,dave\n%devops ALL=(ALL) NOPASSWD: ALL\n"
+	sudoers := "# alice ALL=(ALL) ALL\nDefaults:carol !requiretty\nUser_Alias OPS = bob,dave\n%devops ALL=(ALL) NOPASSWD: ALL\n#1007 ALL=(ALL) ALL\n#includedir /etc/sudoers.d\n"
 	for _, c := range []struct {
 		name   string
 		groups []string
@@ -19,8 +19,23 @@ func TestPrivilegedAccounts(t *testing.T) {
 		{"bob", nil, true}, {"dave", nil, true}, {"carol", nil, true},
 		{"erin", []string{"devops"}, true}, {"erin", []string{"dev"}, false}, {"ops", nil, false},
 	} {
-		if got := sudoersNames(sudoers, c.name, c.groups...); got != c.want {
+		if got := sudoersNames(sudoers, []string{c.name}, c.groups...); got != c.want {
 			t.Errorf("sudoersNames(%s, %v) = %v", c.name, c.groups, got)
+		}
+	}
+	if !sudoersNames(sudoers, []string{"frank", "#1007"}) || sudoersNames(sudoers, []string{"gina", "#1008"}) {
+		t.Error("#uid user spec")
+	}
+	doas := "# permit mallory as root\npermit nopass alice as root\npermit persist setenv { PATH=/bin } :wheel\npermit bob as www\ndeny carol\n"
+	for _, c := range []struct {
+		name   string
+		groups []string
+		want   bool
+	}{
+		{"alice", nil, true}, {"erin", []string{"wheel"}, true}, {"bob", nil, false}, {"carol", nil, false}, {"mallory", nil, false},
+	} {
+		if got := doasNames(doas, c.name, c.groups...); got != c.want {
+			t.Errorf("doasNames(%s, %v) = %v", c.name, c.groups, got)
 		}
 	}
 	if why := privileged("root"); !strings.Contains(why, "uid 0") {
@@ -49,5 +64,17 @@ func TestStartShellRefusals(t *testing.T) {
 		if out, err := c.a.startShell(c.cmd); err == nil {
 			t.Errorf("%s: started (%s)", name, out)
 		}
+	}
+}
+
+// The support shell runs in a scope of its own, so its end reaches jobs
+// that left the process group.
+func TestShellArgv(t *testing.T) {
+	argv, unit := shellArgv("bob", true, time.Unix(0, 42))
+	if unit != "limdm-shell-42.scope" || strings.Join(argv, " ") != "systemd-run --scope --quiet --collect --unit=limdm-shell-42.scope -- runuser -l bob" {
+		t.Fatalf("%q %q", argv, unit)
+	}
+	if argv, unit := shellArgv("bob", false, time.Now()); unit != "" || strings.Join(argv, " ") != "runuser -l bob" {
+		t.Fatalf("%q %q", argv, unit)
 	}
 }

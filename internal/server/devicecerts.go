@@ -166,6 +166,12 @@ func (s *Server) networkCert(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "invalid certificate signing request")
 		return
 	}
+	// a device uses one certificate: the new one supersedes the older ones,
+	// so a CA rotation can finish and the agent sees no renewal request
+	if err := revokeNetworkCerts(ctx, tx, id, "superseded"); err != nil {
+		s.failAPI(w, err)
+		return
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO network_certs(serial, device_id, subject, sans, not_before, not_after, ca) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 		row.Serial, id, row.Subject, row.SANs, row.NotBefore, row.NotAfter, s.keyStates()[kindNetCA].Active); err != nil {
 		s.failAPI(w, err)

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { enrollConf, installCommand } from './enrolltext'
-import { accountActionable, badParamLine, connectionState, filterByName, filterRules, firewallHealth, formatAttrs, mayCommand, orderNotices, parseAttrs, parseTags, pkgValue, runningGuests, statusTone, suggestUsername, updatesHealth, usedPct, userError } from './logic'
+import { accountActionable, badParamLine, clipUtf8, utf8Len, connectionState, filterByName, filterRules, firewallHealth, formatAttrs, mayCommand, orderNotices, parseAttrs, parseTags, pkgValue, runningGuests, statusTone, suggestUsername, updatesHealth, usedPct, userError } from './logic'
 
 describe('Proxmox VE guests', () => {
   it('counts running and paused VMs and containers, not other workloads', () => {
@@ -18,7 +18,7 @@ describe('Proxmox VE guests', () => {
 
 describe('enrollment texts', () => {
   it('prints the install command and enroll.conf', () => {
-    expect(installCommand('https://mdm.test', 'lmt_x')).toBe('curl -fsSL https://mdm.test/install.sh | sudo LIMDM_TOKEN=lmt_x sh')
+    expect(installCommand('https://mdm.test', 'lmt_x')).toBe('export LIMDM_TOKEN=lmt_x; curl -fsSL https://mdm.test/install.sh | sudo --preserve-env=LIMDM_TOKEN sh')
     expect(installCommand('https://mdm.test')).toBe('curl -fsSL https://mdm.test/install.sh | sudo sh')
     expect(enrollConf('https://a:8444', 'ab:cd', 'lmt_x').split('\n')).toEqual(['server = "https://a:8444"', 'fingerprint = "ab:cd"', 'token = "lmt_x"', 'allow_scripts = false', 'allow_remote_shell = false'])
   })
@@ -60,7 +60,14 @@ describe('devices logic', () => {
     expect(parseAttrs('site = ber\n\nnet=10.0.0.0/8')).toEqual({ attrs: { site: 'ber', net: '10.0.0.0/8' } })
     expect(parseAttrs('1x=y').error).toBe('1x=y')
     expect(parseAttrs('a=1\na=2').error).toBe('a=2')
+    expect(parseAttrs('constructor=x\nvalueOf=1')).toEqual({ attrs: { constructor: 'x', valueOf: '1' } })
     expect(formatAttrs({ a: '1', b: 'x=y' })).toBe('a=1\nb=x=y')
+  })
+
+  it('limits text in UTF-8 bytes like the server', () => {
+    expect(utf8Len('Привет')).toBe(12)
+    expect(clipUtf8('Привет', 5)).toBe('Пр')
+    expect(clipUtf8('abc', 5)).toBe('abc')
   })
 
   it('parses tags', () => {

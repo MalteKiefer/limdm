@@ -961,13 +961,26 @@ class DialogApp(Adw.Application):
 
 
 class App(Adw.Application):
-    def __init__(self, start):
-        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
-        self.start = start
+    def __init__(self):
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.HANDLES_COMMAND_LINE)
 
-    def do_activate(self):
-        win = self.props.active_window or Window(self, self.start)
+    def do_command_line(self, cmd):
+        # runs in the primary instance, also for a later "--page" launch from
+        # the tray while the window is open: that switches the open window
+        args = cmd.get_arguments()
+        page = args[2] if len(args) > 2 and args[1] == "--page" else None
+        win = self.props.active_window
+        if win is None:
+            win = Window(self, page or "overview")
+        elif page:
+            page = {"profiles": "blueprint"}.get(page, page)  # page name before 0.19
+            if any(p[0] == page for p in PAGES):
+                if win.shown is None:
+                    win.current = page  # the first answer of the agent builds it
+                else:
+                    win.show(page)
         win.present()
+        return 0
 
 
 if __name__ == "__main__":
@@ -979,7 +992,4 @@ if __name__ == "__main__":
         app = DialogApp(spec)
         app.run([sys.argv[0]])
         sys.exit(app.code)
-    start = "overview"
-    if len(sys.argv) > 2 and sys.argv[1] == "--page":
-        start = sys.argv[2]
-    sys.exit(App(start).run([sys.argv[0]]))
+    sys.exit(App().run(sys.argv))

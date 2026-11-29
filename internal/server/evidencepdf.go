@@ -165,6 +165,9 @@ func evidencePDF(lang string, b evidenceBundle, sum string, sig evidenceSignatur
 	}
 	p.line(9, false, fmt.Sprintf("%s %s · %s %s · %s", tr("Generated"), b.GeneratedAt.Format(time.RFC3339), tr("by"), b.GeneratedBy, scope))
 	p.line(9, false, fmt.Sprintf("%s: %d %s", tr("History window"), b.WindowDays, tr("days")))
+	if b.ChangesTruncated {
+		p.line(9, true, fmt.Sprintf("%s: %d", tr("Changes in the window, only the newest included"), len(b.Changes)))
+	}
 
 	p.heading(tr("Score"))
 	p.line(22, true, fmt.Sprintf("%.1f %%", b.Score))

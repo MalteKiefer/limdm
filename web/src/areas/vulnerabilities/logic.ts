@@ -58,8 +58,18 @@ export function toQuery(s: Search) {
 /** Whether any filter differs from the default view. */
 export const filtered = (s: Search) => !!(s.q || s.sev || (s.status && s.status !== 'active') || s.device || s.os || s.pkg || s.from || s.to || s.kev)
 
-/** The URL state without filters (sort, selection and full screen stay). */
+/** The URL state without filters (sort, selection and full screen stay); every filter key is
+ * set to undefined, as the page merges the patch into the current search. */
 export const cleared = (s: Search): Search => ({
+  q: undefined,
+  sev: undefined,
+  status: undefined,
+  device: undefined,
+  os: undefined,
+  pkg: undefined,
+  from: undefined,
+  to: undefined,
+  kev: undefined,
   sort: s.sort,
   sel: s.sel,
   full: s.full,
@@ -89,6 +99,3 @@ export function checkAccept(d: AcceptDraft, now = new Date()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(d.expires) || d.expires < isoDay(now) || d.expires > isoDay(max)) errs.expires = true
   return errs
 }
-
-/** The server stores the first day after the expiry; this is the last valid day. */
-export const lastDay = (v: string) => new Date(new Date(v).getTime() - 1)

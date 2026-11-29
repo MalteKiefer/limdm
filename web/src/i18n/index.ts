@@ -3,7 +3,7 @@
 // type every t() call, English must have the same keys (the type of each en
 // catalog enforces it), and so must French, Spanish, Italian and Russian
 // (messages.<locale>.ts). `npm run i18n` lists keys no code uses.
-import { useSyncExternalStore } from 'react'
+import { useMemo, useSyncExternalStore } from 'react'
 import { setPrefs, usePrefs, type Locale } from '../lib/prefs'
 import { catalogs, catalogVersion, currentLocale, subscribeCatalogs, type MessageKey } from './catalog'
 
@@ -43,10 +43,18 @@ export function translate(locale: Locale, key: MessageKey, vars?: Vars): string 
 /** Translates in the current language; components use useT so they re-render on a change. */
 export const t = (key: MessageKey, vars?: Vars) => translate(currentLocale(), key, vars)
 
-export function useT() {
+/**
+ * t for components: re-renders when the language changes or its catalogs
+ * arrive, and its identity changes with them, so memos keyed on t recompute.
+ */
+export function useT(): typeof t {
   usePrefs() // re-render when the language changes
-  useSyncExternalStore(subscribeCatalogs, catalogVersion) // and when its catalogs arrive
-  return t
+  const version = useSyncExternalStore(subscribeCatalogs, catalogVersion) // and when its catalogs arrive
+  const locale = currentLocale()
+  return useMemo(() => {
+    void version // a new function once the catalogs arrive
+    return (key: MessageKey, vars?: Vars) => translate(locale, key, vars)
+  }, [locale, version])
 }
 
 /**

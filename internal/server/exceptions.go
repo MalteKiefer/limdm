@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -119,11 +120,11 @@ func (s *Server) checkException(ctx context.Context, sess session, e *riskExcept
 		return bad("check ID: letters, digits, dot, dash, underscore")
 	case e.Mode != "exclude" && e.Mode != "advisory":
 		return bad("mode: exclude or advisory")
-	case e.Reason == "" || len(e.Reason) > 1000:
+	case e.Reason == "" || utf8.RuneCountInString(e.Reason) > 1000: // characters, as the console counts them
 		return bad("reason: 1 to 1000 characters")
-	case e.Owner == "" || len(e.Owner) > 200:
+	case e.Owner == "" || utf8.RuneCountInString(e.Owner) > 200:
 		return bad("risk owner and approver: 1 to 200 characters")
-	case approver && (e.Approver == "" || len(e.Approver) > 200):
+	case approver && (e.Approver == "" || utf8.RuneCountInString(e.Approver) > 200):
 		return bad("risk owner and approver: 1 to 200 characters")
 	case approver && s.settings().FourEyes && s.selfApprover(ctx, sess.Email, e.Approver):
 		return bad("four eyes approval is on: the approver must be another person")

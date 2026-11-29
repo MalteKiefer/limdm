@@ -160,6 +160,7 @@ export default {
   'schema.addItem': 'Añadir entrada',
   'schema.removeItem': 'Quitar entrada {n}',
   'schema.addKey': 'Añadir clave',
+  'schema.duplicateKey': 'Clave duplicada',
   'schema.key': 'Clave',
   'schema.value': 'Valor',
   'schema.chipsPlaceholder': 'Entrada, Enter la añade',

@@ -111,7 +111,7 @@ func (t StoreTarget) validate() error {
 		if t.HostKey == "" {
 			return errors.New("SFTP target: the server host key is required (ssh-keyscan HOST, or its SHA256 fingerprint)")
 		}
-		if _, err := hostKeyCallback(t.HostKey); err != nil {
+		if _, _, err := hostKeyCallback(t.HostKey); err != nil {
 			return err
 		}
 		if !path.IsAbs(t.Dir) {
@@ -155,7 +155,9 @@ func storeClient() *http.Client {
 	// private networks are fine for a backup target, loopback and link
 	// local (cloud metadata) are not
 	tr.Proxy = nil
-	direct := (&net.Dialer{Timeout: 30 * time.Second}).DialContext
+	d := *safeDialer // refuses loopback and link local without a proxy too
+	d.Timeout = 30 * time.Second
+	direct := d.DialContext
 	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
 		return dialPinned(withPrivate(ctx, true), network, addr, direct)
 	}
@@ -188,7 +190,7 @@ func (s *Server) openStore(t StoreTarget) (blobStore, error) {
 		if err != nil {
 			return nil, fmt.Errorf("target %s: private key: %w", t.Name, err)
 		}
-		cb, err := hostKeyCallback(t.HostKey)
+		cb, algos, err := hostKeyCallback(t.HostKey)
 		if err != nil {
 			return nil, err
 		}
@@ -208,22 +210,29 @@ func (s *Server) openStore(t StoreTarget) (blobStore, error) {
 			port = 22
 		}
 		return &sftpStore{addr: net.JoinHostPort(t.Host, strconv.Itoa(port)), cfg: &ssh.ClientConfig{User: t.User, Auth: auth,
-			HostKeyCallback: cb, Timeout: 20 * time.Second}, dir: t.Dir}, nil
+			HostKeyCallback: cb, Timeout: 20 * time.Second}, algos: algos, dir: t.Dir}, nil
 	}
 	return nil, fmt.Errorf("unknown target kind %q", t.Kind)
 }
 
+var errHostKeyMismatch = errors.New("SFTP host key mismatch")
+
 // hostKeyCallback pins the SFTP server key: a known_hosts or
 // authorized_keys style line, or the SHA256 fingerprint ssh-keygen -l prints.
-func hostKeyCallback(v string) (ssh.HostKeyCallback, error) {
+// algos are the host key algorithm groups to offer, one handshake each in
+// turn: the server presents the key of the first algorithm both support,
+// so only the pinned key's algorithms are offered. A fingerprint does not
+// name its algorithm; each group is tried until the key matches.
+func hostKeyCallback(v string) (cb ssh.HostKeyCallback, algos [][]string, err error) {
 	v = strings.TrimSpace(v)
 	if strings.HasPrefix(v, "SHA256:") {
 		return func(_ string, _ net.Addr, key ssh.PublicKey) error {
 			if ssh.FingerprintSHA256(key) != v {
-				return fmt.Errorf("SFTP host key %s does not match the configured %s", ssh.FingerprintSHA256(key), v)
+				return fmt.Errorf("%w: %s does not match the configured %s", errHostKeyMismatch, ssh.FingerprintSHA256(key), v)
 			}
 			return nil
-		}, nil
+		}, [][]string{{ssh.KeyAlgoED25519}, {ssh.KeyAlgoECDSA256, ssh.KeyAlgoECDSA384, ssh.KeyAlgoECDSA521},
+			{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256}}, nil
 	}
 	fields := strings.Fields(v)
 	if len(fields) >= 3 && !strings.HasPrefix(fields[0], "ssh-") && !strings.HasPrefix(fields[0], "ecdsa-") {
@@ -231,9 +240,13 @@ func hostKeyCallback(v string) (ssh.HostKeyCallback, error) {
 	}
 	key, _, _, _, err := ssh.ParseAuthorizedKey([]byte(v))
 	if err != nil {
-		return nil, errors.New("SFTP host key: a key line (ssh-keyscan) or a SHA256:... fingerprint")
+		return nil, nil, errors.New("SFTP host key: a key line (ssh-keyscan) or a SHA256:... fingerprint")
 	}
-	return ssh.FixedHostKey(key), nil
+	group := []string{key.Type()}
+	if key.Type() == ssh.KeyAlgoRSA {
+		group = []string{ssh.KeyAlgoRSASHA512, ssh.KeyAlgoRSASHA256, ssh.KeyAlgoRSA}
+	}
+	return ssh.FixedHostKey(key), [][]string{group}, nil
 }
 
 // ---- local directory ----
@@ -561,8 +574,20 @@ func (c *s3Store) Get(ctx context.Context, name string) (io.ReadCloser, error) {
 	return resp.Body, nil
 }
 
+// Delete removes the current version: on a versioned bucket (Object Lock
+// needs one) a plain DELETE only adds a delete marker and the archive stays
+// stored. Under a lock S3 refuses the versioned delete until it ends.
 func (c *s3Store) Delete(ctx context.Context, name string) error {
-	resp, err := c.do(ctx, http.MethodDelete, c.objectURL(name, nil), nil, 0, emptySHA256, nil)
+	head, err := c.do(ctx, http.MethodHead, c.objectURL(name, nil), nil, 0, emptySHA256, nil)
+	if err != nil {
+		return err
+	}
+	head.Body.Close()
+	var q url.Values
+	if v := head.Header.Get("x-amz-version-id"); v != "" {
+		q = url.Values{"versionId": {v}}
+	}
+	resp, err := c.do(ctx, http.MethodDelete, c.objectURL(name, q), nil, 0, emptySHA256, nil)
 	if err != nil {
 		return err
 	}
@@ -626,6 +651,7 @@ func (c *s3Store) objectLock(ctx context.Context) (bool, error) {
 type sftpStore struct {
 	addr, dir string
 	cfg       *ssh.ClientConfig
+	algos     [][]string // host key algorithm groups (hostKeyCallback); nil: the defaults
 }
 
 // sftpFile closes the SFTP session with the file it reads.
@@ -641,23 +667,61 @@ func (f sftpFile) Close() error {
 }
 
 func (c *sftpStore) open(ctx context.Context) (*sftp.Client, func(), error) {
-	d := net.Dialer{Timeout: 20 * time.Second}
-	conn, err := d.DialContext(ctx, "tcp", c.addr)
+	client, stop, err := c.dial(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	sc, chans, reqs, err := ssh.NewClientConn(conn, c.addr, c.cfg)
-	if err != nil {
-		conn.Close()
-		return nil, nil, fmt.Errorf("SFTP: %w", err)
-	}
-	client := ssh.NewClient(sc, chans, reqs)
 	f, err := sftp.NewClient(client)
 	if err != nil {
+		stop()
 		_ = client.Close()
 		return nil, nil, err
 	}
-	return f, func() { _ = f.Close(); _ = client.Close() }, nil
+	return f, func() { stop(); _ = f.Close(); _ = client.Close() }, nil
+}
+
+// dial connects and completes the SSH handshake, offering each host key
+// algorithm group in turn while the key does not match. The handshake has a
+// deadline, and ending ctx closes the connection: a server that accepts and
+// then stalls would otherwise hold the backup lock forever.
+func (c *sftpStore) dial(ctx context.Context) (*ssh.Client, func() bool, error) {
+	groups := c.algos
+	if len(groups) == 0 {
+		groups = [][]string{nil}
+	}
+	var mismatch error // the first: it names the configured key
+	for _, algos := range groups {
+		cfg := *c.cfg
+		cfg.HostKeyAlgorithms = algos
+		d := net.Dialer{Timeout: cfg.Timeout}
+		conn, err := d.DialContext(ctx, "tcp", c.addr)
+		if err != nil {
+			return nil, nil, err
+		}
+		stop := context.AfterFunc(ctx, func() { conn.Close() })
+		_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
+		sc, chans, reqs, err := ssh.NewClientConn(conn, c.addr, &cfg)
+		if err == nil {
+			_ = conn.SetDeadline(time.Time{})
+			return ssh.NewClient(sc, chans, reqs), stop, nil
+		}
+		stop()
+		conn.Close()
+		var neg *ssh.AlgorithmNegotiationError
+		switch {
+		case errors.Is(err, errHostKeyMismatch):
+			if mismatch == nil {
+				mismatch = err
+			}
+		case errors.As(err, &neg) && neg.What == "host key": // the server has no key of this group
+		default:
+			return nil, nil, fmt.Errorf("SFTP: %w", err)
+		}
+	}
+	if mismatch == nil {
+		mismatch = errors.New("the server has no host key of the configured type")
+	}
+	return nil, nil, fmt.Errorf("SFTP: %w", mismatch)
 }
 
 func (c *sftpStore) Put(ctx context.Context, name, file string) error {

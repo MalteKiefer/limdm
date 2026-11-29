@@ -308,7 +308,10 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 	for _, r := range c.Remotes {
 		managed[r.Name] = r
 	}
-	if len(c.Remotes) == 0 { // server before 0.10.1: Flathub, catalog only
+	// server before 0.10.1: Flathub, catalog only. A server that signs its
+	// data always sends its remotes: none left means they were refused
+	// (verifyCatalog) or unmanaged, never "Flathub allowed".
+	if len(c.Remotes) == 0 && !a.state.SignedData {
 		managed["flathub"] = api.CatalogRemote{Name: "flathub", URL: flathubURL, State: "allowed", CatalogOnly: true}
 	}
 	accts, _ := nssAccounts()
@@ -396,7 +399,7 @@ func (a *Agent) ensureRemote(name string) error {
 			}
 		}
 	}
-	if url == "" && name == "flathub" {
+	if url == "" && name == "flathub" && !a.state.SignedData { // server before 0.10.1 (applyRemotes)
 		url = flathubURL
 	}
 	if url == "" {

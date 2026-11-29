@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -110,6 +111,8 @@ func SanitizeLabel(s string, lower bool, max int) string {
 	return out
 }
 
+var dnsLabelRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$`)
+
 // validDomain checks a DNS domain: labels of letters, digits and -, not
 // starting or ending with -, each up to 63 characters, 253 in all.
 func validDomain(s string) bool {
@@ -117,7 +120,7 @@ func validDomain(s string) bool {
 		return false
 	}
 	for _, l := range strings.Split(s, ".") {
-		if l == "" || SanitizeLabel(l, false, 63) != l {
+		if !dnsLabelRe.MatchString(l) { // xn--… and a--b are valid labels
 			return false
 		}
 	}

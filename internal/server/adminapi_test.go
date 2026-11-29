@@ -131,6 +131,18 @@ func TestAdminAPI(t *testing.T) {
 	if resp, _ := call("lma_wrong", "GET", "/api/v1/devices", ""); resp.StatusCode != 401 || auditCount("api.auth_failed") != 1 {
 		t.Fatalf("wrong token: %d", resp.StatusCode)
 	}
+	{ // RFC 9110: the auth scheme is case insensitive
+		req, _ := http.NewRequest("GET", srv.URL+"/api/v1/devices", nil)
+		req.Header.Set("Authorization", "bearer "+adminTok)
+		resp, err := noRedirect.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("lower case scheme: %d", resp.StatusCode)
+		}
+	}
 
 	// search: filters combine, versions compare by their numbers, pages follow the cursor
 	var page struct {

@@ -8,6 +8,7 @@ import (
 	"crypto/cipher"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http/httptest"
 	"net/url"
@@ -153,7 +154,7 @@ func TestLogSettingsAndPersonal(t *testing.T) {
 	if ok.validate() != "" || ok.RetentionDays != 7 || ok.DeviceMBPerDay != 200 {
 		t.Fatal(ok)
 	}
-	for _, bad := range []LogSettings{{RetentionDays: 91}, {Archive: true}, {TenantQuotas: map[string]int{"x": 1}}, {MinFreePct: 60}} {
+	for _, bad := range []LogSettings{{RetentionDays: 91}, {Archive: true}, {TenantQuotas: map[string]int{"x": 1}}, {MinFreePct: 60}, {RetentionDays: 30, ArchiveRetentionDays: 7}} {
 		if bad.withDefaults().validate() == "" {
 			t.Errorf("%+v accepted", bad)
 		}
@@ -225,6 +226,12 @@ func TestLogs(t *testing.T) {
 	}
 	if _, _, err := s.storeLogLines(ctx, "t2", 2, 7, []api.LogLine{line("journald", "postfix.service", "Connection refused in tenant two", "x1", 3, now.Add(-time.Minute))}, now); err != nil {
 		t.Fatal(err)
+	}
+	// a device clock ahead: the resent batch is still stored once
+	ahead := []api.LogLine{line("journald", "cron.service", "clock ahead", "x2", 6, now.Add(20*time.Minute))}
+	s.storeLogLines(ctx, "t2", 2, 7, ahead, now)
+	if res, _, err := s.storeLogLines(ctx, "t2", 2, 7, ahead, now.Add(time.Minute)); err != nil || res.Duplicates != 1 {
+		t.Fatalf("resend with the clock ahead: %+v %v", res, err)
 	}
 
 	get := func(sess session, path string, want int) string {
@@ -326,6 +333,10 @@ func TestLogs(t *testing.T) {
 	if code, _ := call(dashAdmin, "POST", "/api/v1/logs/alerts", `{"name":"x","query":"prio:loud","threshold":1,"window_minutes":5}`); code != 422 {
 		t.Fatal("bad alert query accepted")
 	}
+	// valid in Go, refused by PostgreSQL, which runs it
+	if code, body := call(dashAdmin, "POST", "/api/v1/logs/alerts", `{"name":"x","query":"/panic\\z/","threshold":1,"window_minutes":5}`); code != 422 || !strings.Contains(body, "regular expression") {
+		t.Fatalf("PostgreSQL regex check: %d %s", code, body)
+	}
 	if code, body := call(dashAdmin, "POST", "/api/v1/logs/alerts/"+strconv.FormatInt(alert.ID, 10)+"/test", ""); code != 200 || !strings.Contains(body, `"matches":true`) {
 		t.Fatalf("alert test: %d %s", code, body)
 	}
@@ -418,6 +429,25 @@ func TestLogs(t *testing.T) {
 	if body := get(dashAuditor, "/api/v1/logs?from="+q(from)+"&q=nightly", 200); !strings.Contains(body, "nightly") {
 		t.Fatal("restored day dropped early")
 	}
+	// a partial restore (fewer lines than the archive) is not archived again
+	exec(`UPDATE log_archives SET lines = lines + 1`)
+	if todo, err := s.unarchived(ctx, old); err != nil || len(todo) != 0 {
+		t.Fatalf("partial restore counts as unarchived: %v %v", todo, err)
+	}
+	exec(`UPDATE log_archives SET lines = lines - 1`)
+	// one archive run at a time
+	busy, err := clusterLock(ctx, db, lockLogArchive, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.archiveLogs(ctx, set.Logs, now.Truncate(24*time.Hour)); !errors.Is(err, errArchiveRunning) {
+		t.Fatalf("concurrent archive run: %v", err)
+	}
+	busy()
+	// archive retention keeps the archive while the day has a partition
+	if err := s.pruneLogArchives(ctx, now); err != nil || store.m[logManifestName(1, old)] == nil {
+		t.Fatalf("archive of a kept partition pruned: %v", err)
+	}
 	// a damaged object is refused
 	store.m[logObjectName(1, "d1", old)] = append(obj[:len(obj)-1:len(obj)-1], obj[len(obj)-1]^1)
 	if _, err := s.restoreLogDay(ctx, "test", old, 0); err == nil || !strings.Contains(err.Error(), "checksum") {
@@ -456,6 +486,11 @@ func TestLogs(t *testing.T) {
 	store.m[logObjectName(1, "d1", old)] = obj
 	if n, err := s.restoreLogDay(ctx, "test", old, 0); err != nil || n != 1 {
 		t.Fatalf("restore after the rotation: %d %v", n, err)
+	}
+	// after the drop the archive past its retention is deleted, objects first
+	exec(`DROP TABLE ` + logPartition(old))
+	if err := s.pruneLogArchives(ctx, now); err != nil || len(store.m) != 0 {
+		t.Fatalf("prune: %v, left %d objects", err, len(store.m))
 	}
 	// without any loaded key encryption key nothing opens
 	s.kr.logKEK = nil

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -261,12 +262,13 @@ func vulnCTE(sess session, a *vulnArgs, findingWhere string) string {
 			count(DISTINCT f.device_id) FILTER (WHERE f.st = 'active')::int AS active,
 			count(DISTINCT f.device_id) FILTER (WHERE f.st = 'accepted')::int AS accepted,
 			count(DISTINCT f.device_id) FILTER (WHERE f.st = 'remediated')::int AS remediated,
+			count(DISTINCT f.device_id) FILTER (WHERE f.st <> 'remediated')::int AS open_devices,
 			array_agg(DISTINCT f.package ORDER BY f.package) AS packages
 		FROM f GROUP BY f.cve
 	), x AS (
 		SELECT v.*, sc.cvss::float8 AS cvss, k.cve IS NOT NULL AS kev,
 			CASE WHEN v.rank > 0 THEN v.rank WHEN sc.cvss >= 9 THEN 4 WHEN sc.cvss >= 7 THEN 3 WHEN sc.cvss >= 4 THEN 2 WHEN sc.cvss > 0 THEN 1 ELSE 0 END AS sev,
-			CASE WHEN v.status = 'remediated' THEN v.remediated ELSE v.active + v.accepted END AS devices
+			CASE WHEN v.status = 'remediated' THEN v.remediated ELSE v.open_devices END AS devices
 		FROM v LEFT JOIN cve_scores sc ON sc.cve = v.cve LEFT JOIN cve_kev k ON k.cve = v.cve
 	)`
 }
@@ -755,7 +757,7 @@ func (s *Server) apiVulnAccept(w http.ResponseWriter, r *http.Request, c apiCall
 	day, err := time.ParseInLocation(time.DateOnly, body.Expires, time.Local)
 	expires := day.AddDate(0, 0, 1) // valid through the given day
 	switch {
-	case body.Reason == "" || len(body.Reason) > 1000:
+	case body.Reason == "" || utf8.RuneCountInString(body.Reason) > 1000:
 		problemField(w, http.StatusUnprocessableEntity, "reason", "reason: 1 to 1000 characters")
 		return
 	case err != nil || !expires.After(time.Now()) || expires.After(time.Now().AddDate(1, 0, 1)):

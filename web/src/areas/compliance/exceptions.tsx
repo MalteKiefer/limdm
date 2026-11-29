@@ -12,7 +12,7 @@ import { EmptyState, ErrorState, errorText, LoadingState } from '../../component
 import { toast } from '../../components/toast'
 import { Modal, PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
-import { dateShort, dateTime } from '../../i18n/format'
+import { dateDay, dateTime, lastDay } from '../../i18n/format'
 import { useAddException, useCompliance, useExceptions, useRequestException, useRevokeException } from './api'
 import { downloadExport } from '../../components/download'
 import { checkException, countStates, exceptionPath, isoDay, type Exception, type ExceptionDraft } from './logic'
@@ -51,7 +51,7 @@ export function ExceptionsPage() {
       },
       { id: 'owner', header: t('compliance.exc.col.owner'), cell: ({ row: { original: e } }) => e.owner },
       { id: 'approver', header: t('compliance.exc.col.approver'), cell: ({ row: { original: e } }) => e.approver },
-      { id: 'expires', header: t('compliance.exc.col.expires'), cell: ({ row: { original: e } }) => <span className="num">{e.expires_at && dateShort(lastDay(e.expires_at))}</span> },
+      { id: 'expires', header: t('compliance.exc.col.expires'), cell: ({ row: { original: e } }) => <span className="num">{e.expires_at && dateDay(lastDay(e.expires_at))}</span> },
       { id: 'state', header: t('compliance.exc.col.state'), cell: ({ row: { original: e } }) => <ExceptionBadge state={e.state} /> },
       ...(admin
         ? [
@@ -156,9 +156,6 @@ export function ExceptionsPage() {
   )
 }
 
-/** The server stores the first day after the expiry; show the last valid day. */
-const lastDay = (v: string) => new Date(new Date(v).getTime() - 1)
-
 function AddException({ check, request, onClose }: { check: string; request: boolean; onClose: () => void }) {
   const t = useT()
   const me = useMe()
@@ -179,7 +176,8 @@ function AddException({ check, request, onClose }: { check: string; request: boo
     const body = { check_id: d.check_id.trim(), mode: d.mode as 'exclude' | 'advisory', tag: d.tag.trim(), reason: d.reason.trim(), owner: d.owner.trim(), expires: d.expires }
     const onError = (x: unknown) => toast(errorText(x), 'error')
     if (request) ask.mutate(body, { onSuccess: () => (toast(t('compliance.exc.requested', { check: body.check_id })), onClose()), onError })
-    else add.mutate({ ...body, approver: d.approver.trim() }, { onSuccess: () => (toast(t('compliance.exc.added', { check: body.check_id })), onClose()), onError })
+    // four eyes may have been switched on since me was loaded: the server then answers 202 with a request
+    else add.mutate({ ...body, approver: d.approver.trim() }, { onSuccess: (r) => (toast(t(r && 'approval_id' in r ? 'compliance.exc.requested' : 'compliance.exc.added', { check: body.check_id })), onClose()), onError })
   }
   const today = new Date()
   const max = new Date(today.getFullYear() + 3, today.getMonth(), today.getDate())

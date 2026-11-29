@@ -471,6 +471,29 @@ func TestPAMServiceFilter(t *testing.T) {
 	if !remoteCgroup(ssh) || !remoteCgroup(sshd) || remoteCgroup(local) || remoteCgroup(usrMgr) {
 		t.Error("remoteCgroup")
 	}
+	// desktop socket peers: an exited peer, a seatless session and a
+	// systemd-run --user client of a user with an SSH session are remote
+	if !remotePeer("", false) || !remotePeer(noSeat, false) || !remotePeer(usrMgr, true) || remotePeer(usrMgr, false) || remotePeer(local, true) {
+		t.Error("remotePeer")
+	}
+}
+
+func TestSessionKind(t *testing.T) {
+	for _, c := range []struct {
+		props        string
+		local, other bool
+	}{
+		{"Active=yes\nRemote=no\nSeat=seat0\nClass=user\n", true, false},
+		{"Active=no\nRemote=no\nSeat=seat0\nClass=user\n", false, false},
+		{"Active=yes\nRemote=no\nSeat=seat0\nClass=greeter\n", false, false},
+		{"Active=yes\nRemote=no\nSeat=\nClass=manager\n", false, false},   // systemd 256 user manager
+		{"Active=yes\nRemote=no\nSeat=\nClass=background\n", false, true}, // cron
+		{"Active=yes\nRemote=yes\nSeat=\nClass=user\n", false, true},      // ssh
+	} {
+		if l, o := sessionKind(c.props); l != c.local || o != c.other {
+			t.Errorf("%q: got %v %v", c.props, l, o)
+		}
+	}
 }
 
 func TestDesktopRateLimitParallel(t *testing.T) {
@@ -596,10 +619,11 @@ func TestPowerDelay(t *testing.T) {
 func TestMaskSecrets(t *testing.T) {
 	var v any
 	json.Unmarshal([]byte(`{"issuer":"https://accounts.google.com","client_secret":"s3cret","nested":[{"password":"x","name":"n"}],"empty_secret":"",
-		"scripts":[{"name":"s","body":"curl -H 'Authorization: abc'"}],"http":"http://bob:pw123@proxy:3128","wifi":{"psk":"wpa"},"api_key":"k1","otp_seed":["a"]}`), &v)
+		"scripts":[{"name":"s","body":"curl -H 'Authorization: abc'"}],"http":"http://bob:pw123@proxy:3128","wifi":{"psk":"wpa"},"api_key":"k1","otp_seed":["a"],
+		"params":{"BACKUP_URL":"u9"},"db_pwd":"p8","smtp_pass":"p7"}`), &v)
 	b, _ := json.Marshal(maskSecrets(v))
 	s := string(b)
-	for _, leak := range []string{"s3cret", `"password":"x"`, "Authorization", "pw123", "wpa", "k1", `"a"`} {
+	for _, leak := range []string{"s3cret", `"password":"x"`, "Authorization", "pw123", "wpa", "k1", `"a"`, "u9", "p8", "p7"} {
 		if strings.Contains(s, leak) {
 			t.Fatalf("leaked %q: %s", leak, s)
 		}

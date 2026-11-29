@@ -68,4 +68,7 @@ func TestRuleRisk(t *testing.T) {
 			t.Errorf("%+v: %q", c.r, got)
 		}
 	}
+	if RuleRisk(FirewallInvRule{Direction: "in", Action: "accept", Port: "2222"}, closed, 443, 2222) != "ssh" {
+		t.Error("sshd on 2222 not flagged")
+	}
 }

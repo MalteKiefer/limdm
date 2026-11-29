@@ -12,7 +12,8 @@ const archFixture = `[
  {"name": "AVG-2843", "packages": ["openssl", "lib32-openssl"], "status": "Fixed", "severity": "High", "type": "denial of service",
   "affected": "3.3.1-1", "fixed": "3.3.2-1", "ticket": null, "issues": ["CVE-2024-6119"], "advisories": ["ASA-202409-1"]},
  {"name": "AVG-2900", "packages": ["curl"], "status": "Vulnerable", "severity": "Medium", "affected": "8.10.0-1", "fixed": null, "issues": ["CVE-2024-9681"]},
- {"name": "AVG-2901", "packages": ["vim"], "status": "Fixed", "severity": "Unknown", "affected": "9.1.0-1", "fixed": "1:9.1.0700-1", "issues": ["CVE-2024-43802"]}
+ {"name": "AVG-2901", "packages": ["vim"], "status": "Fixed", "severity": "Unknown", "affected": "9.1.0-1", "fixed": "1:9.1.0700-1", "issues": ["CVE-2024-43802"]},
+ {"name": "AVG-2902", "packages": ["openssl"], "status": "Fixed", "severity": "High", "affected": "3.3.2-1", "fixed": "3.3.10-1", "issues": ["CVE-2024-6119"]}
 ]`
 
 const alpineMain = `{"distroversion": "v3.20", "reponame": "main", "packages": [
@@ -26,7 +27,7 @@ func TestCVEArchAlpine(t *testing.T) {
 	if err := parseArchTracker(strings.NewReader(archFixture), collectFix); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 3 || got[0].Package != "openssl" || got[1].Package != "lib32-openssl" || got[0].Fixed != "3.3.2-1" || got[0].Severity != "high" || got[2].Severity != "" || got[0].Release != "rolling" {
+	if len(got) != 4 || got[0].Package != "openssl" || got[1].Package != "lib32-openssl" || got[0].Fixed != "3.3.2-1" || got[0].Severity != "high" || got[2].Severity != "" || got[0].Release != "rolling" {
 		t.Fatalf("arch: %+v", got)
 	}
 	got = nil
@@ -72,6 +73,11 @@ func TestCVEArchAlpine(t *testing.T) {
 	}
 	if err := s.importFeed(ctx, "alpine", srv.URL+"/secdb", 1<<20); err != nil {
 		t.Fatal(err)
+	}
+	var fixed string // two AVGs for one CVE: the higher version wins, not the higher text
+	db.QueryRow(ctx, `SELECT fixed FROM cve_fixes WHERE distro='arch' AND package='openssl' AND cve='CVE-2024-6119'`).Scan(&fixed)
+	if fixed != "3.3.10-1" {
+		t.Fatalf("dedupe: %q", fixed)
 	}
 	if err := s.importFeed(ctx, "alpine", srv.URL+"/secdb", 10); err == nil {
 		t.Fatal("alpine limit passed")

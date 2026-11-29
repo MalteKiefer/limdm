@@ -268,11 +268,12 @@ func (s *Server) inScope(ctx context.Context, sess session, id string) bool {
 
 // activeAdmins counts enabled admin accounts (OIDC and local); accounts from
 // group mappings do not count, they lose the admin role while four eyes
-// approval is on (adminMappings).
+// approval is on (adminMappings), nor do tenant admins, who cannot decide
+// global requests.
 func (s *Server) activeAdmins(ctx context.Context) (int, error) {
 	var n int
-	err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND NOT from_group)
-		+ (SELECT count(*) FROM local_admins WHERE role='admin' AND NOT disabled)`).Scan(&n)
+	err := s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND NOT from_group AND tenant_id IS NULL)
+		+ (SELECT count(*) FROM local_admins WHERE role='admin' AND NOT disabled AND tenant_id IS NULL)`).Scan(&n)
 	return n, err
 }
 

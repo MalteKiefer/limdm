@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +40,14 @@ const (
 	rollbackDir  = stateDir + "/rollback"
 	updateDir    = stateDir + "/updates"
 )
+
+// releaseError is an update failure caused by the release itself (signature,
+// checksum entry, checksum). Only these are reported as a failed update:
+// the server blocks a release after rollbackLimit of them, so a download
+// timeout or a full disk on a few devices must not block it for all.
+type releaseError struct{ error }
+
+func (e releaseError) Unwrap() error { return e.error }
 
 type pendingUpdate struct {
 	From string    `json:"from"`
@@ -111,16 +120,19 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		return fmt.Errorf("invalid compiled in release signing key")
 	}
 	if err := api.VerifySums(ed25519.PublicKey(pub), u.Sums, u.SumsSig); err != nil {
-		return err
+		return releaseError{err}
 	}
 	file := api.PackageName(u.Version, runtime.GOARCH, packageFormat(a.host.family))
 	if !api.PackageRe.MatchString(file) {
-		return errors.New("invalid package name")
+		return releaseError{errors.New("invalid package name")}
 	}
 	want, err := api.SumsEntry(u.Sums, file)
 	if err != nil {
-		return err
+		return releaseError{err}
 	}
+	// packages of earlier updates: installed or failed, no longer needed
+	// (no marker, so no install is running)
+	_ = os.RemoveAll(updateDir)
 	if err := os.MkdirAll(updateDir, 0o700); err != nil {
 		return err
 	}
@@ -173,7 +185,8 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 func localInstall(family, pkg string) []string {
 	switch family {
 	case "debian":
-		return []string{"apt-get", "install", "-y", "-q", "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades", pkg}
+		// wait for unattended-upgrades instead of failing at once on the dpkg lock
+		return []string{"apt-get", "install", "-y", "-q", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades", pkg}
 	case "arch":
 		return []string{"pacman", "-U", "--noconfirm", pkg}
 	case "alpine":
@@ -185,18 +198,31 @@ func localInstall(family, pkg string) []string {
 }
 
 func (a *Agent) downloadPackage(ctx context.Context, version, file, dst, wantHex string) error {
-	return a.downloadVerified(ctx, "/api/v1/agent-packages/"+url.PathEscape(version)+"/"+url.PathEscape(file), dst, wantHex, 200<<20)
+	err := a.downloadVerified(ctx, "/api/v1/agent-packages/"+url.PathEscape(version)+"/"+url.PathEscape(file), dst, wantHex, 200<<20)
+	if err != nil && !strings.HasPrefix(err.Error(), "download ") {
+		// the server tells download failures from failed installs by this prefix
+		err = fmt.Errorf("download %s: %w", file, err)
+	}
+	return err
 }
 
 // downloadVerified fetches path from the server over mTLS into dst and
-// keeps it only when its SHA-256 is wantHex.
+// keeps it only when its SHA-256 is wantHex. Large files take longer than
+// the API client's 2 minute timeout: the download has 30 minutes.
 func (a *Agent) downloadVerified(ctx context.Context, path, dst, wantHex string, limit int64) error {
 	file := filepath.Base(dst)
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
+		defer cancel()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.Server+path, nil)
 	if err != nil {
 		return err
 	}
-	resp, err := a.client.Do(req)
+	// not the client's 2 minute total timeout: a large package on a slow
+	// link takes longer; ctx bounds the download
+	resp, err := (&http.Client{Transport: a.client.Transport}).Do(req)
 	if err != nil {
 		return err
 	}
@@ -221,7 +247,7 @@ func (a *Agent) downloadVerified(ctx context.Context, path, dst, wantHex string,
 		return err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != wantHex {
-		return fmt.Errorf("%s: checksum mismatch", file)
+		return releaseError{fmt.Errorf("%s: checksum mismatch", file)}
 	}
 	return os.Rename(tmp.Name(), dst)
 }

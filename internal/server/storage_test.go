@@ -3,10 +3,15 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/ed25519"
+	"crypto/elliptic"
 	"crypto/md5"
+	"crypto/rand"
 	"encoding/base64"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -16,6 +21,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"golang.org/x/crypto/ssh"
 )
 
 // roundTrip puts a file, reads it back, lists and deletes it.
@@ -190,8 +197,17 @@ func fakeS3() (*httptest.Server, *int) {
 				return
 			}
 			w.Write(b)
+		case r.Method == http.MethodHead:
+			if _, ok := objects[key]; !ok {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+			w.Header().Set("x-amz-version-id", "v1")
 		case r.Method == http.MethodDelete:
-			delete(objects, key)
+			// a versioned bucket: without the version only a delete marker
+			if q.Get("versionId") == "v1" {
+				delete(objects, key)
+			}
 			w.WriteHeader(http.StatusNoContent)
 		}
 	})), &multipart
@@ -235,12 +251,75 @@ func TestStoreClientNoRedirect(t *testing.T) {
 		http.Redirect(w, r, "/other", http.StatusFound)
 	}))
 	defer srv.Close()
-	resp, err := storeClient().Get(srv.URL + "/x")
+	if resp, err := storeClient().Get(srv.URL + "/x"); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		if resp != nil {
+			resp.Body.Close()
+		}
+		t.Fatalf("store client reached loopback: %v", err)
+	}
+	cl := storeClient()
+	cl.Transport.(pinnedTransport).DialContext = (&net.Dialer{}).DialContext
+	resp, err := cl.Get(srv.URL + "/x")
 	if err != nil {
 		t.Fatal(err)
 	}
 	resp.Body.Close()
 	if followed || resp.StatusCode != http.StatusFound {
 		t.Fatal("store client followed a redirect")
+	}
+}
+
+// TestSFTPHostKeyAlgorithms: a server with ECDSA and Ed25519 host keys
+// presents ECDSA by default; a pinned Ed25519 key line or fingerprint must
+// still match, and a server that never answers fails at the deadline.
+func TestSFTPHostKeyAlgorithms(t *testing.T) {
+	_, edPriv, _ := ed25519.GenerateKey(rand.Reader)
+	ecPriv, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	edSigner, _ := ssh.NewSignerFromKey(edPriv)
+	ecSigner, _ := ssh.NewSignerFromKey(ecPriv)
+	srvCfg := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil }}
+	srvCfg.AddHostKey(ecSigner)
+	srvCfg.AddHostKey(edSigner)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				if _, chans, reqs, err := ssh.NewServerConn(c, srvCfg); err == nil {
+					go ssh.DiscardRequests(reqs)
+					for range chans {
+					}
+				}
+			}()
+		}
+	}()
+	line := "host " + strings.TrimSpace(string(ssh.MarshalAuthorizedKey(edSigner.PublicKey())))
+	for _, pin := range []string{line, ssh.FingerprintSHA256(edSigner.PublicKey())} {
+		cb, algos, err := hostKeyCallback(pin)
+		if err != nil {
+			t.Fatal(err)
+		}
+		st := &sftpStore{addr: ln.Addr().String(), algos: algos, cfg: &ssh.ClientConfig{User: "u", Auth: []ssh.AuthMethod{ssh.Password("p")}, HostKeyCallback: cb, Timeout: 5 * time.Second}}
+		cl, stop, err := st.dial(context.Background())
+		if err != nil {
+			t.Fatalf("%s: %v", pin, err)
+		}
+		stop()
+		cl.Close()
+	}
+	// a peer that accepts and stays silent
+	silent, _ := net.Listen("tcp", "127.0.0.1:0")
+	defer silent.Close()
+	cb, _, _ := hostKeyCallback(line)
+	st := &sftpStore{addr: silent.Addr().String(), cfg: &ssh.ClientConfig{User: "u", HostKeyCallback: cb, Timeout: 200 * time.Millisecond}}
+	if _, _, err := st.dial(context.Background()); err == nil {
+		t.Fatal("handshake with a silent server succeeded")
 	}
 }

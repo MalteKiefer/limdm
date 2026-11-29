@@ -397,6 +397,14 @@ func (s *Server) agentArtifact(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	tx.Rollback(ctx)
+	release, ok := s.downloadSlot(w, r)
+	if !ok {
+		return
+	}
+	defer release()
+	// large files outlast the server's write timeout: 5 minutes plus one
+	// second per 128 KiB
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(5*time.Minute + time.Duration(size>>17)*time.Second))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	if store == "local" {
 		http.ServeFile(w, r, filepath.Join(artifactDir(), filepath.FromSlash(artifactObject(tenant, sha))))

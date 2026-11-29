@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/user"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -61,7 +62,7 @@ func (a *Agent) runCustom(c api.CustomCheck) (string, string) {
 		}
 		return evalQuery(rows, *c.Query)
 	case c.File != nil:
-		return evalFile(*c.File)
+		return fileWithin(10*time.Second, *c.File)
 	case c.Sysctl != nil:
 		p := sysctlPath(c.Sysctl.Key)
 		if !exists(p) {
@@ -170,6 +171,47 @@ func compare(got, op, want string) (bool, error) {
 	return false, fmt.Errorf("unknown operator %q", op)
 }
 
+// fileWithin runs evalFile with a deadline: a file on a hung network mount
+// must not stop the check in. The read itself cannot be cancelled and ends
+// with the mount.
+func fileWithin(d time.Duration, f api.FileTest) (string, string) {
+	type result struct{ status, detail string }
+	ch := make(chan result, 1)
+	go func() {
+		st, detail := evalFile(f)
+		ch <- result{st, detail}
+	}()
+	select {
+	case r := <-ch:
+		return r.status, r.detail
+	case <-time.After(d):
+		return fail, f.Path + " did not answer within " + d.String()
+	}
+}
+
+// readableByAll: every user may read path, through every directory above
+// it. Content tests run as root but only on such files, so a custom check
+// (which needs no second approval) cannot test /etc/shadow or private keys
+// line by line.
+func readableByAll(path string, fi os.FileInfo) bool {
+	if fi.Mode().Perm()&0o004 == 0 {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	for dir := filepath.Dir(real); ; dir = filepath.Dir(dir) {
+		st, err := os.Stat(dir)
+		if err != nil || st.Mode().Perm()&0o001 == 0 {
+			return false
+		}
+		if dir == filepath.Dir(dir) {
+			return true
+		}
+	}
+}
+
 // evalFile checks a file condition. Symbolic links are followed, like a
 // program reading the path would.
 func evalFile(f api.FileTest) (string, string) {
@@ -205,9 +247,26 @@ func evalFile(f api.FileTest) (string, string) {
 		if !fi.Mode().IsRegular() {
 			return fail, f.Path + " is not a regular file"
 		}
-		fh, err := os.Open(f.Path)
+		// the server refuses secret paths; a link must not lead there either
+		real, err := filepath.EvalSymlinks(f.Path)
 		if err != nil {
 			return fail, err.Error()
+		}
+		if api.ContentSecret(real) {
+			return fail, f.Path + " is in a secret location"
+		}
+		// non blocking: a FIFO swapped in after the Stat must not hang the
+		// open; the opened file is checked again
+		fh, err := os.OpenFile(real, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return fail, err.Error()
+		}
+		if hi, err := fh.Stat(); err != nil || !hi.Mode().IsRegular() {
+			fh.Close()
+			return fail, f.Path + " is not a regular file"
+		} else if !readableByAll(f.Path, hi) {
+			fh.Close()
+			return fail, f.Path + " is not readable for every user; content tests only read such files"
 		}
 		b, err := io.ReadAll(io.LimitReader(fh, 1<<20))
 		fh.Close()

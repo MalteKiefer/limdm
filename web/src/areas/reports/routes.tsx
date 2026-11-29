@@ -3,6 +3,7 @@ import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 import { FileBarChart2, FileDown, History } from 'lucide-react'
 import type { Area } from '../../app/area'
 import { str } from '../../app/Stub'
+import { saveExport } from '../../components/download'
 import { t } from '../../i18n'
 
 const day = (v: unknown) => (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(v) ? v : undefined)
@@ -25,8 +26,9 @@ export const reportsArea: Area = {
       label: t('reports.palette.evidence'),
       icon: FileDown,
       keywords: 'nachweis evidence csv export',
-      // a download, not a page: the browser keeps the current page
-      run: () => location.assign('/api/v1/exports/compliance.csv'),
+      permission: 'audit',
+      // a download through the client: an error is a toast, the page stays
+      run: () => void saveExport('/api/v1/exports/compliance.csv'),
     },
   ],
 }

@@ -162,6 +162,33 @@ func TestAppFirewall(t *testing.T) {
 	if code, body := adopt(tadmin, "t2d", web.ID, `{"name":"t2 item","blueprint_id":`+itoa(own)+`}`); code != 200 || items() != before+1 {
 		t.Fatalf("tenant admin into own blueprint: %d %s", code, body)
 	}
+	// a global administrator's new item belongs to the tenant of the blueprint
+	if code, body := adopt(dashAdmin, "t2d", web.ID, `{"name":"t2 global","blueprint_id":`+itoa(own)+`}`); code != 200 {
+		t.Fatalf("global admin into tenant blueprint: %d %s", code, body)
+	}
+	var itemTenant int64
+	if db.QueryRow(ctx, `SELECT tenant_id FROM library_items WHERE name='t2 global'`).Scan(&itemTenant); itemTenant != 2 {
+		t.Fatalf("adopted item in tenant %d", itemTenant)
+	}
+	// items of a third tenant never pass a blueprint's validation
+	var t3item int64
+	if err := db.QueryRow(ctx, `INSERT INTO library_items(name, type, payload, tenant_id) VALUES ('t3 item', 'com.limdm.firewall', '{}', 3) RETURNING id`).Scan(&t3item); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.validateBlueprint(ctx, blueprintRec{ID: own, Name: "two", Tree: []api.Node{{Kind: "assign", Items: []int64{t3item}}}}); err == nil {
+		t.Fatal("tenant 3 item accepted in a tenant 2 blueprint")
+	}
+	// a deleted tenant blueprint is restored into its tenant
+	if code, body := call(dashAdmin, "DELETE", "/api/v1/blueprints/"+itoa(own), ""); code != 204 {
+		t.Fatalf("delete tenant blueprint: %d %s", code, body)
+	}
+	if code, body := call(dashAdmin, "POST", "/api/v1/config/blueprints/"+itoa(own)+"/rollback", `{"version":1}`); code != 200 {
+		t.Fatalf("restore tenant blueprint: %d %s", code, body)
+	}
+	var bpTenant int64
+	if db.QueryRow(ctx, `SELECT tenant_id FROM blueprints WHERE id=$1`, own).Scan(&bpTenant); bpTenant != 2 {
+		t.Fatalf("restored into tenant %d", bpTenant)
+	}
 	// keep into the same item; the page lists it as accepted
 	if code, body := call(dashAdmin, "POST", "/api/v1/devices/d1/firewall/rules/"+ssh.ID+"/keep", `{"item_id":`+itoa(res.ItemID)+`}`); code != 200 {
 		t.Fatalf("keep: %d %s", code, body)

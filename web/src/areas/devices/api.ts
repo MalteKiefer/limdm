@@ -54,8 +54,14 @@ export function useTimeline(id: string, kind = '', limit = 50) {
 export const useShellSessions = (id: string) =>
   useQuery({ queryKey: keys.shells(id), queryFn: () => unwrap(api.GET('/api/v1/devices/{id}/shell-sessions', { params: { path: { id } } })).then((p) => p.items) })
 
+/** Polls while the session runs; an ended session or a refused read (403 once it ended, for helpdesk) stops it. */
 export const useShellSession = (sid: string) =>
-  useQuery({ queryKey: keys.shell(sid), refetchInterval: 5000, queryFn: () => unwrap(api.GET('/api/v1/shell-sessions/{sid}', { params: { path: { sid } } })) })
+  useQuery({
+    queryKey: keys.shell(sid),
+    refetchInterval: (q) =>
+      q.state.error || q.state.data?.ended_at || q.state.data?.state === 'ended' || q.state.data?.state === 'interrupted' ? false : 5000,
+    queryFn: () => unwrap(api.GET('/api/v1/shell-sessions/{sid}', { params: { path: { sid } } })),
+  })
 
 export const useCatalogApps = (enabled: boolean) =>
   useQuery({ queryKey: ['devices', 'catalog-apps'], enabled, staleTime: 300_000, queryFn: () => unwrap(api.GET('/api/v1/devices/catalog-apps')).then((p) => p.items) })

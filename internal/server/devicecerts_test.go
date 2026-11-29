@@ -179,8 +179,9 @@ func TestNetworkCertsIssueRevokeCRL(t *testing.T) {
 		}
 		return crl
 	}
-	if n := len(crlOf(t).RevokedCertificateEntries); n != 0 {
-		t.Fatalf("fresh CRL lists %d", n)
+	// a new certificate supersedes the older one: only one stays valid
+	if crl := crlOf(t); len(crl.RevokedCertificateEntries) != 1 || crl.RevokedCertificateEntries[0].SerialNumber.Cmp(cert.SerialNumber) == 0 {
+		t.Fatalf("superseded certificate not revoked: %+v", crl.RevokedCertificateEntries)
 	}
 	tx, _ := db.Begin(ctx)
 	if err := revokeNetworkCerts(ctx, tx, "d1", "retired"); err != nil {

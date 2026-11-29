@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -73,6 +74,10 @@ func runScript(body string, params map[string]string, timeoutMinutes int) (api.S
 	defer cancel()
 	argv := append(scriptInterpreter(body), f.Name())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	// on timeout the whole process group: what the script started (apt-get
+	// holding the dpkg lock) must not outlive it as an orphan
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	env := append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C")
 	keys := make([]string, 0, len(params))
 	for k := range params {

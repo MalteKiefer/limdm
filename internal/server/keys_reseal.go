@@ -29,7 +29,7 @@ func (s *Server) reseal(ctx context.Context, dry bool) (int, error) {
 	total := 0
 	var errs []error
 	for _, step := range []func(context.Context, bool) (int, error){
-		s.resealSettings, s.resealChannels, s.resealRecovery, s.resealItems, s.resealItemVersions,
+		s.resealSettings, s.resealStores, s.resealChannels, s.resealRecovery, s.resealItems, s.resealItemVersions,
 	} {
 		n, err := step(ctx, dry)
 		total += n
@@ -95,6 +95,67 @@ func (s *Server) resealSettings(ctx context.Context, dry bool) (int, error) {
 			continue
 		}
 		doc[f.json], _ = json.Marshal(out)
+		b, _ := json.Marshal(doc)
+		if _, err := s.db.Exec(ctx, `UPDATE settings SET value=$2 WHERE key=$1 AND value=$3::jsonb`, f.key, string(b), string(raw)); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}
+
+// resealStores: the secrets of the backup targets (settings "backup",
+// targets) and of the S3 package store (settings "packages", s3).
+func (s *Server) resealStores(ctx context.Context, dry bool) (int, error) {
+	n := 0
+	for _, f := range []struct{ key, json string }{{"backup", "targets"}, {"packages", "s3"}} {
+		var raw []byte
+		err := s.db.QueryRow(ctx, `SELECT value FROM settings WHERE key=$1`, f.key).Scan(&raw)
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return n, err
+		}
+		var doc map[string]json.RawMessage
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			return n, err
+		}
+		var targets []map[string]json.RawMessage
+		v := doc[f.json]
+		if f.key == "packages" {
+			v = json.RawMessage("[" + string(v) + "]")
+		}
+		if len(doc[f.json]) == 0 || json.Unmarshal(v, &targets) != nil {
+			continue
+		}
+		changed := 0
+		for _, t := range targets {
+			var name string
+			_ = json.Unmarshal(t["name"], &name)
+			for _, sf := range []struct{ json, field string }{{"secret_enc", ".secret"}, {"key_enc", ".key"}} {
+				var enc string
+				if json.Unmarshal(t[sf.json], &enc) != nil {
+					continue
+				}
+				out, ok, err := s.resealField("store."+name+sf.field, enc)
+				if err != nil {
+					return n, err
+				}
+				if ok {
+					changed++
+					t[sf.json], _ = json.Marshal(out)
+				}
+			}
+		}
+		n += changed
+		if dry || changed == 0 {
+			continue
+		}
+		if f.key == "packages" {
+			doc[f.json], _ = json.Marshal(targets[0])
+		} else {
+			doc[f.json], _ = json.Marshal(targets)
+		}
 		b, _ := json.Marshal(doc)
 		if _, err := s.db.Exec(ctx, `UPDATE settings SET value=$2 WHERE key=$1 AND value=$3::jsonb`, f.key, string(b), string(raw)); err != nil {
 			return n, err

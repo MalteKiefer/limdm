@@ -6,9 +6,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
+
+// Content tests read only files every user may read: a custom check needs
+// no second approval and must not test /etc/shadow line by line.
+func TestEvalFileContentNeedsWorldReadable(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "secret")
+	if err := os.WriteFile(p, []byte("root:$y$hash\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if st, d := fileWithin(5*time.Second, api.FileTest{Path: p, State: "present", Contains: `^root:\$y`}); st != fail || !strings.Contains(d, "not readable for every user") {
+		t.Fatalf("private file read: %s %s", st, d)
+	}
+}
 
 func TestCompare(t *testing.T) {
 	cases := []struct {
@@ -72,7 +85,8 @@ func TestEvalFileAndCustomPolicy(t *testing.T) {
 		{api.FileTest{Path: p, State: "present", MaxMode: "0644", Owner: me.Username}, pass},
 		{api.FileTest{Path: p, State: "present", MaxMode: "0600"}, fail},
 		{api.FileTest{Path: p, State: "present", Owner: "nobody-here"}, fail},
-		{api.FileTest{Path: p, State: "present", Contains: `^PermitRootLogin no$`}, pass},
+		{api.FileTest{Path: p, State: "present", Contains: `^PermitRootLogin no$`}, fail}, // 0640: not read
+		{api.FileTest{Path: "/etc/hosts", State: "present", NotContains: `^NO_SUCH_LINE_LIMDM$`}, pass},
 		{api.FileTest{Path: p, State: "present", NotContains: `^X11Forwarding yes`}, fail},
 		{api.FileTest{Path: p, State: "absent"}, fail},
 		{api.FileTest{Path: filepath.Join(dir, "none"), State: "absent"}, pass},

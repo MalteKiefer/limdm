@@ -82,7 +82,10 @@ func readJournal(cursor string, units []string, prio int) ([]api.LogLine, string
 		_, cur := parseJournal(out)
 		return nil, cur, nil
 	}
-	args := []string{"-o", "json", "--no-pager", "--after-cursor=" + cursor, "-p", strconv.Itoa(prio)}
+	// --all: without it journalctl prints fields over 4096 bytes as null and
+	// the line would ship empty; the fields are limited to those read
+	args := []string{"-o", "json", "--all", "--output-fields=" + strings.Join(append([]string{"MESSAGE", "PRIORITY", "_SYSTEMD_UNIT", "_HOSTNAME"}, journalFields...), ","),
+		"--no-pager", "--after-cursor=" + cursor, "-p", strconv.Itoa(prio)}
 	for _, u := range units {
 		args = append(args, "-u", u)
 	}
@@ -349,26 +352,28 @@ func openLogFile(p string, roots []string) (*os.File, os.FileInfo, error) {
 	if !logPathAllowed(real, roots) {
 		return nil, nil, fmt.Errorf("%s: resolves to %s, outside the allowed log locations", p, real)
 	}
-	dfi, err := os.Stat(dir)
+	// the directory is pinned without following any link: a directory of
+	// the path swapped for a link after the checks fails instead of
+	// leading the read elsewhere
+	d, err := openDirNoFollow(dir, false)
+	if err != nil {
+		return nil, nil, fmt.Errorf("%s: %w", dir, err)
+	}
+	defer d.Close()
+	dfi, err := d.Stat()
 	if err != nil {
 		return nil, nil, err
 	}
 	if !safeOwner(dfi) {
 		return nil, nil, fmt.Errorf("%s: writable by group or others and not owned by root", dir)
 	}
-	fd, err := unix.Open(real, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NOCTTY|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
+	f, err := openAtNoFollow(d, filepath.Base(real), unix.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK, 0)
 	if err != nil {
-		return nil, nil, fmt.Errorf("%s: %w", real, err) // a link as last component: ELOOP
+		return nil, nil, fmt.Errorf("%s: %w", real, err) // a link as last component
 	}
-	f := os.NewFile(uintptr(fd), real)
 	fi, err := f.Stat()
 	if err == nil && (!fi.Mode().IsRegular() || !safeOwner(fi)) {
 		err = fmt.Errorf("%s: not a regular file, or writable by group or others and not owned by root", real)
-	}
-	if err == nil { // the file opened is the one the real path names now
-		if lfi, lerr := os.Lstat(real); lerr != nil || !os.SameFile(fi, lfi) {
-			err = fmt.Errorf("%s: changed while it was opened", real)
-		}
 	}
 	if err != nil {
 		f.Close()
@@ -469,6 +474,9 @@ func (c *logCollector) collectFile(p string) {
 	}
 }
 
+// readChunk bounds what one readFileFrom call reads.
+var readChunk int64 = 4 << 20
+
 // readFileFrom reads complete lines of an opened file from offset (at most
 // 4 MiB and logPassMax lines); with final the last line counts without a
 // newline.
@@ -476,15 +484,18 @@ func readFileFrom(f *os.File, unit string, cur fileCursor, final bool) ([]api.Lo
 	if _, err := f.Seek(cur.Offset, io.SeekStart); err != nil {
 		return nil, cur.Offset, err
 	}
-	b, err := io.ReadAll(io.LimitReader(f, 4<<20))
+	b, err := io.ReadAll(io.LimitReader(f, readChunk))
 	if err != nil {
 		return nil, cur.Offset, err
 	}
+	// a full chunk without any newline is one overlong line: shipped as is
+	// (the collector truncates it), else the file would stall on it
+	overlong := int64(len(b)) == readChunk && bytes.IndexByte(b, '\n') < 0
 	var lines []api.LogLine
 	off, now := cur.Offset, time.Now().UTC()
 	for len(b) > 0 && len(lines) < logPassMax {
 		i := bytes.IndexByte(b, '\n')
-		if i < 0 && !final {
+		if i < 0 && !final && !overlong {
 			break // the writer is not done with this line
 		}
 		if i < 0 {

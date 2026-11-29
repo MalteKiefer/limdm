@@ -123,11 +123,33 @@ func TestMergeRepositoriesWithDisable(t *testing.T) {
 	}
 }
 
+func TestMergeRepositoriesPerFamily(t *testing.T) {
+	a := json.RawMessage(`{"repositories":[{"name":"docker","family":"debian"}]}`)
+	b := json.RawMessage(`{"repositories":[{"name":"docker","family":"fedora"},{"name":"docker","family":"debian","url":"new"}]}`)
+	out, _, err := mergeExtra(TypeRepositories, a, b)
+	if err != nil || strings.Count(string(out), `"name":"docker"`) != 2 || !strings.Contains(string(out), `"new"`) {
+		t.Fatalf("%s %v", out, err)
+	}
+}
+
 func TestMergeFlatpakLaterRemoteWins(t *testing.T) {
 	a := json.RawMessage(`{"remotes":[{"name":"flathub","url":"https://dl.flathub.org/repo/"}]}`)
 	b := json.RawMessage(`{"remotes":[{"name":"flathub","url":"https://dl.flathub.org/repo/","disabled":true}]}`)
 	out, _, err := mergeExtra(TypeFlatpak, a, b)
 	if err != nil || !strings.Contains(string(out), `"disabled":true`) {
 		t.Fatalf("later remote must win: %s %v", out, err)
+	}
+}
+
+func TestSSHPathOptions(t *testing.T) {
+	for _, ok := range []string{`{"Banner":"/etc/issue.net"}`, `{"AuthorizedKeysFile":".ssh/authorized_keys /etc/ssh/keys/admins"}`, `{"TrustedUserCAKeys":"/etc/ssh/ca.pub"}`} {
+		if err := valid(TypeSSH, `{"options":`+ok+`}`); err != nil {
+			t.Errorf("%s: %v", ok, err)
+		}
+	}
+	for _, bad := range []string{`{"Banner":"/etc/shadow"}`, `{"AuthorizedKeysFile":".ssh/authorized_keys /srv/keys"}`, `{"AuthorizedKeysFile":"../../srv/keys"}`, `{"TrustedUserCAKeys":"/etc/ssh/../../srv/ca"}`} {
+		if valid(TypeSSH, `{"options":`+bad+`}`) == nil {
+			t.Errorf("%s accepted", bad)
+		}
 	}
 }

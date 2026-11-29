@@ -3,7 +3,9 @@ package agent
 import (
 	"errors"
 	"maps"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -44,8 +46,13 @@ func (a *Agent) applyDconf(d *api.Dconf) error {
 	settings, locks := dconfFiles(d)
 	c1, e1 := writeOrRemove(dconfCustom, settings, 0o644)
 	c2, e2 := writeOrRemove(dconfCustomLocks, locks, 0o644)
-	if err := errors.Join(e1, e2); err != nil || !c1 && !c2 {
+	if err := errors.Join(e1, e2); err != nil {
 		return err
+	}
+	// unchanged files: done, unless a failed install or update in an
+	// earlier cycle left the compiled database older than its sources
+	if !c1 && !c2 && (settings == "" || !dconfStale()) {
+		return nil
 	}
 	if settings != "" {
 		if err := a.installFor("dconf"); err != nil {
@@ -56,4 +63,21 @@ func (a *Agent) applyDconf(d *api.Dconf) error {
 		return nil
 	}
 	return dconfUpdate(true, settings != "")
+}
+
+var dconfLocalDB = "/etc/dconf/db/local"
+
+// dconfStale reports whether the compiled local database is missing or
+// older than our keyfiles or their directories (a removal changes those).
+func dconfStale() bool {
+	db, err := os.Stat(dconfLocalDB)
+	if err != nil {
+		return true
+	}
+	for _, p := range []string{dconfCustom, dconfCustomLocks, filepath.Dir(dconfCustom), filepath.Dir(dconfCustomLocks)} {
+		if st, err := os.Stat(p); err == nil && st.ModTime().After(db.ModTime()) {
+			return true
+		}
+	}
+	return false
 }

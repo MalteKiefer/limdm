@@ -131,6 +131,14 @@ func TestBackupRestore(t *testing.T) {
 	if err := s.auditAction(ctx, "admin", "test.before", "x", "before the backup", func(pgx.Tx) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
+	// a log line: the new database has no partition for its day
+	logDay := time.Date(2026, 3, 4, 5, 0, 0, 0, time.UTC)
+	if err := ensureLogPartitions(ctx, s.db, logDay, logDay); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO device_logs(at, device_id, tenant_id, source, priority, message, dedup) VALUES ($1, 'd1', 1, 'journal', 6, 'hello', '\x01')`, logDay); err != nil {
+		t.Fatal(err)
+	}
 	id, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
@@ -139,8 +147,18 @@ func TestBackupRestore(t *testing.T) {
 	bc := defaultBackupConfig()
 	bc.Recipients = []string{id.Recipient().String()}
 	bc.Targets = []StoreTarget{{Name: "local", Kind: "local", Dir: store}}
+	bc.Keep = KeepRule{Days: 30} // zero rules stay zero, not the defaults
 	if err := s.saveBackupConfig(ctx, "admin", bc, "test"); err != nil {
 		t.Fatal(err)
+	}
+	if got, err := s.backupConfig(ctx, s.db); err != nil || got.Keep != (KeepRule{Days: 30}) {
+		t.Fatalf("keep read back as %+v %v", got.Keep, err)
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO log_archives(tenant_id, day, target, manifest, sha256, objects, lines, bytes, key_id) VALUES (1, '2026-03-01', 'local', 'm', 's', 1, 1, 1, 'k')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.deleteTarget(ctx, session{Role: "admin"}, "local"); err == nil {
+		t.Fatal("deleted the target archived log days are stored on")
 	}
 	res, err := s.runBackup(ctx, "admin", "test", "")
 	if err != nil {
@@ -195,10 +213,16 @@ func TestBackupRestore(t *testing.T) {
 	if err := restoreArchive(ctx, open, []age.Identity{id}, m, restoreOptions{DatabaseURL: cfg2.DatabaseURL, CADir: t.TempDir(), Window: time.Hour}); err == nil {
 		t.Fatal("restored over a database in use")
 	}
+	liveCur := auditKeyCur
+	auditKeyCur = "live"
 	report, err := checkRestored(ctx, cfg2, log, cfg2.DatabaseURL, cfg2.CADir)
 	if err != nil || !strings.Contains(report, "2 devices") {
 		t.Fatalf("restored: %q %v", report, err)
 	}
+	if auditKeyCur != "live" {
+		t.Fatal("checkRestored left the archive's audit key in place")
+	}
+	auditKeyCur = liveCur
 	rs, err := OpenKeys(ctx, cfg2, log)
 	if err != nil {
 		t.Fatal(err)
@@ -206,6 +230,10 @@ func TestBackupRestore(t *testing.T) {
 	defer rs.Close()
 	if pubHex(rs.cmdKey) != pubHex(s.cmdKey) || rs.tlsCA().Fingerprint() != s.tlsCA().Fingerprint() {
 		t.Fatal("restored keys differ")
+	}
+	var logs, applied int
+	if err := rs.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM device_logs), (SELECT count(*) FROM schema_applied)`).Scan(&logs, &applied); err != nil || logs != 1 || applied != 1 {
+		t.Fatalf("restored log lines %d, schema applied %d: %v", logs, applied, err)
 	}
 	cert := func(notBefore time.Time) *x509.Certificate {
 		key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -243,6 +271,17 @@ func TestBackupRestore(t *testing.T) {
 	}
 	if rs.restoreRepin(ctx, "d2", cert(time.Now())) {
 		t.Fatal("retired device pinned")
+	}
+
+	// a run no target takes is recorded as failed (targets '{}', not NULL)
+	bc.Targets = []StoreTarget{{Name: "local", Kind: "local", Dir: filepath.Join(archive, "not-a-dir")}}
+	if err := s.saveBackupConfig(ctx, "admin", bc, "test"); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := s.runBackup(ctx, "admin", "test", "")
+	var status string
+	if err == nil || s.db.QueryRow(ctx, `SELECT status FROM backups WHERE name=$1 ORDER BY id DESC LIMIT 1`, failed.Name).Scan(&status) != nil || status != "failed" {
+		t.Fatalf("failed run not recorded: %q %v", status, err)
 	}
 }
 

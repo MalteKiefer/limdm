@@ -4,6 +4,12 @@ import { contrast } from '../../lib/contrast'
 
 /** Splits a text area into entries: one per line or separated by spaces or commas. */
 export const lines = (text: string) => text.split(/[\s,]+/).filter(Boolean)
+/** Splits a comma separated list (group names may hold spaces). */
+export const commaList = (text: string) =>
+  text
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
 export const unlines = (list: readonly string[] | null | undefined) => (list ?? []).join('\n')
 
 const v4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/
@@ -47,7 +53,7 @@ export const roleGroupsText = (list: readonly RoleGroup[] | null | undefined) =>
 export const isPEM = (text: string) => !text.trim() || /-----BEGIN CERTIFICATE-----[\s\S]+-----END CERTIFICATE-----/.test(text)
 
 /** A syslog target udp://, tcp:// or tcp+tls://host:port, or empty. */
-export const isSyslog = (s: string) => !s || /^(udp|tcp|tcp\+tls):\/\/[^/:\s]+:\d{1,5}$/.test(s.trim())
+export const isSyslog = (s: string) => !s || /^(udp|tcp|tcp\+tls):\/\/([^/:\s[\]]+|\[[0-9a-fA-F:.]+\]):\d{1,5}$/.test(s.trim())
 
 /** Contrast of a brand color against white and the dark surface; AA needs 4.5 for text and 3 for large marks. */
 export function colorCheck(hex: string) {

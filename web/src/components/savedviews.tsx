@@ -90,7 +90,7 @@ function SaveViewDialog({ list, current, canShare, onClose }: { list: string; cu
       <div className="flex flex-col gap-4">
         <Field label={t('views.name')} required error={error}>
           {({ id, describedBy, invalid }) => (
-            <input id={id} className="field" aria-describedby={describedBy} aria-invalid={invalid || undefined} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && name.trim() && submit()} />
+            <input id={id} className="field" aria-describedby={describedBy} aria-invalid={invalid || undefined} value={name} maxLength={100} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && name.trim() && !save.isPending && submit()} />
           )}
         </Field>
         {canShare && (

@@ -86,7 +86,7 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"Device scope", "Device tags or directory groups that limit a helpdesk or auditor account or API token to some devices; empty means every device.", "console/roles/#console-users-and-roles"},
 	{"Enrollment token", "One time secret that lets a new device join and receive its client certificate. It can set the blueprint of the device.", "installation/after-first-sign-in/"},
 	{"Exception", "A check excluded on purpose (exclude in the compliance item); shown as excepted, never as passed.", "compliance/policy/#policy-comlimdmcompliance"},
-	{"Four eyes approval", "A second administrator approves wipe, lost mode, scripts, role changes and optionally recovery key views and remote shells before they run.", "concepts/four-eyes/"},
+	{"Four eyes approval", "A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, and optionally recovery key views and remote shells before they run.", "concepts/four-eyes/"},
 	{"Grace period", "How long a device with failing checks stays in grace before it counts as non-compliant (grace_hours). When it ends, the webhook is sent if notify is on; lock_after_hours locks the device that long after it became non-compliant (0 never locks).", "compliance/policy/#policy-comlimdmcompliance"},
 	{"L1 and L2", "Compliance levels. L1 is the baseline for every device (CIS Level 1, BSI basic). L2 adds strict checks (CIS Level 2) that can limit how a device is used.", "compliance/#levels"},
 	{"Library item", "A named, reusable declaration: a type plus JSON settings. Blueprints assign library items to devices.", "concepts/declarations-and-library/#library"},
@@ -231,7 +231,7 @@ func eventText(lang, text string) (key string, params []string, out string) {
 
 // checkDetailPrefixes are agent detail texts followed by device data.
 var checkDetailPrefixes = []string{"not encrypted: ", "encrypted: ", "missing: ", "not enforced: ", "empty password: ",
-	"other UID 0 accounts: ", "unapproved admins in ", "no recovery key escrowed for ", "update status unknown: ",
+	"other UID 0 accounts: ", "unapproved admins in ", "unapproved admins: ", "no recovery key escrowed for ", "update status unknown: ",
 	"osquery is not packaged for ", "GRUB password set in ", "documented exception (risk accepted)",
 	"neither AppArmor nor SELinux enabled, kernel security modules: "}
 
@@ -251,9 +251,9 @@ func (s *Server) blueprintSource(ctx context.Context, deviceID string) (bpSource
 	var prio *int
 	err := s.db.QueryRow(ctx, `SELECT d.blueprint_id IS NOT NULL,
 		(SELECT g.name FROM dir_users u JOIN dir_members m ON m.user_id=u.id JOIN blueprint_group_assignments a ON a.group_id=m.group_id
-		 JOIN dir_groups g ON g.id=a.group_id WHERE u.id=d.primary_user_id AND u.active ORDER BY a.priority, a.group_id LIMIT 1),
+		 JOIN dir_groups g ON g.id=a.group_id JOIN blueprints b ON b.id=a.blueprint_id AND (b.tenant_id=d.tenant_id OR b.tenant_id=1 AND b.shared) WHERE u.id=d.primary_user_id AND u.active ORDER BY a.priority, a.group_id LIMIT 1),
 		(SELECT a.priority FROM dir_users u JOIN dir_members m ON m.user_id=u.id JOIN blueprint_group_assignments a ON a.group_id=m.group_id
-		 WHERE u.id=d.primary_user_id AND u.active ORDER BY a.priority, a.group_id LIMIT 1)
+		 JOIN blueprints b ON b.id=a.blueprint_id AND (b.tenant_id=d.tenant_id OR b.tenant_id=1 AND b.shared) WHERE u.id=d.primary_user_id AND u.active ORDER BY a.priority, a.group_id LIMIT 1)
 		FROM devices d WHERE d.id=$1`, deviceID).Scan(&direct, &group, &prio)
 	switch {
 	case err != nil:

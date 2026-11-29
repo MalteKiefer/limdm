@@ -1,6 +1,10 @@
 package agent
 
 import (
+	"io"
+	"log/slog"
+	"os/user"
+	"strings"
 	"testing"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -31,5 +35,35 @@ func TestLocalUsersValidation(t *testing.T) {
 		if item(p).Validate() == nil {
 			t.Errorf("%s accepted", name)
 		}
+	}
+}
+
+// An account dropped from the declaration loses its declared groups and
+// sessions, and the lock is undone when it is declared unlocked again.
+func TestLocalUserUndeclaredLock(t *testing.T) {
+	me, err := user.Current()
+	if err != nil {
+		t.Skip(err)
+	}
+	_, calls := stubTools(t, "usermod", "gpasswd", "loginctl")
+	a := &Agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	a.state.LocalUsers = map[string]localUserState{me.Username: {Groups: []string{"docker"}}}
+	if err := a.applyLocalUsers(nil); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(calls(), "|")
+	for _, want := range []string{"gpasswd -d " + me.Username + " docker", "usermod -L -e 1 " + me.Username, "loginctl terminate-user " + me.Username} {
+		if !strings.Contains(got, want) {
+			t.Errorf("missing %q in %s", want, got)
+		}
+	}
+	if st := a.state.LocalUsers[me.Username]; !st.Locked || len(st.Groups) > 0 {
+		t.Fatalf("state %+v", st)
+	}
+	if err := a.applyLocalUsers(nil); err != nil || calls() != nil {
+		t.Fatal("locked again")
+	}
+	if !a.state.LocalUsers[me.Username].Locked {
+		t.Fatal("lock forgotten")
 	}
 }

@@ -161,6 +161,7 @@ export default {
   'config.problem.noRules': 'Une branche nécessite au moins une règle.',
   'config.problem.badRule': 'L’opérateur ne correspond pas au critère.',
   'config.problem.noValue': 'Valeur manquante.',
+  'config.problem.badShape': "Le JSON n'est pas une affectation valide : nœuds, branches ou règles sans les champs attendus.",
   'config.field.os.id': 'Système d’exploitation',
   'config.field.os.version': 'Version du système',
   'config.field.arch': 'Architecture',

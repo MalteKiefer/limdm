@@ -219,16 +219,18 @@ func portCovers(text string, p int) bool {
 }
 
 // RuleRisk is the risk of removing r: "ssh" for an inbound rule letting SSH
-// through, "server" for an outbound rule letting the agent reach serverPort,
-// each only where the default policy of that direction does not accept.
-func RuleRisk(r FirewallInvRule, pol FirewallPolicies, serverPort int) string {
+// through (port 22 or one of sshPorts), "server" for an outbound rule
+// letting the agent reach serverPort, each only where the default policy of
+// that direction does not accept.
+func RuleRisk(r FirewallInvRule, pol FirewallPolicies, serverPort int, sshPorts ...int) string {
 	if !r.accepts() || r.Iface == "lo" {
 		return ""
 	}
 	open := func(p string) bool { p = strings.ToLower(p); return p == "accept" || p == "allow" }
 	switch r.Direction {
 	case "in":
-		if !open(pol.In) && (r.Service == "ssh" || r.Service == "" && portCovers(r.Port, 22)) {
+		ssh := portCovers(r.Port, 22) || slices.ContainsFunc(sshPorts, func(p int) bool { return portCovers(r.Port, p) })
+		if !open(pol.In) && (r.Service == "ssh" || r.Service == "" && ssh) {
 			return "ssh"
 		}
 	case "out":

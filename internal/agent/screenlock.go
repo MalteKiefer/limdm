@@ -301,7 +301,7 @@ func runScreenLock(a *Agent) (string, string) {
 	if exists(dconfSettings) && !strings.Contains(readFile("/etc/dconf/profile/user"), "system-db:local") {
 		missing = append(missing, "/etc/dconf/profile/user")
 	}
-	for _, s := range idleSessions() {
+	for _, s := range idleSessions(sl.seconds) {
 		switch {
 		case !s.locked:
 			missing = append(missing, s.user+": no idle lock running in the "+s.kind+" session")
@@ -332,7 +332,8 @@ func fixScreenLock(a *Agent) error {
 			dconfChanged = true
 		}
 	}
-	errs = append(errs, dconfUpdate(dconfChanged, exists(dconfSettings)))
+	removed, err := removeStaleLockFiles(lockTargets(sl))
+	errs = append(errs, err, dconfUpdate(dconfChanged || removed, exists(dconfSettings)))
 	if !sl.allowAutologin {
 		for _, s := range autologinSettings() {
 			content := readFile(s.file)
@@ -350,6 +351,43 @@ func fixScreenLock(a *Agent) error {
 	}
 	a.ensureIdleLocks()
 	return errors.Join(errs...)
+}
+
+// staleLockFiles are the files lockTargets may write that the agent removes
+// again once they drop out of the targets. The GDM profile stays: GDM ships
+// the same file itself.
+var staleLockFiles = []string{dconfSettings, dconfLocks, gdmSettings, kdeLock, xfceLock, swayLock, sddmConf, lightdmConf}
+
+// removeStaleLockFiles deletes the files LiMDM wrote that targets no longer
+// has (a login screen key turned off, the declaration removed); it reports
+// whether a dconf file went, which needs dconf update.
+func removeStaleLockFiles(targets map[string]string) (bool, error) {
+	dconf := false
+	var errs []error
+	for _, f := range staleLockFiles {
+		if _, ok := targets[f]; ok || !strings.Contains(readFile(f), "Managed by LiMDM") {
+			continue
+		}
+		if err := os.Remove(f); err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		dconf = dconf || strings.HasPrefix(f, "/etc/dconf/")
+	}
+	return dconf, errors.Join(errs...)
+}
+
+// revertScreenLock removes the screen lock and login screen files once the
+// declaration is gone; fixScreenLock does it for the keys of a declaration.
+func (a *Agent) revertScreenLock() error {
+	if a.pol.ScreenLockSeconds > 0 {
+		return nil
+	}
+	removed, err := removeStaleLockFiles(nil)
+	if !removed {
+		return err
+	}
+	return errors.Join(err, dconfUpdate(true, false))
 }
 
 // ---- idle lock for compositors and window managers ----
@@ -374,10 +412,27 @@ var (
 	idleFallback = map[string]*os.Process{}
 )
 
+// idleLocker is the agent's idle locker for a session kind, nil when its
+// tools are missing.
+func idleLocker(kind string, seconds int) []string {
+	switch {
+	case kind == "wayland" && hasCmd("swayidle") && hasCmd("swaylock"):
+		return append([]string{"swayidle"}, swayIdleArgs(seconds)...)
+	case kind == "x11" && hasCmd("xss-lock") && hasCmd("i3lock"):
+		return []string{"xss-lock", "--transfer-sleep-lock", "--", "i3lock", "-n", "-c", "000000"}
+	}
+	return nil
+}
+
 // ownLockerRuns: only the agent's own locker counts, never a process that
-// merely has a locker's name.
-func ownLockerRuns(s graphicalSession) bool {
-	if _, err := run(10*time.Second, "systemctl", "--user", "--machine="+s.user+"@.host", "is-active", "--quiet", "limdm-idle-lock"); err == nil {
+// merely has a locker's name. The limdm-idle-lock unit lives in the user's
+// own service manager, where the user can start anything under that name:
+// its main process must run the trusted locker binary with the agent's
+// arguments (argv).
+func ownLockerRuns(s graphicalSession, argv []string) bool {
+	out, err := run(10*time.Second, "systemctl", "--user", "--machine="+s.user+"@.host", "show", "-p", "MainPID", "--value", "limdm-idle-lock")
+	if pid := strings.TrimSpace(out); err == nil && len(argv) > 0 && pid != "" && pid != "0" &&
+		trustedExe(pid, map[string]bool{argv[0]: true}) && sameArgs(readFile("/proc/"+pid+"/cmdline"), argv) {
 		return true
 	}
 	idleMu.Lock()
@@ -393,7 +448,14 @@ func ownLockerRuns(s graphicalSession) bool {
 	return true
 }
 
-// userProcs maps uid to the names of its running processes.
+// sameArgs: a /proc cmdline runs argv (the program by any path).
+func sameArgs(cmdline string, argv []string) bool {
+	got := strings.Split(strings.TrimSuffix(cmdline, "\x00"), "\x00")
+	return len(got) == len(argv) && filepath.Base(got[0]) == argv[0] && slices.Equal(got[1:], argv[1:])
+}
+
+// userProcs maps uid to the names of its running processes: the command
+// name and the binary (a symbolic link renames the command, not the binary).
 func userProcs() map[string]map[string]bool {
 	procs := map[string]map[string]bool{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
@@ -411,13 +473,17 @@ func userProcs() map[string]map[string]bool {
 			procs[uid] = map[string]bool{}
 		}
 		procs[uid][strings.TrimSpace(string(comm))] = true
+		if exe, err := os.Readlink(d + "/exe"); err == nil {
+			procs[uid][filepath.Base(exe)] = true
+		}
 	}
 	return procs
 }
 
 // idleSessions lists graphical sessions of compositors and window managers
-// without a screen locker of their own, and whether the agent's locker runs.
-func idleSessions() []idleSession {
+// without a screen locker of their own, and whether the agent's locker runs
+// (for an idle time of seconds).
+func idleSessions(seconds int) []idleSession {
 	procs := userProcs()
 	var res []idleSession
 	for _, s := range graphicalSessions() {
@@ -436,7 +502,7 @@ func idleSessions() []idleSession {
 		if kind == "" {
 			continue // a desktop environment with its own locker, configured above
 		}
-		res = append(res, idleSession{user: s.user, uid: s.uid, kind: kind, env: s.env, locked: ownLockerRuns(s), screenLocked: lockerRunning(p)})
+		res = append(res, idleSession{user: s.user, uid: s.uid, kind: kind, env: s.env, locked: ownLockerRuns(s, idleLocker(kind, seconds)), screenLocked: lockerRunning(p)})
 	}
 	return res
 }
@@ -472,7 +538,7 @@ func (a *Agent) ensureIdleLocks() {
 		return
 	}
 	seconds := a.policy().ScreenLockSeconds
-	for _, s := range idleSessions() {
+	for _, s := range idleSessions(seconds) {
 		if s.kind == "x11" && hasCmd("xset") && xTimeout(s) != seconds {
 			// xss-lock follows the X screensaver timeout; a user's "xset s off" is undone here
 			_, _ = run(10*time.Second, "runuser", append(append([]string{"-u", s.user, "--", "env"}, s.env...), "xset", "s", strconv.Itoa(seconds), strconv.Itoa(seconds))...)
@@ -480,15 +546,12 @@ func (a *Agent) ensureIdleLocks() {
 		if s.locked {
 			continue
 		}
-		var argv []string
-		switch {
-		case s.kind == "wayland" && hasCmd("swayidle") && hasCmd("swaylock"):
-			argv = append([]string{"swayidle"}, swayIdleArgs(seconds)...)
-		case s.kind == "x11" && hasCmd("xss-lock") && hasCmd("i3lock"):
-			argv = []string{"xss-lock", "--transfer-sleep-lock", "--", "i3lock", "-n", "-c", "000000"}
-		default:
+		argv := idleLocker(s.kind, seconds)
+		if argv == nil {
 			continue // tools missing: ensureDependencies installs them
 		}
+		// a unit of that name the user started is not the agent's: replaced
+		_, _ = run(10*time.Second, "systemctl", "--user", "--machine="+s.user+"@.host", "stop", "limdm-idle-lock")
 		args := []string{"--user", "--machine=" + s.user + "@.host", "--collect", "--quiet", "--unit=limdm-idle-lock"}
 		for _, kv := range s.env {
 			args = append(args, "--setenv="+kv)

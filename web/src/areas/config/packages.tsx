@@ -182,8 +182,8 @@ function UploadCard({ kinds, limitMB, fourEyes }: { kinds: string[]; limitMB: nu
                 const f = e.target.files?.[0]
                 setFile(f)
                 if (f && !name) setName(f.name.replace(/\.(deb|rpm|apk|flatpak|sh|pkg\.tar\.(zst|xz))$/, '').replace(/[^A-Za-z0-9._+-]/g, '-').slice(0, 100))
-                const ext = f?.name.match(/\.(deb|rpm|apk|flatpak|sh)$/)?.[1]
-                if (ext) setKind(ext === 'sh' ? 'script' : ext)
+                const ext = f?.name.match(/\.(deb|rpm|apk|flatpak|sh|pkg\.tar\.(?:zst|xz))$/)?.[1]
+                if (ext) setKind(ext === 'sh' ? 'script' : ext.startsWith('pkg.') ? 'pacman' : ext)
               }}
             />
           )}

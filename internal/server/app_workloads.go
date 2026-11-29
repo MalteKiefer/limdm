@@ -257,7 +257,7 @@ func (s *Server) apiWorkloads(w http.ResponseWriter, r *http.Request, c apiCalle
 		problemField(w, http.StatusUnprocessableEntity, "kind", "unknown workload kind")
 		return
 	}
-	scope, args := scopeCond(c.sess(), 4)
+	scope, args := scopeCond(c.sess(), 3)
 	rows, err := s.db.Query(r.Context(), `SELECT d.id, d.hostname, it FROM device_workloads x JOIN devices d ON d.id = x.device_id,
 		jsonb_array_elements(x.inventory->'items') it
 		WHERE NOT d.retired AND ($1 = '' OR it->>'kind' = $1) AND ($2 = '' OR it->>'state' = $2) AND ($3 = '' OR strpos(lower(it->>'image'), lower($3)) > 0) AND `+scope+`

@@ -179,8 +179,43 @@ func TestAppConfigAPI(t *testing.T) {
 	}
 	code, body = call(auditor, "GET", "/api/v1/config/blueprints", "")
 	want(code, body, 200, `"pilot_of":`+itoa(dev))
+	// neither the original nor the copy can be deleted while the pilot runs
+	var copyID int64
+	_ = db.QueryRow(ctx, `SELECT id FROM blueprints WHERE name='dev.pilot'`).Scan(&copyID)
+	is(409)(call(admin, "DELETE", "/api/v1/blueprints/"+itoa(copyID), ""))
+	is(409)(call(admin, "DELETE", "/api/v1/blueprints/"+itoa(dev), ""))
 	code, body = call(admin, "POST", "/api/v1/config/blueprints/"+itoa(dev)+"/pilot/promote", "")
 	want(code, body, 200, `"promote"`)
+	// a save of the original during the pilot is not overwritten by promote
+	is(201)(call(admin, "POST", "/api/v1/config/blueprints/"+itoa(dev)+"/pilot", `{"tree":[],"devices":["d1"]}`))
+	if _, err := db.Exec(ctx, `UPDATE blueprints SET updated_at=now() + interval '1 second' WHERE id=$1`, dev); err != nil {
+		t.Fatal(err)
+	}
+	is(409)(call(admin, "POST", "/api/v1/config/blueprints/"+itoa(dev)+"/pilot/promote", ""))
+	is(200)(call(admin, "POST", "/api/v1/config/blueprints/"+itoa(dev)+"/pilot/abort", ""))
+
+	// inheritance: no cycles, no chain longer than blueprintChain resolves,
+	// counting the descendants; a parent with children is not deleted
+	parent := dev
+	var chain []int64
+	for i := range 10 { // dev and 10 descendants: 11 blueprints, the longest chain
+		code, body = call(admin, "POST", "/api/v1/blueprints", `{"name":"c`+itoa(int64(i))+`","parent_id":`+itoa(parent)+`,"tree":[]}`)
+		want(code, body, 201, `"c`)
+		_ = db.QueryRow(ctx, `SELECT id FROM blueprints WHERE name=$1`, "c"+itoa(int64(i))).Scan(&parent)
+		chain = append(chain, parent)
+	}
+	is(422)(call(admin, "POST", "/api/v1/blueprints", `{"name":"deep","parent_id":`+itoa(parent)+`,"tree":[]}`))
+	code, body = call(admin, "POST", "/api/v1/blueprints", `{"name":"top","tree":[]}`)
+	want(code, body, 201, `"top"`)
+	var top int64
+	_ = db.QueryRow(ctx, `SELECT id FROM blueprints WHERE name='top'`).Scan(&top)
+	is(422)(call(admin, "PUT", "/api/v1/blueprints/"+itoa(dev), `{"name":"dev","parent_id":`+itoa(top)+`,"tree":[]}`))          // c9 would be 12th
+	is(422)(call(admin, "PUT", "/api/v1/blueprints/"+itoa(chain[7]), `{"name":"c7","parent_id":`+itoa(chain[9])+`,"tree":[]}`)) // cycle
+	is(409)(call(admin, "DELETE", "/api/v1/blueprints/"+itoa(chain[8]), ""))
+	for i := len(chain) - 1; i >= 0; i-- {
+		is(204)(call(admin, "DELETE", "/api/v1/blueprints/"+itoa(chain[i]), ""))
+	}
+	is(204)(call(admin, "DELETE", "/api/v1/blueprints/"+itoa(top), ""))
 	var tree string
 	_ = db.QueryRow(ctx, `SELECT b.tree::text FROM devices d JOIN blueprints b ON b.id=d.blueprint_id WHERE d.id='d1'`).Scan(&tree)
 	if tree != "[]" {
@@ -345,4 +380,25 @@ line2', now(), now())`); err != nil {
 		t.Fatalf("script results: %s", body)
 	}
 	is(422)(call(auditor, "GET", "/api/v1/config/scripts/results", ""))
+	// tenant bound and tag scoped callers number the scope after the one argument
+	for _, c := range []apiCaller{{Role: "auditor", Tenant: 1}, {Role: "auditor", Tags: []string{"nope"}}} {
+		rec := httptest.NewRecorder()
+		s.apiConfigScriptResults(rec, httptest.NewRequest("GET", "/api/v1/config/scripts/results?name=cleanup", nil), c)
+		if rec.Code != 200 {
+			t.Fatalf("scoped script results %+v: %d %s", c, rec.Code, rec.Body)
+		}
+		rec = httptest.NewRecorder()
+		req := httptest.NewRequest("POST", "/api/v1/config/library/render", strings.NewReader(`{"type":"com.limdm.files","device":"d1","payload":`+tplFiles+`}`))
+		req.Header.Set("Content-Type", "application/json")
+		s.apiConfigItemRender(rec, req, c)
+		if rec.Code != 200 && rec.Code != 422 {
+			t.Fatalf("scoped render %+v: %d %s", c, rec.Code, rec.Body)
+		}
+	}
+	// JSONB comes back normalized with a space after the colon
+	if !hasTemplate(api.LibraryItem{Type: api.TypeFiles, Payload: json.RawMessage(`{"files": [{"path": "/x", "template": true}]}`)}) ||
+		!hasTemplate(api.LibraryItem{Type: api.TypeFirewall, Payload: json.RawMessage(`{"enforce": true, "template": true}`)}) ||
+		hasTemplate(api.LibraryItem{Type: api.TypeFiles, Payload: json.RawMessage(`{"files": [{"path": "/x", "content": "\"template\": true"}]}`)}) {
+		t.Fatal("hasTemplate on JSONB text")
+	}
 }

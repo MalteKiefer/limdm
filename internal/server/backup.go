@@ -141,6 +141,14 @@ func (s *Server) backupConfig(ctx context.Context, q querier) (BackupConfig, err
 	if err != nil {
 		return c, err
 	}
+	// a saved keep replaces the default as a whole: its zero rules are
+	// left out of the document (omitempty) and must not fall back
+	var probe struct {
+		Keep json.RawMessage `json:"keep"`
+	}
+	if json.Unmarshal(raw, &probe) == nil && probe.Keep != nil {
+		c.Keep = KeepRule{}
+	}
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return c, err
 	}
@@ -265,8 +273,12 @@ func (s *Server) runBackup(ctx context.Context, actor, reason, schedule string) 
 		status, detail = "failed", fmt.Sprintf("%s reason=%q: %v", res.Name, reason, err)
 	}
 	keysHash, _ := s.keysHash()
+	targets := res.Targets
+	if targets == nil {
+		targets = []string{} // NULL violates backups.targets NOT NULL and loses the failed run
+	}
 	if _, dbErr := s.db.Exec(ctx, `INSERT INTO backups(name, reason, actor, size, sha256, targets, status, error, keys_hash, server_version, started_at, schedule)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now(), $11)`, res.Name, reason, actor, res.Size, res.SHA256, res.Targets, status, errText(err), keysHash, Version, schedule); dbErr != nil {
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, now(), $11)`, res.Name, reason, actor, res.Size, res.SHA256, targets, status, errText(err), keysHash, Version, schedule); dbErr != nil {
 		s.log.Error("record backup", "err", dbErr)
 	}
 	action := "backup.create"
@@ -448,9 +460,14 @@ func addFile(tw *tar.Writer, m *backupManifest, name, file string) error {
 }
 
 // addDir adds the regular files below dir as prefix/..., without skip and
-// without staged (*.tmp) files.
+// without staged files (*.tmp, and .put-* of localStore.Put, which grow
+// while they are written). A file removed during the walk (a package
+// deleted or an upload renamed into place) is left out.
 func addDir(tw *tar.Writer, m *backupManifest, prefix, dir, skip string) error {
 	return filepath.WalkDir(dir, func(p string, d os.DirEntry, err error) error {
+		if errors.Is(err, os.ErrNotExist) && p != dir {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -460,14 +477,17 @@ func addDir(tw *tar.Writer, m *backupManifest, prefix, dir, skip string) error {
 			}
 			return nil
 		}
-		if !d.Type().IsRegular() || strings.HasSuffix(p, ".tmp") {
+		if !d.Type().IsRegular() || strings.HasSuffix(p, ".tmp") || strings.HasPrefix(d.Name(), ".put-") {
 			return nil
 		}
 		rel, err := filepath.Rel(dir, p)
 		if err != nil {
 			return err
 		}
-		return addFile(tw, m, prefix+"/"+filepath.ToSlash(rel), p)
+		if err := addFile(tw, m, prefix+"/"+filepath.ToSlash(rel), p); !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
 	})
 }
 
@@ -479,7 +499,9 @@ func (s *Server) exportDatabase(ctx context.Context, tw *tar.Writer, m *backupMa
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
+	// the snapshot stays open, idle, while each table is compressed and
+	// encrypted into the archive
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL idle_in_transaction_session_timeout = 0`); err != nil {
 		return err
 	}
 	if m.Tables, err = dbTables(ctx, tx); err != nil {

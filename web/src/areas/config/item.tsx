@@ -15,7 +15,7 @@ import { EmptyState, ErrorState, LoadingState, errorText } from '../../component
 import { toast } from '../../components/toast'
 import { Badge, Modal, PageHeader, Segmented } from '../../components/ui'
 import { useT } from '../../i18n'
-import { previewItem, useDeleteItem, useTemplate, useLibrary, usePackages, useSaveItem, useSchema, useTypes, type ItemInput } from './api'
+import { etagOf, previewItem, useDeleteItem, useTemplate, useLibrary, usePackages, useSaveItem, useSchema, useTypes, type ItemInput } from './api'
 import { Impact, PreviewDiff, Versions } from './components'
 import { HostnameWarning } from './hostname'
 import { ScriptRuns, TemplatePreview, usesTemplate } from './templates'
@@ -67,7 +67,7 @@ export function LibraryItemPage() {
       {deleted || view === 'versions' ? (
         <>
           <PageHeader title={stored?.name ?? deleted?.name ?? ''} sub={t('config.versionsSub')} />
-          <Versions kind="library" id={num!} />
+          <Versions kind="library" id={num!} readOnly={stored?.read_only} />
         </>
       ) : (
         <ItemEditor key={id} stored={stored} type={stored?.type ?? tpl.data?.type ?? s.type ?? ''} prefill={prefill} />
@@ -76,7 +76,7 @@ export function LibraryItemPage() {
   )
 }
 
-function ItemEditor({ stored, type, prefill }: { stored?: ItemInput & { used_by: string[]; read_only: boolean; invalid: boolean }; type: string; prefill?: { name: string; description?: string; payload: Obj } }) {
+function ItemEditor({ stored, type, prefill }: { stored?: ItemInput & { used_by: string[]; read_only: boolean; invalid: boolean; updated_at?: string }; type: string; prefill?: { name: string; description?: string; payload: Obj } }) {
   const t = useT()
   const nav = useNavigate()
   const me = useMe()
@@ -97,6 +97,7 @@ function ItemEditor({ stored, type, prefill }: { stored?: ItemInput & { used_by:
   const [panel, setPanel] = useState<'impact' | 'diff'>('impact')
   const [serverErr, setServerErr] = useState<{ field?: string; msg: string }>()
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [etag, setEtag] = useState(() => etagOf(stored?.updated_at)) // the version this editor started from
 
   const errors = useMemo(() => (schema.data ? validate(schema.data, payload) : {}), [schema.data, payload])
   const jsonState = parseJSON(json)
@@ -124,21 +125,24 @@ function ItemEditor({ stored, type, prefill }: { stored?: ItemInput & { used_by:
     setPayload(initial.payload)
     setJson(pretty(initial.payload))
     setServerErr(undefined)
+    setEtag(etagOf(stored?.updated_at)) // discard adopts the stored version
   }
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
     if (!input) return
     setServerErr(undefined)
-    save.mutate(input, {
+    save.mutate({ ...input, etag }, {
       onSuccess: (r) => {
+        if (r.etag) setEtag(r.etag)
         toast(t(r.pending ? 'config.pendingToast' : 'config.savedToast', { name: input.name }))
         if (r.pending) void nav({ to: '/config', search: { tab: 'library' } })
         else if (!stored && r.id) void nav({ to: '/config/library/$id', params: { id: String(r.id) }, replace: true })
       },
       onError: (err) => {
         const field = err instanceof ApiError ? err.problem.field : undefined
-        setServerErr({ field, msg: errorText(err) })
-        toast(errorText(err), 'error')
+        const msg = err instanceof ApiError && err.status === 412 ? t('config.conflict') : errorText(err)
+        setServerErr({ field, msg })
+        toast(msg, 'error')
       },
     })
   }

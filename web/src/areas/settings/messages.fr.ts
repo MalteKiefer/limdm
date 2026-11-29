@@ -147,7 +147,7 @@ export default {
   'settings.approvals.sub': 'Les actions critiques attendent qu’un second administrateur les approuve dans la boîte de réception.',
   'settings.approvals.title': 'Approbation',
   'settings.approvals.help':
-    'Effacement, mode perdu, scripts, éléments de bibliothèque avec droits root, applications obligatoires avec source de paquets, nouveaux administrateurs, jetons API admin et changements de rôle. Le demandeur ne peut jamais approuver lui-même ; les demandes expirent après 24 heures.',
+    'Effacement, mode perdu, scripts, éléments de bibliothèque avec droits root, applications obligatoires avec source de paquets, nouveaux administrateurs, jetons API admin, changements de rôle et modifications de paramètres qui désactivent les quatre yeux ou ses options, changent le SSO ou activent la connexion locale. Le demandeur ne peut jamais approuver lui-même ; les demandes expirent après 24 heures.',
   'settings.approvals.toggle': 'Exiger l’approbation d’un second administrateur',
   'settings.approvals.twoAdmins': 'Nécessite au moins deux administrateurs actifs.',
   'settings.approvals.recovery': 'Aussi pour afficher les clés de récupération',

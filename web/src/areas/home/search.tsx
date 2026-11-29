@@ -15,6 +15,18 @@ const has = (term: string, ...v: (string | undefined)[]) => v.some((x) => x?.toL
 
 type Go = (to: string, search?: Record<string, string>) => void
 
+/** Every page of a cursor paged list (the server returns 100 rows by default). */
+async function allPages<T>(get: (cursor?: string) => Promise<{ items?: T[]; next_cursor?: string }>): Promise<T[]> {
+  const out: T[] = []
+  let cursor: string | undefined
+  do {
+    const p = await get(cursor)
+    out.push(...(p.items ?? []))
+    cursor = p.next_cursor || undefined
+  } while (cursor)
+  return out
+}
+
 export function SearchResults({ term, group, go }: { term: string; group: string; go: Go }) {
   const t = useT()
   const canAudit = useCan('audit')
@@ -24,8 +36,8 @@ export function SearchResults({ term, group, go }: { term: string; group: string
     enabled: on,
     queryFn: () => unwrap(api.GET('/api/v1/approvals', { params: { query: { status: 'pending', limit: 500 } } })).then((p) => p.items ?? []),
   })
-  const items = useQuery({ queryKey: ['config', 'search', 'library'], enabled: on, staleTime: 60_000, queryFn: () => unwrap(api.GET('/api/v1/library-items')).then((p) => p.items ?? []) })
-  const blueprints = useQuery({ queryKey: ['config', 'search', 'blueprints'], enabled: on, staleTime: 60_000, queryFn: () => unwrap(api.GET('/api/v1/blueprints')).then((p) => p.items ?? []) })
+  const items = useQuery({ queryKey: ['config', 'search', 'library'], enabled: on, staleTime: 60_000, queryFn: () => allPages((cursor) => unwrap(api.GET('/api/v1/library-items', { params: { query: { limit: 500, cursor } } }))) })
+  const blueprints = useQuery({ queryKey: ['config', 'search', 'blueprints'], enabled: on, staleTime: 60_000, queryFn: () => allPages((cursor) => unwrap(api.GET('/api/v1/blueprints', { params: { query: { limit: 500, cursor } } }))) })
   const audit = useQuery({
     queryKey: ['activity', 'search', term],
     enabled: on && canAudit,

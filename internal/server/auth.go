@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
 	"slices"
 	"strings"
 	"time"
@@ -219,7 +220,8 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) roleFor(ctx context.Context, email string, verified bool, hd string, groups []string) string {
-	if !verified || email == "" {
+	// only a plain address: "local:<name>" would name a local account
+	if addr, err := mail.ParseAddress(email); !verified || err != nil || addr.Address != email || strings.HasPrefix(email, localPrefix) {
 		return ""
 	}
 	if set := s.settings(); !api.DomainAllowed(set.OIDCIssuer, email, hd, set.AllowedDomain) {

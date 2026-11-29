@@ -94,6 +94,24 @@ var (
 	polkitResults = []string{"yes", "no", "auth_self", "auth_self_keep", "auth_admin", "auth_admin_keep"}
 )
 
+// polkitRootActions give a root shell when granted: pkexec, machinectl
+// shell root@.host, systemd-run --uid=0 and the manager environment.
+// Entries ending in "." are whole namespaces.
+var polkitRootActions = []string{"org.freedesktop.policykit.", "org.freedesktop.machine1.",
+	"org.freedesktop.systemd1.manage-units", "org.freedesktop.systemd1.manage-unit-files", "org.freedesktop.systemd1.set-environment"}
+
+// polkitGrantsRoot reports whether action a (or the prefix a.*) covers one
+// of polkitRootActions.
+func polkitGrantsRoot(a string) bool {
+	base, wild := strings.CutSuffix(a, ".*")
+	for _, d := range polkitRootActions {
+		if strings.HasPrefix(a, d) || wild && strings.HasPrefix(d, base+".") {
+			return true
+		}
+	}
+	return false
+}
+
 func init() {
 	Types[TypeDiskEncryption] = `{"escrow": true, "rotate_after_view": true, "require_all": true, "exclude": ["/boot"]}`
 	Types[TypePolkit] = `{"rules": [{"name": "network", "actions": ["org.freedesktop.NetworkManager.*"], "groups": ["netdev"], "result": "yes", "local_active_only": true}, {"name": "printers", "actions": ["org.opensuse.cupspkhelper.mechanism.*"], "groups": [], "result": "auth_self_keep", "local_active_only": true}]}`
@@ -192,9 +210,9 @@ func (d Declaration) applySecurity(p *Policy) (bool, error) {
 				if !polkitAction.MatchString(a) {
 					bad("polkit rule %q: invalid action %q", r.Name, a)
 				}
-				// pkexec grants a root shell; never hand it out through policy
-				if strings.HasPrefix(a, "org.freedesktop.policykit.") {
-					bad("polkit rule %q: org.freedesktop.policykit actions cannot be managed", r.Name)
+				// rules that deny or require the admin password stay possible
+				if !strings.HasPrefix(r.Result, "auth_admin") && r.Result != "no" && polkitGrantsRoot(a) {
+					bad("polkit rule %q: %s grants root and cannot be managed", r.Name, a)
 				}
 			}
 			for _, g := range r.Groups {

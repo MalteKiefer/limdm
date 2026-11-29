@@ -197,6 +197,8 @@ nfpms:
     scripts:
       preinstall: packaging/server-preinstall.sh
       postinstall: packaging/server-postinstall.sh
+      preremove: packaging/server-preremove.sh
+      postremove: packaging/server-postremove.sh
 
 dockers_v2:
   - id: server

@@ -35,9 +35,25 @@ func deviceTemplateVars(ctx context.Context, q querier, deviceID string) (api.Te
 	return v, err
 }
 
-// hasTemplate reports whether an item needs rendering.
+// hasTemplate reports whether an item needs rendering. The payload is
+// decoded: PostgreSQL returns JSONB normalized ("template": true).
 func hasTemplate(it api.LibraryItem) bool {
-	return (it.Type == api.TypeFiles || it.Type == api.TypeFirewall) && strings.Contains(string(it.Payload), `"template":true`) ||
+	var p struct {
+		Template bool `json:"template"`
+		Files    []struct {
+			Template bool `json:"template"`
+		} `json:"files"`
+	}
+	tpl := func() bool {
+		if json.Unmarshal(it.Payload, &p) != nil {
+			return false
+		}
+		for _, f := range p.Files {
+			p.Template = p.Template || f.Template
+		}
+		return p.Template
+	}
+	return (it.Type == api.TypeFiles || it.Type == api.TypeFirewall) && tpl() ||
 		it.Type == api.TypeHostname && api.IsTemplate(string(it.Payload)) ||
 		it.Type == api.TypeLogging // off on personal devices (logs_decl.go)
 }
@@ -89,7 +105,7 @@ func (s *Server) apiConfigItemRender(w http.ResponseWriter, r *http.Request, c a
 		s.apiFail(w, invalid("payload", err))
 		return
 	}
-	cond, args := scopeCond(c.sess(), 2)
+	cond, args := scopeCond(c.sess(), 1)
 	var id string
 	err := s.db.QueryRow(ctx, `SELECT d.id FROM devices d WHERE (d.id = $1 OR lower(d.hostname) = lower($1)) AND NOT d.retired AND `+cond+`
 		ORDER BY d.id = $1 DESC, d.last_seen DESC NULLS LAST LIMIT 1`, append([]any{strings.TrimSpace(body.Device)}, args...)...).Scan(&id)
@@ -138,7 +154,7 @@ func (s *Server) apiConfigScriptResults(w http.ResponseWriter, r *http.Request, 
 		problemField(w, http.StatusUnprocessableEntity, "name", "script name required")
 		return
 	}
-	cond, args := scopeCond(c.sess(), 2)
+	cond, args := scopeCond(c.sess(), 1)
 	rows, err := s.db.Query(r.Context(), `SELECT DISTINCT ON (x.device_id) x.device_id, d.hostname, x.exit_code, x.started_at, x.ended_at, x.stdout, x.stderr
 		FROM script_results x JOIN devices d ON d.id = x.device_id
 		WHERE x.name = $1 AND x.command_id IS NULL AND NOT d.retired AND `+cond+`

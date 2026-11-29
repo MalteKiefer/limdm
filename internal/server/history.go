@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"math"
 	"time"
 
@@ -36,14 +35,8 @@ func (s *Server) historyLoop(ctx context.Context) {
 				s.log.Error("audit verification", "err", err)
 			} else {
 				// shown on the audit page next to the incremental result, on every instance
-				prev, err := s.storeAuditVerification(ctx, broken)
-				if err != nil {
+				if err := s.recordAuditVerification(ctx, broken); err != nil {
 					s.log.Error("store audit verification", "err", err)
-				}
-				if err == nil && broken != 0 && prev != broken {
-					s.notify(notice{Type: "audit.broken", Severity: "critical", Title: "Audit log verification failed",
-						Text: fmt.Sprintf("The hash chain of the audit log is broken at entry %d: entries were changed or removed outside LiMDM.", broken),
-						URL:  s.cfg.PublicURL + "/audit"})
 				}
 				if broken != 0 {
 					s.log.Error("audit log hash chain broken", "entry", broken)

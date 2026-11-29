@@ -12,6 +12,8 @@ export type PaletteCommand = {
   icon: LucideIcon
   /** Extra words the palette matches on. */
   keywords?: string
+  /** Shown only to callers with this permission. */
+  permission?: Permission
   run: (go: (to: string, search?: Record<string, string>) => void) => void
 }
 

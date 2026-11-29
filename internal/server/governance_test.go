@@ -333,6 +333,21 @@ func TestGovernance(t *testing.T) {
 	if n != 0 {
 		t.Fatal("device not deleted")
 	}
+	var delTenant *int64
+	db.QueryRow(ctx, `SELECT tenant_id FROM audit_log WHERE action='device.delete' AND target='d2'`).Scan(&delTenant)
+	if delTenant == nil {
+		t.Fatal("device.delete audited without the tenant")
+	}
+	// old protective commands go, the newest of each type stays
+	must(`INSERT INTO commands(device_id, type, status, created_by, updated_at) VALUES
+		('d1', 'lock', 'ok', 'a@x.de', now() - interval '5000 days'), ('d1', 'lock', 'ok', 'a@x.de', now() - interval '4000 days')`)
+	if err := s.prune(ctx); err != nil {
+		t.Fatal(err)
+	}
+	db.QueryRow(ctx, `SELECT count(*) FROM commands WHERE device_id='d1' AND type='lock' AND updated_at < now() - interval '3000 days'`).Scan(&n)
+	if n != 1 {
+		t.Fatalf("old lock commands kept: %d, want 1", n)
+	}
 	if _, err := db.Exec(ctx, `DELETE FROM audit_log`); err == nil {
 		t.Fatal("audit_log deletable outside the retention job")
 	}

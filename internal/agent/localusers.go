@@ -51,14 +51,28 @@ func (a *Agent) applyLocalUsers(users []api.LocalUser) error {
 		if slices.ContainsFunc(users, func(u api.LocalUser) bool { return u.Name == name }) {
 			continue
 		}
-		if _, err := user.Lookup(name); err == nil && !st.Locked {
+		if _, err := user.Lookup(name); err != nil {
+			delete(a.state.LocalUsers, name) // gone: nothing left to undo
+			continue
+		}
+		if st.Locked && len(st.Groups) == 0 {
+			continue // done in an earlier cycle
+		}
+		// the groups the declaration added go too, so a later unlock does
+		// not bring them back; failures (not a member) are fine
+		for _, g := range st.Groups {
+			_, _ = sh("gpasswd", "-d", name, g)
+		}
+		if !st.Locked {
 			if _, err := sh("usermod", "-L", "-e", "1", name); err != nil {
 				errs = append(errs, err)
 				continue
 			}
+			_, _ = sh("loginctl", "terminate-user", name) // running sessions end too
 			a.event("locked local user %s (no longer declared)", name)
 		}
-		delete(a.state.LocalUsers, name)
+		// the entry stays: declared again unlocked, the lock is undone
+		a.state.LocalUsers[name] = localUserState{Locked: true}
 	}
 	errs = append(errs, a.syncAuthorizedKeys(keys))
 	return errors.Join(errs...)

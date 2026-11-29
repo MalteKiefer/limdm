@@ -1080,6 +1080,17 @@ func TestCompliancePolicy(t *testing.T) {
 	if got := commands(); got[len(got)-1] != "unlock" || locked {
 		t.Fatalf("lock policy removed: cmds=%v locked=%v", got, locked)
 	}
+	// the helpdesk unlocked the device during this episode: no relock
+	pol.LockAfterHours = 2
+	tx, _ := db.Begin(ctx)
+	if _, err := s.insertCommand(ctx, tx, "d1", "unlock", "", "helpdesk@firma.de"); err != nil {
+		t.Fatal(err)
+	}
+	tx.Commit(ctx)
+	step(t0.Add(9 * time.Hour))
+	if got := commands(); got[len(got)-1] != "unlock" {
+		t.Fatalf("relocked after a manual unlock: %v", got)
+	}
 }
 
 func TestWebhookSignature(t *testing.T) {
@@ -1183,7 +1194,7 @@ func TestRecoveryEscrow(t *testing.T) {
 	if err := s.escrowKeys(ctx, tx, "d1", []api.RecoveryKey{k}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.escrowKeys(ctx, tx, "d1", []api.RecoveryKey{{UUID: k.UUID, Device: "x", Key: "plain"}}); err == nil {
+	if err := s.escrowKeys(ctx, tx, "d1", []api.RecoveryKey{{UUID: k.UUID, Device: "x", Key: "plain"}}); !errors.Is(err, errInvalidRecoveryKey) {
 		t.Fatal("invalid key accepted")
 	}
 	tx.Rollback(ctx)
@@ -1597,8 +1608,8 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatalf("catalog: %d apps, restrict=%v", len(cat.Apps), cat.RestrictFlathub)
 	}
 	reqs := []api.AppRequest{{App: "slack", User: "bob", Note: "team chat"}, {App: "slack", User: "bob"}, {App: "firefox", User: "bob"}}
-	if err := recordAppRequests(ctx2, tx2, "d3", reqs, cat); err != nil {
-		t.Fatal(err)
+	if got, err := recordAppRequests(ctx2, tx2, "d3", reqs, cat); err != nil || len(got) != 1 {
+		t.Fatal(got, err) // the repeat and the app not on request are not recorded, so not notified
 	}
 	tx2.Commit(ctx2)
 	var n int
@@ -1662,8 +1673,8 @@ func TestAgentUpdates(t *testing.T) {
 	cat, _ = s.deviceCatalog(ctx, tx5, "d3", nil, nil)
 	newReqs := []api.AppRequest{{Flatpak: "org.example.Notes", Name: "Notes", User: "bob"}, {Flatpak: "org.example.Notes", User: "bob"},
 		{Flatpak: "org.mozilla.firefox", User: "bob"}, {Flatpak: "bad id", User: "bob"}, {Flatpak: "org.example.Other", Remote: "nowhere", User: "bob"}}
-	if err := recordAppRequests(ctx, tx5, "d3", newReqs, cat); err != nil {
-		t.Fatal(err)
+	if got, err := recordAppRequests(ctx, tx5, "d3", newReqs, cat); err != nil || len(got) != 1 {
+		t.Fatal(got, err)
 	}
 	tx5.Commit(ctx)
 	var reqID int64

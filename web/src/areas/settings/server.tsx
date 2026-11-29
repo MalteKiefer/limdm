@@ -81,6 +81,10 @@ function Branding({ s, save, ro }: { s: Settings; save: (section: Section, body:
       readOnly={ro}
       schema={z.object({ company_name: z.string().max(80, t('settings.branding.nameLong')), logo: z.string() })}
       values={{ company_name: s.company_name ?? '', logo: '' }}
+      onDiscard={() => {
+        setLogo(null)
+        setRemove(false)
+      }}
       onSave={async (x) => {
         await save('branding', { company_name: x.company_name, ...(logo ? { logo_png: logo.b64 } : {}), ...(remove ? { remove_logo: true } : {}) })
         setLogo(null)
@@ -275,6 +279,7 @@ export function SignIn() {
               mfa_acr: (s.mfa_acr ?? []).join(' '),
               role_groups: roleGroupsText(s.role_groups),
             }}
+            clean={(v) => ({ ...v, oidc_client_secret: '', clear_secret: false })}
             onSave={(v) =>
               save('sso', {
                 oidc_issuer: v.oidc_issuer,
@@ -283,8 +288,8 @@ export function SignIn() {
                 require_mfa: v.require_mfa,
                 mfa_acr: lines(v.mfa_acr),
                 role_groups: parseRoleGroups(v.role_groups).groups,
-                ...(v.oidc_client_secret ? { oidc_client_secret: v.oidc_client_secret } : {}),
-                ...(v.clear_secret ? { clear_secret: true } : {}),
+                // a new secret wins over the clear flag: the server would apply clear after set
+                ...(v.oidc_client_secret ? { oidc_client_secret: v.oidc_client_secret } : v.clear_secret ? { clear_secret: true } : {}),
               })
             }
           >

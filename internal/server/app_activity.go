@@ -140,6 +140,7 @@ func (s *Server) apiActivity(w http.ResponseWriter, r *http.Request, c apiCaller
 		return
 	}
 	var items []activityItem
+	var scanned int64 // last audit id read when a category filled the read window
 	if withAudit {
 		// reading the audit log is audited as on /api/v1/audit (LIMDM_AUDIT_API_READS)
 		if s.auditRead(r, "audit") {
@@ -163,6 +164,9 @@ func (s *Server) apiActivity(w http.ResponseWriter, r *http.Request, c apiCaller
 		if err != nil {
 			s.apiFail(w, err)
 			return
+		}
+		if q.Get("category") != "" && len(rows) == n {
+			scanned = rows[n-1].ID
 		}
 		for _, a := range rows {
 			cat := activityCategory(a.Action)
@@ -219,6 +223,9 @@ func (s *Server) apiActivity(w http.ResponseWriter, r *http.Request, c apiCaller
 			}
 		}
 		page.NextCursor = cursor(strconv.FormatInt(aBefore, 10) + ":" + strconv.FormatInt(eBefore, 10))
+	} else if scanned > 0 {
+		// older entries of the category may follow behind the read window
+		page.NextCursor = cursor(strconv.FormatInt(scanned, 10) + ":" + strconv.FormatInt(eBefore, 10))
 	}
 	if items == nil {
 		items = []activityItem{}

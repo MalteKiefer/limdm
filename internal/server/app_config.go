@@ -169,12 +169,12 @@ func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c a
 		s.apiFail(w, err)
 		return
 	}
-	status := map[string]map[string]int{}
+	status := map[int64]map[string]int{}
 	for _, d := range devs {
-		if status[d.Blueprints] == nil {
-			status[d.Blueprints] = map[string]int{}
+		if status[d.BlueprintID] == nil {
+			status[d.BlueprintID] = map[string]int{}
 		}
-		status[d.Blueprints][d.Status]++
+		status[d.BlueprintID][d.Status]++
 	}
 	pilots, err := s.pilots(ctx)
 	if err != nil {
@@ -185,13 +185,16 @@ func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c a
 	for bp, p := range pilots {
 		pilotOf[p.ID] = bp
 	}
-	names, parents := map[int64]string{}, map[int64]*int64{}
+	names, parents, hasChild := map[int64]string{}, map[int64]*int64{}, map[int64]bool{}
 	for _, b := range bps {
 		names[b.ID], parents[b.ID] = b.Name, b.Parent
+		if b.Parent != nil {
+			hasChild[*b.Parent] = true
+		}
 	}
 	out := []apiBlueprintRow{}
 	for _, b := range bps {
-		row := apiBlueprintRow{apiBlueprint: toAPIBlueprint(b), Devices: b.Devices, Status: status[b.Name], Items: len(treeItems(b.Tree, nil)),
+		row := apiBlueprintRow{apiBlueprint: toAPIBlueprint(b), Devices: b.Devices, Status: status[b.ID], Items: len(treeItems(b.Tree, nil)),
 			Sources: []apiBlueprintSource{}, ReadOnly: !own(b.ID), Inherited: []int64{}}
 		if row.Status == nil {
 			row.Status = map[string]int{}
@@ -201,7 +204,7 @@ func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c a
 			row.Pilot = &p
 		}
 		row.PilotOf = pilotOf[b.ID]
-		row.Deletable = row.Deletable && row.Pilot == nil && row.PilotOf == 0
+		row.Deletable = row.Deletable && row.Pilot == nil && row.PilotOf == 0 && !hasChild[b.ID]
 		if b.Parent != nil {
 			row.Parent = names[*b.Parent]
 		}
@@ -239,21 +242,20 @@ type apiLibraryRow struct {
 
 func (s *Server) apiConfigLibrary(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	ctx := r.Context()
-	cond, args := visibleCond(ctx, "i", 0)
-	rows, err := s.db.Query(ctx, `SELECT id, name, type, description, payload, signature, updated_at FROM library_items i WHERE `+cond+` ORDER BY type, lower(name)`, args...)
-	if err != nil {
-		s.apiFail(w, err)
-		return
-	}
+	// before the list query: open rows hold their pool connection
 	use, err := s.itemUsage(ctx)
 	if err != nil {
-		rows.Close()
 		s.apiFail(w, err)
 		return
 	}
 	own, err := s.owned(ctx, "library_items")
 	if err != nil {
-		rows.Close()
+		s.apiFail(w, err)
+		return
+	}
+	cond, args := visibleCond(ctx, "i", 0)
+	rows, err := s.db.Query(ctx, `SELECT id, name, type, description, payload, signature, updated_at FROM library_items i WHERE `+cond+` ORDER BY type, lower(name)`, args...)
+	if err != nil {
 		s.apiFail(w, err)
 		return
 	}
@@ -291,6 +293,9 @@ type apiPreviewDevice struct {
 	ID       string `json:"id"`
 	Hostname string `json:"hostname"`
 	Status   string `json:"status"`
+	// Blueprint is the device's effective blueprint: a pilot takes only
+	// devices of the edited blueprint itself, not of its children.
+	Blueprint string `json:"blueprint"`
 }
 
 // apiPreview is what the editor shows before a save: the change against the
@@ -334,7 +339,7 @@ func (s *Server) toAPIPreview(p *preview) apiPreview {
 			out.Online++
 		}
 		if len(out.Sample) < 30 {
-			out.Sample = append(out.Sample, apiPreviewDevice{d.ID, d.Hostname, d.Status})
+			out.Sample = append(out.Sample, apiPreviewDevice{d.ID, d.Hostname, d.Status, d.Blueprints})
 		}
 	}
 	return out

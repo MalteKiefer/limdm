@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -826,10 +827,8 @@ func runFirewall(a *Agent) (string, string) {
 	switch {
 	case unitActive("firewalld"):
 		return pass, "firewalld active"
-	case hasCmd("ufw"):
-		if out, _ := sh("ufw", "status"); strings.Contains(out, "Status: active") {
-			return pass, "ufw active"
-		}
+	case hasCmd("ufw") && ufwActive():
+		return pass, "ufw active"
 	}
 	if out, err := sh("nft", "list", "ruleset"); err == nil && nftDropsInput(out) {
 		return pass, "nftables input chain with policy drop"
@@ -877,7 +876,7 @@ func (a *Agent) applyFirewall() error {
 			}
 		}
 		// allow rules first so enabling never cuts an active SSH session
-		if err := a.syncFirewallRules(); err != nil {
+		if err := a.syncFirewallBackend(true); err != nil {
 			return err
 		}
 		if _, err := sh("ufw", "default", "deny", "incoming"); err != nil {
@@ -894,7 +893,7 @@ func (a *Agent) applyFirewall() error {
 	if err := svc("enable-now", "firewalld"); err != nil {
 		return err
 	}
-	return a.syncFirewallRules()
+	return a.syncFirewallBackend(false)
 }
 
 func runMACEnabled(a *Agent) (string, string) {
@@ -1011,21 +1010,77 @@ func runAdmins(a *Agent) (string, string) {
 			allowed[u.Username] = true
 		}
 	}
+	sudoers := readFile("/etc/sudoers")
+	for _, f := range sudoersFiles() {
+		sudoers += "\n" + readFile(f)
+	}
 	var extra []string
-	for _, m := range groupMembers(a.host.adminGroup()) {
+	for _, m := range sudoAdmins(readFile("/etc/passwd"), readFile("/etc/group"), sudoers, a.host.adminGroup()) {
 		if !allowed[m] {
 			extra = append(extra, m)
 		}
 	}
 	if len(extra) > 0 {
-		return fail, "unapproved admins in " + a.host.adminGroup() + ": " + strings.Join(extra, ", ")
+		return fail, "unapproved admins: " + strings.Join(extra, ", ")
 	}
 	return pass, ""
 }
 
+// sudoAdmins lists the accounts sudo makes admins: members of the host's
+// admin group and of the other admin groups sudoers grants (%admin on
+// Ubuntu), also by primary group, and users sudoers names itself. root
+// does not count.
+func sudoAdmins(passwd, group, sudoers, adminGroup string) []string {
+	var out []string
+	add := func(n string) {
+		if n != "" && n != "root" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	gids := map[string]bool{}
+	for _, l := range strings.Split(group, "\n") {
+		f := strings.Split(l, ":")
+		if len(f) != 4 || !slices.Contains(adminGroups, f[0]) || f[0] != adminGroup && !sudoersNames(sudoers, nil, f[0]) {
+			continue
+		}
+		gids[f[2]] = true
+		for _, m := range strings.Split(f[3], ",") {
+			add(m)
+		}
+	}
+	for _, l := range strings.Split(passwd, "\n") {
+		f := strings.Split(l, ":")
+		if len(f) < 4 || f[2] == "0" {
+			continue
+		}
+		if gids[f[3]] || sudoersNames(sudoers, []string{f[0], "#" + f[2]}) {
+			add(f[0])
+		}
+	}
+	return out
+}
+
+const pwqualityMain = "/etc/security/pwquality.conf" //nolint:gosec // a path, not a credential
+
+// pwqualityKeys are the keys the agent's drop-in sets.
+var pwqualityKeys = []string{"minlen", "minclass", "maxrepeat", "dictcheck", "enforce_for_root"}
+
+// commentKeys comments out active lines of conf that set one of keys.
+func commentKeys(conf string, keys []string) string {
+	lines := strings.Split(conf, "\n")
+	for i, l := range lines {
+		k, _, _ := strings.Cut(l, "=")
+		if slices.Contains(keys, strings.TrimSpace(k)) {
+			lines[i] = "# " + l + " # disabled by LiMDM, set in pwquality.conf.d/60-limdm.conf"
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 func pwqualityValue(key string) string {
+	// libpwquality reads the drop-ins first and the main file last: it wins
 	files, _ := filepath.Glob("/etc/security/pwquality.conf.d/*.conf")
-	files = append([]string{"/etc/security/pwquality.conf"}, files...)
+	files = append(files, pwqualityMain)
 	val := ""
 	for _, f := range files {
 		for _, line := range strings.Split(readFile(f), "\n") {
@@ -1097,6 +1152,12 @@ func fixPWQuality(a *Agent) error {
 			return fmt.Errorf("%s: %w", f, err)
 		}
 		if _, err := writeIfChanged(f, next, 0o644); err != nil {
+			return err
+		}
+	}
+	// the main file is read last and would override the drop-in
+	if cur := readFile(pwqualityMain); cur != "" {
+		if _, err := writeIfChanged(pwqualityMain, commentKeys(cur, pwqualityKeys), 0o644); err != nil {
 			return err
 		}
 	}
@@ -1173,8 +1234,21 @@ func fixTimeSync(a *Agent) error {
 	return err
 }
 
+// syslogDaemons keep logs on disk on systems without journald (OpenRC:
+// busybox syslogd is the service syslog).
+var syslogDaemons = []string{"rsyslog", "syslog-ng", "syslog"}
+
 func runJournald(a *Agent) (string, string) {
-	if st, err := os.Stat("/var/log/journal"); err == nil && st.IsDir() {
+	if openrc() {
+		for _, u := range syslogDaemons {
+			if unitActive(u) {
+				return pass, u + " active"
+			}
+		}
+		return fail, "no syslog service active"
+	}
+	if st, err := os.Stat("/var/log/journal"); err == nil && st.IsDir() && journaldStorage() != "volatile" && journaldStorage() != "none" &&
+		unitActive("systemd-journald") {
 		return pass, "journald persistent"
 	}
 	if unitActive("rsyslog") {
@@ -1183,7 +1257,24 @@ func runJournald(a *Agent) (string, string) {
 	return fail, "logs are volatile only"
 }
 
+// journaldStorage is journald's Storage setting: journald.conf, then its
+// drop-ins in name order, the last one wins.
+func journaldStorage() string {
+	files, _ := filepath.Glob("/etc/systemd/journald.conf.d/*.conf")
+	slices.Sort(files)
+	v := ""
+	for _, f := range append([]string{"/etc/systemd/journald.conf"}, files...) {
+		if s := iniValue(readFile(f), "Journal", "Storage"); s != "" {
+			v = strings.ToLower(s)
+		}
+	}
+	return v
+}
+
 func fixJournald(a *Agent) error {
+	if openrc() { // no journald: busybox syslogd keeps /var/log/messages
+		return svc("enable-now", "syslog")
+	}
 	if _, err := writeIfChanged("/etc/systemd/journald.conf.d/60-limdm.conf", managedHeader+"[Journal]\nStorage=persistent\n", 0o644); err != nil {
 		return err
 	}
@@ -1214,6 +1305,9 @@ func sudoDefaults() string {
 }
 
 func runSudoLog(a *Agent) (string, string) {
+	if !hasCmd("sudo") && !exists("/etc/sudoers") {
+		return na, "sudo not installed"
+	}
 	s := sudoDefaults()
 	var miss []string
 	if !sudoUsePTY.MatchString(s) || sudoNoPTY.MatchString(s) {
@@ -1242,6 +1336,8 @@ func fixSudoLog(a *Agent) error {
 	return os.Rename(tmp, f)
 }
 
+// auditRules: a rule with a path applies when the path exists; "amd64"
+// marks rules for x86_64 only.
 var auditRules = []struct{ path, rule string }{
 	{"", "-w /etc/sudoers -p wa -k scope"},
 	{"/etc/sudoers.d", "-w /etc/sudoers.d -p wa -k scope"},
@@ -1255,9 +1351,14 @@ var auditRules = []struct{ path, rule string }{
 	{"/etc/selinux", "-w /etc/selinux/ -p wa -k MAC-policy"},
 	{"/var/log/lastlog", "-w /var/log/lastlog -p wa -k logins"},
 	{"/etc/limdm", "-w /etc/limdm/ -p wa -k limdm"},
+	{"", "-w /etc/localtime -p wa -k time-change"},
 	{"", "-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time-change"},
 	{"", "-a always,exit -F arch=b64 -S sethostname,setdomainname -k system-locale"},
 	{"", "-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k kernel_modules"},
+	// the 32 bit ABI of x86_64 kernels (int 0x80) bypasses the b64 rules
+	{"amd64", "-a always,exit -F arch=b32 -S adjtimex,settimeofday,clock_settime,stime -k time-change"},
+	{"amd64", "-a always,exit -F arch=b32 -S sethostname,setdomainname -k system-locale"},
+	{"amd64", "-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -k kernel_modules"},
 }
 
 const auditRulesFile = "/etc/audit/rules.d/60-limdm.rules"
@@ -1288,7 +1389,7 @@ func fixAuditd(a *Agent) error {
 	var b strings.Builder
 	b.WriteString(managedHeader)
 	for _, r := range auditRules {
-		if r.path == "" || exists(r.path) {
+		if r.path == "" || r.path == "amd64" && runtime.GOARCH == "amd64" || r.path != "amd64" && exists(r.path) {
 			b.WriteString(r.rule + "\n")
 		}
 	}

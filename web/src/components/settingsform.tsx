@@ -15,11 +15,16 @@ import { Modal, Switch } from './ui'
 import { useT } from '../i18n'
 import { cx } from '../lib/cx'
 
+/** Returned by onSave when the change was not applied (filed for four eyes approval): the form goes back to the stored values without a "saved" toast. */
+export const NOT_APPLIED = Symbol('not applied')
+
 /** A section form: zod validation, server errors at the field (422 names it), save bar while dirty. */
 export function SettingsForm<T extends FieldValues>({
   schema,
   values,
   onSave,
+  onDiscard,
+  clean,
   readOnly,
   children,
   okText,
@@ -27,6 +32,10 @@ export function SettingsForm<T extends FieldValues>({
   schema: z.ZodType<T, T>
   values: T
   onSave: (v: T) => Promise<unknown>
+  /** Clears state the form holds outside its fields (a chosen logo) when the changes are discarded. */
+  onDiscard?: () => void
+  /** The values the form keeps after a save, for one shot fields (a secret, a clear flag). */
+  clean?: (v: T) => T
   readOnly?: boolean
   children: (form: UseFormReturn<T>) => ReactNode
   okText?: string
@@ -37,7 +46,8 @@ export function SettingsForm<T extends FieldValues>({
   const [error, setError] = useState('')
   const key = JSON.stringify(values)
   useEffect(() => {
-    form.reset(values)
+    // unsaved edits win over a refetch; a save resets the form itself
+    if (!form.formState.isDirty) form.reset(values)
     // values changes identity on every render; its content is the key
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
@@ -45,8 +55,11 @@ export function SettingsForm<T extends FieldValues>({
     setSaving(true)
     setError('')
     try {
-      await onSave(v)
-      form.reset(v)
+      if ((await onSave(v)) === NOT_APPLIED) {
+        form.reset(values)
+        return
+      }
+      form.reset(clean ? clean(v) : v)
       toast(okText ?? t('settings.saved'))
     } catch (e) {
       const field = e instanceof ApiError ? e.problem.field : undefined
@@ -66,7 +79,16 @@ export function SettingsForm<T extends FieldValues>({
           <TriangleAlert size={15} className="mt-0.5 shrink-0" aria-hidden /> {error}
         </p>
       )}
-      {!readOnly && <SaveBar dirty={form.formState.isDirty} saving={saving} onDiscard={() => form.reset(values)} />}
+      {!readOnly && (
+        <SaveBar
+          dirty={form.formState.isDirty}
+          saving={saving}
+          onDiscard={() => {
+            form.reset(values)
+            onDiscard?.()
+          }}
+        />
+      )}
     </form>
   )
 }
@@ -76,7 +98,7 @@ const fieldErr = <T extends FieldValues>(form: UseFormReturn<T>, name: Path<T>) 
   return typeof e?.message === 'string' ? e.message : undefined
 }
 
-export function TextField<T extends FieldValues>({ form, name, label, help, required, type = 'text', mono, placeholder, autoComplete, className }: { form: UseFormReturn<T>; name: Path<T>; label: ReactNode; help?: ReactNode; required?: boolean; type?: string; mono?: boolean; placeholder?: string; autoComplete?: string; className?: string }) {
+export function TextField<T extends FieldValues>({ form, name, label, help, required, type = 'text', mono, placeholder, autoComplete, className, readOnly }: { form: UseFormReturn<T>; name: Path<T>; label: ReactNode; help?: ReactNode; required?: boolean; type?: string; mono?: boolean; placeholder?: string; autoComplete?: string; className?: string; readOnly?: boolean }) {
   return (
     <Field label={label} help={help} required={required} error={fieldErr(form, name)}>
       {({ id, describedBy, invalid }) => (
@@ -87,6 +109,7 @@ export function TextField<T extends FieldValues>({ form, name, label, help, requ
           aria-invalid={invalid || undefined}
           aria-required={required || undefined}
           placeholder={placeholder}
+          readOnly={readOnly}
           autoComplete={autoComplete ?? 'off'}
           spellCheck={false}
           className={cx('field', mono && 'font-mono text-meta', className)}

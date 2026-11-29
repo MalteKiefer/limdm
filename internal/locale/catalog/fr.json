@@ -272,6 +272,7 @@
  "The passphrase you type when the computer starts, for %s.": "La phrase secrète que vous saisissez au démarrage de l'ordinateur, pour %s.",
  "the password contains invalid characters": "le mot de passe contient des caractères non valides",
  "the password must not contain the user name": "le mot de passe ne doit pas contenir le nom d'utilisateur",
+ "the password does not meet the password rules of this device: mix upper and lower case letters, digits and symbols, and avoid dictionary words": "le mot de passe ne respecte pas les règles de cet appareil : mélangez majuscules, minuscules, chiffres et symboles, et évitez les mots du dictionnaire",
  "the restart cannot be postponed any further": "le redémarrage ne peut plus être reporté",
  "The terminal opened by %s has ended.": "Le terminal ouvert par %s est fermé.",
  "This device is locked because it could not reach the LiMDM server for too long.\nConnect it to the network; it unlocks automatically once the server is reachable.\n": "Cet appareil est verrouillé car il n'a pas pu joindre le serveur LiMDM depuis trop longtemps.\nConnectez-le au réseau ; il se déverrouille automatiquement dès que le serveur est joignable.\n",

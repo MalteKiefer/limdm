@@ -147,7 +147,7 @@ export default {
   'settings.approvals.sub': 'Le azioni critiche attendono che un secondo amministratore le approvi nella posta in arrivo.',
   'settings.approvals.title': 'Approvazione',
   'settings.approvals.help':
-    'Cancellazione, modalità smarrito, script, elementi della libreria eseguiti come root, app obbligatorie con un repository di pacchetti, nuovi amministratori, token API admin e cambi di ruolo. Chi richiede non può mai approvare; le richieste scadono dopo 24 ore.',
+    'Cancellazione, modalità smarrito, script, elementi della libreria eseguiti come root, app obbligatorie con un repository di pacchetti, nuovi amministratori, token API admin, cambi di ruolo e modifiche alle impostazioni che disattivano i quattro occhi o le sue opzioni, cambiano il SSO o attivano l’accesso locale. Chi richiede non può mai approvare; le richieste scadono dopo 24 ore.',
   'settings.approvals.toggle': 'Richiedi l’approvazione di un secondo amministratore',
   'settings.approvals.twoAdmins': 'Richiede almeno due amministratori attivi.',
   'settings.approvals.recovery': 'Anche per la visualizzazione delle chiavi di ripristino',

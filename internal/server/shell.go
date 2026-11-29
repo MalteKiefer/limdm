@@ -35,7 +35,7 @@ const (
 type RemoteShellSettings struct {
 	Enabled     bool `json:"enabled,omitempty"`
 	Helpdesk    bool `json:"helpdesk,omitempty"`   // the helpdesk role may start sessions
-	AllowRoot   bool `json:"allow_root,omitempty"` // sessions may run as root
+	AllowRoot   bool `json:"allow_root,omitempty"` // sessions of admins may run as root (rootFor)
 	MaxMinutes  int  `json:"max_minutes,omitempty"`
 	IdleMinutes int  `json:"idle_minutes,omitempty"`
 }
@@ -63,6 +63,13 @@ func (r RemoteShellSettings) validate() error {
 // allows reports whether a console role may start sessions.
 func (r RemoteShellSettings) allows(role string) bool {
 	return r.Enabled && (role == "admin" || role == "helpdesk" && r.Helpdesk)
+}
+
+// rootFor reports whether a role may open root or other privileged shells:
+// admins only. Helpdesk stays away from privileged accounts, as with user
+// commands (NoAdmin).
+func (r RemoteShellSettings) rootFor(role string) bool {
+	return r.AllowRoot && role == "admin"
 }
 
 // errAwaitingApproval: the action was requested and waits for a second admin.
@@ -268,15 +275,16 @@ func (s *Server) startShell(ctx context.Context, sess session, id, localUser str
 		return "", "", &userError{http.StatusConflict, shellPolicyOff}
 	}
 	maxM, idleM := set.Limits()
-	cmd := api.ShellCommand{Session: randToken(32), User: strings.TrimSpace(localUser), AllowRoot: set.AllowRoot,
+	allowRoot := set.rootFor(sess.Role) // signed into the command: the agent enforces it too
+	cmd := api.ShellCommand{Session: randToken(32), User: strings.TrimSpace(localUser), AllowRoot: allowRoot,
 		By: sess.Email, MaxMinutes: maxM, IdleMinutes: idleM}
-	if cmd.User == "root" && !set.AllowRoot {
+	if cmd.User == "root" && !allowRoot {
 		return "", "root", nil
 	}
 	if cmd.Validate() != nil {
 		return "", "user", nil
 	}
-	if !set.AllowRoot && cmd.User != "" && s.accountPrivileged(ctx, id, cmd.User) { // the agent checks again
+	if !allowRoot && cmd.User != "" && s.accountPrivileged(ctx, id, cmd.User) { // the agent checks again
 		return "", "admin", nil
 	}
 	user := cmd.User

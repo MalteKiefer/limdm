@@ -1165,3 +1165,10 @@ ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS install BOOLEAN NOT NULL D
 ALTER TABLE catalog_requests ALTER COLUMN install SET DEFAULT false;
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS install_state TEXT NOT NULL DEFAULT '';
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS install_error TEXT NOT NULL DEFAULT '';
+-- restore-tenant: versions record the owner of the object, so restoring a
+-- deleted item or blueprint puts it back into its tenant (NULL: versions
+-- from before, restored into the tenant of the caller)
+ALTER TABLE library_item_versions ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+ALTER TABLE library_item_versions ADD COLUMN IF NOT EXISTS shared BOOLEAN;
+ALTER TABLE blueprint_versions ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+ALTER TABLE blueprint_versions ADD COLUMN IF NOT EXISTS shared BOOLEAN;

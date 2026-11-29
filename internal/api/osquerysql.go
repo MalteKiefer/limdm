@@ -150,6 +150,10 @@ func sqlTables(toks []sqlTok) error {
 			i++
 		}
 	}
+	// WINDOW name AS starts a window clause; a bare window is an alias
+	windowClause := func(i int) bool {
+		return isName(i+1) && i+2 < len(toks) && toks[i+2].kind == tokWord && toks[i+2].text == "as"
+	}
 	inFrom := map[int]bool{} // a FROM clause is open at this parenthesis depth
 	depth, table := 0, false
 	for i := 0; i < len(toks); i++ {
@@ -166,8 +170,8 @@ func sqlTables(toks []sqlTok) error {
 				}
 				inFrom[depth] = next != "select" && next != "with" && next != "values"
 				table = inFrom[depth]
-			case isName(i):
-				name, at := t.text, i
+			case isName(i) || t.kind == tokStr: // SQLite takes 'name' as a table name here
+				name, at := strings.ToLower(t.text), i
 				if i+2 < len(toks) && toks[i+1].is(".") && isName(i+2) { // schema.table
 					i += 2
 					name = toks[i].text
@@ -198,7 +202,9 @@ func sqlTables(toks []sqlTok) error {
 		case t.text == "join":
 			table = true
 		case t.text == "in":
-			table = isName(i + 1) // x IN table
+			table = isName(i+1) || i+1 < len(toks) && toks[i+1].kind == tokStr // x IN table, x IN 'table'
+		case t.text == "window" && !windowClause(i):
+			// only WINDOW name AS ends a FROM clause; otherwise it is an alias
 		case slices.Contains([]string{"where", "group", "order", "limit", "having", "window", "union", "except", "intersect", "select", "values"}, t.text):
 			inFrom[depth] = false
 		}

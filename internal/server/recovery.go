@@ -36,11 +36,18 @@ func (s *Server) openRecovery(deviceID, uuid string, sealed []byte) (string, err
 	return string(plain), err
 }
 
+// errInvalidRecoveryKey is the device's fault (400); every other error of
+// escrowKeys is the server's.
+var errInvalidRecoveryKey = errors.New("invalid recovery key")
+
 // escrowKeys stores keys from a check in; a new key ends a pending rotation.
 func (s *Server) escrowKeys(ctx context.Context, tx pgx.Tx, deviceID string, keys []api.RecoveryKey) error {
+	if len(keys) > 64 { // one per encrypted volume; each is audited
+		return errInvalidRecoveryKey
+	}
 	for _, k := range keys {
 		if !k.Valid() {
-			return errors.New("invalid recovery key")
+			return errInvalidRecoveryKey
 		}
 		sealed, err := s.sealRecovery(deviceID, k.UUID, k.Key)
 		if err != nil {

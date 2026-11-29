@@ -161,6 +161,7 @@ export default {
   'config.problem.noRules': 'Una rama necesita al menos una regla.',
   'config.problem.badRule': 'El operador no corresponde al atributo.',
   'config.problem.noValue': 'Falta el valor.',
+  'config.problem.badShape': 'El JSON no es un mapa válido: nodos, ramas o reglas sin los campos esperados.',
   'config.field.os.id': 'Sistema operativo',
   'config.field.os.version': 'Versión del sistema',
   'config.field.arch': 'Arquitectura',

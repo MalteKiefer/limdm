@@ -141,28 +141,33 @@ func setPassword(name, password string) error {
 	return err
 }
 
-// sudoersMentions lists sudoers files that name the user or, as %group,
-// one of the given groups.
+// sudoersMentions lists sudoers files that name the user (by name or as
+// #uid) or, as %group, one of the given groups.
 func sudoersMentions(name string, groups ...string) []string {
+	names := []string{name}
+	if u, err := user.Lookup(name); err == nil {
+		names = append(names, "#"+u.Uid)
+	}
 	var files []string
 	for _, f := range append([]string{"/etc/sudoers"}, sudoersFiles()...) {
-		if sudoersNames(readFile(f), name, groups...) {
+		if sudoersNames(readFile(f), names, groups...) {
 			files = append(files, f)
 		}
 	}
 	return files
 }
 
-// sudoersNames reports whether a sudoers text names the user (in a user
-// list, alias or Defaults:user) or %group of one of the groups.
-func sudoersNames(text, name string, groups ...string) bool {
+// sudoersNames reports whether a sudoers text names one of names (in a
+// user list, alias or Defaults:user) or %group of one of the groups. A line
+// starting with # and a digit is a #uid user spec, not a comment.
+func sudoersNames(text string, names []string, groups ...string) bool {
 	for _, l := range strings.Split(text, "\n") {
 		t := strings.TrimSpace(l)
-		if strings.HasPrefix(t, "#") {
+		if strings.HasPrefix(t, "#") && (len(t) < 2 || t[1] < '0' || t[1] > '9') {
 			continue
 		}
 		for _, w := range strings.FieldsFunc(t, func(r rune) bool { return strings.ContainsRune(" \t,:=!()\\", r) }) {
-			if w == name || (strings.HasPrefix(w, "%") && slices.Contains(groups, w[1:])) {
+			if slices.Contains(names, w) || (strings.HasPrefix(w, "%") && slices.Contains(groups, w[1:])) {
 				return true
 			}
 		}
@@ -170,12 +175,47 @@ func sudoersNames(text, name string, groups ...string) bool {
 	return false
 }
 
+// doasNames reports whether a doas.conf text has a permit rule for the
+// user or :group of one of the groups whose target is root (the default).
+func doasNames(text, name string, groups ...string) bool {
+	opts := []string{"nopass", "nolog", "persist", "keepenv", "setenv", "{", "}"}
+	for _, l := range strings.Split(text, "\n") {
+		l, _, _ = strings.Cut(l, "#")
+		f := strings.Fields(strings.NewReplacer("{", " { ", "}", " } ").Replace(l))
+		if len(f) < 2 || f[0] != "permit" {
+			continue
+		}
+		i, depth := 1, 0
+		for ; i < len(f) && (depth > 0 || slices.Contains(opts, f[i])); i++ { // options, setenv { ... }
+			switch f[i] {
+			case "{":
+				depth++
+			case "}":
+				depth--
+			}
+		}
+		if i == len(f) || (i+2 < len(f) && f[i+1] == "as" && f[i+2] != "root") {
+			continue
+		}
+		if id := f[i]; id == name || (strings.HasPrefix(id, ":") && slices.Contains(groups, id[1:])) {
+			return true
+		}
+	}
+	return false
+}
+
+// doasFiles are the doas configurations (OpenDoas, the default on Alpine).
+func doasFiles() []string {
+	m, _ := filepath.Glob("/etc/doas.d/*.conf")
+	return append([]string{"/etc/doas.conf"}, m...)
+}
+
 // rootEquivalentGroups reach root without sudo: a container or VM daemon
 // that mounts / for its members, or raw access to the disks.
 var rootEquivalentGroups = []string{"docker", "lxd", "incus-admin", "libvirt", "disk"}
 
 // privileged says why an account can reach root: uid 0, membership in an
-// admin or root equivalent group or a sudoers rule for the account or one of its groups (which
+// admin or root equivalent group or a sudoers or doas rule for the account or one of its groups (which
 // covers NOPASSWD rules). Empty means none of these.
 func privileged(name string) string {
 	u, err := user.Lookup(name)
@@ -200,6 +240,11 @@ func privileged(name string) string {
 	}
 	if files := sudoersMentions(name, groups...); len(files) > 0 {
 		return name + " has sudo rules in " + strings.Join(files, ", ")
+	}
+	for _, f := range doasFiles() {
+		if doasNames(readFile(f), name, groups...) {
+			return name + " has doas rules in " + f
+		}
 	}
 	return ""
 }

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,8 +31,8 @@ func ensureItemBaseline(ctx context.Context, tx pgx.Tx, id int64) error {
 	if payload == nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO library_item_versions(item_id, version, name, type, description, payload, signature, note, created_by, created_at)
-		SELECT i.id, 1, i.name, i.type, i.description, $2, i.signature, 'baseline', 'system', i.updated_at FROM library_items i
+	_, err = tx.Exec(ctx, `INSERT INTO library_item_versions(item_id, version, name, type, description, payload, signature, note, created_by, created_at, tenant_id, shared)
+		SELECT i.id, 1, i.name, i.type, i.description, $2, i.signature, 'baseline', 'system', i.updated_at, i.tenant_id, i.shared FROM library_items i
 		WHERE i.id = $1 AND NOT EXISTS (SELECT 1 FROM library_item_versions v WHERE v.item_id = i.id)`, id, payload)
 	return err
 }
@@ -42,9 +43,9 @@ func recordItemVersion(ctx context.Context, tx pgx.Tx, id int64, by, note string
 	if payload == nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO library_item_versions(item_id, version, name, type, description, payload, signature, deleted, note, created_by)
+	_, err = tx.Exec(ctx, `INSERT INTO library_item_versions(item_id, version, name, type, description, payload, signature, deleted, note, created_by, tenant_id, shared)
 		SELECT i.id, coalesce((SELECT max(version) FROM library_item_versions WHERE item_id = i.id), 0) + 1,
-			i.name, i.type, i.description, $5, i.signature, $3, $4, $2
+			i.name, i.type, i.description, $5, i.signature, $3, $4, $2, i.tenant_id, i.shared
 		FROM library_items i WHERE i.id = $1`, id, by, deleted, note, payload)
 	return err
 }
@@ -69,16 +70,16 @@ func versionPayload(ctx context.Context, tx pgx.Tx, id int64) (any, error) {
 }
 
 func ensureBlueprintBaseline(ctx context.Context, tx pgx.Tx, id int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO blueprint_versions(blueprint_id, version, name, description, parent_id, tree, note, created_by, created_at)
-		SELECT b.id, 1, b.name, b.description, b.parent_id, b.tree, 'baseline', 'system', b.updated_at FROM blueprints b
+	_, err := tx.Exec(ctx, `INSERT INTO blueprint_versions(blueprint_id, version, name, description, parent_id, tree, note, created_by, created_at, tenant_id, shared)
+		SELECT b.id, 1, b.name, b.description, b.parent_id, b.tree, 'baseline', 'system', b.updated_at, b.tenant_id, b.shared FROM blueprints b
 		WHERE b.id = $1 AND NOT EXISTS (SELECT 1 FROM blueprint_versions v WHERE v.blueprint_id = b.id)`, id)
 	return err
 }
 
 func recordBlueprintVersion(ctx context.Context, tx pgx.Tx, id int64, by, note string, deleted bool) error {
-	_, err := tx.Exec(ctx, `INSERT INTO blueprint_versions(blueprint_id, version, name, description, parent_id, tree, deleted, note, created_by)
+	_, err := tx.Exec(ctx, `INSERT INTO blueprint_versions(blueprint_id, version, name, description, parent_id, tree, deleted, note, created_by, tenant_id, shared)
 		SELECT b.id, coalesce((SELECT max(version) FROM blueprint_versions WHERE blueprint_id = b.id), 0) + 1,
-			b.name, b.description, b.parent_id, b.tree, $3, $4, $2
+			b.name, b.description, b.parent_id, b.tree, $3, $4, $2, b.tenant_id, b.shared
 		FROM blueprints b WHERE b.id = $1`, id, by, deleted, note)
 	return err
 }
@@ -341,6 +342,10 @@ func (s *Server) blueprintPreview(ctx context.Context, bp blueprintRec) (*previe
 		if p.Devices, err = s.affectedDevices(ctx, []int64{bp.ID}); err != nil {
 			return nil, err
 		}
+		// devices of the blueprint itself first: the sample offers them as pilots
+		slices.SortStableFunc(p.Devices, func(a, b deviceRow) int {
+			return cmp.Compare(boolInt(a.Blueprints != names[bp.ID]), boolInt(b.Blueprints != names[bp.ID]))
+		})
 		p.Blueprints = []string{names[bp.ID]}
 	}
 	p.Diff = lineDiff(old, blueprintDoc(bp, names))

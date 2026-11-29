@@ -217,7 +217,7 @@ func firewalldPrepare(want, applied []fwRule, deny bool) ([]fwRule, bool, error)
 	switch {
 	case deny && infoErr != nil:
 		for _, args := range [][]string{{"--new-policy=" + egressPolicy}, {"--policy=" + egressPolicy, "--add-ingress-zone=HOST"},
-			{"--policy=" + egressPolicy, "--add-egress-zone=ANY"}, {"--policy=" + egressPolicy, "--set-target=REJECT"}} {
+			{"--policy=" + egressPolicy, "--add-egress-zone=ANY"}} { // REJECT only once its allow rules are in
 			if _, err := sh("firewall-cmd", append([]string{"--permanent"}, args...)...); err != nil {
 				return applied, changed, fmt.Errorf("outbound policy (firewalld 0.9 or newer): %w", err)
 			}
@@ -249,12 +249,30 @@ func (a *Agent) syncFirewallRules() error {
 	if a.host.family == "alpine" {
 		return a.syncNftables()
 	}
-	f := a.pol.Firewall
-	ufw := a.host.family == "debian"
+	// the backend is the firewall that runs; applyFirewall names the one it
+	// installs and enables instead
+	ufw := false
 	switch {
-	case ufw && !hasCmd("ufw"), !ufw && !hasCmd("firewall-cmd"):
-		return nil // applyFirewall installs the tool first
+	case unitActive("firewalld"):
+	case hasCmd("ufw") && ufwActive():
+		ufw = true
+	default: // only a local nftables ruleset filters
+		if len(wantRules(a.pol.Firewall, true, nil)) == 0 && len(a.state.FirewallRules) == 0 && a.state.FirewallEgress != "deny" {
+			return nil
+		}
+		return errors.New("neither firewalld nor ufw is active: the declared rules are not applied to the local firewall")
 	}
+	return a.syncFirewallBackend(ufw)
+}
+
+func ufwActive() bool {
+	out, _ := sh("ufw", "status")
+	return strings.Contains(out, "Status: active")
+}
+
+// syncFirewallBackend is syncFirewallRules for ufw or (ufw false) firewalld.
+func (a *Agent) syncFirewallBackend(ufw bool) error {
+	f := a.pol.Firewall
 	deny := egressDeny(f)
 	var server []fwRule
 	if deny {
@@ -302,9 +320,10 @@ func (a *Agent) syncFirewallRules() error {
 			applied = append(applied, r)
 		}
 	}
+	addFailed := len(errs) > 0
 	for _, r := range slices.Clone(applied) {
-		if slices.Contains(want, r) {
-			continue
+		if slices.Contains(want, r) || addFailed && r.Out {
+			continue // an outbound rule (the old server address) stays until its replacement is in
 		}
 		if err := apply(r, true); err != nil {
 			errs = append(errs, err)
@@ -318,6 +337,15 @@ func (a *Agent) syncFirewallRules() error {
 			errs = append(errs, err)
 		} else {
 			a.state.FirewallEgress = "deny"
+		}
+	}
+	if !ufw && deny && !addFailed {
+		if out, err := sh("firewall-cmd", "--permanent", "--info-policy="+egressPolicy); err == nil && !strings.Contains(out, "target: REJECT") {
+			if _, err := sh("firewall-cmd", "--permanent", "--policy="+egressPolicy, "--set-target=REJECT"); err != nil {
+				errs = append(errs, err)
+			} else {
+				changed = true
+			}
 		}
 	}
 	if changed {

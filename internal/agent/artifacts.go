@@ -50,7 +50,10 @@ func (a *Agent) applyArtifacts(list []api.Artifact) error {
 	}
 	done := map[string]time.Time{}
 	if b, err := os.ReadFile(artifactDone); err == nil {
-		_ = json.Unmarshal(b, &done)
+		// unreadable: installing everything again would rerun one time scripts
+		if err := json.Unmarshal(b, &done); err != nil {
+			return fmt.Errorf("%s is corrupt, not installing (remove it to install every artifact again): %w", artifactDone, err)
+		}
 	}
 	var errs []error
 	for _, art := range list {
@@ -66,7 +69,8 @@ func (a *Agent) applyArtifacts(list []api.Artifact) error {
 		}
 		done[artifactKey(art)] = time.Now().UTC()
 		b, _ := json.Marshal(done)
-		errs = append(errs, os.WriteFile(artifactDone, b, 0o600))
+		_, err := writeIfChanged(artifactDone, string(b), 0o600) // atomic: a crash leaves the old or the new list
+		errs = append(errs, err)
 		a.event("installed uploaded %s %s (%s)", art.Kind, art.Name, art.SHA256[:12])
 	}
 	return errors.Join(errs...)

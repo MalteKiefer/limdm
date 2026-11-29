@@ -32,10 +32,18 @@ var declaredProxy atomic.Pointer[api.Proxy]
 // request, so a new or removed declaration applies without a restart
 // (http.ProxyFromEnvironment reads the environment only once).
 func agentProxy(r *http.Request) (*url.URL, error) {
-	p := declaredProxy.Load()
+	return proxyFor(declaredProxy.Load())(r)
+}
+
+// proxyFor picks the proxy of p for a request; nil p: the environment.
+func proxyFor(p *api.Proxy) func(*http.Request) (*url.URL, error) {
 	if p == nil {
-		return http.ProxyFromEnvironment(r)
+		return http.ProxyFromEnvironment
 	}
+	return func(r *http.Request) (*url.URL, error) { return declaredProxyURL(p, r) }
+}
+
+func declaredProxyURL(p *api.Proxy, r *http.Request) (*url.URL, error) {
 	host := r.URL.Hostname()
 	if host == "localhost" || noProxyMatch(host, p.NoProxy) {
 		return nil, nil
@@ -141,11 +149,11 @@ func (a *Agent) applyProxy(p *api.Proxy) error {
 	case "fedora":
 		_, e3 = writeOrRemove(proxyDnf5, dnf, 0o644)
 		if exists(dnfConf) {
-			var prev string
-			prev, e3 = syncINIKey(dnfConf, "main", "proxy", dnfProxy, a.state.DNFProxy)
-			if e3 == nil {
+			prev, err := syncDNFProxy(dnfConf, dnfProxy, a.state.DNFProxy)
+			if err == nil {
 				a.state.DNFProxy = prev
 			}
+			e3 = errors.Join(e3, err)
 		}
 	}
 	var e4 error
@@ -262,10 +270,11 @@ func setSysconfigValue(s, key, value string) string {
 	return strings.Join(append(lines, line), "\n") + "\n"
 }
 
-// syncINIKey sets key in section of an INI style file (dnf.conf, pacman.conf), or
-// removes it when want is empty and the value is still the one LiMDM wrote
-// (prev). It returns the value LiMDM now owns.
-func syncINIKey(path, section, key, want, prev string) (string, error) {
+// syncDNFProxy sets proxy in the [main] section of dnf.conf, or removes it
+// when want is empty and the value is still the one LiMDM wrote (prev). It
+// returns the value LiMDM now owns.
+func syncDNFProxy(path, want, prev string) (string, error) {
+	const section, key = "main", "proxy"
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return prev, err

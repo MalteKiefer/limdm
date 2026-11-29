@@ -3,6 +3,7 @@ package agent
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -34,7 +35,8 @@ const (
 // pamPolicy is what the PAM hook reads (root only file).
 type pamPolicy struct {
 	api.Login
-	OfflineLockHours int `json:"offline_lock_hours,omitempty"`
+	OfflineLockHours int        `json:"offline_lock_hours,omitempty"`
+	Proxy            *api.Proxy `json:"proxy,omitempty"` // declared proxy: pam_exec gives the hook no proxy environment
 }
 
 func readPAMPolicy() (pamPolicy, bool) {
@@ -164,8 +166,24 @@ func checkLocalPassword(user, pw string) error {
 		return fmt.Errorf("the password contains invalid characters")
 	case strings.Contains(strings.ToLower(pw), strings.ToLower(user)):
 		return fmt.Errorf("the password must not contain the user name")
+	case !pwPolicyOK(pw):
+		return errPWPolicy
 	}
 	return nil
+}
+
+var errPWPolicy = errors.New("the password does not meet the password rules of this device: mix upper and lower case letters, digits and symbols, and avoid dictionary words")
+
+// pwPolicyOK checks pw against pam_pwquality (pwscore reads the same
+// settings) before the SSO device flow: chpasswd applies it only after
+// the confirmation. Without pam_pwquality in the stack or without pwscore
+// there is nothing to check here. A variable for tests.
+var pwPolicyOK = func(pw string) bool {
+	if !pamHasPWQuality() || !hasCmd("pwscore") {
+		return true
+	}
+	_, err := commandWithStdin(pw + "\n")("pwscore") // the user name check is done above
+	return err == nil
 }
 
 func setLocalPassword(user, pw string) error {

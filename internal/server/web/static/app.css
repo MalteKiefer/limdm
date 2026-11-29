@@ -70,7 +70,7 @@ button.secondary, .button.secondary { background: var(--surface); color: var(--t
 .notice pre { background: var(--surface-2); border: 1px solid var(--line); border-radius: 6px; padding: 10px 12px; margin: 8px 0 0; white-space: pre-wrap; word-break: break-all; }
 
 .login-shell { min-height: 100vh; display: grid; place-items: center; padding: 24px; }
-.login-card { width: 100%; max-width: 380px; }
+.login-stack, .login-card { width: 100%; max-width: 380px; }
 .login-card .brand-row { display: flex; align-items: center; gap: 10px; margin-bottom: 24px; font-weight: 600; font-size: 16px; }
 .login-card .brand-row img { width: 28px; height: 28px; }
 .login-card .card { padding: 24px; }
@@ -94,8 +94,8 @@ button.secondary, .button.secondary { background: var(--surface); color: var(--t
 .card pre { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
 form.card > button, .card > form > button, .card > button { margin-top: 16px; }
 
-.login-foot { display: flex; justify-content: space-between; align-items: center; margin-top: 16px; font-size: 12px; color: var(--text-3); }
-.login-foot .langs { margin: 0; }
+.login-foot { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px 16px; margin-top: 16px; padding: 0 4px; font-size: 12px; color: var(--text-3); }
+.login-foot .langs { margin: 0; gap: 12px; }
 
 .sub + .sub { margin-top: 1px; }
 

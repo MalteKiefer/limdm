@@ -112,6 +112,9 @@ func (d *davStore) Get(ctx context.Context, name string) (io.ReadCloser, error) 
 
 func (d *davStore) Delete(ctx context.Context, name string) error {
 	resp, err := d.do(ctx, http.MethodDelete, d.url(name), nil, 0, nil)
+	if resp != nil && resp.StatusCode == http.StatusNotFound {
+		return os.ErrNotExist
+	}
 	if err != nil {
 		return err
 	}

@@ -34,6 +34,9 @@ const (
 	lockSCIM     = 7368 // SCIM read, modify and write
 	lockEvents   = 7369 // device event inserts up to their commit (storeEvents)
 	lockBackup   = 7370 // one backup run at a time across instances
+	// 7371 is a pair key (packages.go)
+	lockBlueprintTree = 7372 // blueprint inheritance changes (checkInheritance)
+	lockLogArchive    = 7373 // one log archive run at a time across instances
 )
 
 const (
@@ -157,6 +160,9 @@ func (s *Server) reloadSettings(ctx context.Context) {
 	}
 }
 
+// errLockBusy: another instance held the cluster lock past the wait.
+var errLockBusy = errors.New("timed out waiting for another server instance")
+
 // clusterLock serializes a critical section across all server instances
 // with a session advisory lock, waiting at most wait for it. unlock
 // releases the lock and the connection.
@@ -177,7 +183,7 @@ func clusterLock(ctx context.Context, db *pgxpool.Pool, key int64, wait time.Dur
 		}
 		if time.Now().After(deadline) {
 			conn.Release()
-			return nil, errors.New("timed out waiting for another server instance")
+			return nil, errLockBusy
 		}
 		select {
 		case <-ctx.Done():

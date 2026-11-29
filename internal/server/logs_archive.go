@@ -545,10 +545,21 @@ func putVerified(ctx context.Context, st blobStore, name, file, sum string) erro
 	return nil
 }
 
+// errArchiveRunning: another archive run holds the archive lock.
+var errArchiveRunning = errors.New("another log archive run is in progress")
+
 // archiveLogs archives every finished day (older than yesterday, so late
 // lines of offline devices are in) whose archive is missing or no longer
-// matches the partition, then removes archives past their retention.
+// covers the partition. Restored days are left alone: their partition holds
+// at most what the archive holds. One run at a time across all instances.
 func (s *Server) archiveLogs(ctx context.Context, set LogSettings, today time.Time) error {
+	unlock, err := clusterLock(ctx, s.db, lockLogArchive, 0)
+	if errors.Is(err, errLockBusy) {
+		return errArchiveRunning
+	} else if err != nil {
+		return err
+	}
+	defer unlock()
 	st, err := s.logTarget(ctx, set.ArchiveTarget)
 	if err != nil {
 		return s.archiveFailed(err)
@@ -561,6 +572,13 @@ func (s *Server) archiveLogs(ctx context.Context, set LogSettings, today time.Ti
 		if !d.Before(today.AddDate(0, 0, -1)) {
 			continue
 		}
+		var restored bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM log_restores WHERE day = $1)`, d).Scan(&restored); err != nil {
+			return err
+		}
+		if restored {
+			continue
+		}
 		todo, err := s.unarchived(ctx, d)
 		if err != nil {
 			return err
@@ -569,11 +587,6 @@ func (s *Server) archiveLogs(ctx context.Context, set LogSettings, today time.Ti
 			if err := s.archiveDay(ctx, st, set.ArchiveTarget, t, d); err != nil {
 				return s.archiveFailed(fmt.Errorf("%s tenant %d: %w", d.Format(time.DateOnly), t, err))
 			}
-		}
-	}
-	if set.ArchiveRetentionDays > 0 {
-		if err := s.pruneLogArchives(ctx, today.AddDate(0, 0, -set.ArchiveRetentionDays)); err != nil {
-			return s.archiveFailed(err)
 		}
 	}
 	return nil
@@ -596,15 +609,32 @@ func (s *Server) archiveFailed(err error) error {
 }
 
 // unarchived lists the tenants of a day whose verified archive is missing
-// or has another line count than the partition.
-func (s *Server) unarchived(ctx context.Context, day time.Time) ([]int64, error) {
-	rows, err := s.db.Query(ctx, `SELECT p.tenant_id FROM (SELECT tenant_id, count(*) AS n FROM `+logPartition(day)+` GROUP BY tenant_id) p
-		LEFT JOIN log_archives a ON a.tenant_id = p.tenant_id AND a.day = $1
-		WHERE a.verified_at IS NULL OR a.lines <> p.n ORDER BY 1`, day)
-	if err != nil {
-		return nil, err
-	}
-	return pgx.CollectRows(rows, pgx.RowTo[int64])
+// or has fewer lines than the partition (late lines arrived). A partition
+// never loses lines, so one with fewer is a partial restore, not a reason
+// to archive again.
+func (s *Server) unarchived(ctx context.Context, day time.Time) (todo []int64, err error) {
+	err = s.longRead(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT p.tenant_id FROM (SELECT tenant_id, count(*) AS n FROM `+logPartition(day)+` GROUP BY tenant_id) p
+			LEFT JOIN log_archives a ON a.tenant_id = p.tenant_id AND a.day = $1
+			WHERE a.verified_at IS NULL OR a.lines < p.n ORDER BY 1`, day)
+		if err != nil {
+			return err
+		}
+		todo, err = pgx.CollectRows(rows, pgx.RowTo[int64])
+		return err
+	})
+	return todo, err
+}
+
+// longRead runs fn in a read only transaction without the pool's 30 second
+// statement timeout: archive queries read whole partitions and device days.
+func (s *Server) longRead(ctx context.Context, fn func(pgx.Tx) error) error {
+	return pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
+			return err
+		}
+		return fn(tx)
+	})
 }
 
 // dayArchived reports whether every tenant of a day has its verified archive.
@@ -626,12 +656,15 @@ func (s *Server) archiveDay(ctx context.Context, st blobStore, target string, te
 	}
 	defer os.RemoveAll(dir)
 	part := logPartition(day)
-	rows, err := s.db.Query(ctx, `SELECT DISTINCT device_id FROM `+part+` WHERE tenant_id = $1 ORDER BY 1`, tenant)
-	if err != nil {
+	var devices []string
+	if err := s.longRead(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT DISTINCT device_id FROM `+part+` WHERE tenant_id = $1 ORDER BY 1`, tenant)
+		if err != nil {
+			return err
+		}
+		devices, err = pgx.CollectRows(rows, pgx.RowTo[string])
 		return err
-	}
-	devices, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
+	}); err != nil {
 		return err
 	}
 	man := logManifest{Tenant: tenant, Day: day.Format(time.DateOnly), KeyID: keyID, Created: time.Now().UTC(), Format: "ndjson+gzip+" + logArchiveMagic}
@@ -699,25 +732,27 @@ func (s *Server) writeLogObject(ctx context.Context, file, part, name string, te
 	zw := gzip.NewWriter(sealer)
 	enc := json.NewEncoder(zw)
 	enc.SetEscapeHTML(false)
-	rows, err := s.db.Query(ctx, `SELECT at, source, unit, priority, host, message, fields, dedup FROM `+part+`
-		WHERE tenant_id = $1 AND device_id = $2 ORDER BY at, dedup`, tenant, device)
-	if err != nil {
-		return obj, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		r := logRecord{Device: device}
-		var dedup []byte
-		if err := rows.Scan(&r.At, &r.Source, &r.Unit, &r.Priority, &r.Host, &r.Message, &r.Fields, &dedup); err != nil {
-			return obj, err
+	if err := s.longRead(ctx, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `SELECT at, source, unit, priority, host, message, fields, dedup FROM `+part+`
+			WHERE tenant_id = $1 AND device_id = $2 ORDER BY at, dedup`, tenant, device)
+		if err != nil {
+			return err
 		}
-		r.Dedup = hex.EncodeToString(dedup)
-		if err := enc.Encode(r); err != nil {
-			return obj, err
+		defer rows.Close()
+		for rows.Next() {
+			r := logRecord{Device: device}
+			var dedup []byte
+			if err := rows.Scan(&r.At, &r.Source, &r.Unit, &r.Priority, &r.Host, &r.Message, &r.Fields, &dedup); err != nil {
+				return err
+			}
+			r.Dedup = hex.EncodeToString(dedup)
+			if err := enc.Encode(r); err != nil {
+				return err
+			}
+			obj.Lines++
 		}
-		obj.Lines++
-	}
-	if err := rows.Err(); err != nil {
+		return rows.Err()
+	}); err != nil {
 		return obj, err
 	}
 	if err := zw.Close(); err != nil {
@@ -734,20 +769,24 @@ func (s *Server) writeLogObject(ctx context.Context, file, part, name string, te
 }
 
 // pruneLogArchives deletes archived days before cutoff from their target.
-// A target with object lock refuses early deletes; those days stay listed.
+// Days that still have a partition keep their archive (it is what lets the
+// partition be dropped). Manifest and row go only after every object is
+// gone, so a failed delete is retried; a target with object lock refuses
+// early deletes and those days stay listed.
 func (s *Server) pruneLogArchives(ctx context.Context, cutoff time.Time) error {
-	rows, err := s.db.Query(ctx, `SELECT tenant_id, day, target, manifest FROM log_archives WHERE day < $1`, cutoff)
+	rows, err := s.db.Query(ctx, `SELECT tenant_id, day, target, manifest, sha256 FROM log_archives
+		WHERE day < $1 AND to_regclass('device_logs_' || to_char(day, 'YYYYMMDD')) IS NULL`, cutoff)
 	if err != nil {
 		return err
 	}
 	type row struct {
-		tenant           int64
-		day              time.Time
-		target, manifest string
+		tenant                int64
+		day                   time.Time
+		target, manifest, sum string
 	}
 	list, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (row, error) {
 		var v row
-		return v, r.Scan(&v.tenant, &v.day, &v.target, &v.manifest)
+		return v, r.Scan(&v.tenant, &v.day, &v.target, &v.manifest, &v.sum)
 	})
 	if err != nil {
 		return err
@@ -759,13 +798,23 @@ func (s *Server) pruneLogArchives(ctx context.Context, cutoff time.Time) error {
 			errs = append(errs, err)
 			continue
 		}
-		man, err := readManifest(ctx, st, a.manifest, "")
+		man, err := readManifest(ctx, st, a.manifest, a.sum)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
+		prefix, failed := fmt.Sprintf("logs/t%d/", a.tenant), false
 		for _, o := range man.Objects {
-			errs = append(errs, st.Delete(ctx, o.Name))
+			if !strings.HasPrefix(o.Name, prefix) || strings.Contains(o.Name, "..") {
+				errs, failed = append(errs, fmt.Errorf("%s: object %q outside the archive", a.manifest, o.Name)), true
+				continue
+			}
+			if err := st.Delete(ctx, o.Name); err != nil && !errors.Is(err, os.ErrNotExist) {
+				errs, failed = append(errs, err), true
+			}
+		}
+		if failed {
+			continue
 		}
 		if err := st.Delete(ctx, a.manifest); err != nil {
 			errs = append(errs, err)

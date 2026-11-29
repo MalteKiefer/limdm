@@ -33,7 +33,7 @@ func TestUpdatesPatchFields(t *testing.T) {
 
 func TestSafeFilePath(t *testing.T) {
 	for p, want := range map[string]bool{
-		"/etc/motd": true, "/etc/issue.net": true, "/srv/app/config.yml": true, "/etc/opt/app/app.conf": true, "/etc/motd.d/10-it": true,
+		"/etc/motd": true, "/etc/issue.net": true, "/srv/app/config.yml": false, "/etc/opt/app/app.conf": false, "/srv/www/htdocs/s.php": false, "/etc/motd.d/10-it": true,
 		"/etc/cron.d/backup": false, "/etc/sudo.conf": false, "/etc/environment": false, "/etc/dbus-1/system.d/x.conf": false,
 		"/etc/xdg/autostart/x.desktop": false, "/usr/lib/systemd/system/x.service": false, "/srv": false, "/srv/": false,
 		"/srv/../etc/cron.d/x": false, "/srv/a/../../etc/passwd": false, "/etc/motdx": false, "srv/x": false,
@@ -47,5 +47,16 @@ func TestSafeFilePath(t *testing.T) {
 	}
 	if valid(TypeFiles, `{"files":[{"path":"/etc/x","content":"x","owner":"Bad Name"}]}`) == nil {
 		t.Fatal("invalid owner accepted")
+	}
+}
+
+func TestServicesRefuseRootShell(t *testing.T) {
+	if err := valid(TypeServices, `{"enable":["sshd"],"disable":["debug-shell.service"]}`); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"debug-shell.service", "debug-shell", "reboot.target"} {
+		if valid(TypeServices, `{"enable":["`+n+`"],"disable":[]}`) == nil {
+			t.Errorf("%s enabled", n)
+		}
 	}
 }

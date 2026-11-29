@@ -391,9 +391,21 @@ function ObjectList({ label, schema, value, onChange, errors, path, idPrefix }: 
 
 function MapTable({ label, schema, value, onChange, errors, path }: { label: string; schema: JSONSchema; value: Record<string, unknown>; onChange: (v: Record<string, unknown>) => void; errors: Errors; path: string }) {
   const tr = useT()
-  const entries = Object.entries(value)
   const vs = schema.additionalProperties as JSONSchema
-  const set = (i: number, k: string, v: unknown) => onChange(Object.fromEntries(entries.map(([ek, ev], j) => (j === i ? [k, v] : [ek, ev]))))
+  // rows keep their order and survive a key typed equal to another one;
+  // the map is only what is sent on
+  const [entries, setEntries] = useState<[string, unknown][]>(() => Object.entries(value))
+  const [seen, setSeen] = useState(value)
+  if (value !== seen) {
+    setSeen(value)
+    if (JSON.stringify(value) !== JSON.stringify(Object.fromEntries(entries))) setEntries(Object.entries(value))
+  }
+  const update = (rows: [string, unknown][]) => {
+    setEntries(rows)
+    onChange(Object.fromEntries(rows))
+  }
+  const set = (i: number, k: string, v: unknown) => update(entries.map(([ek, ev], j) => (j === i ? [k, v] : [ek, ev])))
+  const dup = (i: number) => entries.some(([k], j) => j !== i && k === entries[i][0])
   return (
     <div>
       <div className="mb-1 text-body font-medium">{label}</div>
@@ -417,14 +429,15 @@ function MapTable({ label, schema, value, onChange, errors, path }: { label: str
             {entries.map(([k, v], i) => (
               <tr key={i} className="border-t border-line align-top">
                 <td className="px-1.5 py-1.5">
-                  <input className="field !h-8 !px-2 font-mono" aria-label={tr('schema.row', { field: tr('schema.key'), n: i + 1 })} value={k} onChange={(e) => set(i, e.target.value, v)} />
+                  <input className="field !h-8 !px-2 font-mono" aria-label={tr('schema.row', { field: tr('schema.key'), n: i + 1 })} aria-invalid={dup(i) || undefined} value={k} onChange={(e) => set(i, e.target.value, v)} />
+                  {dup(i) && <div className="mt-0.5 text-micro font-medium text-bad">{tr('schema.duplicateKey')}</div>}
                 </td>
                 <td className="px-1.5 py-1.5">
                   {isScalar(vs) ? <Scalar s={vs} compact invalid={!!errors[`${path}/${k}`]} label={tr('schema.row', { field: tr('schema.value'), n: i + 1 })} value={v} onChange={(nv) => set(i, k, nv)} /> : <code className="text-meta text-muted">{JSON.stringify(v)}</code>}
                   {errors[`${path}/${k}`] && <div className="mt-0.5 text-micro font-medium text-bad">{errors[`${path}/${k}`]}</div>}
                 </td>
                 <td className="px-1 py-1.5">
-                  <button type="button" className="btn btn-ghost !h-8 px-2" aria-label={tr('schema.removeItem', { n: i + 1 })} onClick={() => onChange(Object.fromEntries(entries.filter((_, j) => j !== i)))}>
+                  <button type="button" className="btn btn-ghost !h-8 px-2" aria-label={tr('schema.removeItem', { n: i + 1 })} onClick={() => update(entries.filter((_, j) => j !== i))}>
                     <Trash2 size={14} />
                   </button>
                 </td>
@@ -433,7 +446,7 @@ function MapTable({ label, schema, value, onChange, errors, path }: { label: str
           </tbody>
         </table>
       </div>
-      <button type="button" className="btn btn-ghost mt-2 text-accent" onClick={() => onChange({ ...value, '': vs.type === 'string' ? '' : undefined })} disabled={'' in value}>
+      <button type="button" className="btn btn-ghost mt-2 text-accent" onClick={() => update([...entries, ['', vs.type === 'string' ? '' : undefined]])} disabled={entries.some(([k]) => k === '')}>
         <Plus size={14} aria-hidden /> {tr('schema.addKey')}
       </button>
     </div>

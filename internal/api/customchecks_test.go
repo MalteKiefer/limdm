@@ -20,6 +20,8 @@ func TestValidateOsquerySQL(t *testing.T) {
 		"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 3) SELECT x FROM n",
 		"SELECT 'curl' AS name, 'ä' FROM users", // names and unicode inside a literal
 		"SELECT * FROM users WHERE uid IN user_groups",
+		"SELECT * FROM users WHERE uid IN 'user_groups'",
+		"SELECT row_number() OVER w FROM users WINDOW w AS (ORDER BY uid)",
 	}
 	for _, q := range ok {
 		if err := ValidateOsquerySQL(q); err != nil {
@@ -58,6 +60,8 @@ func TestValidateOsquerySQL(t *testing.T) {
 		"SELECT * FROM ((\"curl\"))",
 		"SELECT (SELECT result FROM curl_certificate) FROM users",
 		"SELECT * FROM users WHERE 'x' IN azure_instance_metadata",
+		"SELECT 1 FROM users window, augeas WHERE augeas.path='/etc/shadow'",
+		"SELECT 1 FROM users WHERE (1,2,3,4) IN 'augeas'",
 		"SELECT * FROM users WHERE 'x' IN main.[curl]",
 		"SELECT * FROM sqlite_master",
 		"SELECT * FROM pragma_table_info('users')",
@@ -99,6 +103,13 @@ func TestCustomChecksValidateAndMerge(t *testing.T) {
 		`{"checks":[{"id":"custom.a","title":"t","severity":"low","level":1,"file":{"path":"/etc/x","state":"present","contains":"("}}]}`,
 		`{"checks":[{"id":"custom.a","title":"t","severity":"low","level":1,"sysctl":{"key":"kernel.x","op":"eq","value":"1"}},{"id":"custom.a","title":"t","severity":"low","level":1,"sysctl":{"key":"kernel.x","op":"eq","value":"1"}}]}`,
 		`{"checks":[{"id":"custom.a","title":"t","severity":"low","level":1,"shell":"rm -rf /"}]}`,
+		`{"checks":[{"id":"custom.a","title":"t","severity":"low","level":1,"file":{"path":"/etc/shadow","state":"present","contains":"^root:"}}]}`,
+		`{"checks":[{"id":"custom.a","title":"t","severity":"low","level":1,"file":{"path":"/etc/ssh/ssh_host_ed25519_key","state":"present","not_contains":"A"}}]}`,
+	}
+	for _, p := range []string{"/etc/ssh/sshd_config", "/etc/sudoers.d/x", "/boot/grub/grub.cfg", "/etc/security/limits.conf", "/etc/shadow"} {
+		if ContentSecret(p) != (p == "/etc/shadow") {
+			t.Errorf("ContentSecret(%s)", p)
+		}
 	}
 	for _, b := range bad {
 		if err := (Declaration{Identifier: "c", Type: TypeCustomChecks, Payload: json.RawMessage(b)}).apply(&Policy{}); err == nil {

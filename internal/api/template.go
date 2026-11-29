@@ -40,12 +40,22 @@ var templateFuncs = template.FuncMap{
 	"lower":   strings.ToLower,
 	"upper":   strings.ToUpper,
 	"trim":    strings.TrimSpace,
-	"replace": func(s, old, new string) string { return strings.ReplaceAll(s, old, new) },
+	"replace": replace,
 	"join":    func(v []string, sep string) string { return strings.Join(v, sep) },
 	"hasTag":  func(v []string, tag string) bool { return slices.Contains(v, tag) },
 	"default": func(def, v string) string { return cmpOr(v, def) },
 	"printf":  func(...any) (string, error) { return "", errNoFunc },
 	"call":    func(...any) (string, error) { return "", errNoFunc },
+}
+
+// replace is strings.ReplaceAll that refuses a result larger than
+// MaxTemplateOutput, so nested calls cannot grow a string without bound.
+func replace(s, old, new string) (string, error) {
+	n := strings.Count(s, old) // runes+1 for an empty old
+	if len(s)+n*(len(new)-len(old)) > MaxTemplateOutput {
+		return "", fmt.Errorf("replace: result larger than %d bytes", MaxTemplateOutput)
+	}
+	return strings.ReplaceAll(s, old, new), nil
 }
 
 func cmpOr(v, def string) string {
@@ -60,7 +70,8 @@ func IsTemplate(s string) bool { return strings.Contains(s, "{{") }
 
 // ParseTemplate parses s with the restricted rules: no define, block or
 // template calls (they allow recursion) and range only over a field of the
-// data (.Tags, .Attributes), never over a number.
+// data (.Tags, .Attributes), never over a number, and never nested (with $
+// inside a range would loop tags^depth times).
 func ParseTemplate(s string) (*template.Template, error) {
 	t, err := template.New("t").Funcs(templateFuncs).Option("missingkey=error").Parse(s)
 	if err != nil {
@@ -70,27 +81,30 @@ func ParseTemplate(s string) (*template.Template, error) {
 		return nil, errors.New("define and block are not allowed")
 	}
 	if t.Tree != nil {
-		if err := checkNode(t.Root); err != nil {
+		if err := checkNode(t.Root, false); err != nil {
 			return nil, err
 		}
 	}
 	return t, nil
 }
 
-func checkNode(n parse.Node) error {
+func checkNode(n parse.Node, inRange bool) error {
 	switch n := n.(type) {
 	case *parse.ListNode:
 		if n == nil {
 			return nil
 		}
 		for _, c := range n.Nodes {
-			if err := checkNode(c); err != nil {
+			if err := checkNode(c, inRange); err != nil {
 				return err
 			}
 		}
 	case *parse.TemplateNode:
 		return errors.New("template calls are not allowed")
 	case *parse.RangeNode:
+		if inRange {
+			return errors.New("nested range is not allowed")
+		}
 		cmds := n.Pipe.Cmds
 		if len(n.Pipe.Decl) > 2 || len(cmds) != 1 || len(cmds[0].Args) != 1 {
 			return errors.New("range only over .Tags or .Attributes")
@@ -98,11 +112,11 @@ func checkNode(n parse.Node) error {
 		if _, ok := cmds[0].Args[0].(*parse.FieldNode); !ok {
 			return errors.New("range only over .Tags or .Attributes")
 		}
-		return errors.Join(checkNode(n.List), checkNode(n.ElseList))
+		return errors.Join(checkNode(n.List, true), checkNode(n.ElseList, false))
 	case *parse.IfNode:
-		return errors.Join(checkNode(n.List), checkNode(n.ElseList))
+		return errors.Join(checkNode(n.List, inRange), checkNode(n.ElseList, inRange))
 	case *parse.WithNode:
-		return errors.Join(checkNode(n.List), checkNode(n.ElseList))
+		return errors.Join(checkNode(n.List, inRange), checkNode(n.ElseList, inRange))
 	}
 	return nil
 }

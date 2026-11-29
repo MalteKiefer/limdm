@@ -139,7 +139,7 @@ function Rings() {
                   </div>
                 </div>,
                 <span className="text-muted">{members(t, r)}</span>,
-                r.position === list.find((x) => x.tenant_id === r.tenant_id)?.position ? (r.wave_days ? t('updates.ring.every', { count: r.wave_days }) : t('updates.ring.manual')) : t('updates.ring.days', { count: r.deferral_days ?? 0 }),
+                r.id === list.find((x) => x.tenant_id === r.tenant_id)?.id ? (r.wave_days ? t('updates.ring.every', { count: r.wave_days }) : t('updates.ring.manual')) : t('updates.ring.days', { count: r.deferral_days ?? 0 }),
                 r.wave ? (
                   <span>
                     {t('updates.ring.waveN', { wave: r.wave })} <span className="text-muted">{r.wave_at ? dateTime(r.wave_at) : ''}</span>

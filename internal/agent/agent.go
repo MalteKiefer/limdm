@@ -96,6 +96,7 @@ type State struct {
 	Company             string                    `json:"company,omitempty"`
 	BrandingHash        string                    `json:"branding_hash,omitempty"`
 	Catalog             *api.Catalog              `json:"catalog,omitempty"`            // software catalog for the desktop app
+	SignedData          bool                      `json:"signed_data,omitempty"`        // the server signs its data: it always sends its remotes (applyRemotes)
 	AppRequests         []api.AppRequest          `json:"app_requests,omitempty"`       // requests not yet sent
 	ApprovedInstalled   map[string]bool           `json:"approved_installed,omitempty"` // available apps seen installed after an approval with install (applyCatalog)
 	LastContact         time.Time                 `json:"last_contact"`
@@ -168,6 +169,13 @@ type Agent struct {
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
 	lastSystem   DesktopSystem    // from the last inventory, for limdm info
 	shell        atomic.Pointer[runningShell]
+	clockSkew    atomic.Int64 // server clock minus device clock at the last check in (serverNow)
+}
+
+// serverNow is the current time on the server's clock, so the age checks of
+// commands and shells do not depend on a device clock that runs ahead or behind.
+func (a *Agent) serverNow() time.Time {
+	return time.Now().Add(time.Duration(a.clockSkew.Load()))
 }
 
 func validServerURL(s string) error {
@@ -210,32 +218,62 @@ func pinnedTLS(caPEM []byte, server string) (*tls.Config, error) {
 // swapTransport sends through the current transport; setRoots replaces it
 // with one that trusts a new CA pool (standard verification, no skipping).
 type swapTransport struct {
-	tc  *tls.Config
-	cur atomic.Pointer[http.Transport]
+	tc     *tls.Config
+	cur    atomic.Pointer[http.Transport]
+	direct atomic.Pointer[http.Transport] // without a proxy: the fallback when the proxy fails
 }
 
 func newSwapTransport(tc *tls.Config) *swapTransport {
 	st := &swapTransport{tc: tc}
-	st.cur.Store(st.transport(tc))
+	st.cur.Store(st.transport(tc, agentProxy))
+	st.direct.Store(st.transport(tc, nil))
 	return st
 }
 
-func (st *swapTransport) transport(tc *tls.Config) *http.Transport {
-	return &http.Transport{TLSClientConfig: tc, Proxy: agentProxy, ForceAttemptHTTP2: true, DialContext: fallbackDial()}
+func (st *swapTransport) transport(tc *tls.Config, proxy func(*http.Request) (*url.URL, error)) *http.Transport {
+	return &http.Transport{TLSClientConfig: tc, Proxy: proxy, ForceAttemptHTTP2: true, DialContext: fallbackDial(),
+		TLSHandshakeTimeout: 30 * time.Second} // clients without a timeout (downloads, shell) still give up on a stuck handshake
 }
 
+// RoundTrip goes through the proxy, if any, and directly when the proxy
+// fails: a wrong declared proxy (a typo, or one reachable only in the
+// office) must not cut the device off from the corrected declaration.
 func (st *swapTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	return st.cur.Load().RoundTrip(r)
+	resp, err := st.cur.Load().RoundTrip(r)
+	if err == nil || r.Context().Err() != nil {
+		return resp, err
+	}
+	if u, perr := agentProxy(r); perr != nil || u == nil {
+		return resp, err
+	}
+	r2 := r.Clone(r.Context())
+	if r.Body != nil && r.Body != http.NoBody {
+		if r.GetBody == nil {
+			return resp, err
+		}
+		b, gerr := r.GetBody()
+		if gerr != nil {
+			return resp, err
+		}
+		r2.Body = b
+	}
+	if resp2, derr := st.direct.Load().RoundTrip(r2); derr == nil {
+		return resp2, nil
+	}
+	return resp, err
 }
 
-func (st *swapTransport) CloseIdleConnections() { st.cur.Load().CloseIdleConnections() }
+func (st *swapTransport) CloseIdleConnections() {
+	st.cur.Load().CloseIdleConnections()
+	st.direct.Load().CloseIdleConnections()
+}
 
 // setRoots makes new connections verify the server against pool.
 func (st *swapTransport) setRoots(pool *x509.CertPool) {
 	tc := st.tc.Clone()
 	tc.RootCAs = pool
-	old := st.cur.Swap(st.transport(tc))
-	old.CloseIdleConnections()
+	st.cur.Swap(st.transport(tc, agentProxy)).CloseIdleConnections()
+	st.direct.Swap(st.transport(tc, nil)).CloseIdleConnections()
 }
 
 func newClient(tc *tls.Config) *http.Client {
@@ -434,9 +472,24 @@ func postEnroll(c *http.Client, server string, er api.EnrollRequest) (api.Enroll
 	return out, err
 }
 
-// forgetServerState drops what belonged to the previous enrollment: command
-// IDs are per server database, so old ones would mark new commands as done,
-// and the pinned key of another server would refuse every command.
+// enrollmentKeys are the state entries of one enrollment: command IDs are
+// per server database, so old ones would mark new commands as done, the
+// pinned key of another server would refuse every command, the escrowed
+// recovery keys belong to the old device record, and the old user list and
+// sequence numbers would keep the previous users (sudo included) and refuse
+// the new record's data signed at lower sequence numbers.
+var enrollmentKeys = []string{"command_key", "command_key_prev", "command_key_prev_until", "done_commands",
+	"escrowed", "escrow_notified", "signed_seq", "users", "catalog", "signed_data"}
+
+// resetEnrollment is forgetServerState for the state in memory; unsent
+// results go too.
+func (s *State) resetEnrollment() {
+	s.CommandKey, s.CommandKeyPrev, s.CommandKeyPrevUntil, s.DoneCommands, s.Results = "", "", time.Time{}, nil, nil
+	s.Escrowed, s.EscrowNotified, s.SignedSeq, s.Users = nil, time.Time{}, nil, nil
+	s.Catalog, s.SignedData = nil, false
+}
+
+// forgetServerState drops what belonged to the previous enrollment (enrollmentKeys).
 func forgetServerState() error {
 	b, err := os.ReadFile(stateFile)
 	if err != nil {
@@ -446,7 +499,7 @@ func forgetServerState() error {
 	if json.Unmarshal(b, &st) != nil {
 		return os.Remove(stateFile)
 	}
-	for _, k := range []string{"command_key", "command_key_prev", "command_key_prev_until", "done_commands"} {
+	for _, k := range enrollmentKeys {
 		delete(st, k)
 	}
 	out, _ := json.Marshal(st)
@@ -494,8 +547,8 @@ func New(log *slog.Logger) (*Agent, error) {
 	// after "enroll" cleaned the file.
 	if enr := cfg.Server + " " + cfg.DeviceID; a.state.Enrollment != enr {
 		if a.state.Enrollment != "" {
-			log.Info("new enrollment: forgetting the previous server's command key and command IDs")
-			a.state.CommandKey, a.state.CommandKeyPrev, a.state.DoneCommands, a.state.Results = "", "", nil, nil
+			log.Info("new enrollment: forgetting the previous server's command key, command IDs, escrowed keys and users")
+			a.state.resetEnrollment()
 		}
 		a.state.Enrollment = enr
 	}
@@ -653,7 +706,8 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.saveState()
 			return nil
 		case <-time.After(wait):
-		case <-wake:
+		case <-wake: // queued tamper events or recovery keys: send them now
+			quick = true
 		case <-a.kick:
 		case <-qc:
 			quick = true
@@ -723,9 +777,7 @@ func (a *Agent) declarationStatus() []api.DeclarationStatus {
 func (a *Agent) collectStatus(ctx context.Context) api.Status {
 	a.renewIdentity(ctx)
 	a.ensureNetworkCert(ctx)
-	a.takeEscrowRequests()
 	a.checkUpdateOutcome()
-	a.collectTamper()
 	a.guardWatchdog()
 	checks := a.converge()
 	a.lastChecks = checks
@@ -752,6 +804,10 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	defer a.saveState()
 	defer a.publishDesktop()
 	quick = quick && a.quickAllowed()
+	// quick cycles too: the wake signal (tamper-report, recovery-key) asks
+	// for one, and the package scripts stop the agent right after
+	a.takeEscrowRequests()
+	a.collectTamper()
 	var status api.Status
 	if quick {
 		status = *a.lastStatus
@@ -811,6 +867,9 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 		a.enforceOffline(false)
 		return
 	}
+	if !resp.ServerTime.IsZero() {
+		a.clockSkew.Store(int64(time.Until(resp.ServerTime)))
+	}
 	now := time.Now()
 	a.checkinFailures = 0
 	a.lastCheckin, a.lastError = &now, ""
@@ -842,6 +901,7 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	a.pinCommandKey(resp.CommandKey, resp.CommandKeyRollover)
 	a.applyBranding(resp.Branding)
 	a.state.FallbackDNS = resp.FallbackDNS
+	a.state.SignedData = resp.SignedData
 	fallbackDNS.Store(resp.FallbackDNS && !a.cfg.NoFallbackDNS)
 	if resp.Catalog != nil {
 		a.verifyCatalog(resp.SignedData, resp.Catalog)
@@ -898,9 +958,14 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 			a.busy.note(err) // the server limits parallel downloads: offered again later
 			a.log.Info("agent update deferred", "version", u.Version, "err", err)
 		} else if err != nil {
-			a.failedUpdate = u.Version
-			a.state.UpdateResult = &api.UpdateResult{From: Version, To: u.Version, Detail: err.Error()}
 			a.event("agent update to %s failed: %v", u.Version, err)
+			// only a fault of the release itself counts against it on the
+			// server (rollbackLimit blocks it for every device); download,
+			// disk and network errors are retried at the next check in
+			if errors.As(err, new(releaseError)) {
+				a.failedUpdate = u.Version
+				a.state.UpdateResult = &api.UpdateResult{From: Version, To: u.Version, Detail: err.Error()}
+			}
 		}
 	}
 }
@@ -932,7 +997,8 @@ func (a *Agent) enforce() {
 	}
 	a.applyFiles(p.Files)
 	for _, s := range p.Services.Enable {
-		if !unitActive(s) {
+		// enabled for boot and running; a oneshot unit is not started again every cycle
+		if st := unitStatus(s); st.file == "disabled" || !st.active && !st.oneshot {
 			if err := svc("enable-now", s); err != nil {
 				a.problem(api.TypeServices, "enable %s: %v", s, err)
 			} else {
@@ -941,7 +1007,7 @@ func (a *Agent) enforce() {
 		}
 	}
 	for _, s := range p.Services.Disable {
-		if unitActive(s) {
+		if st := unitStatus(s); st.active || st.file == "enabled" {
 			if err := svc("disable-now", s); err != nil {
 				a.problem(api.TypeServices, "disable %s: %v", s, err)
 			} else {
@@ -1376,7 +1442,7 @@ func powerDelay(m int, sent, now time.Time) int {
 		return m
 	}
 	left := int(math.Round((time.Duration(m)*time.Minute - now.Sub(sent)).Minutes()))
-	return max(left, 1)
+	return min(max(left, 1), m) // never later than requested, whatever the clocks say
 }
 
 // powerAction reboots or shuts down after payload minutes (0 = now, empty = 1 for
@@ -1389,7 +1455,7 @@ func (a *Agent) powerAction(typ, payload string, sent time.Time) (string, error)
 			return "", errors.New("delay must be 0..1440 minutes")
 		}
 	}
-	m = powerDelay(m, sent, time.Now())
+	m = powerDelay(m, sent, a.serverNow())
 	flag, word := "-r", "reboot"
 	if typ == "shutdown" {
 		flag, word = "-h", "shutdown"
@@ -1415,7 +1481,7 @@ func (a *Agent) runCommands(cmds []api.Command) {
 		a.state.DoneCommands = map[int64]time.Time{}
 	}
 	for id, at := range a.state.DoneCommands {
-		if time.Since(at) > 30*24*time.Hour { // created (or run) more than 30 days ago
+		if a.serverNow().Sub(at) > 30*24*time.Hour { // created (or run) more than 30 days ago
 			delete(a.state.DoneCommands, id)
 		}
 	}
@@ -1519,7 +1585,7 @@ func (a *Agent) verifyCommand(c api.Command) error {
 	}
 	// the server expires commands after 7 days: an older one, signed or not,
 	// is a replay (a row set back to pending in the database)
-	if time.Since(c.CreatedAt) > 8*24*time.Hour {
+	if a.serverNow().Sub(c.CreatedAt) > 8*24*time.Hour {
 		return errors.New("command older than 8 days")
 	}
 	return nil

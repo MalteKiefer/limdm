@@ -82,4 +82,16 @@ func TestAppActivity(t *testing.T) {
 	if code, body := call(dashAuditor, "POST", "/api/v1/audit/verify", ""); code != 200 || !strings.Contains(body, `"broken_at":0`) || !strings.Contains(body, `"verified_at":"`) || !strings.Contains(body, "library.save") {
 		t.Fatalf("verify: %d %s", code, body)
 	}
+	// a category behind more than one read window of other entries stays reachable
+	if _, err := db.Exec(ctx, `INSERT INTO audit_log(at, actor, action, prev, hash) SELECT now(), 'x', 'library.save', '', '' FROM generate_series(1, 2100)`); err != nil {
+		t.Fatal(err)
+	}
+	code, body = call(dashAuditor, "GET", "/api/v1/activity?category=commands", "")
+	p = page{}
+	if json.Unmarshal([]byte(body), &p); code != 200 || len(p.Items) != 0 || p.Next == "" {
+		t.Fatalf("category window: %d %s", code, body)
+	}
+	if code, body := call(dashAuditor, "GET", "/api/v1/activity?category=commands&cursor="+p.Next, ""); code != 200 || !strings.Contains(body, "command.sync") {
+		t.Fatalf("category next page: %d %s", code, body)
+	}
 }

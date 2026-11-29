@@ -20,7 +20,17 @@ export type TypeInfo = { type: string; title: string; description: string; doc: 
 export type Kind = 'blueprints' | 'library'
 
 /** Answer of a save: saved, or filed for four eyes approval (202). */
-export type SaveResult = { pending: boolean; id?: number | string }
+export type SaveResult = { pending: boolean; id?: number | string; etag?: string }
+
+/** The entity tag the server derives from updated_at (base 36 of its Unix microseconds), for If-Match. */
+export function etagOf(updatedAt: string | undefined): string | undefined {
+  const m = updatedAt && /^(.+?)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/.exec(updatedAt)
+  if (!m) return undefined
+  const ms = Date.parse(m[1] + m[3])
+  if (Number.isNaN(ms)) return undefined
+  return `"${(BigInt(ms) * 1000n + BigInt(((m[2] ?? '') + '000000').slice(0, 6))).toString(36)}"`
+}
+const ifMatch = (etag?: string) => (etag ? { headers: { 'If-Match': etag } } : {})
 
 export const useBlueprints = () => useQuery({ queryKey: ['config', 'blueprints'], queryFn: () => unwrap(api.GET('/api/v1/config/blueprints')) })
 /** The start of a new library item: example payload of a type or a device's source or remote. */
@@ -60,7 +70,7 @@ export function useRefresh() {
   return () => Promise.all([qc.invalidateQueries({ queryKey: ['config'] }), qc.invalidateQueries({ queryKey: ['approvals'] })])
 }
 
-const saved = (r: { response: Response; data?: unknown }): SaveResult => ({ pending: r.response.status === 202, id: (r.data as { id?: number })?.id })
+const saved = (r: { response: Response; data?: unknown }): SaveResult => ({ pending: r.response.status === 202, id: (r.data as { id?: number })?.id, etag: r.response.headers.get('ETag') ?? undefined })
 
 async function check<T extends { response: Response; data?: unknown; error?: unknown }>(p: Promise<T>): Promise<SaveResult> {
   const r = await p
@@ -73,8 +83,9 @@ export type ItemInput = Schemas['LibraryItem']
 export function useSaveItem() {
   const refresh = useRefresh()
   return useMutation({
-    mutationFn: (it: ItemInput) =>
-      it.id ? check(api.PUT('/api/v1/library-items/{id}', { params: { path: { id: it.id } }, body: it })) : check(api.POST('/api/v1/library-items', { body: it })),
+    // etag: the version the editor loaded; a save over a newer one fails with 412
+    mutationFn: ({ etag, ...it }: ItemInput & { etag?: string }) =>
+      it.id ? check(api.PUT('/api/v1/library-items/{id}', { params: { path: { id: it.id } }, body: it, ...ifMatch(etag) })) : check(api.POST('/api/v1/library-items', { body: it })),
     onSuccess: refresh,
   })
 }
@@ -89,8 +100,8 @@ export type BlueprintInput = Schemas['BlueprintInput']
 export function useSaveBlueprint() {
   const refresh = useRefresh()
   return useMutation({
-    mutationFn: ({ id, ...b }: BlueprintInput & { id?: number }) =>
-      id ? check(api.PUT('/api/v1/blueprints/{id}', { params: { path: { id } }, body: b })) : check(api.POST('/api/v1/blueprints', { body: b })),
+    mutationFn: ({ id, etag, ...b }: BlueprintInput & { id?: number; etag?: string }) =>
+      id ? check(api.PUT('/api/v1/blueprints/{id}', { params: { path: { id } }, body: b, ...ifMatch(etag) })) : check(api.POST('/api/v1/blueprints', { body: b })),
     onSuccess: refresh,
   })
 }

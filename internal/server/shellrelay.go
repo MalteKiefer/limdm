@@ -90,11 +90,16 @@ func (s *Server) relayDispatch(payload string) {
 	}
 }
 
+// openBox opens the mailbox of a role; nil while that role already has
+// one on this instance (a second attach must not take over a live leg).
 func (s *Server) openBox(sid, role string) chan relayMsg {
 	s.ha.mu.Lock()
 	defer s.ha.mu.Unlock()
 	if s.ha.boxes == nil {
 		s.ha.boxes = map[string]chan relayMsg{}
+	}
+	if _, taken := s.ha.boxes[sid+"/"+role]; taken {
+		return nil
 	}
 	box := make(chan relayMsg, relayQueue)
 	s.ha.boxes[sid+"/"+role] = box
@@ -300,6 +305,10 @@ func (s *Server) shellAgentRemote(w http.ResponseWriter, r *http.Request, sid, d
 		return
 	}
 	box := s.openBox(sid, "a")
+	if box == nil {
+		problem(w, http.StatusConflict, "session already connected")
+		return
+	}
 	defer s.closeBox(sid, "a", box)
 	if err := s.relaySend(sid, "h", "a", []byte(device)); err != nil {
 		problem(w, http.StatusServiceUnavailable, "relay unavailable")
@@ -342,6 +351,10 @@ func (s *Server) shellWSRemote(w http.ResponseWriter, r *http.Request, sess sess
 		return
 	}
 	box := s.openBox(sid, "c")
+	if box == nil {
+		http.Error(w, "the session is open in another window", http.StatusConflict)
+		return
+	}
 	defer s.closeBox(sid, "c", box)
 	if err := s.relaySend(sid, "h", "w", nil); err != nil {
 		http.Error(w, "relay unavailable", http.StatusServiceUnavailable)
@@ -365,8 +378,14 @@ func (s *Server) shellWSRemote(w http.ResponseWriter, r *http.Request, sess sess
 				_ = s.relaySend(sid, "h", "e", []byte("closed in the console"))
 				return
 			}
-			if op == wsText && s.relaySend(sid, "h", "k", msg) != nil {
-				return
+			if op != wsText {
+				continue
+			}
+			for _, part := range relayConsoleParts(msg) {
+				if s.relaySend(sid, "h", "k", part) != nil {
+					_ = s.relaySend(sid, "h", "e", []byte("the relay between server instances failed"))
+					return
+				}
 			}
 		}
 	}()
@@ -380,6 +399,29 @@ func (s *Server) shellWSRemote(w http.ResponseWriter, r *http.Request, sess sess
 		return true
 	}, "the console connection was lost")
 	ws.Close(truncate(reason, 120))
+}
+
+// relayConsoleParts splits a console message for NOTIFY: long input
+// (a paste) goes as several {"i":...} messages of at most 512 runes, which
+// stay below the payload limit even when JSON escapes every rune.
+func relayConsoleParts(msg []byte) [][]byte {
+	var m struct {
+		I string `json:"i"`
+	}
+	if len(msg) <= relayChunk || json.Unmarshal(msg, &m) != nil || m.I == "" {
+		return [][]byte{msg}
+	}
+	var out [][]byte
+	rs := []rune(m.I)
+	for len(rs) > 0 {
+		n := min(len(rs), 512)
+		b, _ := json.Marshal(struct {
+			I string `json:"i"`
+		}{string(rs[:n])})
+		out = append(out, b)
+		rs = rs[n:]
+	}
+	return out
 }
 
 // shellRefused ends the session of a shell command the device did not run,

@@ -102,6 +102,8 @@ func presetExport(preset string, now time.Time) (string, url.Values, error) {
 	switch kind {
 	case "compliance-history.csv":
 		keep("at", "device")
+	case "evidence.json", "evidence.pdf":
+		keep("days")
 	case "audit.csv", "audit.jsonl":
 		keep("q", "actor", "action", "target")
 		if v := in.Get("days"); v != "" {
@@ -238,7 +240,7 @@ func (s *Server) apiReportScheduleSave(w http.ResponseWriter, r *http.Request, c
 		s.apiFail(w, err)
 		return
 	}
-	in.Channels = slices.Compact(slices.Sorted(slices.Values(in.Channels)))
+	in.Channels = nonNilSlice(slices.Compact(slices.Sorted(slices.Values(in.Channels)))) // the column is NOT NULL
 	for _, id := range in.Channels {
 		if !slices.ContainsFunc(chans, func(ch channel) bool { return ch.ID == id }) {
 			problemField(w, http.StatusUnprocessableEntity, "channels", "channels: an enabled notification channel of this view")
@@ -260,7 +262,7 @@ func (s *Server) apiReportScheduleSave(w http.ResponseWriter, r *http.Request, c
 	case len(emails) > reportMaxEmails:
 		problemField(w, http.StatusUnprocessableEntity, "emails", fmt.Sprintf("emails: at most %d", reportMaxEmails))
 		return
-	case len(emails) > 0 && !slices.ContainsFunc(chans, func(ch channel) bool { return ch.Kind == "email" }):
+	case len(emails) > 0 && !slices.ContainsFunc(chans, reportMailer(c.sess().Tenant)):
 		problemField(w, http.StatusUnprocessableEntity, "emails", "emails: set up an e-mail channel first, its server sends them")
 		return
 	case len(emails) == 0 && len(in.Channels) == 0:
@@ -410,24 +412,40 @@ func (s *Server) apiReportRunFile(w http.ResponseWriter, r *http.Request, c apiC
 		return
 	}
 	ctype := "text/csv; charset=utf-8"
-	if strings.HasSuffix(kind, ".jsonl") {
+	switch {
+	case strings.HasSuffix(kind, ".jsonl"):
 		ctype = "application/x-ndjson"
+	case strings.HasSuffix(kind, ".json"):
+		ctype = "application/json"
+	case strings.HasSuffix(kind, ".pdf"):
+		ctype = "application/pdf"
 	}
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="limdm-report-%d-%s"`, id, kind))
 	_, _ = w.Write(content)
 }
 
-// bufferWriter captures what export writes.
+// bufferWriter captures what export writes, up to max bytes: beyond
+// that writes fail and over is set, so a huge export is never held whole.
 type bufferWriter struct {
 	h    http.Header
 	code int
 	buf  bytes.Buffer
+	max  int
+	over bool
 }
 
-func (b *bufferWriter) Header() http.Header         { return b.h }
-func (b *bufferWriter) WriteHeader(code int)        { b.code = code }
-func (b *bufferWriter) Write(p []byte) (int, error) { return b.buf.Write(p) }
+func (b *bufferWriter) Header() http.Header  { return b.h }
+func (b *bufferWriter) WriteHeader(code int) { b.code = code }
+func (b *bufferWriter) Write(p []byte) (int, error) {
+	if b.over || b.buf.Len()+len(p) > b.max {
+		b.over = true
+		return 0, errReportTooLarge
+	}
+	return b.buf.Write(p)
+}
+
+var errReportTooLarge = fmt.Errorf("the report has more than %d MB; narrow the preset", reportMaxBytes>>20)
 
 // ownerSession is the owner's session as it would be now in the tenant
 // view tenant (0: all tenants): its current role and scope.
@@ -522,22 +540,24 @@ func (s *Server) generateReport(ctx context.Context, owner string, tenant int64,
 		return nil, err
 	}
 	req.SetPathValue("kind", kind)
-	w := &bufferWriter{h: http.Header{}, code: http.StatusOK}
+	w := &bufferWriter{h: http.Header{}, code: http.StatusOK, max: reportMaxBytes}
 	s.export(w, req, sess)
 	out := w.buf.Bytes()
 	switch {
+	case w.over:
+		return nil, errReportTooLarge
 	case w.code != http.StatusOK:
 		return nil, fmt.Errorf("export answered %d", w.code)
 	case bytes.Contains(out, []byte("\nERROR: export incomplete")):
 		return nil, errors.New("export incomplete")
-	case len(out) > reportMaxBytes:
-		return nil, fmt.Errorf("the report has more than %d MB; narrow the preset", reportMaxBytes>>20)
 	}
 	sum := sha256.Sum256(out)
 	run.SHA256 = hex.EncodeToString(sum[:])
-	run.Rows = max(bytes.Count(out, []byte("\n"))-1, 0)
-	if strings.HasSuffix(kind, ".jsonl") {
-		run.Rows++
+	switch { // evidence bundles and PDFs have no rows
+	case strings.HasSuffix(kind, ".csv"):
+		run.Rows = max(bytes.Count(out, []byte("\n"))-1, 0)
+	case strings.HasSuffix(kind, ".jsonl"):
+		run.Rows = bytes.Count(out, []byte("\n"))
 	}
 	return out, nil
 }
@@ -546,7 +566,7 @@ func (s *Server) generateReport(ctx context.Context, owner string, tenant int64,
 // and the hash; the file stays on the server behind the sign in.
 func (s *Server) sendReport(ctx context.Context, tenant int64, name string, run reportRun, chanIDs []int64, emails []string) {
 	n := notice{Type: "report.ready", Severity: "info", Title: "Report ready: " + name, Tenant: tenant, At: time.Now().UTC(),
-		URL: s.cfg.PublicURL + "/api/v1/report-runs/" + strconv.FormatInt(run.ID, 10)}
+		URL: s.cfg.PublicURL + "/app/reports"} // the API refuses cross site navigations; the console page downloads same origin
 	if run.Error != "" {
 		n.Type, n.Severity, n.Title = "report.failed", "warning", "Report failed: "+name
 		n.Text = "The scheduled report could not be created: " + run.Error
@@ -567,7 +587,7 @@ func (s *Server) sendReport(ctx context.Context, tenant int64, name string, run 
 	if len(emails) == 0 {
 		return
 	}
-	i := slices.IndexFunc(chans, func(c channel) bool { return c.Kind == "email" })
+	i := slices.IndexFunc(chans, reportMailer(tenant))
 	if i < 0 {
 		s.log.Warn("report not mailed: no e-mail channel", "report", name)
 		return
@@ -575,6 +595,12 @@ func (s *Server) sendReport(ctx context.Context, tenant int64, name string, run 
 	c := chans[i]
 	c.Config.To = emails
 	go s.deliverWithRetry(c, n) //nolint:gosec // delivery outlives the request, with its own timeouts
+}
+
+// reportMailer picks the e-mail channel that mails a report's addresses:
+// in the all tenants view a global one, never a tenant's server (as notify).
+func reportMailer(tenant int64) func(channel) bool {
+	return func(c channel) bool { return c.Kind == "email" && (tenant != 0 || c.Tenant == nil) }
 }
 
 // reportLoop runs the due schedules (leader only, Background).

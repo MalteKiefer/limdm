@@ -44,4 +44,20 @@ func TestTenantRequireTPM(t *testing.T) {
 	if set(session{Email: "root@msp.test", Role: "admin", Super: true}, false) {
 		t.Fatal("super admin could not lift the TPM requirement")
 	}
+	// removing the logo stores an empty one (the column is NOT NULL)
+	if _, err := db.Exec(ctx, `UPDATE tenants SET logo='\x89' WHERE id=2`); err != nil {
+		t.Fatal(err)
+	}
+	root := session{Email: "root@msp.test", Role: "admin", Super: true}
+	cur, err := s.loadTenantFor(ctx, root, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.updateTenant(ctx, root, cur, cur, nil, false); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := db.QueryRow(ctx, `SELECT length(logo) FROM tenants WHERE id=2`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("logo: %d %v", n, err)
+	}
 }

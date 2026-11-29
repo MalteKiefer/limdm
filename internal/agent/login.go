@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
+	"net/http"
+	"net/url"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -119,7 +122,11 @@ func (a *Agent) applyUsers() error {
 	if _, err := writeIfChanged(usersFile, string(b), 0o600); err != nil {
 		errs = append(errs, err)
 	}
-	lb, _ := json.Marshal(pamPolicy{Login: a.pol.Login, OfflineLockHours: a.pol.OfflineLockHours})
+	pp := pamPolicy{Login: a.pol.Login, OfflineLockHours: a.pol.OfflineLockHours}
+	if p := declaredProxy.Load(); p != nil && *p != (api.Proxy{}) {
+		pp.Proxy = p
+	}
+	lb, _ := json.Marshal(pp)
 	if _, err := writeIfChanged(loginFile, string(lb), 0o600); err != nil {
 		errs = append(errs, err)
 	}
@@ -314,37 +321,26 @@ func PAMAuth() int {
 		return 1 // remote or unknown service: never start a device flow, pam_unix decides
 	}
 	username := os.Getenv("PAM_USER")
-	email, ok := readUsers()[username]
-	if !ok {
-		return 1 // not centrally managed, fall through to local password
-	}
-	cfg, ok := readPAMPolicy()
-	if !ok {
-		return 1
-	}
-	now := time.Now()
 	// the PAM environment rarely carries LANG: the system locale decides
 	lang := locale.System()
-	if s := readFile(nologinFile); s != "" {
-		fmt.Print(locale.T(lang, s)) // a lost mode text of IT is shown as written
+	if os.Geteuid() != 0 {
+		// a screen locker running as the user (swaylock, kscreenlocker):
+		// the mapping and the client secret are root only, the agent runs
+		// the checks and the flow for the calling user
+		return pamAuthViaAgent(lang, username, pw)
+	}
+	now := time.Now()
+	cfg, email, key, arg, flow := pamCheck(username, pw, now)
+	if key != "" {
+		fmt.Println(pamMessage(lang, key, arg))
 		return 1
 	}
-	if lastContactOverdue(cfg, now) {
-		fmt.Print(locale.T(lang, offlineText))
+	if !flow {
 		return 1
-	}
-	if !ssoLockWanted(cfg, username, now) && !passwordLocked(username) {
-		return 1 // bound and not overdue: pam_unix checks the local password
-	}
-	if cfg.LocalPassword {
-		if err := checkLocalPassword(username, pw); err != nil {
-			fmt.Println(locale.T(lang, "SSO confirmation required. Enter the password you want to use on this device, then confirm on your phone: %v", locale.T(lang, err.Error())))
-			return 1
-		}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	err := deviceLogin(ctx, lang, cfg.Login, email)
+	err := deviceLogin(idpContext(ctx, proxyFor(cfg.Proxy)), lang, cfg.Login, email)
 	if err == nil && cfg.LocalPassword {
 		if err = setLocalPassword(username, pw); err == nil {
 			err = recordSSO(username, now)
@@ -356,6 +352,108 @@ func PAMAuth() int {
 		return 1
 	}
 	return 0
+}
+
+// pamCheck makes the decisions before a device flow, for the hook and for
+// the agent acting for a screen locker. A message key (with its argument)
+// refuses; no key and flow false hand over to pam_unix.
+func pamCheck(username, pw string, now time.Time) (cfg pamPolicy, email, key, arg string, flow bool) {
+	email, ok := readUsers()[username]
+	if !ok {
+		return cfg, "", "", "", false // not centrally managed, fall through to local password
+	}
+	if cfg, ok = readPAMPolicy(); !ok {
+		return cfg, email, "", "", false
+	}
+	if s := readFile(nologinFile); s != "" {
+		return cfg, email, s, "", false // a lost mode text of IT is shown as written
+	}
+	if lastContactOverdue(cfg, now) {
+		return cfg, email, offlineText, "", false
+	}
+	if !ssoLockWanted(cfg, username, now) && !passwordLocked(username) {
+		return cfg, email, "", "", false // bound and not overdue: pam_unix checks the local password
+	}
+	if cfg.LocalPassword {
+		if err := checkLocalPassword(username, pw); err != nil {
+			return cfg, email, "SSO confirmation required. Enter the password you want to use on this device, then confirm on your phone: %v", err.Error(), false
+		}
+	}
+	return cfg, email, "", "", true
+}
+
+func pamMessage(lang, key, arg string) string {
+	if arg != "" {
+		return locale.T(lang, key, locale.T(lang, arg))
+	}
+	return strings.TrimRight(locale.T(lang, key), "\n")
+}
+
+// idpContext makes the OIDC and OAuth2 calls under ctx use proxy.
+func idpContext(ctx context.Context, proxy func(*http.Request) (*url.URL, error)) context.Context {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.Proxy = proxy
+	return oidc.ClientContext(ctx, &http.Client{Transport: t, Timeout: time.Minute})
+}
+
+// desktopCall sends one request to the agent's desktop socket.
+var desktopCall = func(req DesktopRequest) (DesktopResponse, error) {
+	var resp DesktopResponse
+	c, err := net.DialTimeout("unix", desktopSocket, 5*time.Second)
+	if err != nil {
+		return resp, err
+	}
+	defer c.Close()
+	_ = c.SetDeadline(time.Now().Add(time.Minute))
+	if err := json.NewEncoder(c).Encode(req); err != nil {
+		return resp, err
+	}
+	err = json.NewDecoder(c).Decode(&resp)
+	return resp, err
+}
+
+var pamPoll = 2 * time.Second
+
+// pamAuthViaAgent is PAMAuth for a hook running as the user: the agent
+// checks the caller (peer credentials) and runs the device flow; the hook
+// shows the code and waits for a fresh confirmation.
+func pamAuthViaAgent(lang, username, pw string) int {
+	if u, err := user.Current(); err != nil || u.Username != username {
+		return 1 // a locker only unlocks its own user; the agent acts for the caller
+	}
+	start := time.Now().Add(-2 * time.Second) // stored confirmation times may be rounded
+	resp, err := desktopCall(DesktopRequest{Op: "pam-auth", Passphrase: pw})
+	if err != nil {
+		return 1
+	}
+	if resp.Error != "" {
+		arg := ""
+		if resp.SSO != nil {
+			arg = resp.SSO.Error
+		}
+		fmt.Println(pamMessage(lang, resp.Error, arg))
+		return 1
+	}
+	if resp.SSO == nil || !resp.SSO.Running {
+		return 1 // unmanaged, or no flow needed: pam_unix decides
+	}
+	fmt.Println(locale.T(lang, "Confirm the sign in with your company account:\nOpen %s and enter the code %s", resp.SSO.URI, resp.SSO.Code))
+	for deadline := time.Now().Add(5 * time.Minute); time.Now().Before(deadline); {
+		time.Sleep(pamPoll)
+		resp, err = desktopCall(DesktopRequest{Op: "sso-status"})
+		if err != nil || resp.SSO == nil {
+			return 1
+		}
+		if resp.SSO.Running {
+			continue
+		}
+		if c := resp.SSO.Confirmed; resp.SSO.Error == "" && c != nil && c.After(start) {
+			return 0
+		}
+		fmt.Println(locale.T(lang, "Login failed: %v", locale.T(lang, cmpOr(resp.SSO.Error, "not confirmed"))))
+		return 1
+	}
+	return 1
 }
 
 func deviceLogin(ctx context.Context, lang string, cfg api.Login, email string) error {

@@ -35,7 +35,7 @@ export function useAddException() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (body: Schemas['ExceptionInput']) => unwrap(api.POST('/api/v1/exceptions', { body })),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['compliance'] }),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['compliance'] }), qc.invalidateQueries({ queryKey: ['approvals'] })]),
   })
 }
 

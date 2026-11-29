@@ -523,7 +523,19 @@ func (s *Server) allItems(ctx context.Context) ([]api.LibraryItem, error) {
 
 // itemUsage counts how many blueprints reference each library item.
 func (s *Server) itemUsage(ctx context.Context) (map[int64][]string, error) {
-	bps, err := s.allBlueprints(ctx, "")
+	cond, args := visibleCond(ctx, "b", 0)
+	rows, err := s.db.Query(ctx, `SELECT b.name, b.tree FROM blueprints b WHERE `+cond+` ORDER BY b.name='default' DESC, b.name`, args...)
+	if err != nil {
+		return nil, err
+	}
+	bps, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (blueprintRec, error) {
+		var b blueprintRec
+		var raw []byte
+		if err := row.Scan(&b.Name, &raw); err != nil {
+			return b, err
+		}
+		return b, json.Unmarshal(raw, &b.Tree)
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -672,7 +684,11 @@ func writeItem(ctx context.Context, tx pgx.Tx, actor, note string, it *api.Libra
 			if !restore {
 				return &userError{http.StatusNotFound, "library item not found"}
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO library_items(id, name, type, description, payload, signature, tenant_id) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			// back into the tenant the last version recorded (versions before that: the caller's)
+			if _, err := tx.Exec(ctx, `INSERT INTO library_items(id, name, type, description, payload, signature, tenant_id, shared)
+				SELECT $1,$2,$3,$4,$5,$6, coalesce(t.id, $7), coalesce(v.shared AND t.id IS NOT NULL, false)
+				FROM (SELECT 1) x LEFT JOIN LATERAL (SELECT tenant_id, shared FROM library_item_versions WHERE item_id=$1 ORDER BY version DESC LIMIT 1) v ON true
+				LEFT JOIN tenants t ON t.id = v.tenant_id`,
 				id, it.Name, it.Type, it.Description, string(it.Payload), sig, ownerTenant(ctx)); err != nil {
 				return err
 			}
@@ -766,13 +782,23 @@ func (s *Server) validateBlueprint(ctx context.Context, bp blueprintRec) error {
 	if bp.Name == "default" && ownerTenant(ctx) != defaultTenant { // names are unique per tenant; default applies by name
 		return &userError{http.StatusConflict, "the name is already in use"}
 	}
-	items, err := s.allItems(ctx)
+	// items of the blueprint's tenant or shared ones of the default tenant:
+	// libraryItems delivers no other, and the tenant could not save it again
+	cond, args := visibleCond(ctx, "i", 2)
+	rows, err := s.db.Query(ctx, `SELECT i.id FROM library_items i WHERE `+cond+` AND (i.tenant_id = coalesce(
+			(SELECT tenant_id FROM blueprints WHERE id=$1),
+			(SELECT tenant_id FROM blueprint_versions WHERE blueprint_id=$1 AND tenant_id IS NOT NULL ORDER BY version DESC LIMIT 1), $2)
+		OR i.tenant_id = 1 AND i.shared)`, append([]any{bp.ID, ownerTenant(ctx)}, args...)...)
+	if err != nil {
+		return err
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowTo[int64])
 	if err != nil {
 		return err
 	}
 	ids := map[int64]bool{}
-	for _, it := range items {
-		ids[it.ID] = true
+	for _, id := range list {
+		ids[id] = true
 	}
 	if err := api.ValidateTree(bp.Tree, func(i int64) bool { return ids[i] }); err != nil {
 		return invalid("tree", err)
@@ -788,12 +814,7 @@ func (s *Server) validateBlueprint(ctx context.Context, bp blueprintRec) error {
 	if !ok {
 		return invalid("parent_id", errors.New("the parent blueprint does not exist"))
 	}
-	if bp.ID > 0 {
-		if err := s.checkNoCycle(ctx, bp.ID, *bp.Parent); err != nil {
-			return invalid("parent_id", err)
-		}
-	}
-	return nil
+	return nil // the inheritance depth is checked in the save transaction (checkInheritance)
 }
 
 // storeBlueprint saves a validated blueprint with its new version and audit
@@ -807,6 +828,9 @@ func (s *Server) storeBlueprint(ctx context.Context, actor, action, note string,
 	}
 	return s.auditAction(ctx, actor, action, bp.Name, detail, func(tx pgx.Tx) error {
 		id := bp.ID
+		if err := checkInheritance(ctx, tx, id, bp.Parent); err != nil {
+			return err
+		}
 		var exists bool
 		if id > 0 {
 			if err := tenantGuard(ctx, tx, "blueprints", id); err != nil {
@@ -834,7 +858,11 @@ func (s *Server) storeBlueprint(ctx context.Context, actor, action, note string,
 				return err
 			}
 		case id > 0 && restore:
-			if _, err := tx.Exec(ctx, `INSERT INTO blueprints(id, name, description, parent_id, tree, tenant_id) VALUES ($1,$2,$3,$4,$5,$6)`,
+			// back into the tenant the last version recorded (versions before that: the caller's)
+			if _, err := tx.Exec(ctx, `INSERT INTO blueprints(id, name, description, parent_id, tree, tenant_id, shared)
+				SELECT $1,$2,$3,$4,$5, coalesce(t.id, $6), coalesce(v.shared AND t.id IS NOT NULL, false)
+				FROM (SELECT 1) x LEFT JOIN LATERAL (SELECT tenant_id, shared FROM blueprint_versions WHERE blueprint_id=$1 ORDER BY version DESC LIMIT 1) v ON true
+				LEFT JOIN tenants t ON t.id = v.tenant_id`,
 				id, bp.Name, bp.Desc, bp.Parent, string(tree), ownerTenant(ctx)); err != nil {
 				return err
 			}
@@ -864,14 +892,46 @@ func identOK(s string) bool {
 	return true
 }
 
-// checkNoCycle refuses a parent that already inherits from the blueprint.
-func (s *Server) checkNoCycle(ctx context.Context, id, parent int64) error {
-	for cur, n := &parent, 0; cur != nil; n++ {
-		if *cur == id || n > 10 {
-			return errors.New("parent would create an inheritance cycle")
+// maxChain is the longest inheritance chain blueprintChain resolves: the
+// blueprint and 10 ancestors.
+const maxChain = 11
+
+// lockBlueprints serializes changes of the inheritance tree (parent links,
+// deletes) up to their commit, so two saves cannot form a cycle together.
+func lockBlueprints(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockBlueprintTree)
+	return err
+}
+
+// checkInheritance refuses a parent that inherits from blueprint id, and a
+// parent that makes the chain of id or of one of its descendants longer
+// than blueprintChain resolves (their devices would fail every check in).
+func checkInheritance(ctx context.Context, tx pgx.Tx, id int64, parent *int64) error {
+	if err := lockBlueprints(ctx, tx); err != nil {
+		return err
+	}
+	if parent == nil {
+		return nil
+	}
+	depth := 0 // levels of descendants below id
+	if id > 0 {
+		if err := tx.QueryRow(ctx, `WITH RECURSIVE sub(id, depth) AS (
+			SELECT id, 1 FROM blueprints WHERE parent_id=$1
+			UNION ALL SELECT b.id, sub.depth+1 FROM blueprints b JOIN sub ON b.parent_id=sub.id WHERE sub.depth < $2)
+			SELECT coalesce(max(depth), 0) FROM sub`, id, maxChain).Scan(&depth); err != nil {
+			return err
+		}
+	}
+	n := 1 + depth // id with its deepest descendant chain
+	for cur := parent; cur != nil; n++ {
+		if *cur == id {
+			return invalid("parent_id", errors.New("parent would create an inheritance cycle"))
+		}
+		if n >= maxChain {
+			return invalid("parent_id", errors.New("parent would make the inheritance deeper than 11 blueprints")) // maxChain
 		}
 		var next *int64
-		if err := s.db.QueryRow(ctx, `SELECT parent_id FROM blueprints WHERE id=$1`, *cur).Scan(&next); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT parent_id FROM blueprints WHERE id=$1`, *cur).Scan(&next); err != nil {
 			return err
 		}
 		cur = next
@@ -880,12 +940,31 @@ func (s *Server) checkNoCycle(ctx context.Context, id, parent int64) error {
 }
 
 // deleteBlueprint removes a blueprint other than default, with its audit
-// entry; its devices fall back to default.
+// entry; its devices fall back to default. A blueprint with children, or
+// one in a running pilot (original or copy), is refused: the children
+// would lose what they inherit, the pilot the devices' previous blueprint.
 func (s *Server) deleteBlueprint(ctx context.Context, actor string, id int64) error {
 	if err := tenantGuard(ctx, s.db, "blueprints", id); err != nil {
 		return err
 	}
 	return s.auditAction(ctx, actor, "blueprint.delete", strconv.FormatInt(id, 10), "devices fall back to default", func(tx pgx.Tx) error {
+		if err := lockBlueprints(ctx, tx); err != nil {
+			return err
+		}
+		var children []string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(name ORDER BY name), '{}') FROM blueprints WHERE parent_id=$1`, id).Scan(&children); err != nil {
+			return err
+		}
+		if len(children) > 0 {
+			return &userError{http.StatusConflict, "blueprints inherit from it: " + strings.Join(children, ", ") + "; change their parent first"}
+		}
+		var pilot bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprint_pilots WHERE pilot_id=$1 OR blueprint_id=$1)`, id).Scan(&pilot); err != nil {
+			return err
+		}
+		if pilot {
+			return &userError{http.StatusConflict, "a pilot of this blueprint is running: promote or abort it first"}
+		}
 		// the last version stays in the history (rolled back for default below)
 		if err := ensureBlueprintBaseline(ctx, tx, id); err != nil {
 			return err
@@ -991,6 +1070,9 @@ func signExistingItems(ctx context.Context, db *pgxpool.Pool, caDir string) erro
 		todo = append(todo, it)
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err // a partial pass must not write the marker
+	}
 	for _, it := range todo {
 		if _, err := db.Exec(ctx, `UPDATE library_items SET signature=$2 WHERE id=$1`, it.id, signItem(it.name, it.typ, it.payload)); err != nil {
 			return err

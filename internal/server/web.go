@@ -188,6 +188,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 
 type deviceRow struct {
 	ID, Hostname, OS, AgentVersion, Blueprints string
+	BlueprintID                                int64 // the effective blueprint; names are unique per tenant only
 	Tags                                       []string
 	Desktop                                    string
 	MemoryMB                                   uint64
@@ -234,7 +235,7 @@ func (s *Server) listDevicesWhere(ctx context.Context, where string, args ...any
 // and pages the result.
 func (s *Server) listDevicesQuery(ctx context.Context, where, tail string, args ...any) ([]deviceRow, error) {
 	rows, err := s.db.Query(ctx, `SELECT d.id, d.hostname, d.os_name, d.agent_version,
-		coalesce(b.name, 'default'), d.tags,
+		coalesce(b.name, 'default'), coalesce(b.id, 0), d.tags,
 		d.desktop, d.memory_mb, d.failing, d.checks_count, d.last_seen, d.retired, d.grace_until, d.auto_locked`+
 		deviceFrom+` WHERE `+where+tail, args...)
 	if err != nil {
@@ -242,7 +243,7 @@ func (s *Server) listDevicesQuery(ctx context.Context, where, tail string, args 
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deviceRow, error) {
 		var d deviceRow
-		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked)
+		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.BlueprintID, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked)
 		s.status(&d)
 		return d, err
 	})
@@ -600,6 +601,12 @@ func (s *Server) retireDevice(ctx context.Context, actor, id string) error {
 		if _, err := tx.Exec(ctx, `UPDATE devices SET retired=true, cert_serial='', pending_serial=NULL WHERE id=$1`, id); err != nil {
 			return err
 		}
+		if err := expireCommands(ctx, tx, id); err != nil { // no secret waits for a device that cannot come back
+			return err
+		}
+		if err := retireHistory(ctx, tx, id); err != nil { // comphistory.go
+			return err
+		}
 		return revokeNetworkCerts(ctx, tx, id, "retired")
 	})
 }
@@ -617,7 +624,8 @@ func (s *Server) createEnrollToken(ctx context.Context, sess session, note strin
 	}
 	var bpID *int64
 	if blueprintID > 0 {
-		if !s.tenantOwns(ctx, sess, "blueprints", blueprintID, true) {
+		// the token's tenant decides, not the caller's (a super admin sees all)
+		if !s.tenantOwns(ctx, session{Tenant: ownerTenant(ctx)}, "blueprints", blueprintID, true) {
 			return "", &userError{http.StatusBadRequest, "unknown blueprint"}
 		}
 		bpID = &blueprintID
@@ -801,6 +809,23 @@ type auditRow struct {
 func (s *Server) verifyAudit(ctx context.Context) (int64, error) { return s.verifyAuditFrom(ctx, true) }
 
 func (s *Server) verifyAuditFrom(ctx context.Context, incremental bool) (int64, error) {
+	if incremental {
+		return s.verifyAuditScan(ctx, true)
+	}
+	// one full scan at a time per instance: concurrent callers (the daily
+	// run, auditors pressing "verify") share its result instead of each
+	// holding a connection for a scan of the whole log
+	v, err, _ := s.auditFull.Do("full", func() (any, error) {
+		return s.verifyAuditScan(context.WithoutCancel(ctx), false)
+	})
+	broken, _ := v.(int64)
+	return broken, err
+}
+
+// auditVerifyBatch is the number of audit entries read per query.
+const auditVerifyBatch = 10000
+
+func (s *Server) verifyAuditScan(ctx context.Context, incremental bool) (int64, error) {
 	from, prev, err := s.auditStart(ctx) // behind the last retention cut (retention.go)
 	if err != nil {
 		return 0, err
@@ -816,24 +841,23 @@ func (s *Server) verifyAuditFrom(ctx context.Context, incremental bool) (int64, 
 			return 0, err
 		}
 	}
-	rows, err := s.db.Query(ctx, `SELECT id, at, actor, action, target, detail, prev, hash, tenant_id FROM audit_log WHERE id > $1 ORDER BY id`, from)
-	if err != nil {
-		return 0, err
-	}
-	defer rows.Close()
+	// in batches: one statement over millions of rows would hit the pool's statement_timeout
 	last := from
-	for rows.Next() {
-		var a auditRow
-		if err := rows.Scan(&a.ID, &a.At, &a.Actor, &a.Action, &a.Target, &a.Detail, &a.Prev, &a.Hash, &a.Tenant); err != nil {
+	for {
+		rows, err := collect(ctx, s.db, pgx.RowToStructByPos[auditRow], `SELECT id, at, actor, action, target, detail, prev, hash, tenant_id
+			FROM audit_log WHERE id > $1 ORDER BY id LIMIT `+strconv.Itoa(auditVerifyBatch), last)
+		if err != nil {
 			return 0, err
 		}
-		if !auditEntryOK(auditKeys, prev, a) {
-			return a.ID, nil
+		for _, a := range rows {
+			if !auditEntryOK(auditKeys, prev, a) {
+				return a.ID, nil
+			}
+			prev, last = a.Hash, a.ID
 		}
-		prev, last = a.Hash, a.ID
-	}
-	if err := rows.Err(); err != nil {
-		return 0, err
+		if len(rows) < auditVerifyBatch {
+			break
+		}
 	}
 	if last > from {
 		_, err = s.db.Exec(ctx, `INSERT INTO audit_checkpoint(one, last_id, last_hash, verified_at) VALUES (true, $1, $2, now())
@@ -974,6 +998,9 @@ func (s *Server) streamExport(w http.ResponseWriter, r *http.Request, sess sessi
 		s.fail(w, err)
 		return
 	}
+	// as long as the statement may run: the console's 5 minute WriteTimeout
+	// would otherwise cut a slow download without the ERROR marker
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(15 * time.Minute))
 	w.Header().Set("Content-Type", ctype)
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="limdm-%s-%s"`, time.Now().Format("20060102"), kind))
 	h := sha256.New()

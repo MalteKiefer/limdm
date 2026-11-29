@@ -8,6 +8,7 @@ import { useCallback, useEffect, useState } from 'react'
 import { useCan } from '../../api/me'
 import type { Schemas } from '../../api/client'
 import { axisX, axisY, baseOption, ChartFrame, EChart, type Colors } from '../../components/charts'
+import { saveExport } from '../../components/download'
 import { Field } from '../../components/form'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { Timeline } from '../../components/timeline'
@@ -41,12 +42,12 @@ export function ActivityPage() {
         actions={
           canAudit && (
             <>
-              <a className="btn" href={exportHref('audit.csv', s)} download>
+              <button type="button" className="btn" onClick={() => void saveExport(exportHref('audit.csv', s))}>
                 <Download size={14} aria-hidden /> {t('activity.csv')}
-              </a>
-              <a className="btn" href={exportHref('audit.jsonl', s)} download title={t('activity.jsonlHint')}>
+              </button>
+              <button type="button" className="btn" onClick={() => void saveExport(exportHref('audit.jsonl', s))} title={t('activity.jsonlHint')}>
                 <Download size={14} aria-hidden /> {t('activity.jsonl')}
-              </a>
+              </button>
               <button
                 type="button"
                 className="btn"

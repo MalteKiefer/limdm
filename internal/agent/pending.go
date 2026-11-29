@@ -200,6 +200,9 @@ func (h *host) dnfPending() ([]api.PendingUpdate, error) {
 func parseDnfCheckUpdate(out string) []api.PendingUpdate {
 	var list []api.PendingUpdate
 	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "Obsoleting Packages") {
+			break // dnf4: obsoleting pairs, the indented line is the installed package (@repo)
+		}
 		f := strings.Fields(line)
 		if len(f) != 3 || !strings.Contains(f[0], ".") || strings.HasSuffix(line, ":") {
 			continue

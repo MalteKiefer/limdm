@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -106,6 +107,16 @@ func TestNotificationFormats(t *testing.T) {
 		strings.Contains(sl.Text, "<!channel>") {
 		t.Fatalf("slack: device text must be plain: %s", b)
 	}
+	// Discord limits: title 256, description 4096 characters
+	long := n
+	long.Title, long.Text = strings.Repeat("t", 300), strings.Repeat("-", 3000) // escaping doubles the dashes
+	b, _ = discordBody(long)
+	if json.Unmarshal(b, &d) != nil || json.Unmarshal(b, &dd) != nil || len(d.Embeds[0].Title) > 256 || len(dd.Embeds[0].Description) > 4096 {
+		t.Fatalf("discord limits: %d %d", len(d.Embeds[0].Title), len(dd.Embeds[0].Description))
+	}
+	if m := string(emailMessage("LiMDM <mdm@example.com>", []string{"it@example.com"}, n)); !regexp.MustCompile(`\r\nMessage-ID: <[A-Za-z0-9_-]+@example\.com>\r\n`).MatchString(m) {
+		t.Fatalf("Message-ID:\n%s", m)
+	}
 	inj := n
 	inj.Title = "x\r\nBcc: victim@example.com"
 	m := string(emailMessage("mdm@example.com", []string{"it@example.com"}, inj))
@@ -158,6 +169,21 @@ func TestNotifyRefusesLocalTargets(t *testing.T) {
 	}
 	if !targetAllowed(private, net.ParseIP("10.1.2.3")) || targetAllowed(context.Background(), net.ParseIP("10.1.2.3")) {
 		t.Fatal("withPrivate")
+	}
+	// NAT64 carries an IPv4 address: the embedded one decides
+	if targetAllowed(context.Background(), net.ParseIP("64:ff9b::a00:5")) || targetAllowed(private, net.ParseIP("64:ff9b::7f00:1")) ||
+		targetAllowed(private, net.ParseIP("64:ff9b:1::a00:5")) || !targetAllowed(context.Background(), net.ParseIP("64:ff9b::808:808")) {
+		t.Fatal("NAT64")
+	}
+}
+
+func TestChannelWants(t *testing.T) {
+	two := int64(2)
+	global, tenant := channel{}, channel{Tenant: &two}
+	n := notice{Type: "keys.rotate"} // installation wide: tenant 0
+	if !channelWants(global, n) || channelWants(tenant, n) || !channelWants(tenant, notice{Type: "x", Tenant: 2}) ||
+		channelWants(channel{Events: []string{"y"}}, n) {
+		t.Fatal("channelWants")
 	}
 }
 

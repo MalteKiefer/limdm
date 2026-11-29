@@ -2,6 +2,7 @@ package agent
 
 import (
 	"errors"
+	"strings"
 	"time"
 )
 
@@ -19,6 +20,42 @@ func unitActive(name string) bool {
 	}
 	_, err := run(30*time.Second, "systemctl", "is-active", "--quiet", name)
 	return err == nil
+}
+
+// unitState is a unit's boot state (UnitFileState: enabled, disabled,
+// static, masked …), whether it runs or is starting, and whether it is a
+// oneshot unit (inactive again once it finished).
+type unitState struct {
+	file            string
+	active, oneshot bool
+}
+
+func unitStatus(name string) unitState {
+	if openrc() {
+		file := "disabled"
+		if exists("/etc/runlevels/default/" + name) {
+			file = "enabled"
+		}
+		return unitState{file: file, active: unitActive(name)}
+	}
+	out, _ := run(30*time.Second, "systemctl", "show", "--property=UnitFileState,ActiveState,Type", name)
+	return parseUnitShow(out)
+}
+
+func parseUnitShow(out string) unitState {
+	var st unitState
+	for _, l := range strings.Split(out, "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		switch k {
+		case "UnitFileState":
+			st.file = v
+		case "ActiveState":
+			st.active = v == "active" || v == "activating" || v == "reloading" // activating: also a pending auto restart
+		case "Type":
+			st.oneshot = v == "oneshot"
+		}
+	}
+	return st
 }
 
 // svc runs one service action: enable-now, disable-now, restart, try-restart, reload-or-restart.

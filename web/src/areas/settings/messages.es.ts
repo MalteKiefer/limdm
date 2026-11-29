@@ -147,7 +147,7 @@ export default {
   'settings.approvals.sub': 'Las acciones críticas esperan hasta que un segundo administrador las apruebe en la bandeja de entrada.',
   'settings.approvals.title': 'Aprobación',
   'settings.approvals.help':
-    'Borrar, modo perdido, scripts, elementos de biblioteca que actúan como root, apps obligatorias con repositorio de paquetes, nuevos administradores, tokens de API de administrador y cambios de rol. Quien solicita nunca puede aprobar; las solicitudes caducan a las 24 horas.',
+    'Borrar, modo perdido, scripts, elementos de biblioteca que actúan como root, apps obligatorias con repositorio de paquetes, nuevos administradores, tokens de API de administrador, cambios de rol y cambios de ajustes que desactivan los cuatro ojos o sus opciones, cambian el SSO o activan el inicio de sesión local. Quien solicita nunca puede aprobar; las solicitudes caducan a las 24 horas.',
   'settings.approvals.toggle': 'Exigir la aprobación de un segundo administrador',
   'settings.approvals.twoAdmins': 'Requiere al menos dos administradores activos.',
   'settings.approvals.recovery': 'También para ver claves de recuperación',

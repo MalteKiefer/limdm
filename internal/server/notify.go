@@ -225,7 +225,8 @@ func discordBody(n notice) ([]byte, error) {
 	if color == 0 {
 		color = 0x0F6E6E
 	}
-	embed := map[string]any{"title": discordText(n.Title), "description": discordText(n.Text), "color": color, "timestamp": n.At.Format(time.RFC3339)}
+	// Discord refuses an embed whose title passes 256 or description 4096 characters
+	embed := map[string]any{"title": truncate(discordText(n.Title), 256), "description": truncate(discordText(n.Text), 4096), "color": color, "timestamp": n.At.Format(time.RFC3339)}
 	if n.URL != "" {
 		embed["url"] = n.URL
 	}
@@ -242,8 +243,16 @@ func emailMessage(from string, to []string, n notice) []byte {
 	for _, t := range to {
 		rcpt = append(rcpt, headerAddress(t))
 	}
-	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMIME-Version: 1.0\r\n",
-		headerAddress(from), strings.Join(rcpt, ", "), mime.QEncoding.Encode("utf-8", "[LiMDM] "+oneLine(cleanText(n.Title))), n.At.Format(time.RFC1123Z))
+	domain := "limdm.invalid"
+	if a, err := mail.ParseAddress(from); err == nil {
+		if _, d, ok := strings.Cut(a.Address, "@"); ok && d != "" && !strings.ContainsAny(d, "<>[] \r\n") {
+			domain = d
+		}
+	}
+	// some receivers refuse mail without a Message-ID a relay did not add
+	fmt.Fprintf(&b, "From: %s\r\nTo: %s\r\nSubject: %s\r\nDate: %s\r\nMessage-ID: <%s@%s>\r\nMIME-Version: 1.0\r\n",
+		headerAddress(from), strings.Join(rcpt, ", "), mime.QEncoding.Encode("utf-8", "[LiMDM] "+oneLine(cleanText(n.Title))), n.At.Format(time.RFC1123Z),
+		randToken(12), domain)
 	b.WriteString("Content-Type: text/plain; charset=utf-8\r\nContent-Transfer-Encoding: quoted-printable\r\n\r\n")
 	body := cleanText(n.Text)
 	if n.URL != "" {
@@ -309,7 +318,19 @@ func privateAllowed(ctx context.Context) bool {
 // cloud metadata services such as 100.100.100.200).
 var sharedSpace = &net.IPNet{IP: net.IPv4(100, 64, 0, 0), Mask: net.CIDRMask(10, 32)}
 
+// nat64 is the well known NAT64 prefix (RFC 6052): the IPv4 address it
+// carries in its last four bytes decides; nat64Local (RFC 8215) embeds it
+// elsewhere and is refused.
+var nat64, nat64Local = &net.IPNet{IP: net.ParseIP("64:ff9b::"), Mask: net.CIDRMask(96, 128)},
+	&net.IPNet{IP: net.ParseIP("64:ff9b:1::"), Mask: net.CIDRMask(48, 128)}
+
 func targetAllowed(ctx context.Context, ip net.IP) bool {
+	if nat64.Contains(ip) {
+		return targetAllowed(ctx, ip[12:16])
+	}
+	if nat64Local.Contains(ip) {
+		return false
+	}
 	if ip == nil || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
 		return false
 	}
@@ -602,12 +623,17 @@ func (s *Server) notify(n notice) {
 			return
 		}
 		for _, c := range chans {
-			if len(c.Events) > 0 && !slices.Contains(c.Events, n.Type) || c.Tenant != nil && *c.Tenant != n.Tenant {
-				continue
+			if channelWants(c, n) {
+				go s.deliverWithRetry(c, n)
 			}
-			go s.deliverWithRetry(c, n)
 		}
 	}()
+}
+
+// channelWants reports whether a channel gets a notice: subscribed to its
+// event, and a tenant channel only for its own tenant's notices.
+func channelWants(c channel, n notice) bool {
+	return (len(c.Events) == 0 || slices.Contains(c.Events, n.Type)) && (c.Tenant == nil || *c.Tenant == n.Tenant)
 }
 
 func (s *Server) deliverWithRetry(c channel, n notice) {
@@ -632,7 +658,10 @@ func (s *Server) deliverWithRetry(c channel, n notice) {
 	}
 }
 
-// loadChannels reads channels with their secrets opened.
+// loadChannels reads channels with their secrets opened. A secret that no
+// longer opens (backup under an earlier session key) does not stop the
+// others: for delivery the channel is left out, the listing shows it
+// without its secret so it can be fixed or deleted.
 func (s *Server) loadChannels(ctx context.Context, enabledOnly bool) ([]channel, error) {
 	q := `SELECT id, name, kind, config, secret, events, enabled, tenant_id FROM notification_channels`
 	if enabledOnly {
@@ -642,20 +671,30 @@ func (s *Server) loadChannels(ctx context.Context, enabledOnly bool) ([]channel,
 	if err != nil {
 		return nil, err
 	}
-	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (channel, error) {
+	var out []channel
+	_, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (struct{}, error) {
 		var c channel
 		var cfg []byte
 		var sealed string
 		if err := row.Scan(&c.ID, &c.Name, &c.Kind, &cfg, &sealed, &c.Events, &c.Enabled, &c.Tenant); err != nil {
-			return c, err
+			return struct{}{}, err
 		}
 		if err := json.Unmarshal(cfg, &c.Config); err != nil {
-			return c, err
+			return struct{}{}, err
 		}
 		secret, err := s.openField(channelField(c.ID), sealed)
+		if err != nil {
+			s.log.Error("notification channel secret does not open: enter it again", "channel", c.ID, "name", c.Name, "err", err)
+			if enabledOnly {
+				return struct{}{}, nil
+			}
+			secret = ""
+		}
 		c.Secret = secret
-		return c, err
+		out = append(out, c)
+		return struct{}{}, nil
 	})
+	return out, err
 }
 
 // tenantDeliveryError replaces delivery errors for tenant accounts, so a

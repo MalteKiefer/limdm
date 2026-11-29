@@ -195,6 +195,7 @@ export default {
   'schema.addItem': 'Добавить запись',
   'schema.removeItem': 'Удалить запись {n}',
   'schema.addKey': 'Добавить ключ',
+  'schema.duplicateKey': 'Повторяющийся ключ',
   'schema.key': 'Ключ',
   'schema.value': 'Значение',
   'schema.chipsPlaceholder': 'Запись, Enter добавляет её',

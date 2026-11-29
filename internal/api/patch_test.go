@@ -42,9 +42,10 @@ func TestEffectiveRules(t *testing.T) {
 	if len((Updates{Mode: "off"}).EffectiveRules()) != 0 || (Updates{Mode: "off"}).Installs() {
 		t.Fatal("off")
 	}
-	u = Updates{Window: "01:00-02:00", Rules: []UpdateRule{{Source: SourceFlatpak, Mode: "install", Window: "03:00-04:00"}, {Source: SourceOSSecurity, Mode: "notify"}}}
+	u = Updates{Window: "01:00-02:00", Days: []string{"sat"}, Rules: []UpdateRule{{Source: SourceFlatpak, Mode: "install", Window: "03:00-04:00"}, {Source: SourceOSSecurity, Mode: "notify", Days: []string{}}}}
 	r = u.EffectiveRules()
-	if !slices.Equal(sourcesOf(r), []string{SourceOSSecurity, SourceFlatpak}) || r[0].Window != "01:00-02:00" || r[1].Window != "03:00-04:00" || u.Installs() {
+	if !slices.Equal(sourcesOf(r), []string{SourceOSSecurity, SourceFlatpak}) || r[0].Window != "01:00-02:00" || r[1].Window != "03:00-04:00" || u.Installs() ||
+		len(r[0].Days) != 0 || !slices.Equal(r[1].Days, []string{"sat"}) {
 		t.Fatalf("rules: %+v", r)
 	}
 }
