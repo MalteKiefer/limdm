@@ -220,6 +220,7 @@
  "recovery key for %s (run: limdm recovery-key)": "ключ восстановления для %s (выполните: limdm recovery-key)",
  "recovery key for %s created; it reaches IT with the next sync": "ключ восстановления для %s создан; он поступит в ИТ-отдел при следующей синхронизации",
  "Recovery Key Required": "Требуется ключ восстановления",
+ "Recovery Key Not Stored": "Ключ восстановления не сохранён",
  "Recovery Key Stored": "Ключ восстановления сохранён",
  "Recovery keys": "Ключи восстановления",
  "Remote scripts": "Удалённые скрипты",

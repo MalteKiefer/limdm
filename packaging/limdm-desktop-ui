@@ -896,8 +896,10 @@ class Window(Adw.ApplicationWindow):
                 self.refresh()
             elif "too many" in res.get("error", ""):
                 self.toast(_("Too many attempts. Try again later."))
-            else:
+            elif res.get("error") == "passphrase not accepted":
                 self.toast(_("The passphrase was not accepted."))
+            else:  # the agent says why (starting, could not store the key)
+                self.toast(tr_data(res.get("error")) or _("no answer"))
             return False
 
         in_background(lambda: agent({"op": "escrow", "uuid": uuid, "passphrase": pw}), done)
