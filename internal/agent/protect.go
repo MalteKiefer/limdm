@@ -249,9 +249,25 @@ func readWiped() (time.Time, string) {
 	if err != nil {
 		return time.Time{}, ""
 	}
-	at, method, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
-	t, _ := time.Parse(time.RFC3339, strings.TrimSpace(at))
-	return t, strings.TrimSpace(method)
+	lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+	t, _ := time.Parse(time.RFC3339, strings.TrimSpace(lines[0]))
+	if len(lines) < 2 {
+		return t, ""
+	}
+	return t, strings.TrimSpace(lines[1])
+}
+
+// readWipePasses are the temporary ATA passwords of a running wipe, by disk
+// (lines "pass <disk> <password>" of wipedFile).
+func readWipePasses() map[string]string {
+	b, _ := os.ReadFile(wipedFile)
+	m := map[string]string{}
+	for _, l := range strings.Split(string(b), "\n") {
+		if f := strings.Fields(l); len(f) == 3 && f[0] == "pass" {
+			m[f[1]] = f[2]
+		}
+	}
+	return m
 }
 
 // wipeRebootAfter leaves time to report the result.

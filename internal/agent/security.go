@@ -708,30 +708,50 @@ func escrowVolumes() []luksVolume {
 	return slices.DeleteFunc(vols, func(v luksVolume) bool { return !sys[v.Path] && !inCrypttab(tab, v) })
 }
 
-// crypttabDevice resolves a crypttab source (UUID=, PARTUUID=, LABEL=,
-// PARTLABEL=, a /dev link) to its kernel device path through the udev links,
-// "" when it cannot. No blkid scan: escrowVolumes runs several times per
-// cycle. A variable for tests.
-var crypttabDevice = func(spec string) string {
-	if k, v, ok := strings.Cut(spec, "="); ok {
-		dir := map[string]string{"UUID": "by-uuid", "PARTUUID": "by-partuuid", "LABEL": "by-label", "PARTLABEL": "by-partlabel"}[strings.ToUpper(k)]
-		if dir == "" || v == "" || strings.Contains(v, "/") {
-			return ""
-		}
-		if dir == "by-uuid" || dir == "by-partuuid" {
-			v = strings.ToLower(v)
-		}
-		spec = "/dev/disk/" + dir + "/" + v
+// specLink is the udev link of a device spec (UUID=, PARTUUID=, LABEL=,
+// PARTLABEL=, quoted or not, or a /dev path), "" when it names none. udev
+// encodes characters outside [A-Za-z0-9#+-.:=@_] in link names as \xNN.
+func specLink(spec string) string {
+	if strings.HasPrefix(spec, "/dev/") {
+		return spec
 	}
-	if !strings.HasPrefix(spec, "/dev/") {
+	k, v, ok := strings.Cut(spec, "=")
+	dir := map[string]string{"UUID": "by-uuid", "PARTUUID": "by-partuuid", "LABEL": "by-label", "PARTLABEL": "by-partlabel"}[strings.ToUpper(k)]
+	if v = strings.Trim(v, `"'`); !ok || dir == "" || v == "" {
 		return ""
 	}
-	p, err := filepath.EvalSymlinks(spec)
+	if dir == "by-uuid" || dir == "by-partuuid" {
+		v = strings.ToLower(v)
+	}
+	var b strings.Builder
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; c >= 0x80 || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || strings.IndexByte("#+-.:=@_", c) >= 0 {
+			b.WriteByte(c)
+		} else {
+			fmt.Fprintf(&b, `\x%02x`, c)
+		}
+	}
+	return "/dev/disk/" + dir + "/" + b.String()
+}
+
+// specDevice resolves a device spec through the udev links to its kernel
+// device path, "" when it cannot. No blkid scan: escrowVolumes runs several
+// times per cycle.
+func specDevice(spec string) string {
+	link := specLink(spec)
+	if link == "" {
+		return ""
+	}
+	p, err := filepath.EvalSymlinks(link)
 	if err != nil {
 		return ""
 	}
 	return p
 }
+
+// crypttabDevice resolves a crypttab source (specDevice). A variable for
+// tests.
+var crypttabDevice = specDevice
 
 // inCrypttab: the volume is the source device of a crypttab line (path,
 // UUID=, /dev/disk/by-uuid/, or anything crypttabDevice resolves to the same
