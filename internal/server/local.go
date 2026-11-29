@@ -129,7 +129,7 @@ func totpURI(name, secret string) string {
 // ---- per IP rate limit ----
 
 // ponytail: in memory, per instance: with n instances an address gets up to
-// n times the budget (docs/high-availability.md). The lockout of local
+// n times the budget (https://docs.limdm.com/installation/high-availability/). The lockout of local
 // accounts lives in the database and counts across instances; move this to
 // the database when per instance limits are not enough.
 type limiter struct {

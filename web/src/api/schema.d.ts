@@ -2142,7 +2142,7 @@ export interface paths {
         put?: never;
         /**
          * Rotate or finish a key rotation
-         * @description Warning: rotates a server key; read docs/keys.md first. rotate starts a rotation (name: HSM key label), finish ends it (force: before every device moved). Audited.
+         * @description Warning: rotates a server key; read https://docs.limdm.com/installation/keys/ first. rotate starts a rotation (name: HSM key label), finish ends it (force: before every device moved). Audited.
          */
         post: operations["keyRotation"];
         delete?: never;
@@ -5612,7 +5612,7 @@ export interface components {
             /** @description only this package */
             package?: string;
         };
-        /** @description Settings, Logs (docs/logs.md) */
+        /** @description Settings, Logs (https://docs.limdm.com/operations/logs/) */
         LogSettings: {
             /** @description days of log lines on the server, default 7 */
             retention_days?: number;
@@ -5737,7 +5737,7 @@ export interface components {
         };
         LogAlertInput: {
             name: string;
-            /** @description a query of the Logs page (docs/logs.md#search) */
+            /** @description a query of the Logs page (https://docs.limdm.com/operations/logs/search/#search) */
             query: string;
             /** @description lines in the window that fire the rule */
             threshold: number;
@@ -5748,7 +5748,7 @@ export interface components {
         };
         LogAlert: {
             name: string;
-            /** @description a query of the Logs page (docs/logs.md#search) */
+            /** @description a query of the Logs page (https://docs.limdm.com/operations/logs/search/#search) */
             query: string;
             /** @description lines in the window that fire the rule */
             threshold: number;

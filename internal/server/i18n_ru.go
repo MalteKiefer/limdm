@@ -1,7 +1,7 @@
 package server
 
 // Russian texts of the server, keyed by the English source (i18n.go,
-// docs/i18n.md). TestCatalogsComplete checks it has every German text and
+// https://docs.limdm.com/development/i18n/). TestCatalogsComplete checks it has every German text and
 // every schema hint.
 var ruCatalog = map[string]string{
 	"%d h ago":                            "%d ч назад",
@@ -215,8 +215,8 @@ var ruCatalog = map[string]string{
 	"Deferral length (minutes)":              "Длительность отсрочки (минуты)",
 	"Deferrals":                              "Отсрочки",
 	"Delete account":                         "Удалить учётную запись",
-	"Delete the uploads or move them to the new store before switching it (docs/packages.md).": "Удалите загрузки или перенесите их в новое хранилище перед переключением (docs/packages.md).",
-	"Delivery results of notification channels, for troubleshooting.":                          "Результаты доставки каналов уведомлений для поиска неисправностей.",
+	"Delete the uploads or move them to the new store before switching it (https://docs.limdm.com/console/software/packages/).": "Удалите загрузки или перенесите их в новое хранилище перед переключением (https://docs.limdm.com/console/software/packages/).",
+	"Delivery results of notification channels, for troubleshooting.":                                                           "Результаты доставки каналов уведомлений для поиска неисправностей.",
 	"Deny": "Запретить",
 	"Deny allows only the rules below plus DNS, DHCP, NTP and the LiMDM server.": "Запрет разрешает только правила ниже, а также DNS, DHCP, NTP и сервер LiMDM.",
 	"Deny inbound traffic except the listed ports.":                              "Запрещать входящий трафик, кроме перечисленных портов.",

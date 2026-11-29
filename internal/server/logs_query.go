@@ -10,7 +10,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// The log query language of the console's Logs page (docs/logs.md):
+// The log query language of the console's Logs page (https://docs.limdm.com/operations/logs/):
 //
 //	device:mail unit:postfix* prio<=err "connection refused" -healthcheck /timeout after \d+/
 //

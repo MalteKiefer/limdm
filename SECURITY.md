@@ -14,8 +14,8 @@ impact and steps to reproduce it. You will get an answer within five working day
 
 | Version | Security fixes |
 |---|---|
-| 0.25.x | yes |
-| older than 0.25 | no |
+| 0.26.x | yes |
+| older than 0.26 | no |
 
 Only the latest release line receives security fixes.
 
@@ -40,8 +40,8 @@ signed releases and downgrades; an agent built without a public key (for example
 
 ## Security model
 
-See [docs/security.md](docs/security.md) for the trust model: mTLS with a pinned device CA,
+See [Security](https://docs.limdm.com/security/) for the trust model: mTLS with a pinned device CA,
 signed commands, certificate rotation and revocation, OIDC with optional MFA for
 administrators, four eyes approval, the keyed hash chained audit log, key rotation and HSM
 support, and data minimisation. Key handling and the compromise procedure are in
-[docs/keys.md](docs/keys.md).
+[Keys](https://docs.limdm.com/installation/keys/).

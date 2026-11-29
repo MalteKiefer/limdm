@@ -821,7 +821,7 @@ type Inventory struct {
 // headers of the root volume), nvme-sanitize-crypto, nvme-sanitize-block,
 // nvme-format-crypto, nvme-format, ata-erase-enhanced, ata-erase (a
 // firmware erase of the disks that back /) or best-effort (deletes homes,
-// network secrets and keys; not forensic). See docs/wipe.md.
+// network secrets and keys; not forensic). See https://docs.limdm.com/security/wipe/.
 type WipeInfo struct {
 	Method   string `json:"method"`
 	Forensic bool   `json:"forensic"`

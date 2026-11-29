@@ -12,7 +12,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Uploaded packages, scripts and files (docs/packages.md). The agent
+// Uploaded packages, scripts and files (https://docs.limdm.com/console/software/packages/). The agent
 // downloads each over the mTLS agent API, keeps it only when its SHA-256
 // matches the signed declaration, and installs it once per hash. Every
 // kind runs as root (package scripts, the script itself, a file anywhere),

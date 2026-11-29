@@ -4,10 +4,15 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.26.1 (2026-11-29)
+
+### Changed
+- The documentation moved to [docs.limdm.com](https://docs.limdm.com/); the `docs/` folder is gone from the repository. The console's help, the glossary, the **Docs** links of library items and every other link open the matching page there. A test checks every link against a list of known pages that the documentation site verifies.
+
 ## 0.26.0 (2026-11-29)
 
 ### Added
-- Wipe for devices whose root file system is not on LUKS, in tiers: an NVMe firmware erase (`nvme sanitize` with crypto or block erase, else `nvme format` with crypto or user data erase), an ATA secure erase (enhanced if supported) for SATA disks that are not frozen, else a best effort deletion of homes, network and VPN secrets, SSH keys and, last, the device key, followed by `fstrim`. Firmware erases are forensic, best effort is not and says so. With several disks (md RAID, LVM, btrfs) a firmware erase is used only when every disk supports one. See [wipe.md](docs/wipe.md).
+- Wipe for devices whose root file system is not on LUKS, in tiers: an NVMe firmware erase (`nvme sanitize` with crypto or block erase, else `nvme format` with crypto or user data erase), an ATA secure erase (enhanced if supported) for SATA disks that are not frozen, else a best effort deletion of homes, network and VPN secrets, SSH keys and, last, the device key, followed by `fstrim`. Firmware erases are forensic, best effort is not and says so. With several disks (md RAID, LVM, btrfs) a firmware erase is used only when every disk supports one. See [Wipe](https://docs.limdm.com/security/wipe/).
 - The agent reports the wipe method in the inventory (`wipe`: method, forensic, disks, reason, HDD), probed read only at most once an hour; the wipe dialog shows it before you confirm, warns for best effort and for the hours an HDD erase takes, and says "method unknown" for agents older than 0.26.
 - The audit entry of a wipe names the method the device reported.
 - `nvme-cli` and `hdparm` are Recommends of the deb and rpm agent packages.
@@ -64,7 +69,7 @@ change behavior they rely on.
 - Declared settings install the packages they need when they apply: dconf settings install dconf, OpenVPN network profiles the NetworkManager OpenVPN plugin.
 - App requests: **Approve and install** next to **Approve** in the request list and on the device's Requests tab. The agent installs the app at once on the requesting device; the request shows installing, installed or install failed with the error. API: optional body `{"install": true}` on `POST /api/v1/software/requests/{id}/approve` (and `approve-all`); the request list and the device detail return `install`, `install_state` and `install_error`. The audit log records `catalog.request.approve+install`.
 - Users get a desktop notification in their language when IT decides their request, and when an app approved with install is installed or fails.
-- Proxmox VE 8 and 9 nodes are recognised (`/etc/pve`, `pveversion`). The inventory reports `os_product` ("Proxmox VE 8.4") and `proxmox` (version, node, corosync cluster); the console shows them in the device header. See [docs/proxmox.md](docs/proxmox.md).
+- Proxmox VE 8 and 9 nodes are recognised (`/etc/pve`, `pveversion`). The inventory reports `os_product` ("Proxmox VE 8.4") and `proxmox` (version, node, corosync cluster); the console shows them in the device header. See [Proxmox VE](https://docs.limdm.com/installation/agent/proxmox/).
 - Blueprint rule field `os.product` ("Product"), for example `contains proxmox`.
 - Reboot and shutdown dialogs on a Proxmox VE node show how many VMs and containers are running.
 - The update status carries `pending_warning`: on Proxmox VE a 401 of the enterprise repository (no subscription) no longer hides the pending updates of the other repositories, the updates tab shows a warning instead.
@@ -125,7 +130,7 @@ change behavior they rely on.
 - Agent events carry a stable key and parameters (`internal/api/events.go`); the device timeline and the activity page show them in the reader's language, also for events of older agents.
 - Notification channels have a language (`config.lang`) for e-mail, Slack and Discord; webhooks stay English.
 - Device side catalogs: `internal/locale` (embedded JSON, used by `limdm`, `limdm-desktop`, notifications and the PAM prompt) and gettext `.po` files for the GTK app, installed to `/usr/share/limdm/locale/` by every package.
-- `docs/i18n.md`: how each part picks its language, where the texts live, the checks and one glossary of product terms per language.
+- `https://docs.limdm.com/development/i18n/`: how each part picks its language, where the texts live, the checks and one glossary of product terms per language.
 - Tests fail on a missing key in any language, wrong plural forms, changed printf verbs, hardcoded visible console text, and an audit action, command type or agent event without a label; Playwright walks the main pages in every language.
 
 ### Changed
@@ -232,7 +237,7 @@ change behavior they rely on.
 
 ### Upgrade notes
 - Enrollment tokens are limited to 500 uses and 30 days. Existing tokens above these limits are cut down once at the first start.
-- **Breaking:** EAP-TLS device certificates take the DNS SAN from the device ID under the new network certificate domain (Settings, Network; empty leaves it out) and the email SAN only from directory verified addresses. RADIUS policies that matched the reported host name must match the new names (see `docs/network.md`).
+- **Breaking:** EAP-TLS device certificates take the DNS SAN from the device ID under the new network certificate domain (Settings, Network; empty leaves it out) and the email SAN only from directory verified addresses. RADIUS policies that matched the reported host name must match the new names (see `https://docs.limdm.com/security/network/`).
 - CVE data feeds (Debian, Ubuntu, Arch, Alpine) are off by default. Switch each on under Settings, CVE data and watch disk and memory during the first import.
 - A firewall declaration without zones, outbound filtering or templates runs exactly the commands it ran before.
 - Agents up to 0.18 reject a firewall item that uses `keep` or `remove` (0.19.0-rc builds reject `remove`); update the agents before keeping or discarding foreign rules. A rule in a `remove` list is deleted in every agent cycle, so it stays gone after a reboot; the agent never reloads the nftables service (that would flush Docker, NetBird and CrowdSec tables).
@@ -374,7 +379,7 @@ change behavior they rely on.
 - Staggered agent rollout (`spread_hours`, default 24 h).
 - `LIMDM_DB_MAX_CONNS`, PROXY protocol v2 on the agent listener, syslog over `tcp+tls://`.
 - `X-Request-ID` on every answer; `limdm_http_request_duration_seconds` histogram.
-- Sizing table in docs/operations.md; docs/backup.md, docs/retention.md, docs/packages.md.
+- Sizing table in https://docs.limdm.com/operations/; https://docs.limdm.com/operations/backup/, https://docs.limdm.com/operations/retention/, https://docs.limdm.com/console/software/packages/.
 
 ### Changed
 - Installed packages are stored in `device_packages` (one row per package) and written by diff at check in; package filters, the packages CSV export and the device page read it.
@@ -393,7 +398,7 @@ change behavior they rely on.
 - Server settings, the package store and package uploads and deletes check the role inside their handlers, not only through the route.
 
 ### Fixed
-- Database writes could make devices install packages, add repositories or grant sudo without a signature (contrary to docs/security.md).
+- Database writes could make devices install packages, add repositories or grant sudo without a signature (contrary to https://docs.limdm.com/security/).
 - Custom compliance check queries are validated with a SQLite style tokenizer and may read only an allowlist of local osquery tables; quoted or schema qualified names no longer bypass the check. osqueryi runs with `--enable_tables` and `--disable_tables`, and check details carry only row counts and a bounded compared value.
 - The helpdesk role can no longer reset, lock or unlock accounts with uid 0, admin group membership or sudo rules; accounts with uid 0 are refused for every role.
 - The PAM SSO device flow no longer starts from `su`, `sudo`, with any `PAM_RHOST`, on a pseudo terminal or from a remote logind session; polkit needs a local seat session.
@@ -402,7 +407,7 @@ change behavior they rely on.
 - Diagnostics redact the user fields of failed logins, tokens in URLs, all `Authorization` headers and common token formats.
 - Discord markdown and links from device text.
 - Unauthenticated permanent lockout of break glass accounts.
-- docs/operations.md claimed that devices reconnect after any restore; devices that renewed their certificate after the backup were locked out.
+- https://docs.limdm.com/operations/ claimed that devices reconnect after any restore; devices that renewed their certificate after the backup were locked out.
 - Pool deadlock in the check in under load.
 - Syslog skipped device events committed out of order.
 - The rate limiter dropped all counters at 50,000 keys.
@@ -413,7 +418,7 @@ change behavior they rely on.
 ## 0.16.0 (2026-11-26)
 
 ### Upgrade notes
-- **Breaking:** stop every server instance before the first 0.16 instance starts. The audit chain switches to keyed hashes with a recorded switch point; an instance with an outdated audit key refuses to write entries. See [docs/operations.md](docs/operations.md#upgrading-from-015-to-016).
+- **Breaking:** stop every server instance before the first 0.16 instance starts. The audit chain switches to keyed hashes with a recorded switch point; an instance with an outdated audit key refuses to write entries. See [Upgrades](https://docs.limdm.com/operations/upgrades/#upgrading-from-015-to-016).
 - **Breaking:** `/healthz` is a liveness check only. Point load balancers and monitoring at `/readyz`.
 - **Breaking:** the release workflow needs the variable `UPDATE_PUBKEY` and the secret `RELEASE_SIGNING_KEY`; agent self updates fail closed without a release key.
 - Set `LIMDM_TRUSTED_PROXIES` when the reverse proxy is not on loopback. New variables: `LIMDM_DRAIN_SECONDS`, `LIMDM_MULTI_TENANT`, `LIMDM_SYSLOG`, `LIMDM_KEY_PROVIDER`, `LIMDM_PKCS11_*`.
@@ -425,14 +430,14 @@ change behavior they rely on.
 - Per tenant branding (company name, logo, accent color) with the global branding as fallback, shown in the console and on the tenant's devices.
 - Shared library items and blueprints of the Default tenant, readable by every tenant.
 - Enrollment tokens enroll into their tenant; API tokens, console users and notification channels belong to a tenant or are global.
-- Several server instances behind a load balancer on one PostgreSQL database ([docs/high-availability.md](docs/high-availability.md)). Settings reload on every instance, remote shell sessions are relayed between instances, background jobs run once with leader handover.
+- Several server instances behind a load balancer on one PostgreSQL database ([High availability](https://docs.limdm.com/installation/high-availability/)). Settings reload on every instance, remote shell sessions are relayed between instances, background jobs run once with leader handover.
 - `/readyz` readiness check (database, schema, keys, notifications), graceful shutdown with `LIMDM_DRAIN_SECONDS`, and `LIMDM_TRUSTED_PROXIES` for load balancers whose `X-Forwarded-For` is trusted.
 - An instance with a different CA directory, or one missing the audit switch point, refuses to start.
 - Key rotation without enrolling devices again for the device CA, network CA, command signing key and session key (`limdm-server keys status|rotate|finish`, Settings, Security, Keys card with progress, audited, notification event `keys.rotate`).
 - PKCS#11 HSM key provider (`LIMDM_KEY_PROVIDER=pkcs11`, `LIMDM_PKCS11_MODULE`, `LIMDM_PKCS11_TOKEN`, `LIMDM_PKCS11_PIN`) in a separate build with `-tags pkcs11`; `limdm-server sign -pkcs11 LABEL`.
 - `LIMDM_SESSION_KEY` accepts several comma separated keys, the new one first; sealed values are sealed again with the new key in the background.
 - The webhook signing secret is its own sealed value, unaffected by session key rotations and rotatable with `limdm-server keys rotate webhook` or the Keys card.
-- docs/keys.md with key inventory, HSM setup, rotation runbooks and compromise procedure; docs/console.md with every console page and the role matrix; docs/README.md as index.
+- https://docs.limdm.com/installation/keys/ with key inventory, HSM setup, rotation runbooks and compromise procedure; https://docs.limdm.com/console/ with every console page and the role matrix; docs/README.md as index.
 - Admin REST API under `/api/v1/` with API tokens (roles, read only, expiry, revocation, audited), OpenAPI 3.1 at `/api/v1/openapi.json`; the 202 approval answer (`approval_id`), token `scope_tags`, tenant handling and `tenant_id` of audit entries are documented there.
 - Prometheus metrics at `/metrics`, protected by API tokens of the metrics, admin or auditor role.
 - Device filter by installed package with version comparison (`pkg=openssl < 3.0.13`) and Packages CSV export.
@@ -470,7 +475,7 @@ change behavior they rely on.
 - Copy buttons for tokens, install commands, enroll.conf, fingerprint and credentials; password repeat field and generator for local device accounts.
 - Blueprint source on the device page and assignments in the blueprint list.
 - Mobile menu button; keyboard navigation in action menus.
-- Tests check every relative documentation link, every `LIMDM_` variable in docs/configuration.md and every declaration type in docs/declarations.md.
+- Tests check every relative documentation link, every `LIMDM_` variable in https://docs.limdm.com/operations/environment/ and every declaration type in https://docs.limdm.com/library/.
 
 ### Changed
 - **Breaking:** `/healthz` no longer queries the database; use `/readyz` for load balancers.
@@ -512,7 +517,7 @@ change behavior they rely on.
 - Concurrent settings saves and SCIM updates on different instances no longer overwrite each other.
 - Device assign, retire, delete and agent update requests check the device scope; ending a remote shell checks the device scope; revoking an unknown risk exception answers 404.
 - Key status and rotation are limited to global administrators.
-- docs/compliance.md no longer claims a CIS reference for every check.
+- https://docs.limdm.com/compliance/ no longer claims a CIS reference for every check.
 - The stale "will be configured here" integrations text and hard coded English sentences in templates are gone.
 - The compliance webhook card shows that the signature covers the timestamp and the body.
 
@@ -584,7 +589,7 @@ change behavior they rely on.
 ### Added
 - Agent for CentOS Stream and other RHEL rebuilds, Arch (pacman) and Alpine (apk, OpenRC).
 - Library items are signed with `command.key`; changed items are not delivered.
-- RFC 9457 problem details for the agent API; `docs/api.md`.
+- RFC 9457 problem details for the agent API; `https://docs.limdm.com/api/agent-api/`.
 - Notifications to email, Slack, Discord and webhooks with per channel events; a confirmation dialog for destructive actions.
 - Catalog installs and removals show progress and an outcome banner.
 

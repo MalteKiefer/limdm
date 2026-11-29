@@ -12,7 +12,7 @@ import (
 
 func init() {
 	typeLabels[api.TypeLogging] = "Log collection"
-	typeInfo[api.TypeLogging] = struct{ Desc, Anchor string }{"Ships journal, container and file logs to the server, filtered and masked on the device.", "comlimdmlogging"}
+	typeInfo[api.TypeLogging] = struct{ Desc, Doc string }{"Ships journal, container and file logs to the server, filtered and masked on the device.", "library/system/logging/"}
 	prios := make([]tr, len(api.LogPriorities))
 	for i, p := range api.LogPriorities {
 		prios[i] = tr{p, p}

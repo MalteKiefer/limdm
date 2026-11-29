@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// TypeLogging switches on log collection (docs/logs.md): the agent reads
+// TypeLogging switches on log collection (https://docs.limdm.com/operations/logs/): the agent reads
 // the systemd journal, container logs of Docker and Podman and plain files,
 // filters and masks the lines on the device and ships them in batches over
 // its mTLS connection. Off unless a declaration enables it; devices marked

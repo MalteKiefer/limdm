@@ -342,7 +342,7 @@ func sign(args []string) error {
 	return nil
 }
 
-// keysCmd shows and rotates the server keys (docs/keys.md). It works on the
+// keysCmd shows and rotates the server keys (https://docs.limdm.com/installation/keys/). It works on the
 // CA directory and the database of the server environment; running servers
 // apply a step when they restart.
 func keysCmd(log *slog.Logger, args []string) error {
@@ -407,7 +407,7 @@ func keysCmd(log *slog.Logger, args []string) error {
 	return nil
 }
 
-// backupCmd creates, lists, verifies and restores backups (docs/backup.md).
+// backupCmd creates, lists, verifies and restores backups (https://docs.limdm.com/operations/backup/).
 func backupCmd(log *slog.Logger, args []string) error {
 	if len(args) >= 2 && args[0] == "-env" {
 		if err := loadEnvFile(args[1]); err != nil {
@@ -420,7 +420,7 @@ func backupCmd(log *slog.Logger, args []string) error {
 	return server.BackupCommand(ctx, log, args, os.Stdout)
 }
 
-// logsCmd lists, runs and restores log archives (docs/logs.md#restore).
+// logsCmd lists, runs and restores log archives (https://docs.limdm.com/operations/logs/archive/#restore).
 func logsCmd(log *slog.Logger, args []string) error {
 	if len(args) >= 2 && args[0] == "-env" {
 		if err := loadEnvFile(args[1]); err != nil {

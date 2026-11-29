@@ -28,7 +28,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// Key inventory, signer provider and rotation (docs/keys.md).
+// Key inventory, signer provider and rotation (https://docs.limdm.com/installation/keys/).
 //
 // Every private key the server signs with is a crypto.Signer from one
 // provider: "file" keeps PEM files in the CA directory (the default),
@@ -71,7 +71,7 @@ func KeyProviderFromEnv() KeyProvider {
 // keys_pkcs11.go, nil in the default (CGO free) build.
 var openPKCS11 func(module, token, pin, label string) (crypto.Signer, error)
 
-var errNoPKCS11 = errors.New("LIMDM_KEY_PROVIDER=pkcs11 needs a server built with -tags pkcs11 (see docs/keys.md)")
+var errNoPKCS11 = errors.New("LIMDM_KEY_PROVIDER=pkcs11 needs a server built with -tags pkcs11 (see https://docs.limdm.com/installation/keys/)")
 
 func (p KeyProvider) validate() error {
 	switch p.Kind {
@@ -530,7 +530,7 @@ func (s *Server) RotateKey(ctx context.Context, actor, kind, name string) (strin
 	}
 	if name == "" {
 		if p.hsm() {
-			return "", errors.New("name the new key: create it in the HSM with the label limdm-NAME first (docs/keys.md)")
+			return "", errors.New("name the new key: create it in the HSM with the label limdm-NAME first (https://docs.limdm.com/installation/keys/)")
 		}
 		name = kind + "-" + time.Now().UTC().Format("20060102-150405")
 	}

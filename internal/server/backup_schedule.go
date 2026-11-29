@@ -11,7 +11,7 @@ import (
 	_ "time/tzdata" // the static image has no zoneinfo; schedules name IANA zones
 )
 
-// Backup schedules (docs/backup.md#schedules). Each schedule has its own
+// Backup schedules (https://docs.limdm.com/operations/backup/schedules/#schedules). Each schedule has its own
 // targets and retention. Wall clock kinds (weekly, monthly, cron, and
 // intervals that divide a day) are computed per local date in the chosen
 // time zone: every date and time of day maps to exactly one instant, so a

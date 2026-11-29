@@ -32,7 +32,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Log archive (docs/logs.md#archive). Each finished day is exported per
+// Log archive (https://docs.limdm.com/operations/logs/archive/#archive). Each finished day is exported per
 // tenant and device as gzip compressed NDJSON, encrypted before upload with
 // AES-256-GCM in 64 KiB chunks under a data key of the tenant. Data keys are
 // random and stored in log_keys with an ID, wrapped with a key encryption
@@ -949,7 +949,7 @@ func insertLogRecords(ctx context.Context, q execer, tenant int64, recs []logRec
 const logsUsage = `usage: limdm-server logs [-env FILE] status | archive | restore -day YYYY-MM-DD [-tenant ID]`
 
 // LogsCommand archives and restores logs from the command line
-// (docs/logs.md#restore).
+// (https://docs.limdm.com/operations/logs/archive/#restore).
 func LogsCommand(ctx context.Context, log *slog.Logger, args []string, out io.Writer) error {
 	if len(args) == 0 {
 		return errors.New(logsUsage)

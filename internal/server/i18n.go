@@ -10,7 +10,7 @@ import (
 
 // The server speaks English, German, French, Spanish, Italian and Russian.
 // Templates call {{t "English text"}}; the English source text is the key,
-// so a missing translation shows English (docs/i18n.md).
+// so a missing translation shows English (https://docs.limdm.com/development/i18n/).
 
 const langCookie = "limdm_lang"
 
@@ -850,7 +850,7 @@ var deCatalog = map[string]string{
 	"Container or VM action":              "Container oder VM Aktion",
 	"Create user":                         "Benutzer anlegen",
 	"Delete account":                      "Konto löschen",
-	"Delete the uploads or move them to the new store before switching it (docs/packages.md).": "Löschen Sie die Uploads oder verschieben Sie sie in den neuen Speicher, bevor Sie ihn wechseln (docs/packages.md).",
+	"Delete the uploads or move them to the new store before switching it (https://docs.limdm.com/console/software/packages/).": "Löschen Sie die Uploads oder verschieben Sie sie in den neuen Speicher, bevor Sie ihn wechseln (https://docs.limdm.com/console/software/packages/).",
 	"Device user disabled":   "Gerätebenutzer deaktiviert",
 	"Discard firewall rule":  "Firewall Regel verwerfen",
 	"Downgrade package":      "Paket downgraden",

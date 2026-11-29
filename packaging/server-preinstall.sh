@@ -1,6 +1,6 @@
 #!/bin/sh
 # Before an upgrade the installed (old) server backs up, because migrations
-# cannot be undone (docs/backup.md). Only when backups are configured; a
+# cannot be undone (https://docs.limdm.com/operations/backup/). Only when backups are configured; a
 # failed backup stops the upgrade. LIMDM_SKIP_UPGRADE_BACKUP=1 skips it.
 case "$1" in
 upgrade | 2) ;;

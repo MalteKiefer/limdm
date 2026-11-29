@@ -7,7 +7,7 @@ import (
 	"strings"
 )
 
-// The console app: the React build of web/ (docs/development.md), committed
+// The console app: the React build of web/ (https://docs.limdm.com/development/), committed
 // to webapp/dist and embedded, so `go build` needs no Node. It is served
 // under /app/ behind the console network list (consoleFilter) and the
 // login; it talks to the admin API with the session (sessionCaller).

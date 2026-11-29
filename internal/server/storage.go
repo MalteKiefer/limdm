@@ -32,7 +32,7 @@ import (
 // Storage targets for backups and uploaded packages: a local directory
 // (also a mounted NFS share), an S3 compatible bucket (AWS, MinIO, Ceph,
 // Hetzner, Wasabi) and an SFTP server. Other services are reached through
-// rclone (docs/backup.md). Objects are written from a local file, so S3
+// rclone (https://docs.limdm.com/operations/backup/). Objects are written from a local file, so S3
 // gets its checksums and SFTP and local writes can be renamed into place.
 
 // blobStore is one storage target.

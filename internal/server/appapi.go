@@ -172,7 +172,7 @@ func (s *Server) apiSchemas(w http.ResponseWriter, r *http.Request, c apiCaller)
 	out := []item{}
 	for _, t := range api.PayloadTypes() {
 		out = append(out, item{t, translate(lang, firstNonEmpty(typeLabels[t], t)), translate(lang, typeInfo[t].Desc),
-			docsURL + "declarations.md#" + typeInfo[t].Anchor, rootTypes[t]})
+			docsURL + typeInfo[t].Doc, rootTypes[t]})
 	}
 	writeJSON(w, listPage{Items: out})
 }

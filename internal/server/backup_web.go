@@ -13,7 +13,7 @@ import (
 )
 
 // Settings, Backup: targets, schedule, recipients and history (global
-// admins only). Restores run on the command line (docs/backup.md).
+// admins only). Restores run on the command line (https://docs.limdm.com/operations/backup/).
 
 // backupAdmin: backups hold every key and all data; only global admins see them.
 func backupAdmin(sess session) bool { return sess.Role == "admin" && !sess.TenantOnly() }

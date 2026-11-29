@@ -304,12 +304,12 @@ func initAuditKey(ctx context.Context, db *pgxpool.Pool, caDir string, cmd, prev
 	case lines[len(lines)-1].id != auditKeyID(key):
 		if dbKey == auditKeyID(key) {
 			// another instance started the new segment in its own copy of the file
-			return fmt.Errorf("%s/%s is older than the audit chain: give every instance the same CA directory (docs/high-availability.md)", caDir, auditKeysFile)
+			return fmt.Errorf("%s/%s is older than the audit chain: give every instance the same CA directory (https://docs.limdm.com/installation/high-availability/)", caDir, auditKeysFile)
 		}
 		cur := &lines[len(lines)-1]
 		if prevKey == nil || auditKeyID(prevKey) != cur.id {
 			return errors.New("the command key changed, but the key of the current audit segment is not available: " +
-				"keep the previous command key in keys.json until a server started with the new one (docs/keys.md)")
+				"keep the previous command key in keys.json until a server started with the new one (https://docs.limdm.com/installation/keys/)")
 		}
 		cur.key = prevKey
 		prevID := cur.id

@@ -12,7 +12,7 @@ export const CSP = [
   "base-uri 'none'",
 ].join('; ')
 
-// Dev server against a local LiMDM server (docs/development.md): the server's
+// Dev server against a local LiMDM server (https://docs.limdm.com/development/): the server's
 // LIMDM_PUBLIC_URL must be this dev server's https origin, so the Origin
 // check of the session API passes.
 const backend = process.env.LIMDM_DEV_BACKEND ?? 'https://localhost:8080'

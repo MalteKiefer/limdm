@@ -17,7 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Vulnerabilities (docs/vulnerabilities.md): the fleet view of the CVE
+// Vulnerabilities (https://docs.limdm.com/patching/vulnerabilities/): the fleet view of the CVE
 // findings app_patch_cve.go records per device, one row per CVE with
 // severity, CVSS score, CISA KEV, first detection, devices and status.
 //

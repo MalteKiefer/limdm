@@ -20,7 +20,7 @@ import (
 // escrowed recovery key per LUKS volume the agent also removes every other key
 // slot ("crypto lock"): after the next power off only IT, holding the recovery
 // key, can open the disk. found lifts the login block; the user passphrase is
-// set again with the recovery key (see docs/disk-encryption.md).
+// set again with the recovery key (see https://docs.limdm.com/security/disk-encryption/).
 //
 // wipe: erases the LUKS headers (cryptsetup luksErase), which makes the data
 // unrecoverable, and forces a restart two minutes later (see wipeReboot).

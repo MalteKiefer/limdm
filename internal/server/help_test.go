@@ -9,26 +9,18 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// The in console help must cover every declaration type, link existing
-// documentation sections and be translated completely.
+// The in console help must cover every declaration type, link a page of
+// the library reference (listed in testdata/docslinks.txt, TestDocsLinks)
+// and be translated completely.
 func TestHelpComplete(t *testing.T) {
-	doc, err := os.ReadFile("../../docs/declarations.md")
-	if err != nil {
-		t.Fatal(err)
-	}
-	anchors := map[string]bool{}
-	for _, m := range regexp.MustCompile(`(?m)^### (.+)$`).FindAllStringSubmatch(string(doc), -1) {
-		slug := strings.ReplaceAll(regexp.MustCompile(`[^\w\- ]`).ReplaceAllString(strings.ToLower(m[1]), ""), " ", "-")
-		anchors[slug] = true
-	}
 	var keys []string
 	for typ := range api.Types {
 		info, ok := typeInfo[typ]
 		switch {
 		case !ok:
 			t.Errorf("%s: no description", typ)
-		case !anchors[info.Anchor]:
-			t.Errorf("%s: anchor %q not in docs/declarations.md", typ, info.Anchor)
+		case !strings.HasPrefix(info.Doc, "library/"):
+			t.Errorf("%s: documentation %q is not a library reference page", typ, info.Doc)
 		}
 		keys = append(keys, info.Desc)
 	}

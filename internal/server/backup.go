@@ -24,7 +24,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Backups (docs/backup.md). One run writes one archive: a tar with the
+// Backups (https://docs.limdm.com/operations/backup/). One run writes one archive: a tar with the
 // database (a COPY export from one consistent snapshot), the CA directory
 // (keys.json, the audit key files, certificates and the file keys) and the
 // local package store, closed by manifest.json and its signature by the

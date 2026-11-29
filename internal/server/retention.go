@@ -14,7 +14,7 @@ import (
 )
 
 // Retention: the hourly history job deletes data older than the period set
-// per data type in the settings (retentionKinds, docs/retention.md).
+// per data type in the settings (retentionKinds, https://docs.limdm.com/operations/retention/).
 // audit_log and device_events refuse deletes unless the transaction sets
 // limdm.retention (schema.sql), which only this file does. The latest
 // protective commands (lock, lost mode, wipe) and the latest compliance
