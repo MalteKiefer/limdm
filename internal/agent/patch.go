@@ -357,7 +357,7 @@ func (a *Agent) packageDowngrade(payload string) (string, error) {
 			v, err = aptPreviousVersion(p.Name)
 		}
 		if err == nil {
-			out, err = run(30*time.Minute, "apt-get", "install", "-y", "-q", "--allow-downgrades", "-o", "DPkg::Lock::Timeout=300",
+			out, err = aptGet(30*time.Minute, "install", "-y", "-q", "--allow-downgrades", "-o", "DPkg::Lock::Timeout=300",
 				"-o", "Dpkg::Options::=--force-confdef", "-o", "Dpkg::Options::=--force-confold", p.Name+"="+v)
 		}
 	case "fedora":
