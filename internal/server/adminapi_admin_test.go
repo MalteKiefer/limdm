@@ -96,6 +96,30 @@ func TestAdminAPIManagement(t *testing.T) {
 	if resp, body = call(bob, "GET", "/api/v1/approvals?status=approved", ""); resp.StatusCode != 200 || !strings.Contains(body, `"action":"command"`) {
 		t.Fatalf("approval list: %d %s", resp.StatusCode, body)
 	}
+	// a tenant bound caller lists its tenant's approvals; a scoped one
+	// sees none about devices outside its scope
+	mkScoped := func(ta tokenApproval) string {
+		t.Helper()
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		tok, _, _, err := insertToken(ctx, tx, ta, ta.Name+"@firma.de")
+		if err != nil || tx.Commit(ctx) != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	one := int64(1)
+	if resp, body = call(mkScoped(tokenApproval{Name: "t1", Role: "auditor", Days: 1, Tenant: &one}), "GET", "/api/v1/approvals", ""); resp.StatusCode != 200 ||
+		!strings.Contains(body, `"action":"command"`) {
+		t.Fatalf("tenant approval list: %d %s", resp.StatusCode, body)
+	}
+	if resp, body = call(mkScoped(tokenApproval{Name: "berlin", Role: "auditor", Days: 1, Scope: []string{"berlin"}}), "GET", "/api/v1/approvals", ""); resp.StatusCode != 200 ||
+		strings.Contains(body, `"action":"command"`) || strings.Contains(body, `"target":"dave"`) {
+		t.Fatalf("scoped approval list: %d %s", resp.StatusCode, body)
+	}
 
 	// Idempotency-Key: a retried request queues one command
 	cmd := `{"type":"lock","params":{"message":"x"}}`
@@ -111,6 +135,12 @@ func TestAdminAPIManagement(t *testing.T) {
 	}
 	if resp, _ = call(alice, "POST", "/api/v1/devices/d1/commands", `{"type":"unlock"}`, "Idempotency-Key", "k1"); resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("key reused for another request: %d", resp.StatusCode)
+	}
+	// a stored refusal is replayed with its own detail
+	r3, b3 := call(alice, "POST", "/api/v1/devices/d1/commands", `{"type":"bogus"}`, "Idempotency-Key", "k2")
+	r4, b4 := call(alice, "POST", "/api/v1/devices/d1/commands", `{"type":"bogus"}`, "Idempotency-Key", "k2")
+	if r3.StatusCode < 400 || r4.StatusCode != r3.StatusCode || b4 != b3 || r4.Header.Get("Idempotent-Replayed") != "true" {
+		t.Fatalf("replayed refusal: %d %s / %d %s", r3.StatusCode, b3, r4.StatusCode, b4)
 	}
 
 	// If-Match: a change based on an old read is refused

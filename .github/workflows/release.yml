@@ -74,6 +74,8 @@ jobs:
             dist/*.tar.gz
             dist/*.deb
             dist/*.rpm
+            dist/*.apk
+            dist/*.pkg.tar.zst
             dist/*_SHA256SUMS
             scripts/install-agent.sh
       - name: Server image digest

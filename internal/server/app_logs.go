@@ -7,11 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -413,21 +415,31 @@ func (s *Server) apiLogExport(w http.ResponseWriter, r *http.Request, c apiCalle
 		enc = json.NewEncoder(w)
 		enc.SetEscapeHTML(false)
 	}
+	var failed error
 	for rows.Next() {
 		it, err := scanLogItem(rows)
 		if err != nil {
-			s.log.Warn("log export", "err", err)
-			return // the client sees a short file
+			failed = err
+			break
 		}
 		if cw != nil {
 			_ = cw.Write([]string{it.At.Format(time.RFC3339Nano), it.Device, csvSafe(it.Hostname), it.Source, csvSafe(it.Unit),
 				api.LogPriorities[min(max(it.Priority, 0), 7)], csvSafe(it.Host), csvSafe(it.Message)})
 		} else if err := enc.Encode(it); err != nil {
-			return
+			return // the client is gone
 		}
+	}
+	if failed == nil {
+		failed = rows.Err()
 	}
 	if cw != nil {
 		cw.Flush()
+	}
+	if failed != nil {
+		// the header is sent already: mark the file as incomplete instead of
+		// handing out a truncated export that looks complete
+		s.log.Error("log export incomplete", "err", failed)
+		_, _ = io.WriteString(w, "\nERROR: export incomplete, run it again\n")
 	}
 }
 
@@ -605,7 +617,7 @@ type logAlert struct {
 
 func (a logAlert) validate() error {
 	switch {
-	case strings.TrimSpace(a.Name) == "" || len(a.Name) > 100:
+	case strings.TrimSpace(a.Name) == "" || utf8.RuneCountInString(a.Name) > 100:
 		return &fieldError{"name", "name: 1 to 100 characters"}
 	case a.Threshold < 1 || a.Threshold > 1000000:
 		return &fieldError{"threshold", "threshold: 1 to 1000000 lines"}
@@ -618,6 +630,28 @@ func (a logAlert) validate() error {
 	}
 	_, err := logQueryConds(a.Query, &vulnArgs{})
 	return err
+}
+
+// checkLogRegexes compiles the /regex/ terms of a query in PostgreSQL,
+// which runs them: Go accepts constructs such as \z or (?P<n>...) that
+// PostgreSQL rejects, and a saved rule with one would never fire.
+func (s *Server) checkLogRegexes(ctx context.Context, q string) error {
+	terms, err := tokenizeLogQuery(q)
+	if err != nil {
+		return err
+	}
+	for _, t := range terms {
+		if !t.regex {
+			continue
+		}
+		var pe *pgconn.PgError
+		if err := s.db.QueryRow(ctx, `SELECT '' ~* $1`, t.value).Scan(new(bool)); errors.As(err, &pe) && pe.Code == "2201B" {
+			return &fieldError{"query", "query: regular expression: " + pe.Message}
+		} else if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 const logAlertCols = `id, name, query, threshold, window_minutes, severity, enabled, created_by, last_count, last_fired_at, tenant_id, scope_tags, scope_groups, global`
@@ -671,6 +705,10 @@ func (s *Server) apiLogAlertSave(w http.ResponseWriter, r *http.Request, c apiCa
 		a.Severity = "warning"
 	}
 	if err := a.validate(); err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	if err := s.checkLogRegexes(ctx, a.Query); err != nil {
 		s.apiFail(w, err)
 		return
 	}

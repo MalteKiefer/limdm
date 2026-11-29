@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, unwrap, type Schemas } from '../../api/client'
 import { toast } from '../../components/toast'
 import { errorText } from '../../components/states'
+import { NOT_APPLIED } from '../../components/settingsform'
+import { t } from '../../i18n'
 
 export type Settings = Schemas['Settings']
 export type SettingsInput = Schemas['SettingsInput']
@@ -14,8 +16,17 @@ export const useSettings = () => useQuery({ queryKey: ['settings', 'server'], qu
 export function useSaveSection(section: Section) {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: (body: SettingsInput) => unwrap(api.PATCH('/api/v1/settings/{section}', { params: { path: { section } }, body })),
+    mutationFn: async (body: SettingsInput) => {
+      const r = await unwrap(api.PATCH('/api/v1/settings/{section}', { params: { path: { section } }, body }))
+      if ('approval_id' in r) {
+        // four eyes: the change weakens dual control and waits in the inbox
+        toast(t('settings.pending'))
+        return NOT_APPLIED
+      }
+      return r
+    },
     onSuccess: (data) => {
+      if (data === NOT_APPLIED) return
       qc.setQueryData(['settings', 'server'], data)
       void qc.invalidateQueries({ queryKey: ['me'] })
     },

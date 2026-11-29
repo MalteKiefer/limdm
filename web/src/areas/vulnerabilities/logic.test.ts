@@ -30,6 +30,9 @@ describe('vulnerabilities logic', () => {
     expect(filtered({ status: 'active', sort: 'cvss' })).toBe(false)
     expect(filtered({ status: 'remediated' })).toBe(true)
     expect(cleared({ q: 'x', os: 'debian', sort: 'cvss', sel: 'CVE-2024-1' })).toEqual({ sort: 'cvss', sel: 'CVE-2024-1', full: undefined })
+    // the page merges the patch into the search: every filter key must be present to clear it
+    const before = { q: 'x', sev: 'critical', pkg: 'openssl', kev: 'on', sort: 'cvss' }
+    expect(filtered({ ...before, ...cleared(before) })).toBe(false)
   })
   it('levels and shares', () => {
     expect([sevLevel('critical'), sevLevel('low'), sevLevel('unknown'), sevLevel(undefined)]).toEqual([4, 1, 0, 0])

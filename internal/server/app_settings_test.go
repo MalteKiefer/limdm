@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -113,9 +114,23 @@ func TestAppSettingsAPI(t *testing.T) {
 	if s.settings().retentionDays("metrics") != 14 || s.settings().retentionDays("audit") != 1095 {
 		t.Fatalf("retention: %v", s.settings().Retention)
 	}
+	// the request is decoded into a copy: a refused body leaves the running
+	// settings alone, and a sent map replaces the stored one
+	code, body = call(admin, "PATCH", "/api/v1/settings/retention", `{"retention":{"audit":1},"x":1}`)
+	want(code, body, 400, "unknown field")
+	if s.settings().retentionDays("audit") != 1095 {
+		t.Fatalf("refused body changed the running settings: %v", s.settings().Retention)
+	}
+	code, body = call(admin, "PATCH", "/api/v1/settings/logs", `{"logs":{"tenant_quotas":{"2":500}}}`)
+	want(code, body, 200, "tenant quota")
+	code, body = call(admin, "PATCH", "/api/v1/settings/logs", `{"logs":{"tenant_quotas":{}}}`)
+	want(code, body, 200, "remove tenant quota")
+	if q := s.settings().Logs.TenantQuotas; len(q) != 0 {
+		t.Fatalf("tenant quota not removed: %v", q)
+	}
 	var audited int
 	db.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='settings.save'`).Scan(&audited)
-	if audited != 4 { // general, certificate domain, enrollment, retention
+	if audited != 6 { // general, certificate domain, enrollment, retention, two logs saves
 		t.Fatalf("settings saves audited: %d", audited)
 	}
 
@@ -129,8 +144,16 @@ func TestAppSettingsAPI(t *testing.T) {
 	want(code, body, 409, "duplicate user")
 	code, body = call(admin, "PATCH", "/api/v1/users/admin@firma.de", `{"role":"auditor"}`)
 	want(code, body, 422, "demote self")
-	code, body = call(admin, "PATCH", "/api/v1/users/local:ops", `{"role":"helpdesk","scope_tags":["berlin"]}`)
+	code, body = call(admin, "PATCH", "/api/v1/users/local:ops", `{"role":"helpdesk","scope_tags":["berlin"],"disabled":true}`)
 	want(code, body, 204, "scope user")
+	code, body = call(admin, "PATCH", "/api/v1/users/local:ops", `{"role":"helpdesk"}`)
+	want(code, body, 204, "role only")
+	var opsDisabled bool
+	var opsTags []string
+	db.QueryRow(ctx, `SELECT disabled, scope_tags FROM local_admins WHERE name='ops'`).Scan(&opsDisabled, &opsTags)
+	if !opsDisabled || len(opsTags) != 1 {
+		t.Fatalf("fields left out changed: disabled %v, tags %v", opsDisabled, opsTags)
+	}
 	code, body = call(admin, "POST", "/api/v1/users/local:ops/reset", ``)
 	want(code, body, 200, "reset")
 	code, body = call(admin, "POST", "/api/v1/users/admin@firma.de/reset", ``)
@@ -151,6 +174,58 @@ func TestAppSettingsAPI(t *testing.T) {
 	want(code, body, 200, "four eyes on")
 	code, body = call(admin, "POST", "/api/v1/users", `{"kind":"local","login":"boss","role":"admin","reason":"T-1"}`)
 	want(code, body, 202, "admin add waits for approval")
+
+	// four eyes: switching it off alone waits for a second global admin
+	second := session{Email: "second@firma.de", Role: "admin", IAT: time.Now(), Last: time.Now()}
+	approvalID := func(body string) string {
+		t.Helper()
+		var p struct {
+			ID int64 `json:"approval_id"`
+		}
+		if json.Unmarshal([]byte(body), &p) != nil || p.ID == 0 {
+			t.Fatalf("no approval id: %s", body)
+		}
+		return strconv.FormatInt(p.ID, 10)
+	}
+	code, body = call(admin, "PATCH", "/api/v1/settings/security", `{"four_eyes":false}`)
+	want(code, body, 202, "four eyes off waits for approval")
+	if !s.settings().FourEyes {
+		t.Fatal("four eyes switched off without approval")
+	}
+	off := approvalID(body)
+	code, body = call(admin, "POST", "/api/v1/approvals/"+off+"/approve", `{}`)
+	want(code, body, 409, "requester approves own settings change")
+	// SSO: another issuer or a new secret waits too; the secret is sealed in the request
+	code, body = call(admin, "PATCH", "/api/v1/settings/sso", `{"oidc_issuer":"https://evil.test","oidc_client_secret":"newsecret"}`)
+	want(code, body, 202, "issuer change waits for approval")
+	if s.settings().OIDCIssuer != "https://idp.test" || s.settings().OIDCClientSecret != "topsecret" {
+		t.Fatalf("issuer changed without approval: %+v", s.settings())
+	}
+	var leaked bool
+	db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM approvals WHERE action='settings.save' AND payload::text LIKE '%newsecret%')`).Scan(&leaked)
+	if leaked {
+		t.Fatal("client secret in plain text in the approval")
+	}
+	code, body = call(admin, "PATCH", "/api/v1/settings/sso", `{"allowed_domain":"other.test"}`)
+	want(code, body, 202, "allowed domain change waits for approval")
+	domain := approvalID(body)
+	code, body = call(second, "POST", "/api/v1/approvals/"+domain+"/approve", `{}`)
+	want(code, body, 200, "second admin approves domain change")
+	if s.settings().AllowedDomain != "other.test" || s.settings().OIDCClientSecret != "topsecret" {
+		t.Fatalf("approved domain change: %+v", s.settings())
+	}
+	code, body = call(second, "POST", "/api/v1/approvals/"+off+"/approve", `{}`)
+	want(code, body, 200, "second admin approves four eyes off")
+	if s.settings().FourEyes {
+		t.Fatal("approved four eyes off not applied")
+	}
+	var actor string
+	db.QueryRow(ctx, `SELECT actor FROM audit_log WHERE action='settings.save' ORDER BY id DESC LIMIT 1`).Scan(&actor)
+	if actor != "admin@firma.de" {
+		t.Fatalf("approved settings change audited for %q", actor)
+	}
+	code, body = call(admin, "PATCH", "/api/v1/settings/security", `{"four_eyes":true}`)
+	want(code, body, 200, "four eyes on again")
 
 	// tenants: multi tenancy off
 	code, body = call(admin, "POST", "/api/v1/tenants/switch", `{"tenant":1}`)

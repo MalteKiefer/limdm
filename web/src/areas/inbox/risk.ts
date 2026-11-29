@@ -25,6 +25,7 @@ export function risk(a: Pick<Approval, 'action' | 'payload'>): Risk {
     case 'user.update':
     case 'user.reset':
     case 'token.add':
+    case 'settings.save':
       return 2
     default:
       return 1

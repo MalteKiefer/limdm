@@ -9,6 +9,16 @@ case "$1" in
     [0-9]*.*) ;;
     *) exit 0 ;;
 esac
+# Arch, Alpine and SUSE: the agent edited the PAM stack file directly
+# (system-auth, base-auth, common-auth-pc) and kept the original as
+# pam-<file>.orig; the backup goes too, a later install takes a fresh one
+restore_pam() {
+    for orig in /var/lib/limdm/pam-*.orig; do
+        [ -f "$orig" ] || continue
+        f=${orig#/var/lib/limdm/pam-}
+        if cp "$orig" "/etc/pam.d/${f%.orig}"; then rm -f "$orig"; fi
+    done
+}
 release=/var/lib/limdm/uninstall-allowed
 if [ ! -f "$release" ] || [ $(( $(date +%s) - $(stat -c %Y "$release") )) -gt 3600 ]; then
     limdm-agent tamper-report "package removal attempted without release from the console" >/dev/null 2>&1 || true
@@ -27,9 +37,7 @@ if ! [ -d /run/systemd/system ] && command -v rc-service >/dev/null 2>&1; then
     # OpenRC (Alpine)
     rc-service limdm-agent stop >/dev/null 2>&1 || true
     rc-update del limdm-agent default >/dev/null 2>&1 || true
-    for f in system-auth base-auth; do
-        if [ -f "/var/lib/limdm/pam-$f.orig" ]; then cp "/var/lib/limdm/pam-$f.orig" "/etc/pam.d/$f" || true; fi
-    done
+    restore_pam
     rm -f /var/lib/limdm/pam.installed
     exit 0
 fi
@@ -50,8 +58,5 @@ fi
 if [ -f /var/lib/limdm/authselect.prev ]; then
     authselect select $(cat /var/lib/limdm/authselect.prev) --force || true
 fi
-# Arch: the agent edited the PAM stack file directly and kept the original
-for f in system-auth base-auth; do
-    if [ -f "/var/lib/limdm/pam-$f.orig" ]; then cp "/var/lib/limdm/pam-$f.orig" "/etc/pam.d/$f" || true; fi
-done
+restore_pam
 rm -f /var/lib/limdm/pam.installed

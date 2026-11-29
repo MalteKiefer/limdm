@@ -18,12 +18,19 @@ import (
 // ponytail: one line at a time; cursor up/down and absolute positioning
 // (full screen programs like vim or top) are ignored, and lines the
 // terminal wrapped softly are not joined because the width is unknown.
+// termMaxCols bounds the line length, so cursor counts in the recorded
+// output (ESC[2147483647C) cannot grow a line without limit.
+const termMaxCols = 4096
+
 func terminalText(raw []byte) string {
 	rs := []rune(strings.ToValidUTF8(string(raw), "�"))
 	var out strings.Builder
 	var line []rune
 	col := 0
 	put := func(r rune) {
+		if col >= termMaxCols {
+			return // beyond any real terminal width
+		}
 		for len(line) < col {
 			line = append(line, ' ')
 		}
@@ -45,6 +52,7 @@ func terminalText(raw []byte) string {
 		case r == 0x1b:
 			i = skipEscape(rs, i, func(final rune, params string) {
 				n, _ := strconv.Atoi(strings.TrimLeft(params, "?>="))
+				n = min(n, termMaxCols) // counts come from the device: no line beyond termMaxCols
 				switch final {
 				case 'K': // erase in line: 0 to the end, 1 to the start, 2 all
 					switch n {
@@ -60,7 +68,7 @@ func terminalText(raw []byte) string {
 						line = line[:0]
 					}
 				case 'C':
-					col += max(n, 1)
+					col = min(col+max(n, 1), termMaxCols)
 				case 'D':
 					col = max(col-max(n, 1), 0)
 				case 'G':
@@ -76,6 +84,7 @@ func terminalText(raw []byte) string {
 				case '@': // insert blanks at the cursor
 					if col < len(line) {
 						line = append(line[:col], append([]rune(strings.Repeat(" ", max(n, 1))), line[col:]...)...)
+						line = line[:min(len(line), termMaxCols)]
 					}
 				}
 			})

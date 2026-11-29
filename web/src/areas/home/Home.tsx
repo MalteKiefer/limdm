@@ -9,6 +9,7 @@ import { api, unwrap, type Schemas } from '../../api/client'
 import { useLiveActivity } from '../../api/live'
 import { useCan, useMe } from '../../api/me'
 import { actionLabel, risk } from '../inbox/risk'
+import { useApprovals } from '../inbox/api'
 import { agentShare, marksByDay, type Mark } from './marks'
 import { axisX, axisY, baseOption, Bullet, ChartFrame, EChart, FleetGrid, StackBar, type Colors } from '../../components/charts'
 import { KpiCard } from '../../components/kpi'
@@ -35,10 +36,8 @@ export function Home() {
   const fleet = useStat('fleet')
   const attention = useStat('attention')
   const comp = useQuery({ queryKey: ['stats', 'compliance', days], queryFn: () => unwrap(api.GET('/api/v1/stats/compliance', { params: { query: { days: Number(days) } } })) })
-  const approvals = useQuery({
-    queryKey: ['approvals', 'pending'],
-    queryFn: () => unwrap(api.GET('/api/v1/approvals', { params: { query: { status: 'pending', limit: 7 } } })).then((p) => p.items ?? []),
-  })
+  // The Inbox's query (all pending): Attention ranks them by risk before it shows seven.
+  const approvals = useApprovals(false)
   const cmdDays = useQuery({
     queryKey: ['stats', 'commands', 14],
     queryFn: () => unwrap(api.GET('/api/v1/stats/commands', { params: { query: { days: 14 } } })).then((p) => p.items),
@@ -213,7 +212,7 @@ function GridCard({ f }: { f: Schemas['StatsFleet'] }) {
   const nav = useNavigate()
   return (
     <>
-      <FleetGrid cells={f.cells} cell={f.cells.length > 600 ? 9 : f.cells.length > 150 ? 13 : 18} onPick={(c) => void nav({ to: '/devices', search: { sel: c.id } })} />
+      <FleetGrid cells={f.cells} cell={f.cells.length > 600 ? 9 : f.cells.length > 150 ? 13 : 18} onPick={(c) => void nav({ to: '/devices/$id', params: { id: c.id } })} />
       {f.truncated && <p className="mt-2 text-meta text-muted">{t('home.gridTruncated', { count: f.cells.length })}</p>}
     </>
   )

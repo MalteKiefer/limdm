@@ -36,7 +36,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.org/x/sync/singleflight"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
@@ -246,15 +248,13 @@ func envOr(k, def string) string {
 // anything but a local socket or loopback.
 func requireDBTLS(pc *pgxpool.Config) error {
 	cc := pc.ConnConfig
-	if strings.HasPrefix(cc.Host, "/") || cc.Host == "localhost" || net.ParseIP(cc.Host).IsLoopback() {
-		return nil
-	}
-	if cc.TLSConfig == nil || cc.TLSConfig.InsecureSkipVerify {
-		return errors.New("database connection must use sslmode=verify-full")
-	}
-	for _, fb := range cc.Fallbacks {
-		if fb.TLSConfig == nil {
-			return errors.New("database connection must use sslmode=verify-full (no plaintext fallback)")
+	hosts := append([]*pgconn.FallbackConfig{{Host: cc.Host, TLSConfig: cc.TLSConfig}}, cc.Fallbacks...)
+	for _, h := range hosts { // each host on its own: a local primary does not cover a remote fallback
+		if strings.HasPrefix(h.Host, "/") || h.Host == "localhost" || net.ParseIP(h.Host).IsLoopback() {
+			continue
+		}
+		if h.TLSConfig == nil || h.TLSConfig.InsecureSkipVerify {
+			return errors.New("database connection must use sslmode=verify-full (" + h.Host + ")")
 		}
 	}
 	return nil
@@ -287,6 +287,7 @@ type Server struct {
 	// list) among them (checkinSlot); sizes from Settings, Operations (applyOps)
 	checkins, bigCheckins *slots
 	rolloutC              atomic.Pointer[rolloutCache] // agentupdates.go
+	auditFull             singleflight.Group           // full audit chain verification (web.go)
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {
@@ -578,7 +579,13 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(s.deviceLimit(30, s.flathubSearchJSON), false))
 	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(s.deviceLimit(300, s.flathubIcon), false))
 	s.shellAgentRoutes(mux)
-	return s.countRequests("agent", securityHeaders(mux))
+	// TLS ends here, so no HTTP proxy can have set X-Forwarded-For: rate
+	// limits and logs use the connection address (after a PROXY header)
+	noXFF := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r.Header.Del("X-Forwarded-For")
+		mux.ServeHTTP(w, r)
+	})
+	return s.countRequests("agent", securityHeaders(noXFF))
 }
 
 // AgentTLSConfig: TLS 1.3 only, server certificate from the device CA. The
@@ -812,8 +819,12 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		WHERE token_hash=$1 AND uses_left > 0 AND expires_at > now()
 		AND tenant_id IN (SELECT id FROM tenants WHERE NOT disabled)
 		RETURNING blueprint_id, tenant_id, uses_left, note, (SELECT require_tpm FROM tenants WHERE id=tenant_id)`, th).Scan(&blueprintID, &tenantID, &usesLeft, &note, &requireTPM)
-	if err != nil {
+	if errors.Is(err, pgx.ErrNoRows) {
 		reject()
+		return
+	}
+	if err != nil { // lock or statement timeout, lost connection: not the token's fault
+		s.failAPI(w, err)
 		return
 	}
 	if (requireTPM || s.settings().Enroll.RequireTPM) && !tpmBound {
@@ -1049,9 +1060,10 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	var usersSeq int64
 	var relocate bool
 	ip := remoteIP(r)
-	err = tx.QueryRow(ctx, `UPDATE devices SET agent_version=$2, last_seen=now(), external_ip=$3 WHERE id=$1
-		RETURNING users, users_sig, users_seq, status_hash, packages_hash, $3 <> '' AND geo->>'ip' IS DISTINCT FROM $3 AND (geo_at IS NULL OR geo_at < now() - interval '1 hour')`,
-		id, truncate(req.AgentVersion, 32), ip).Scan(&users, &usersSig, &usersSeq, &statusHash, &pkgHash, &relocate)
+	// a private address has no location: the place of an earlier public one goes
+	err = tx.QueryRow(ctx, `UPDATE devices SET agent_version=$2, last_seen=now(), external_ip=$3, geo=CASE WHEN $4 THEN geo END WHERE id=$1
+		RETURNING users, users_sig, users_seq, status_hash, packages_hash, $4 AND geo->>'ip' IS DISTINCT FROM $3 AND (geo_at IS NULL OR geo_at < now() - interval '1 hour')`,
+		id, truncate(req.AgentVersion, 32), ip, publicAddr(ip)).Scan(&users, &usersSig, &usersSeq, &statusHash, &pkgHash, &relocate)
 	if err != nil {
 		s.failAPI(w, err)
 		return
@@ -1085,8 +1097,12 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
-	if err := s.escrowKeys(ctx, tx, id, req.RecoveryKeys); err != nil {
+	if err := s.escrowKeys(ctx, tx, id, req.RecoveryKeys); errors.Is(err, errInvalidRecoveryKey) {
+		s.log.Warn("check in: invalid recovery key", "device", id)
 		problem(w, http.StatusBadRequest, "bad request")
+		return
+	} else if err != nil {
+		s.failAPI(w, err)
 		return
 	}
 	if req.Packages != nil {
@@ -1109,6 +1125,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	}
 	var notices []notice // sent after the commit
 	var refused []api.CommandResult
+	// each result is an UPDATE and an audit entry under the global audit
+	// lock: a device has never more than a few commands open
+	req.Results = req.Results[:min(len(req.Results), 500)]
 	for _, res := range req.Results {
 		status := "failed"
 		if res.OK {
@@ -1118,7 +1137,10 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		err := tx.QueryRow(ctx, `UPDATE commands SET status=$3, output=$4, updated_at=now(),
 			payload=CASE WHEN type = ANY($5) THEN '' ELSE payload END WHERE id=$1 AND device_id=$2 AND status='sent'
 			RETURNING type`, res.ID, id, status, truncate(res.Output, 64<<10), secretCommands).Scan(&typ)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if errors.Is(err, pgx.ErrNoRows) {
+			continue // not a sent command of this device: nothing to audit
+		}
+		if err != nil {
 			s.failAPI(w, err)
 			return
 		}
@@ -1131,7 +1153,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		}
 		// target is the device like the entry of the enqueue; both name the
 		// command ID, so the chain alone links who sent what with its result
-		detail := fmt.Sprintf("command %d %s %s", res.ID, firstNonEmpty(typ, "unknown"), status)
+		detail := fmt.Sprintf("command %d %s %s", res.ID, typ, status)
 		// the reason of a failure only: script output can hold anything, and
 		// the chain cannot forget it
 		if out := strings.TrimSpace(res.Output); out != "" && !res.OK {
@@ -1178,7 +1200,8 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
-	if err := recordAppRequests(ctx, tx, id, req.AppRequests, catalog); err != nil {
+	newRequests, err := recordAppRequests(ctx, tx, id, req.AppRequests, catalog)
+	if err != nil {
 		s.failAPI(w, err)
 		return
 	}
@@ -1252,11 +1275,11 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if len(req.AppRequests) > 0 {
+	if len(newRequests) > 0 { // only requests recorded now, not repeats of open ones
 		var apps []string
-		for i, ar := range req.AppRequests {
+		for i, ar := range newRequests {
 			if i == 5 {
-				apps = append(apps, fmt.Sprintf("and %d more", len(req.AppRequests)-5))
+				apps = append(apps, fmt.Sprintf("and %d more", len(newRequests)-5))
 				break
 			}
 			apps = append(apps, truncate(firstNonEmpty(ar.App, ar.Name, ar.Flatpak), 80)+" ("+truncate(ar.User, 64)+")")
@@ -1265,8 +1288,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			Text: strings.Join(apps, ", ") + ". Decide under Software, Requests."})
 	}
 	if u := req.UpdateResult; u != nil && !u.OK {
-		notices = append(notices, notice{Type: "agent.update_failed", Severity: "warning", Title: "Agent update failed: " + u.To,
-			Text: fmt.Sprintf("%s to %s failed (rolled back: %v). %s", u.From, u.To, u.RolledBack, truncate(u.Detail, 300))})
+		from, to := truncate(u.From, 64), truncate(u.To, 64)
+		notices = append(notices, notice{Type: "agent.update_failed", Severity: "warning", Title: "Agent update failed: " + to,
+			Text: fmt.Sprintf("%s to %s failed (rolled back: %v). %s", from, to, u.RolledBack, truncate(u.Detail, 300))})
 	}
 	if b := s.deviceBranding(ctx, tx, id); b.Hash != req.BrandingHash {
 		resp.Branding = &b
@@ -1575,7 +1599,7 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 		// only the event itself, not text inside it (script output names
 		// anything): "<time> tamper: <message>"
 		if rest, ok := strings.CutPrefix(msg, "tamper: "); ok { // security relevant: chained audit log
-			tamper = append(tamper, rest)
+			tamper = append(tamper, truncate(rest, 500))
 			if err := audit(ctx, tx, "device:"+id, "agent.tamper", id, truncate(ev, 2000)); err != nil {
 				return nil, err
 			}
@@ -1608,7 +1632,7 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 	if err := tx.QueryRow(ctx, `UPDATE devices SET tampered_at=now() WHERE id=$1 RETURNING hostname`, id).Scan(&host); err != nil {
 		return nil, err
 	}
-	return &webhookEvent{Type: "device.tamper", DeviceID: id, Hostname: host, Detail: strings.Join(tamper, "; "),
+	return &webhookEvent{Type: "device.tamper", DeviceID: id, Hostname: host, Detail: truncate(strings.Join(tamper, "; "), 2000),
 		Console: s.cfg.PublicURL + "/devices/" + id}, nil
 }
 
@@ -1616,9 +1640,7 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 // result arrives (the agent ignores IDs it already ran), so a lost response
 // cannot drop them; after 7 days they expire and secrets in them are cleared.
 func (s *Server) deliverCommands(ctx context.Context, tx pgx.Tx, id string) ([]api.Command, error) {
-	if _, err := tx.Exec(ctx, `UPDATE commands SET status='expired', updated_at=now(),
-		payload=CASE WHEN type IN ('user_create','user_password') THEN '' ELSE payload END
-		WHERE device_id=$1 AND status IN ('pending','sent') AND created_at < now() - interval '7 days'`, id); err != nil {
+	if err := expireCommands(ctx, tx, id); err != nil {
 		return nil, err
 	}
 	// RETURNING has no order; the agent runs commands in the order received,
@@ -1672,8 +1694,20 @@ func (s *Server) notifyDevice(id string, notices []notice) {
 }
 
 // secretCommands carry a credential in their payload, cleared once the
-// device answered.
+// device answered or the command expired.
 var secretCommands = []string{"user_create", "user_password"}
+
+// expireCommands ends the open commands of a device ("" every device) after
+// 7 days, or at once for a retired one, and clears the secrets in them. It
+// runs at check in, on retire and in the hourly prune: a device that never
+// checks in again must not keep a password in the database and its backups.
+func expireCommands(ctx context.Context, q execer, deviceID string) error {
+	_, err := q.Exec(ctx, `UPDATE commands SET status='expired', updated_at=now(),
+		payload=CASE WHEN type = ANY($2) THEN '' ELSE payload END
+		WHERE ($1 = '' OR device_id=$1) AND status IN ('pending','sent')
+		AND (created_at < now() - interval '7 days' OR device_id IN (SELECT id FROM devices WHERE retired))`, deviceID, secretCommands)
+	return err
+}
 
 // logSafe keeps a value on one log line.
 func logSafe(v string) string {

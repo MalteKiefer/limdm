@@ -38,8 +38,8 @@ ISO/IEC 27001:2022 Annex A.
 * **Device commands** for lock and unlock, lost mode, wipe, restart, scripts, updates,
   software removal, local accounts (create, admin rights, password, lock), log collection and
   an audited remote support shell. Every command is signed with Ed25519 and checked by the
-  agent before it runs. Wipe, lost mode, scripts and role changes can require four eyes
-  approval.
+  agent before it runs. Wipe, lost mode, scripts, role changes and settings changes that weaken
+  four eyes, SSO or local login can require four eyes approval.
 * **Single sign on** for the console (OIDC, for example Google Workspace) and for the
   desktop login, either for every login or as a session model like Platform SSO, with
   configurable reconfirmation and offline grace.
@@ -83,7 +83,7 @@ Open `https://<LIMDM_DOMAIN>`, sign in with the printed password and TOTP secret
 enrollment token and install the agent on a device:
 
 ```sh
-curl -fsSL https://mdm.example.com/install.sh | sudo LIMDM_TOKEN=lmt_... sh
+export LIMDM_TOKEN=lmt_...; curl -fsSL https://mdm.example.com/install.sh | sudo --preserve-env=LIMDM_TOKEN sh
 ```
 
 Host installation with deb, rpm, Arch or Alpine packages behind Caddy, OIDC and all options:

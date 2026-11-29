@@ -95,9 +95,9 @@ export function PreviewDiff({ preview }: { preview?: Preview }) {
 }
 
 /** Version history with a diff between two versions and rollback or restore. */
-export function Versions({ kind, id }: { kind: Kind; id: number }) {
+export function Versions({ kind, id, readOnly }: { kind: Kind; id: number; readOnly?: boolean }) {
   const t = useT()
-  const admin = useCan('admin')
+  const admin = useCan('admin') && !readOnly // a shared object of the default tenant cannot be rolled back here
   const q = useVersions(kind, id)
   const rollback = useRollback(kind)
   const [pick, setPick] = useState<{ a?: number; b?: number }>({})

@@ -36,6 +36,7 @@ export default {
   'inbox.action.recovery.view': 'Voir la clé de récupération',
   'inbox.action.library.save': 'Élément de bibliothèque',
   'inbox.action.catalog.save': 'Application du catalogue',
+  'inbox.action.settings.save': 'Modification des paramètres (affaiblit les quatre yeux)',
   'inbox.action.token.add': 'Jeton d’API admin',
   'inbox.action.artifact.upload': 'Paquet téléversé',
   'inbox.cmd.wipe': 'Effacer l’appareil',

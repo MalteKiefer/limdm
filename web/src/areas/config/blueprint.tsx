@@ -15,9 +15,9 @@ import { toast } from '../../components/toast'
 import { Badge, Card, Modal, PageHeader, Segmented } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { cx } from '../../lib/cx'
-import { previewBlueprint, useBlueprints, useDeleteBlueprint, useLibrary, usePilot, useSaveBlueprint, type BlueprintRow, type LibraryRow, type Node } from './api'
+import { etagOf, previewBlueprint, useBlueprints, useDeleteBlueprint, useLibrary, usePilot, useSaveBlueprint, type BlueprintRow, type LibraryRow, type Node } from './api'
 import { Impact, PreviewDiff, Versions } from './components'
-import { move, newAssign, newIf, newRule, noValue, removeAt, replaceAt, treeProblems, type Branch, type Rule } from './tree'
+import { isTree, move, newAssign, newIf, newRule, noValue, removeAt, replaceAt, treeProblems, type Branch, type Rule } from './tree'
 import { usePreview } from './usePreview'
 
 export function BlueprintPage() {
@@ -52,7 +52,7 @@ export function BlueprintPage() {
       {view === 'versions' ? (
         <>
           <PageHeader title={stored?.name ?? deleted?.name ?? ''} sub={t('config.versionsSub')} />
-          <Versions kind="blueprints" id={num!} />
+          <Versions kind="blueprints" id={num!} readOnly={stored?.read_only} />
         </>
       ) : (
         <BlueprintEditor key={id} stored={stored} all={bps.data.items} items={lib.data.items} fields={bps.data.rule_fields} />
@@ -82,6 +82,8 @@ function BlueprintEditor({ stored, all, items, fields }: { stored?: BlueprintRow
   const [tree, setTree] = useState<Node[]>(initial.tree)
   const [mode, setMode] = useState<'tree' | 'json'>('tree')
   const [json, setJson] = useState(JSON.stringify(initial.tree, null, 2))
+  const [badShape, setBadShape] = useState(false) // valid JSON that is no map: kept out of the tree
+  const [etag, setEtag] = useState(() => etagOf(stored?.updated_at)) // the version this editor started from
   const [panel, setPanel] = useState<'impact' | 'diff'>('impact')
   const [rollout, setRollout] = useState<'all' | 'pilot'>('all')
   const [pilotPick, setPilotPick] = useState<string[]>()
@@ -92,10 +94,11 @@ function BlueprintEditor({ stored, all, items, fields }: { stored?: BlueprintRow
   const problems = useMemo(() => treeProblems(tree, fields), [tree, fields])
   const dirty = name !== initial.name || desc !== initial.description || parent !== initial.parent || JSON.stringify(tree) !== JSON.stringify(initial.tree)
   const nameOk = /^[A-Za-z0-9._-]{1,64}$/.test(name)
-  const errCount = Object.keys(problems).length + (nameOk ? 0 : 1)
+  const errCount = Object.keys(problems).length + (nameOk ? 0 : 1) + (badShape ? 1 : 0)
   const body = { name, description: desc, parent_id: parent || null, tree }
   const preview = usePreview(dirty && !errCount && !readOnly ? { id: stored?.id, ...body } : undefined, previewBlueprint)
-  const sample = preview.data?.sample ?? []
+  // pilots take only devices whose effective blueprint is this one, not those of child blueprints
+  const sample = (preview.data?.sample ?? []).filter((d) => d.blueprint === stored?.name)
   const picked = pilotPick ?? sample.slice(0, Math.max(1, Math.round(sample.length * 0.1))).map((d) => d.id)
   const canPilot = !!stored && !stored.pilot && !isDefault && sample.length > 0 && parent === initial.parent && name === initial.name
 
@@ -109,7 +112,9 @@ function BlueprintEditor({ stored, all, items, fields }: { stored?: BlueprintRow
     setParent(initial.parent)
     setTree(initial.tree)
     setJson(JSON.stringify(initial.tree, null, 2))
+    setBadShape(false)
     setServerErr(undefined)
+    setEtag(etagOf(stored?.updated_at)) // discard adopts the stored version
   }
   const fail = (err: unknown) => {
     setServerErr(errorText(err))
@@ -124,9 +129,10 @@ function BlueprintEditor({ stored, all, items, fields }: { stored?: BlueprintRow
       return
     }
     save.mutate(
-      { id: stored?.id, ...body },
+      { id: stored?.id, etag, ...body },
       {
         onSuccess: (r) => {
+          if (r.etag) setEtag(r.etag)
           toast(t('config.savedToast', { name }))
           if (!stored && r.id) void nav({ to: '/config/blueprints/$id', params: { id: String(r.id) }, replace: true })
         },
@@ -153,6 +159,7 @@ function BlueprintEditor({ stored, all, items, fields }: { stored?: BlueprintRow
             value={mode}
             onChange={(m) => {
               if (m === 'json') setJson(JSON.stringify(tree, null, 2))
+              setBadShape(false)
               setMode(m)
             }}
             options={[
@@ -235,9 +242,17 @@ function BlueprintEditor({ stored, all, items, fields }: { stored?: BlueprintRow
                 readOnly={readOnly}
                 onChange={(text, parsed) => {
                   setJson(text)
-                  if (Array.isArray(parsed)) setTree(parsed as Node[])
+                  if (parsed === undefined) return
+                  const ok = isTree(parsed)
+                  setBadShape(!ok)
+                  if (ok) setTree(parsed)
                 }}
               />
+            )}
+            {mode === 'json' && badShape && (
+              <p role="alert" className="mt-2 text-meta font-medium text-bad">
+                {t('config.problem.badShape')}
+              </p>
             )}
           </Card>
         </fieldset>

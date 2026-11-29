@@ -35,6 +35,15 @@ func TestSignedCatalogAndUsers(t *testing.T) {
 	if db.QueryRow(ctx, `SELECT signature FROM catalog_apps WHERE slug='firefox'`).Scan(&sig); sig != "" || firefoxSig == "" {
 		t.Fatalf("signed again on a second instance: %q (first %q)", sig, firefoxSig)
 	}
+	// nor after the settings row was deleted: other rows are signed already
+	db.Exec(ctx, `DELETE FROM settings WHERE key='data-signed-v1'`)
+	s.cfg.CADir = t.TempDir()
+	if err := s.signExistingData(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if db.QueryRow(ctx, `SELECT signature FROM catalog_apps WHERE slug='firefox'`).Scan(&sig); sig != "" {
+		t.Fatalf("signed again after the marker row was deleted: %q", sig)
+	}
 	db.Exec(ctx, `UPDATE catalog_apps SET signature=$1 WHERE slug='firefox'`, firefoxSig)
 	if code, _ := ui("POST", "/api/v1/software/apps", `{"id":"tool","name":"Tool","mode":"available","enabled":true,
 		"sources":[{"kind":"flatpak","flatpak":"org.example.Tool"}]}`); code != http.StatusOK {

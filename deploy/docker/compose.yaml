@@ -65,6 +65,23 @@ services:
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     restart: unless-stopped
     network_mode: service:limdm
+    # A restart of limdm (crash, or a boot before PostgreSQL is up) gives it
+    # a new network namespace and leaves Caddy in the old one, where nothing
+    # listens. Caddy then exits once 127.0.0.1:8080 stays unreachable for two
+    # minutes, and its restart joins the current namespace.
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        caddy run --config /etc/caddy/Caddyfile --adapter caddyfile &
+        pid=$$!
+        trap 'kill $$pid' TERM INT
+        fails=0
+        while kill -0 $$pid 2>/dev/null; do
+          sleep 15 & wait $$!
+          if wget -q -T 5 -O /dev/null http://127.0.0.1:8080/healthz; then fails=0; else fails=$$((fails + 1)); fi
+          if [ $$fails -ge 8 ]; then kill $$pid; wait $$pid; exit 1; fi
+        done
+        wait $$pid
     environment:
       LIMDM_DOMAIN: ${LIMDM_DOMAIN}
     volumes:

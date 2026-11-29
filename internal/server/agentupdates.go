@@ -114,16 +114,19 @@ func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running str
 		var r agentRelease
 		err := q.QueryRow(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE version=$1 AND NOT blocked`, target).
 			Scan(&r.Version, &r.PublishedAt, &r.Sums, &r.SumsSig, &r.ApprovedAt, &r.ApprovedBy, &r.Blocked, &r.BlockedReason)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, false, nil // blocked meanwhile
-		}
-		if err != nil {
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			// blocked or gone meanwhile: the pick is dropped and the policy
+			// decides, or the device would never update again
+			requested, clearTarget = false, true
+		case err != nil:
 			return nil, false, err
+		default:
+			return &r, false, nil
 		}
-		return &r, false, nil
 	}
 	if !pol.Auto && !requested {
-		return nil, false, nil
+		return nil, clearTarget, nil
 	}
 	pilot := pol.PilotTag != "" && slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, pol.PilotTag) })
 	for _, r := range rels {
@@ -133,9 +136,9 @@ func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running str
 		if !due || failedHere || !api.NewerVersion(r.Version, running) {
 			continue
 		}
-		return &r, false, nil
+		return &r, clearTarget, nil
 	}
-	return nil, false, nil
+	return nil, clearTarget, nil
 }
 
 // rolloutCache is the update policy and the approved releases, newest
@@ -185,8 +188,9 @@ func (s *Server) offerUpdate(ctx context.Context, tx pgx.Tx, deviceID, running s
 		return nil, err
 	}
 	if clearTarget {
-		_, err := tx.Exec(ctx, `UPDATE devices SET update_requested=false, update_target='' WHERE id=$1`, deviceID)
-		return nil, err
+		if _, err := tx.Exec(ctx, `UPDATE devices SET update_requested=false, update_target='' WHERE id=$1`, deviceID); err != nil {
+			return nil, err
+		}
 	}
 	if r == nil {
 		return nil, nil
@@ -215,22 +219,41 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 		state = "ok"
 	case res.RolledBack:
 		state = "rolled_back"
+	case downloadFailure(res.Detail):
+		state = "download failed" // slow link, missing package: says nothing about the version
+	}
+	// only the version offered to this device counts; a report of another
+	// one changes nothing but the audit log
+	var offered bool
+	if err := tx.QueryRow(ctx, `SELECT (update_state='offered' AND update_version=$2) OR update_target=$2 FROM devices WHERE id=$1 AND NOT retired`,
+		deviceID, res.To).Scan(&offered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	if !offered {
+		state += " (not offered)"
+	}
+	if err := audit(ctx, tx, "device:"+deviceID, "agent.update", deviceID, fmt.Sprintf("%s -> %s: %s %s", truncate(res.From, 32), truncate(res.To, 32), state, truncate(res.Detail, 500))); err != nil {
+		return err
+	}
+	if !offered || strings.HasPrefix(state, "download") {
+		return nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE devices SET update_state=$2, update_version=$3, update_at=now(), update_requested=false, update_target='' WHERE id=$1`,
 		deviceID, state, truncate(res.To, 32)); err != nil {
 		return err
 	}
-	if err := audit(ctx, tx, "device:"+deviceID, "agent.update", deviceID, fmt.Sprintf("%s -> %s: %s %s", truncate(res.From, 32), truncate(res.To, 32), state, truncate(res.Detail, 500))); err != nil {
-		return err
-	}
 	if state == "ok" {
 		return nil
 	}
-	var n int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM devices WHERE update_version=$1 AND update_state IN ('rolled_back','failed')`, res.To).Scan(&n); err != nil {
+	// failures since the last approval (approving again starts over) of
+	// devices still in use; the threshold grows with the devices that got it
+	var n, tried int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE d.update_state IN ('rolled_back','failed')), count(*)
+		FROM devices d JOIN agent_releases r ON r.version = d.update_version
+		WHERE d.update_version=$1 AND d.update_state <> '' AND NOT d.retired AND d.update_at >= coalesce(r.approved_at, '-infinity')`, res.To).Scan(&n, &tried); err != nil {
 		return err
 	}
-	if n < rollbackLimit {
+	if n < max(rollbackLimit, tried/20) {
 		return nil
 	}
 	s.forgetRollout()
@@ -240,6 +263,13 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 		return err
 	}
 	return audit(ctx, tx, "system", "agent_release.block", res.To, fmt.Sprintf("blocked automatically after %d failed updates", n))
+}
+
+// downloadFailure reports an update that failed before the install: the
+// agent names the download ("download <file>: ..."), agents before 0.27
+// left transport errors of the HTTP client unprefixed ("Get \"...\": ...").
+func downloadFailure(detail string) bool {
+	return strings.HasPrefix(detail, "download ") || strings.HasPrefix(detail, `Get "`)
 }
 
 // agentPackage serves a package of an approved release to devices (mTLS).
@@ -265,23 +295,34 @@ func (s *Server) agentPackage(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	// a bounded number of downloads at once: the rest waits a little, then is
-	// asked to come back (the agent honors Retry-After and retries later)
-	if sem := s.downloads.get(); sem != nil {
-		t := time.NewTimer(downloadWait)
-		defer t.Stop()
-		select {
-		case sem <- struct{}{}:
-			defer func() { <-sem }()
-		case <-t.C:
-			retryLater(w, 60+mrand.IntN(240), "too many agent package downloads, retry later") //nolint:gosec // jitter, not a secret
-			return
-		case <-r.Context().Done():
-			return
-		}
+	release, ok := s.downloadSlot(w, r)
+	if !ok {
+		return
 	}
+	defer release()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, filepath.Join(s.cfg.ReleaseDir, version, file))
+}
+
+// downloadSlot bounds the agent and artifact downloads at once: the rest
+// waits a little, then is asked to come back (the agent honors Retry-After
+// and retries later). Without ok the answer is written.
+func (s *Server) downloadSlot(w http.ResponseWriter, r *http.Request) (release func(), ok bool) {
+	sem := s.downloads.get()
+	if sem == nil {
+		return func() {}, true
+	}
+	t := time.NewTimer(downloadWait)
+	defer t.Stop()
+	select {
+	case sem <- struct{}{}:
+		return func() { <-sem }, true
+	case <-t.C:
+		retryLater(w, 60+mrand.IntN(240), "too many agent package downloads, retry later") //nolint:gosec // jitter, not a secret
+		return nil, false
+	case <-r.Context().Done():
+		return nil, false
+	}
 }
 
 // ---- fetching releases ----
@@ -340,9 +381,10 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 		if err := s.db.QueryRow(ctx, `SELECT sums_sig FROM agent_releases WHERE version=$1`, version).Scan(&sig); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return n, err
 		}
-		// imported by another instance but not here yet: every instance
-		// keeps its own copy of the packages it serves
-		_, statErr := os.Stat(filepath.Join(s.cfg.ReleaseDir, version, api.PackageName(version, "amd64", "deb")))
+		// imported by another instance but not here yet, or only in part:
+		// every instance keeps its own copy of all packages it serves, the
+		// marker is written once all of them are in place
+		_, statErr := os.Stat(filepath.Join(s.cfg.ReleaseDir, version, releaseComplete))
 		if sig != nil && statErr == nil {
 			if *sig == "" { // fetched before the signature was uploaded
 				if err := s.addReleaseSignature(ctx, version, rel); err != nil {
@@ -376,6 +418,9 @@ func (s *Server) addReleaseSignature(ctx context.Context, version string, rel gh
 	return nil
 }
 
+// releaseComplete marks a release directory with every package in place.
+const releaseComplete = ".complete"
+
 func (s *Server) fetchRelease(ctx context.Context, version string, rel ghRelease) error {
 	assets := map[string]string{}
 	for _, a := range rel.Assets {
@@ -405,17 +450,22 @@ func (s *Server) fetchRelease(ctx context.Context, version string, rel ghRelease
 		if err != nil {
 			return err
 		}
+		found++
+		if b, err := os.ReadFile(filepath.Join(dir, name)); err == nil && fmt.Sprintf("%x", sha256.Sum256(b)) == want {
+			continue // fetched before an earlier attempt failed
+		}
 		if err := download(ctx, u, filepath.Join(dir, name), want); err != nil {
 			return fmt.Errorf("%s: %w", name, err)
 		}
-		found++
 	}
 	if found == 0 {
 		return errors.New("release has no agent packages")
 	}
-	_, err = s.db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, sums_sig) VALUES ($1,$2,$3,$4) ON CONFLICT (version) DO NOTHING`,
-		version, rel.PublishedAt, string(sums), strings.TrimSpace(string(sig)))
-	return err
+	if _, err = s.db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, sums_sig) VALUES ($1,$2,$3,$4) ON CONFLICT (version) DO NOTHING`,
+		version, rel.PublishedAt, string(sums), strings.TrimSpace(string(sig))); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, releaseComplete), nil, 0o600)
 }
 
 func githubRequest(ctx context.Context, u string) (*http.Response, error) {

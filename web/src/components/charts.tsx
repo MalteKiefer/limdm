@@ -4,11 +4,12 @@
 // Status is never shown by color alone: hatching, dots, dashed outlines.
 import type { EChartsCoreOption } from 'echarts/core'
 import { BarChart3, Table2 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { useT, type MessageKey } from '../i18n'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { currentLocale, useT, type MessageKey } from '../i18n'
+import { catalogVersion, subscribeCatalogs } from '../i18n/catalog'
 import { fmt } from '../i18n/format'
 import { cx } from '../lib/cx'
-import { usePrefs } from '../lib/prefs'
+import { resolvedTheme, usePrefs } from '../lib/prefs'
 import { Skeleton, statusTone, type DeviceStatus, type Tone } from './ui'
 
 export type Colors = Record<'fg' | 'fg2' | 'muted' | 'line' | 'grid' | 'surface' | 'accent' | 'ok' | 'warn' | 'bad' | 'info' | 'off' | 's1' | 's2' | 's3' | 's4' | 's5', string>
@@ -23,6 +24,9 @@ function readColors(): Colors {
 }
 
 /** Shared base so every chart looks like one system; aria on (ECharts writes its own description). */
+/** Escapes text for an ECharts tooltip formatter, whose string is rendered as HTML. */
+export const escapeHTML = (v: string) => v.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
+
 export function baseOption(c: Colors): EChartsCoreOption {
   const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
   return {
@@ -45,7 +49,12 @@ const loadEc = () => (ecPromise ??= import('./echarts').then((m) => m.default))
 export function EChart({ build, height = 220, label }: { build: (c: Colors) => EChartsCoreOption; height?: number; label: string }) {
   const el = useRef<HTMLDivElement>(null)
   const inst = useRef<ReturnType<EC['init']> | null>(null)
-  const { theme, density } = usePrefs()
+  const prefs = usePrefs()
+  const theme = resolvedTheme(prefs)
+  const { density } = prefs
+  // build often closes over the stable t: rebuild on a language change and when its catalogs arrive
+  const locale = currentLocale()
+  const catalogs = useSyncExternalStore(subscribeCatalogs, catalogVersion)
   const [ready, setReady] = useState(false)
   useEffect(() => {
     let alive = true
@@ -66,7 +75,7 @@ export function EChart({ build, height = 220, label }: { build: (c: Colors) => E
   }, [])
   useEffect(() => {
     if (ready) inst.current?.setOption(build(readColors()), true)
-  }, [ready, build, theme, density])
+  }, [ready, build, theme, density, locale, catalogs])
   return (
     <div className="relative" style={{ height }}>
       {!ready && <Skeleton className="absolute inset-0" />}

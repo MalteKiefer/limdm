@@ -16,7 +16,7 @@ import { EmptyState, ErrorState, errorText, LoadingState } from '../../component
 import { toast } from '../../components/toast'
 import { ActionMenu, Badge, Card, Modal, PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
-import { dateShort, dateTime, fmt, fmt1, pct } from '../../i18n/format'
+import { dateDay, dateShort, dateTime, fmt, fmt1, lastDay, pct } from '../../i18n/format'
 import { cx } from '../../lib/cx'
 import { exportCSV, useAccept, useReopen, useVuln, useVulns, useVulnSummary, type Vuln, type VulnSummary } from './api'
 import {
@@ -24,7 +24,6 @@ import {
   cleared,
   filtered,
   isoDay,
-  lastDay,
   remediatedPct,
   severities,
   sevColor,
@@ -349,6 +348,12 @@ function List({ s, go, sum }: { s: Search; go: (p: Partial<Search>) => void; sum
   const [accepting, setAccepting] = useState<string>()
   const [reopening, setReopening] = useState<string>()
   const [text, setText] = useState(s.q ?? '')
+  const [seenQ, setSeenQ] = useState(s.q)
+  if (seenQ !== s.q) {
+    // the query changed from outside (clear, palette, back button): show it
+    setSeenQ(s.q)
+    if ((s.q ?? '') !== text.trim()) setText(s.q ?? '')
+  }
   useEffect(() => {
     const id = setTimeout(() => {
       if ((s.q ?? '') !== text.trim()) go({ q: text.trim() || undefined })
@@ -715,8 +720,8 @@ function Detail({ cve, onClose, onPrev, onNext, onAccept, onReopen }: { cve: str
                     {v.kev.added && (
                       <span className="text-meta text-muted">
                         {t('vulns.detail.kevAdded', {
-                          date: dateShort(v.kev.added),
-                          due: v.kev.due ? dateShort(v.kev.due) : '–',
+                          date: dateDay(v.kev.added),
+                          due: v.kev.due ? dateDay(v.kev.due) : '–',
                         })}
                       </span>
                     )}
@@ -803,7 +808,7 @@ function Detail({ cve, onClose, onPrev, onNext, onAccept, onReopen }: { cve: str
                       {a.device_id || t('vulns.detail.scopeAll')} · {a.package || t('vulns.detail.scopeAllPackages')} ·{' '}
                       {t('vulns.detail.acceptedBy', {
                         who: a.created_by ?? '',
-                        date: a.expires_at ? dateShort(lastDay(a.expires_at)) : '',
+                        date: a.expires_at ? dateDay(lastDay(a.expires_at)) : '',
                       })}
                     </div>
                     {admin && a.state === 'active' && (

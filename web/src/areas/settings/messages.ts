@@ -146,7 +146,7 @@ export const de = {
   'settings.approvals.sub': 'Kritische Aktionen warten, bis ein zweiter Administrator sie im Eingang freigibt.',
   'settings.approvals.title': 'Freigabe',
   'settings.approvals.help':
-    'Löschen, Verlustmodus, Skripte, Bibliothekselemente mit Root Rechten, Pflicht Apps mit Paketquelle, neue Administratoren, Admin API Tokens und Rollenänderungen. Wer anfragt, kann nie selbst freigeben; Anfragen verfallen nach 24 Stunden.',
+    'Löschen, Verlustmodus, Skripte, Bibliothekselemente mit Root Rechten, Pflicht Apps mit Paketquelle, neue Administratoren, Admin API Tokens, Rollenänderungen und Einstellungen, die das Vier Augen Prinzip oder seine Optionen abschalten, SSO ändern oder die lokale Anmeldung einschalten. Wer anfragt, kann nie selbst freigeben; Anfragen verfallen nach 24 Stunden.',
   'settings.approvals.toggle': 'Freigabe eines zweiten Administrators verlangen',
   'settings.approvals.twoAdmins': 'Braucht mindestens zwei aktive Administratoren.',
   'settings.approvals.recovery': 'Auch für das Anzeigen von Wiederherstellungsschlüsseln',
@@ -853,7 +853,7 @@ export const en: Record<keyof typeof de, Msg> = {
   'settings.approvals.sub': 'Critical actions wait until a second administrator approves them in the inbox.',
   'settings.approvals.title': 'Approval',
   'settings.approvals.help':
-    'Wipe, lost mode, scripts, library items that act as root, required apps with a package repository, new administrators, admin API tokens and role changes. The requester can never approve; requests expire after 24 hours.',
+    'Wipe, lost mode, scripts, library items that act as root, required apps with a package repository, new administrators, admin API tokens, role changes and settings changes that turn four eyes or its options off, change SSO or turn local login on. The requester can never approve; requests expire after 24 hours.',
   'settings.approvals.toggle': "Require a second administrator's approval",
   'settings.approvals.twoAdmins': 'Needs at least two active administrators.',
   'settings.approvals.recovery': 'Also for recovery key views',

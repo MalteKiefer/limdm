@@ -132,12 +132,24 @@ func TestAppPatch(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx.Commit(ctx)
+	// an agent without update status, and the [] older servers stored for it
+	tx, _ = db.Begin(ctx)
+	if err := storeUpdateStatus(ctx, tx, "d2", nil); err != nil {
+		t.Fatal(err)
+	}
+	tx.Commit(ctx)
+	db.Exec(ctx, `UPDATE devices SET updates='[]' WHERE id='d3'`)
+	for _, d := range []string{"d2", "d3"} {
+		if code, body := call(dashHelpdesk, "GET", "/api/v1/devices/"+d+"/updates", ``); code != 200 || !strings.Contains(body, `"reports":false`) {
+			t.Fatalf("%s without status: %d %s", d, code, body)
+		}
+	}
 	code, body = call(dashHelpdesk, "GET", "/api/v1/devices/d1/updates", ``)
 	if code != 200 || !strings.Contains(body, `"candidate":"3.0.2"`) || strings.Contains(body, "bogus") || !strings.Contains(body, `"name":"pilot"`) {
 		t.Fatalf("device updates: %d %s", code, body)
 	}
 	code, body = call(dashAuditor, "GET", "/api/v1/updates/fleet", ``)
-	if code != 200 || !strings.Contains(body, `"id":"CVE-2024-1234"`) || !strings.Contains(body, `"security_devices":1`) || !strings.Contains(body, `"severity":"Important"`) {
+	if code != 200 || !strings.Contains(body, `"id":"CVE-2024-1234"`) || !strings.Contains(body, `"reporting":1,`) || !strings.Contains(body, `"security_devices":1`) || !strings.Contains(body, `"severity":"Important"`) {
 		t.Fatalf("fleet: %d %s", code, body)
 	}
 	if code, body := call(dashAuditor, "GET", "/api/v1/updates/fleet?cve=CVE-2024-1234", ``); code != 200 || !strings.Contains(body, `"hostname":"alpha"`) {

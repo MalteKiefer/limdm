@@ -9,6 +9,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/hex"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"io"
@@ -430,16 +431,24 @@ func TestKeyRotationFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	webhook := s.whKey
+	// a backup target and the S3 package store with sealed secrets
+	storeSecret, _ := s.sealField("store.off.secret", "s3 secret")
+	pkgSecret, _ := s.sealField("store.pkg.secret", "pkg secret")
+	bdoc, _ := json.Marshal(BackupConfig{Targets: []StoreTarget{{Name: "off", Kind: "s3", Endpoint: "https://s3.test", Region: "r", Bucket: "b", AccessKey: "k", SecretEnc: storeSecret}}})
+	pdoc, _ := json.Marshal(PackageConfig{MaxUploadMB: 1, QuotaMB: 1, QuotaCount: 1, S3: &StoreTarget{Name: "pkg", Kind: "s3", SecretEnc: pkgSecret}})
+	if _, err := s.db.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('backup', $1), ('packages', $2) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, string(bdoc), string(pdoc)); err != nil {
+		t.Fatal(err)
+	}
 	cfg.SessionKey, cfg.OldSessionKeys = bytes.Repeat([]byte{5}, 32), [][]byte{oldSession}
 	s = open(cfg)
-	// the recovery key and the webhook secret
-	if n, err := s.reseal(ctx, true); err != nil || n != 2 {
+	// the recovery key, the webhook secret and the two store secrets
+	if n, err := s.reseal(ctx, true); err != nil || n != 4 {
 		t.Fatalf("to reseal: %d %v", n, err)
 	}
 	if _, err := s.FinishKey(ctx, "admin@x", kindSession, false); err == nil {
 		t.Fatal("finish with values on the old key")
 	}
-	if n, err := s.reseal(ctx, false); err != nil || n != 2 {
+	if n, err := s.reseal(ctx, false); err != nil || n != 4 {
 		t.Fatalf("resealed: %d %v", n, err)
 	}
 	if _, err := s.FinishKey(ctx, "admin@x", kindSession, false); err != nil {
@@ -452,6 +461,16 @@ func TestKeyRotationFlow(t *testing.T) {
 	}
 	if !bytes.Equal(s.whKey, webhook) {
 		t.Fatal("the session key rotation changed the webhook secret")
+	}
+	if bc, err := s.backupConfig(ctx, s.db); err != nil || len(bc.Targets) != 1 {
+		t.Fatalf("backup config: %v", err)
+	} else if st, err := s.openStore(bc.Targets[0]); err != nil || st.(*s3Store).secret != "s3 secret" {
+		t.Fatalf("backup target secret after the rotation: %v", err)
+	}
+	if pc, err := s.packageConfig(ctx); err != nil || pc.S3 == nil {
+		t.Fatalf("package config: %v", err)
+	} else if _, err := s.openField("store.pkg.secret", pc.S3.SecretEnc); err != nil {
+		t.Fatalf("package store secret after the rotation: %v", err)
 	}
 
 	// webhook secret: explicit rotation, used after the restart

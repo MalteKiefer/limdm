@@ -21,7 +21,7 @@ import { intlTag, useT, type MessageKey } from '../../i18n'
 import { dateTime, fmt } from '../../i18n/format'
 import { cx } from '../../lib/cx'
 import { exportLogs, useAlerts, useDeleteAlert, useFacets, useHistogram, useLogContext, useLogs, useSaveAlert, useTestAlert, type LogAlert, type LogLine } from './api'
-import { apiParams, groupCounts, hasFilter, prioGroups, prioName, priorities, prioTone, ranges, sources, toLocalInput, zoomTo, type LogSearch, type PrioGroup } from './logic'
+import { apiParams, buildQuery, groupCounts, hasFilter, prioGroups, prioName, priorities, prioTone, quote, ranges, sources, toLocalInput, zoomTo, type LogSearch, type PrioGroup } from './logic'
 
 const tabs = ['search', 'alerts'] as const
 
@@ -60,8 +60,9 @@ export function LogExplorer({ s, go, deviceId }: { s: LogSearch; go: (p: Partial
     return () => clearInterval(id)
   }, [live])
   const minute = Math.ceil(now / 60_000)
+  // the window ends at the current minute whenever a filter or the range changes, not at page load
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const params = useMemo(() => apiParams(s, deviceId, now), [s.q, s.range, s.from, s.to, s.source, s.prio, s.device, deviceId, minute])
+  const params = useMemo(() => apiParams(s, deviceId), [s.q, s.range, s.from, s.to, s.source, s.prio, s.device, deviceId, minute])
   const list = useLogs(params, live)
   const hist = useHistogram(params, live)
   const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data])
@@ -157,12 +158,18 @@ export function LogExplorer({ s, go, deviceId }: { s: LogSearch; go: (p: Partial
 }
 
 const queryKeys = (t: (k: MessageKey) => string): QueryKey[] =>
-  ['device', 'tag', 'blueprint', 'os', 'source', 'unit', 'container', 'file', 'host', 'prio', 'field.'].map((key) => ({ key: key.replace(/\.$/, ''), help: t(`logs.key.${key.replace(/\.$/, '')}` as MessageKey) }))
+  ['device', 'tag', 'blueprint', 'os', 'source', 'unit', 'container', 'file', 'host', 'prio', 'field.'].map((key) => ({ key, help: t(`logs.key.${key.replace(/\.$/, '')}` as MessageKey) }))
 
 function Filters({ s, go, deviceId, params, live, refresh }: { s: LogSearch; go: (p: Partial<LogSearch>) => void; deviceId?: string; params: ReturnType<typeof apiParams>; live: boolean; refresh: () => void }) {
   const t = useT()
   const facets = useFacets(params)
   const [device, setDevice] = useState(s.device ?? '')
+  const [seenDevice, setSeenDevice] = useState(s.device)
+  if (seenDevice !== s.device) {
+    // the device filter changed from outside (reset, saved view, palette): show it
+    setSeenDevice(s.device)
+    if ((s.device ?? '') !== device.trim()) setDevice(s.device ?? '')
+  }
   useEffect(() => {
     const id = setTimeout(() => {
       if ((s.device ?? '') !== device.trim()) go({ device: device.trim() || undefined })
@@ -239,13 +246,14 @@ function Filters({ s, go, deviceId, params, live, refresh }: { s: LogSearch; go:
               value=""
               onChange={(e) => {
                 const u = facets.data?.units.find((x) => `${x.source}|${x.unit}` === e.target.value)
-                if (u) go({ q: `${s.q ? s.q + ' ' : ''}${u.source === 'journald' ? 'unit' : u.source}:${/[\s"]/.test(u.unit) ? `"${u.unit}"` : u.unit}` })
+                if (u?.unit) go({ q: `${s.q ? s.q + ' ' : ''}${u.source === 'journald' ? 'unit' : u.source}:${quote(u.unit)}` })
               }}
             >
               <option value="">{t('logs.unitPick')}</option>
-              {(facets.data?.units ?? []).map((u) => (
+              {/* lines without a unit cannot be searched by unit: no option for them */}
+              {(facets.data?.units ?? []).filter((u) => u.unit).map((u) => (
                 <option key={`${u.source}|${u.unit}`} value={`${u.source}|${u.unit}`}>
-                  {u.unit || t(`logs.source.${u.source}` as MessageKey)} ({fmt(u.count)})
+                  {u.unit} ({fmt(u.count)})
                 </option>
               ))}
             </select>
@@ -288,7 +296,7 @@ function Filters({ s, go, deviceId, params, live, refresh }: { s: LogSearch; go:
         >
           <Link2 size={14} aria-hidden /> {t('logs.copyLink')}
         </button>
-        {!deviceId && <SavedViewsMenu list="logs" current={{ query: [s.q, s.source && `source:${s.source}`, s.prio && `prio<=${s.prio}`, s.device && `device:${s.device}`].filter(Boolean).join(' ') }} onApply={(v) => go({ q: v.query || undefined, source: undefined, prio: undefined, device: undefined, sel: undefined })} />}
+        {!deviceId && <SavedViewsMenu list="logs" current={{ query: buildQuery(s) }} onApply={(v) => go({ q: v.query || undefined, source: undefined, prio: undefined, device: undefined, sel: undefined })} />}
         {hasFilter(s) && (
           <button type="button" className="btn btn-ghost" onClick={() => (setDevice(''), go({ q: undefined, source: undefined, prio: undefined, device: undefined }))}>
             <X size={14} aria-hidden /> {t('logs.reset')}

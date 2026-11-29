@@ -6,12 +6,12 @@ import { Link, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, Download, Terminal as TerminalIcon } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
-import { api, getCsrfToken, unwrap } from '../../api/client'
+import { api, ApiError, getCsrfToken, unwrap } from '../../api/client'
 import { saveBlob } from '../../components/download'
 import { Card, PageHeader, Segmented } from '../../components/ui'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { toast } from '../../components/toast'
-import { useT, type MessageKey } from '../../i18n'
+import { t as tNow, useT, type MessageKey } from '../../i18n'
 import { dateTime, fmt } from '../../i18n/format'
 import { useShellEnd, useShellSession } from './api'
 
@@ -45,7 +45,9 @@ export function ShellPage() {
   const { id, sid } = useParams({ strict: false }) as { id: string; sid: string }
   const s = useShellSession(sid)
   const end = useShellEnd()
-  if (s.error) return <ErrorState error={s.error} onRetry={() => void s.refetch()} />
+  // a session already shown, then refused: the transcript is not this role's to read, the session is over
+  const over = !!s.data && s.error instanceof ApiError && s.error.status === 403
+  if (s.error && !over) return <ErrorState error={s.error} onRetry={() => void s.refetch()} />
   if (!s.data) return <LoadingState />
   const x = s.data
   return (
@@ -57,14 +59,18 @@ export function ShellPage() {
         title={t('devices.shell.title')}
         sub={`${x.hostname} · ${x.local_user} · ${x.requested_by} · ${dateTime(x.created_at)}`}
         actions={
-          x.can_end && (
+          !over && x.can_end && (
             <button type="button" className="btn btn-danger" disabled={end.isPending} onClick={() => end.mutate(sid, { onSuccess: () => toast(t('devices.shell.ended')), onError: (e) => toast(errorText(e), 'error') })}>
               {t('devices.shell.end')}
             </button>
           )
         }
       />
-      {x.live ? (
+      {over ? (
+        <p role="status" className="card p-4 text-body">
+          {t('devices.shell.ended')}
+        </p>
+      ) : x.live ? (
         <Terminal sid={sid} />
       ) : x.state !== 'ended' && x.state !== 'interrupted' ? (
         <p role="status" className="card p-4 text-body">
@@ -182,18 +188,20 @@ function Terminal({ sid }: { sid: string }) {
   const [status, setStatus] = useState(t('devices.shell.waiting'))
   useEffect(() => {
     let ws: WebSocket | undefined
+    let term: Term | undefined
     let alive = true
     const onResize: { f?: () => void } = {}
     loadXterm()
       .then(() => {
         const w = window as XtermWindow
         if (!alive || !el.current || !w.Terminal) return
-        const term = new w.Terminal({ cursorBlink: true, convertEol: false, scrollback: 5000 })
+        const tm = new w.Terminal({ cursorBlink: true, convertEol: false, scrollback: 5000 })
+        term = tm
         const fit = w.FitAddon ? new w.FitAddon.FitAddon() : null
-        if (fit) term.loadAddon(fit)
+        if (fit) tm.loadAddon(fit)
         // the canvas renderer before open(): the DOM renderer would inject <style> elements (CSP)
-        if (w.CanvasAddon) term.loadAddon(new w.CanvasAddon.CanvasAddon())
-        term.open(el.current)
+        if (w.CanvasAddon) tm.loadAddon(new w.CanvasAddon.CanvasAddon())
+        tm.open(el.current)
         fit?.fit()
         const proto = location.protocol === 'https:' ? 'wss://' : 'ws://'
         ws = new WebSocket(`${proto}${location.host}/shell/${encodeURIComponent(sid)}/ws?csrf=${encodeURIComponent(getCsrfToken())}`)
@@ -201,33 +209,35 @@ function Terminal({ sid }: { sid: string }) {
         const send = (o: object) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(o))
         onResize.f = () => {
           fit?.fit()
-          send({ r: [term.cols, term.rows] })
+          send({ r: [tm.cols, tm.rows] })
         }
         ws.onmessage = (ev) => {
           if (typeof ev.data === 'string') {
             if (ev.data === 'connected') {
-              setStatus(t('devices.shell.connectedNow'))
+              setStatus(tNow('devices.shell.connectedNow'))
               onResize.f?.()
-              term.focus()
+              tm.focus()
             }
             return
           }
-          term.write(new Uint8Array(ev.data as ArrayBuffer))
+          tm.write(new Uint8Array(ev.data as ArrayBuffer))
         }
         ws.onclose = (ev) => {
-          setStatus(`${t('devices.shell.closed')} ${ev.reason}`)
-          term.options.disableStdin = true
+          setStatus(`${tNow('devices.shell.closed')} ${ev.reason}`)
+          tm.options.disableStdin = true
         }
-        term.onData((data) => send({ i: data }))
+        tm.onData((data) => send({ i: data }))
         window.addEventListener('resize', onResize.f)
       })
-      .catch(() => setStatus(t('devices.shell.missing')))
+      .catch(() => setStatus(tNow('devices.shell.missing')))
     return () => {
       alive = false
       ws?.close()
       if (onResize.f) window.removeEventListener('resize', onResize.f)
+      term?.dispose()
     }
-  }, [sid, t])
+    // the module t: a language change must not reconnect the live session
+  }, [sid])
   return (
     <section className="card flex flex-col gap-2 p-[var(--pad-card)]">
       <p role="status" aria-live="polite" className="text-body text-muted">

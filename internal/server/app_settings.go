@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strconv"
@@ -158,7 +160,12 @@ func (s *Server) apiSettings(w http.ResponseWriter, r *http.Request, c apiCaller
 // their value. oidc_client_secret sets a new secret, clear_secret removes
 // it, logo_png (base64 PNG) replaces the logo, remove_logo removes it.
 func (s *Server) apiSettingsSave(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	in := s.settings()
+	cur := s.settings()
+	in, err := settingsCopy(cur)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
 	body := struct {
 		*Settings
 		OIDCClientSecret string `json:"oidc_client_secret"`
@@ -177,12 +184,34 @@ func (s *Server) apiSettingsSave(w http.ResponseWriter, r *http.Request, c apiCa
 	if body.RemoveLogo {
 		in.Logo = nil
 	}
+	if in.Logs.TenantQuotas == nil {
+		in.Logs.TenantQuotas = maps.Clone(cur.Logs.TenantQuotas)
+	}
 	set, err := s.saveSettings(r.Context(), c.sess(), clientIP(r), r.PathValue("section"), in)
+	if id, ok := pendingApproval(err); ok { // four eyes: the change weakens dual control
+		accepted(w, id)
+		return
+	}
 	if err != nil {
 		s.apiFail(w, err)
 		return
 	}
 	writeJSON(w, s.settingsView(r, c, set))
+}
+
+// settingsCopy is a deep copy of cur to decode a request into: the JSON
+// decoder writes into existing maps and slice arrays, which in cur are
+// shared with the running settings. tenant_quotas is left nil, so a sent
+// map replaces the stored one instead of being merged into it.
+func settingsCopy(cur Settings) (Settings, error) {
+	var out Settings
+	b, err := json.Marshal(cur)
+	if err == nil {
+		err = json.Unmarshal(b, &out)
+	}
+	out.OIDCClientSecret = cur.OIDCClientSecret
+	out.Logs.TenantQuotas = nil
+	return out, err
 }
 
 // ---- console users ----
@@ -247,26 +276,39 @@ func (s *Server) apiUserAdd(w http.ResponseWriter, r *http.Request, c apiCaller)
 
 func (s *Server) apiUserUpdate(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	var body struct {
-		Role        string   `json:"role"`
-		Disabled    bool     `json:"disabled"`
-		ScopeTags   []string `json:"scope_tags"`
-		ScopeGroups []string `json:"scope_groups"`
-		Reason      string   `json:"reason"`
+		Role        string    `json:"role"`
+		Disabled    *bool     `json:"disabled"`
+		ScopeTags   *[]string `json:"scope_tags"`
+		ScopeGroups *[]string `json:"scope_groups"`
+		Reason      string    `json:"reason"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	ch := userChange{Role: body.Role, Disabled: body.Disabled}
-	var err error
-	if ch.Tags, err = parseTags(strings.Join(body.ScopeTags, ",")); err != nil {
-		s.apiFail(w, invalid("scope_tags", err))
+	// fields left out keep their stored value
+	login := r.PathValue("login")
+	ch, err := s.storedUserChange(r.Context(), login)
+	if err != nil {
+		s.apiFail(w, err)
 		return
 	}
-	if ch.Groups, err = parseScopeGroups(strings.Join(body.ScopeGroups, ",")); err != nil {
-		s.apiFail(w, invalid("scope_groups", err))
-		return
+	ch.Role = body.Role
+	if body.Disabled != nil {
+		ch.Disabled = *body.Disabled
 	}
-	approval, err := s.updateUser(r.Context(), c.sess(), r.PathValue("login"), ch, body.Reason)
+	if body.ScopeTags != nil {
+		if ch.Tags, err = parseTags(strings.Join(*body.ScopeTags, ",")); err != nil {
+			s.apiFail(w, invalid("scope_tags", err))
+			return
+		}
+	}
+	if body.ScopeGroups != nil {
+		if ch.Groups, err = parseScopeGroups(strings.Join(*body.ScopeGroups, ",")); err != nil {
+			s.apiFail(w, invalid("scope_groups", err))
+			return
+		}
+	}
+	approval, err := s.updateUser(r.Context(), c.sess(), login, ch, body.Reason)
 	switch {
 	case err != nil:
 		s.apiFail(w, err)

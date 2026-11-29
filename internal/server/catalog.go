@@ -308,15 +308,21 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 }
 
 // recordAppRequests stores users' requests for "request" apps from a check
-// in; an open or approved request is not duplicated.
-func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []api.AppRequest, catalog *api.Catalog) error {
-	for _, r := range reqs {
+// in and returns those it recorded; an open or approved request is not
+// duplicated.
+func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []api.AppRequest, catalog *api.Catalog) ([]api.AppRequest, error) {
+	var recorded []api.AppRequest
+	for _, r := range reqs[:min(len(reqs), 50)] { // each is audited
 		if len(r.User) > 64 || len(r.Note) > 500 || len(r.Name) > 80 {
 			continue
 		}
 		if r.App == "" && r.Flatpak != "" {
-			if err := recordNewAppRequest(ctx, tx, deviceID, r, catalog); err != nil {
-				return err
+			ok, err := recordNewAppRequest(ctx, tx, deviceID, r, catalog)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				recorded = append(recorded, r)
 			}
 			continue
 		}
@@ -327,20 +333,21 @@ func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []a
 		var open bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_requests WHERE device_id=$1 AND app=$2 AND status IN ('pending','approved'))`,
 			deviceID, r.App).Scan(&open); err != nil {
-			return err
+			return nil, err
 		}
 		if open {
 			continue
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO catalog_requests(device_id, app, username, note) VALUES ($1,$2,$3,$4)`,
 			deviceID, truncate(r.App, 120), truncate(r.User, 64), truncate(r.Note, 500)); err != nil {
-			return err
+			return nil, err
 		}
 		if err := audit(ctx, tx, "device:"+deviceID, "catalog.request", deviceID, truncate(r.App, 120)+" for "+truncate(r.User, 64)+": "+truncate(r.Note, 200)); err != nil {
-			return err
+			return nil, err
 		}
+		recorded = append(recorded, r)
 	}
-	return nil
+	return recorded, nil
 }
 
 // recordInstallStates stores the agent's result of an "approve and install"
@@ -430,26 +437,26 @@ func (s *Server) catalogRemotes(ctx context.Context, q querier) ([]api.CatalogRe
 
 // recordNewAppRequest stores a request for a Flatpak outside the catalog,
 // from Flathub or another allowed remote. Apps already in the catalog and
-// open requests are not recorded again.
-func recordNewAppRequest(ctx context.Context, tx pgx.Tx, deviceID string, r api.AppRequest, catalog *api.Catalog) error {
+// open requests are not recorded again. It reports whether it recorded one.
+func recordNewAppRequest(ctx context.Context, tx pgx.Tx, deviceID string, r api.AppRequest, catalog *api.Catalog) (bool, error) {
 	remote := r.Remote
 	if remote == "" {
 		remote = "flathub"
 	}
 	if !api.ValidFlatpakID(r.Flatpak) || !api.ValidRemoteName(remote) {
-		return nil
+		return false, nil
 	}
 	allowed := remote == "flathub" && len(catalog.Remotes) == 0
 	for _, rem := range catalog.Remotes {
 		allowed = allowed || (rem.Name == remote && rem.State == "allowed")
 	}
 	if !allowed || slices.Contains(catalog.Flatpaks(remote), r.Flatpak) {
-		return nil
+		return false, nil
 	}
 	var open bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_requests WHERE device_id=$1 AND flatpak=$2 AND status='pending')`,
 		deviceID, r.Flatpak).Scan(&open); err != nil || open {
-		return err
+		return false, err
 	}
 	name := strings.TrimSpace(r.Name)
 	if name == "" {
@@ -457,7 +464,7 @@ func recordNewAppRequest(ctx context.Context, tx pgx.Tx, deviceID string, r api.
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO catalog_requests(device_id, flatpak, remote, app_name, username, note) VALUES ($1,$2,$3,$4,$5,$6)`,
 		deviceID, truncate(r.Flatpak, 255), truncate(remote, 64), truncate(name, 120), truncate(r.User, 64), truncate(r.Note, 500)); err != nil {
-		return err
+		return false, err
 	}
-	return audit(ctx, tx, "device:"+deviceID, "catalog.request", deviceID, truncate(r.Flatpak, 255)+" ("+truncate(remote, 64)+") for "+truncate(r.User, 64)+": "+truncate(r.Note, 200))
+	return true, audit(ctx, tx, "device:"+deviceID, "catalog.request", deviceID, truncate(r.Flatpak, 255)+" ("+truncate(remote, 64)+") for "+truncate(r.User, 64)+": "+truncate(r.Note, 200))
 }

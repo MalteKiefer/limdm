@@ -15,7 +15,7 @@ import { ago, bytes, dateTime, fmt } from '../../i18n/format'
 import { currentLocale, locales, useT, type MessageKey } from '../../i18n'
 import type { Locale } from '../../lib/prefs'
 import { useAction, useBackup, useChannels, useKeys, useSettings } from './api'
-import { Confirm, Facts, ListField, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
+import { Confirm, Facts, ListField, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
 import { badTime, cleanSchedule, keepEmpty, lines, parseTimes, unlines, weekOrder, type Keep, type Schedule } from './logic'
 import { Monitoring } from './server'
 
@@ -27,9 +27,11 @@ export function Keys() {
   const [act, setAct] = useState<{ kind: string; op: 'rotate' | 'finish' } | null>(null)
   const [name, setName] = useState('')
   const [force, setForce] = useState(false)
+  const [secret, setSecret] = useState('')
   const run = useAction(['settings', 'keys'], (v: { kind: 'ca' | 'netca' | 'command' | 'session' | 'webhook' | 'logs'; op: 'rotate' | 'finish'; name: string; force: boolean }) =>
     unwrap(api.POST('/api/v1/keys/{kind}/{op}', { params: { path: { kind: v.kind, op: v.op } }, body: { name: v.name, force: v.force } })),
-    (r) => r.message || t('settings.saved'),
+    // a new webhook secret goes to a dialog to copy, not a toast that fades
+    (r) => (secretIn(r.message) ? '' : r.message || t('settings.saved')),
   )
   if (q.isPending) return <LoadingState rows={5} />
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
@@ -95,7 +97,8 @@ export function Keys() {
         busy={run.isPending}
         onConfirm={() =>
           act &&
-          void run.mutateAsync({ kind: act.kind as 'ca', op: act.op, name: name.trim(), force }).then(() => {
+          void run.mutateAsync({ kind: act.kind as 'ca', op: act.op, name: name.trim(), force }).then((r) => {
+            setSecret(secretIn(r.message) ?? '')
             setAct(null)
             setName('')
             setForce(false)
@@ -114,9 +117,13 @@ export function Keys() {
           </label>
         )}
       </Confirm>
+      {secret && <OnceSecret title={t('settings.keys.kind.webhook')} value={secret} onClose={() => setSecret('')} />}
     </>
   )
 }
+
+/** The 64 hex signing secret in the answer of a webhook key rotation. */
+const secretIn = (message?: string) => message?.match(/\b[0-9a-f]{64}\b/)?.[0]
 
 // ---- notifications ----
 
@@ -655,7 +662,7 @@ function TargetForm({ target, onClose }: { target: Target | null; onClose: () =>
         okText={t('settings.saved')}
         onSave={async (v) => {
           const { name, ...rest } = v
-          await save.mutateAsync({ name: name.trim(), body: { ...rest, kind: rest.kind as 'local', lock_mode: rest.lock_mode as '', lock_days: rest.lock_days || 0, port: rest.port || 0 } })
+          await save.mutateAsync({ name: x?.name ?? name.trim(), body: { ...rest, kind: rest.kind as 'local', lock_mode: rest.lock_mode as '', lock_days: rest.lock_days || 0, port: rest.port || 0 } })
           onClose()
         }}
       >
@@ -664,7 +671,7 @@ function TargetForm({ target, onClose }: { target: Target | null; onClose: () =>
           const s3 = kind === 's3' || kind === 'b2'
           return (
             <div className="grid gap-4 md:grid-cols-2">
-              <TextField form={f} name="name" label={t('settings.tokens.name')} placeholder="offsite" required mono />
+              <TextField form={f} name="name" label={t('settings.tokens.name')} placeholder="offsite" required mono readOnly={!!x} />
               <SelectField form={f} name="kind" label={t('settings.notify.kind')} options={(['local', 's3', 'b2', 'sftp', 'webdav'] as const).map((k) => ({ value: k, label: t(`settings.backup.kind.${k}` as MessageKey) }))} />
               {(kind === 'local' || kind === 'sftp') && <TextField form={f} name="dir" label={t('settings.backup.dir')} placeholder="/srv/backup/limdm" mono required />}
               {(kind === 's3' || kind === 'webdav') && <TextField form={f} name="endpoint" label={t('settings.backup.endpoint')} placeholder={kind === 's3' ? 'https://s3.eu-central-1.amazonaws.com' : 'https://dav.example.com/limdm'} mono required />}
@@ -714,13 +721,17 @@ function usePreview(s: Schedule, valid: boolean) {
   const key = JSON.stringify(s)
   useEffect(() => {
     if (!valid) return
+    let stale = false // a late answer for an older schedule must not replace a newer one
     const id = setTimeout(() => {
       unwrap(api.POST('/api/v1/backup/schedules/preview', { body: cleanSchedule(s) as Schemas['BackupScheduleInput'] })).then(
-        (data) => setState({ data }),
-        (e: unknown) => setState({ error: errorText(e) }),
+        (data) => !stale && setState({ data }),
+        (e: unknown) => !stale && setState({ error: errorText(e) }),
       )
     }, 350)
-    return () => clearTimeout(id)
+    return () => {
+      stale = true
+      clearTimeout(id)
+    }
     // the key is the content of s
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, valid])
@@ -784,11 +795,11 @@ function ScheduleForm({ schedule, targets, onClose }: { schedule: Schedule | nul
         }}
         okText={t('settings.backup.scheduleSaved')}
         onSave={async (v) => {
-          await save.mutateAsync(toSchedule(v))
+          await save.mutateAsync({ ...toSchedule(v), name: x?.name ?? v.name.trim() })
           onClose()
         }}
       >
-        {(f) => <ScheduleFields f={f} targets={targets} toSchedule={toSchedule} schema={schema} />}
+        {(f) => <ScheduleFields f={f} targets={targets} toSchedule={toSchedule} schema={schema} editing={!!x} />}
       </SettingsForm>
     </Modal>
   )
@@ -796,7 +807,7 @@ function ScheduleForm({ schedule, targets, onClose }: { schedule: Schedule | nul
 
 type SV = { name: string; paused: boolean; kind: Schedule['kind']; every: number; offset: number; days: string[]; times: string; day: number; cron: string; targets: string[]; keep: Record<string, number> }
 
-function ScheduleFields({ f, targets, toSchedule, schema }: { f: UseFormReturn<SV>; targets: string[]; toSchedule: (v: SV) => Schedule; schema: z.ZodTypeAny }) {
+function ScheduleFields({ f, targets, toSchedule, schema, editing }: { f: UseFormReturn<SV>; targets: string[]; toSchedule: (v: SV) => Schedule; schema: z.ZodTypeAny; editing: boolean }) {
   const t = useT()
   const v = f.watch()
   const kind = v.kind
@@ -805,7 +816,8 @@ function ScheduleFields({ f, targets, toSchedule, schema }: { f: UseFormReturn<S
   return (
     <div className="flex flex-col gap-4">
       <div className="grid gap-4 md:grid-cols-2">
-        <TextField form={f} name="name" label={t('settings.tokens.name')} placeholder="nightly" mono required />
+        {/* the name is the key: a rename would add a second schedule */}
+        <TextField form={f} name="name" label={t('settings.tokens.name')} placeholder="nightly" mono required readOnly={editing} />
         <SelectField form={f} name="kind" label={t('settings.backup.timing')} options={(['interval', 'weekly', 'monthly', 'cron'] as const).map((k) => ({ value: k, label: t(`settings.backup.timingKind.${k}` as MessageKey) }))} />
         {kind === 'interval' && (
           <>

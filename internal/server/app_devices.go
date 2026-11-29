@@ -370,7 +370,7 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 	set := s.settings()
 	maxM, idleM := set.RemoteShell.Limits()
 	d.Shell = apiShellSettings{Enabled: set.RemoteShell.Enabled, Allowed: set.RemoteShell.allows(c.Role) && c.can("helpdesk"),
-		AllowRoot: set.RemoteShell.AllowRoot, Max: maxM, Idle: idleM, FourEyes: set.FourEyesShell, Policy: shellPolicy}
+		AllowRoot: set.RemoteShell.rootFor(c.Role), Max: maxM, Idle: idleM, FourEyes: set.FourEyesShell, Policy: shellPolicy}
 	d.FourEyesCommands = []string{}
 	for _, t := range []string{"wipe", "lost", "script", "package_downgrade", "firewall_remove_rule"} {
 		if s.needsApproval(t, "") {
@@ -478,7 +478,8 @@ func (s *Server) apiDeviceTimeline(w http.ResponseWriter, r *http.Request, c api
 		return
 	}
 	// cursor: RFC 3339 time with nanoseconds, a space, the kind and id of the last entry
-	curAt, curKey := time.Now().Add(time.Hour), "~"
+	// the first page has no time bound: device clocks may run ahead
+	curAt, curKey := time.Date(9999, 12, 31, 0, 0, 0, 0, time.UTC), "~"
 	if cur != "" {
 		ts, key, found := strings.Cut(cur, " ")
 		t, err := time.Parse(time.RFC3339Nano, ts)
@@ -492,7 +493,7 @@ func (s *Server) apiDeviceTimeline(w http.ResponseWriter, r *http.Request, c api
 	parts := []string{
 		`SELECT 'event', id::text, at, '', '', '', detail, '' FROM device_events WHERE device_id=$1`,
 		`SELECT 'command', id::text, created_at, type, status, created_by, output, '' FROM commands WHERE device_id=$1 AND type <> 'shell'`,
-		`SELECT 'script', id::text, ended_at, coalesce(nullif(name, ''), '#' || command_id::text), exit_code::text, '', stdout, stderr FROM script_results WHERE device_id=$1`,
+		`SELECT 'script', id::text, ended_at, coalesce(nullif(name, ''), '#' || command_id::text, ''), exit_code::text, '', stdout, stderr FROM script_results WHERE device_id=$1`,
 	}
 	shell := `SELECT 'shell', id, created_at, local_user, CASE WHEN ended_at IS NOT NULL THEN 'ended' WHEN connected_at IS NOT NULL THEN 'active' ELSE 'waiting' END,
 		requested_by, end_reason, '' FROM shell_sessions WHERE device_id=$1`
@@ -768,6 +769,13 @@ func (s *Server) apiShellSession(w http.ResponseWriter, r *http.Request, c apiCa
 		if err := s.db.QueryRow(ctx, `SELECT transcript FROM shell_sessions WHERE id=$1`, sid).Scan(&raw); err != nil {
 			s.apiFail(w, err)
 			return
+		}
+		// the transcript is read here too: audited like the transcript route
+		if s.auditRead(r, "audit") {
+			if err := s.auditAction(ctx, c.actor(), "api.read", "GET /api/v1/shell-sessions/{sid}", sid, nil); err != nil {
+				s.apiFail(w, err)
+				return
+			}
 		}
 		text := terminalText(raw)
 		out.Transcript = &text

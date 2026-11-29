@@ -11,6 +11,7 @@ import (
 	"os/signal"
 	"strings"
 	"syscall"
+	"time"
 
 	"golang.org/x/term"
 
@@ -57,6 +58,7 @@ func main() {
 		fs.Parse(os.Args[2:])
 		if *conf != "" {
 			if err = agent.EnrollFromConfig(*conf); err == nil {
+				agent.RestartRunning()
 				fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
 			}
 			break
@@ -66,6 +68,7 @@ func main() {
 			break
 		}
 		if err = agent.Enroll(*server, *token, *fp, *scripts, *shell); err == nil {
+			agent.RestartRunning()
 			fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
 		}
 	case "run":
@@ -92,7 +95,7 @@ func main() {
 	case "watchdog":
 		err = agent.Watchdog()
 	case "tamper-report":
-		err = agent.TamperReport(strings.Join(os.Args[2:], " "))
+		err = agent.TamperReportWait(strings.Join(os.Args[2:], " "), 30*time.Second)
 	case "recovery-key":
 		fs := flag.NewFlagSet("recovery-key", flag.ExitOnError)
 		all := fs.Bool("all", false, "also replace keys that are already escrowed")

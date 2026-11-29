@@ -454,6 +454,11 @@ func (d Declaration) apply(p *Policy) error {
 				bad("invalid service name %q", n)
 			}
 		}
+		for _, n := range p.Services.Enable {
+			if u := strings.TrimSuffix(n, ".service"); slices.Contains(shellUnits, u) {
+				bad("%s cannot be enabled: it opens a root shell or stops the system", n)
+			}
+		}
 	case TypeFiles:
 		var v filesPayload
 		if err := strict(d.Payload, &v); err != nil {
@@ -1239,15 +1244,23 @@ func CompareVersions(a, b string) int {
 	return 0
 }
 
+// shellUnits may not be enabled through a services declaration:
+// debug-shell is a root shell on tty9 without a password, rescue and
+// emergency take the system down to a single user shell, the targets
+// shut it down on every check in.
+var shellUnits = []string{"debug-shell", "rescue", "emergency", "rescue.target", "emergency.target",
+	"reboot.target", "poweroff.target", "halt.target", "kexec.target", "ctrl-alt-del.target"}
+
 // safeFiles and safeDirs (trailing slash) are where a files declaration
 // may write on devices enrolled without allow_scripts: plain text that no
 // program runs as code. Everything else (cron, systemd, sudoers, profiles,
 // PAM, the dynamic linker, D-Bus, binaries, the agent …) needs allow_scripts,
 // the same opt in remote scripts need. An allowlist, because a denylist of
-// code loading paths is never complete.
+// code loading paths is never complete. /srv, /etc/opt and /var/opt are not
+// on it: web roots, Salt states and browser policies live there.
 var (
 	safeFiles = []string{"/etc/motd", "/etc/issue", "/etc/issue.net"}
-	safeDirs  = []string{"/etc/motd.d/", "/srv/", "/etc/opt/", "/var/opt/"}
+	safeDirs  = []string{"/etc/motd.d/"}
 )
 
 // SafeFilePath reports whether p (absolute and clean) may be written by a

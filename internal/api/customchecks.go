@@ -44,7 +44,8 @@ type QueryTest struct {
 
 // FileTest: State "present" or "absent". For present files MaxMode (octal)
 // forbids permission bits beyond it, Owner and Group name the expected
-// owner, Contains and NotContains are RE2 expressions matched per line.
+// owner, Contains and NotContains are RE2 expressions matched per line;
+// the agent only reads files every local user may read for them.
 type FileTest struct {
 	Path        string `json:"path"`
 	State       string `json:"state"`
@@ -199,6 +200,9 @@ func (c CustomCheck) Validate() error {
 			if (f.Owner != "" && !groupRe.MatchString(f.Owner)) || (f.Group != "" && !groupRe.MatchString(f.Group)) {
 				bad("invalid owner or group")
 			}
+			if (f.Contains != "" || f.NotContains != "") && ContentSecret(f.Path) {
+				bad("contains and not_contains cannot read secret locations")
+			}
 			for _, re := range []string{f.Contains, f.NotContains} {
 				if _, err := regexp.Compile(re); err != nil || len(re) > 1024 {
 					bad("invalid expression %q", re)
@@ -224,6 +228,28 @@ func (c CustomCheck) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// ContentSecret reports a path whose content a custom check must not
+// match: each check reports a pass or fail bit to the console, so matching
+// secret files would leak them bit by bit. It is logSecret without the
+// configuration that compliance checks read (sshd and sudo configuration,
+// PAM settings, the boot loader). The agent checks it again after
+// resolving symbolic links.
+func ContentSecret(p string) bool {
+	if !logSecret(p) {
+		return false
+	}
+	base := filepath.Base(p)
+	switch {
+	case strings.HasPrefix(p, "/etc/ssh/"):
+		return strings.HasPrefix(base, "ssh_host_") // host keys
+	case p == "/etc/sudoers" || strings.HasPrefix(p, "/etc/sudoers.d/"), strings.HasPrefix(p, "/boot/"):
+		return false
+	case strings.HasPrefix(p, "/etc/security/"):
+		return base == "opasswd" // old password hashes
+	}
+	return true
 }
 
 func validCompare(op, value string) error {

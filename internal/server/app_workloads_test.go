@@ -30,6 +30,10 @@ func TestAppWorkloads(t *testing.T) {
 	if code, body := call(dashAuditor, "GET", "/api/v1/workloads?image=PAPERLESS", ``); code != 200 || !strings.Contains(body, "paperless") || strings.Contains(body, "win11") {
 		t.Fatalf("fleet image: %d %s", code, body)
 	}
+	// a tenant bound caller: the scope placeholders follow the three filters
+	if code, body := call(session{Email: "admin@firma.de", Role: "admin", Tenant: 1}, "GET", "/api/v1/workloads?kind=qm", ``); code != 200 || !strings.Contains(body, "win11") {
+		t.Fatalf("fleet in a tenant: %d %s", code, body)
+	}
 	if code, _ := call(dashAuditor, "GET", "/api/v1/workloads?kind=bogus", ``); code != 422 {
 		t.Fatalf("bad kind: %d", code)
 	}

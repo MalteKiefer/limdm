@@ -470,15 +470,18 @@ func (s *Server) adoptIntoNewItem(ctx context.Context, actor, deviceID string, i
 			}
 			return invalid("confirm", fmt.Errorf("blueprint %s reaches %d devices%s: confirm to assign the new item there", target.Name, target.Devices, what))
 		}
-		if err := writeItem(ctx, tx, actor, "save", it, false); err != nil {
+		var name string
+		var raw []byte
+		var tenant int64
+		if err := tx.QueryRow(ctx, `SELECT name, tree, tenant_id FROM blueprints WHERE id=$1 FOR UPDATE`, blueprintID).Scan(&name, &raw, &tenant); err != nil {
+			return err
+		}
+		// the item belongs to the blueprint's tenant, also when a global
+		// administrator adopts the rule of a tenant's device
+		if err := writeItem(withTenant(ctx, tenant), tx, actor, "save", it, false); err != nil {
 			return err
 		}
 		if err := audit(ctx, tx, actor, "library.save", it.Name, itemDetail(*it, "save")); err != nil {
-			return err
-		}
-		var name string
-		var raw []byte
-		if err := tx.QueryRow(ctx, `SELECT name, tree FROM blueprints WHERE id=$1 FOR UPDATE`, blueprintID).Scan(&name, &raw); err != nil {
 			return err
 		}
 		var tree []api.Node

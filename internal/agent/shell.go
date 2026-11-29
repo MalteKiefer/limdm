@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"os/exec"
 	"os/user"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,7 +39,7 @@ func (a *Agent) startShell(c api.Command) (string, error) {
 	if a.state.CommandKey == "" { // unsigned commands run before a key is pinned; a shell never does
 		return "", errors.New("remote shells need a pinned command signing key")
 	}
-	if time.Since(c.CreatedAt) > 10*time.Minute {
+	if a.serverNow().Sub(c.CreatedAt) > 10*time.Minute {
 		return "", errors.New("the session request is older than 10 minutes")
 	}
 	var sc api.ShellCommand
@@ -112,7 +114,8 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		return err
 	}
 	defer master.Close()
-	cmd := exec.CommandContext(ctx, "runuser", "-l", account)
+	argv, unit := shellArgv(account, hasCmd("systemd-run"), time.Now())
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP) } // the whole session, see below
 	cmd.Env = []string{"TERM=xterm-256color", "LANG=C.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = slave, slave, slave
@@ -128,7 +131,11 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		stop(fmt.Errorf("the shell exited: %w", err))
 		close(exited)
 	}()
+	session := ""
 	defer func() {
+		if session == "" {
+			session = processSession(cmd.Process.Pid)
+		}
 		// the whole session: the shell and what it started (setsid made its pid the group)
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP)
 		select {
@@ -136,6 +143,14 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		case <-time.After(3 * time.Second):
 			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			<-exited
+		}
+		// jobs that left the process group (setsid, nohup, disown): the
+		// logind session pam_systemd may have opened, and the scope
+		if session != "" {
+			_, _ = sh("loginctl", "terminate-session", session)
+		}
+		if unit != "" {
+			_, _ = sh("systemctl", "kill", "--signal=SIGKILL", unit)
 		}
 	}()
 
@@ -158,6 +173,9 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 	if resp.StatusCode != http.StatusOK {
 		return apiError("/api/v1/shell", resp)
 	}
+	// PAM ran by now; read while runuser lives, it may exit before the end
+	// ponytail: a session opened later than this is found only if runuser still runs at the end
+	session = processSession(cmd.Process.Pid)
 	idle := time.Duration(sc.IdleMinutes) * time.Minute
 	idleT := time.AfterFunc(idle, func() { stop(errors.New("idle timeout")) })
 	defer idleT.Stop()
@@ -182,6 +200,28 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 	}()
 	<-ctx.Done()
 	return nil
+}
+
+// shellArgv is the command of a support shell: runuser, inside a scope of
+// its own when systemd-run exists, so the end of the session reaches every
+// process it started. unit is that scope ("" without systemd).
+func shellArgv(account string, systemd bool, now time.Time) (argv []string, unit string) {
+	argv = []string{"runuser", "-l", account}
+	if !systemd {
+		return argv, ""
+	}
+	unit = fmt.Sprintf("limdm-shell-%d.scope", now.UnixNano())
+	return append([]string{"systemd-run", "--scope", "--quiet", "--collect", "--unit=" + unit, "--"}, argv...), unit
+}
+
+// processSession is the logind session a process runs in, "" for none.
+func processSession(pid int) string {
+	for _, l := range strings.Split(readFile("/proc/"+strconv.Itoa(pid)+"/cgroup"), "\n") {
+		if id := sessionScopeID(l); id != "" {
+			return id
+		}
+	}
+	return ""
 }
 
 // endShell ends the running session, if any (desktop user, limdm support end).

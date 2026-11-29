@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { setPrefs, type Locale } from '../lib/prefs'
 import { browserLocale, catalogs, loadEveryLanguage, type MessageKey } from './catalog'
-import { ago, dateTime } from './format'
+import { ago, dateShort, dateTime, lastDay } from './format'
 import { translate } from '.'
 
 await loadEveryLanguage()
@@ -55,5 +55,23 @@ describe('dateTime notations', () => {
     expect(dateTime(d, 'uk')).toBe('05/01/2026 14:07')
     expect(dateTime(d, 'us')).toBe('01/05/2026 2:07 PM')
     expect(dateTime(new Date(2026, 0, 5, 0, 7), 'us')).toBe('01/05/2026 12:07 AM')
+  })
+  it('reads the last valid day of an expiry in the server zone, whatever the browser zone', () => {
+    expect(lastDay('2026-12-02T00:00:00+01:00')).toBe('2026-12-01')
+    expect(lastDay('2027-01-01T00:00:00Z')).toBe('2026-12-31')
+  })
+})
+
+describe('bare days', () => {
+  it('are the local day, not UTC midnight', () => {
+    const tz = process.env.TZ
+    process.env.TZ = 'America/New_York'
+    try {
+      expect(dateTime('2026-11-29', 'iso')).toBe('2026-11-29 00:00')
+      setPrefs({ locale: 'en' })
+      expect(dateShort('2026-11-29')).toBe('29 Nov')
+    } finally {
+      process.env.TZ = tz
+    }
   })
 })

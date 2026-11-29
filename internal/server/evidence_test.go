@@ -150,6 +150,15 @@ func TestKeyedAuditChain(t *testing.T) {
 	if err := initAuditKey(ctx, db, dir, newCmd, nil); err == nil {
 		t.Fatal("rotation without the previous key accepted")
 	}
+	// a switch that wrote the file but did not commit is started again
+	pending, err := readAuditKeyLines(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending[len(pending)-1].key = AuditKey(testCmdKey)
+	if err := writeAuditKeyLines(dir, append(pending, auditKeyLine{from: 1 << 40, id: auditKeyID(AuditKey(newCmd))})); err != nil {
+		t.Fatal(err)
+	}
 	if err := initAuditKey(ctx, db, dir, newCmd, testCmdKey); err != nil {
 		t.Fatal(err)
 	}

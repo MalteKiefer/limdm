@@ -75,16 +75,12 @@ func (h *host) zypperInstall(pkgs []string) error {
 	return err
 }
 
-// zypperUpgrade installs updates, limited to repos (aliases) when given.
-func (h *host) zypperUpgrade(securityOnly bool, repos []string) (string, error) {
+// zypperUpgrade installs updates, limited to the packages pkgs when given.
+func (h *host) zypperUpgrade(securityOnly bool, pkgs []string) (string, error) {
 	if _, err := zypper(10*time.Minute, "refresh"); err != nil {
 		return "", err
 	}
-	args := zypperUpgradeArgs(securityOnly, h.rolling())
-	for _, r := range repos {
-		args = append(args, "--repo", r)
-	}
-	return zypper(2*time.Hour, args...)
+	return zypper(2*time.Hour, append(zypperUpgradeArgs(securityOnly, h.rolling()), pkgs...)...)
 }
 
 // zypperRebootRequired: libzypp marks /run/reboot-needed after updates that

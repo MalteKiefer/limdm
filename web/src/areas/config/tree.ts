@@ -38,6 +38,25 @@ export function newRule(fields: Record<string, string[]>, field = Object.keys(fi
 export const newAssign = (): Node => ({ kind: 'assign', items: [] })
 export const newIf = (fields: Record<string, string[]>): Node => ({ kind: 'if', branches: [{ match: 'all', rules: [newRule(fields)], nodes: [newAssign()] }], else: [] })
 
+const isObj = (x: unknown): x is Record<string, unknown> => !!x && typeof x === 'object' && !Array.isArray(x)
+const isRule = (r: unknown) => isObj(r) && typeof r.field === 'string' && typeof r.op === 'string' && (r.value === undefined || typeof r.value === 'string')
+const isBranch = (b: unknown) => isObj(b) && Array.isArray(b.rules) && b.rules.every(isRule) && (b.nodes == null || isTree(b.nodes))
+
+/** Whether parsed JSON has the shape of an assignment map, so the editor can render and check it. */
+export function isTree(x: unknown): x is Node[] {
+  return (
+    Array.isArray(x) &&
+    x.every(
+      (n) =>
+        isObj(n) &&
+        typeof n.kind === 'string' &&
+        (n.items == null || (Array.isArray(n.items) && n.items.every((i) => typeof i === 'number'))) &&
+        (n.branches == null || (Array.isArray(n.branches) && n.branches.every(isBranch))) &&
+        (n.else == null || isTree(n.else)),
+    )
+  )
+}
+
 /** Problems the server would refuse, by path, so the editor marks them before a save. */
 export function treeProblems(nodes: Node[], fields: Record<string, string[]>, path = 'tree'): Record<string, string> {
   const out: Record<string, string> = {}
@@ -49,7 +68,7 @@ export function treeProblems(nodes: Node[], fields: Record<string, string[]>, pa
       bs.forEach((b, j) => {
         b.rules.forEach((r, k) => {
           if (!fields[r.field]?.includes(r.op)) out[`${p}.b${j}.r${k}`] = 'badRule'
-          else if (!noValue(r.op) && !r.value.trim()) out[`${p}.b${j}.r${k}`] = 'noValue'
+          else if (!noValue(r.op) && !(r.value ?? '').trim()) out[`${p}.b${j}.r${k}`] = 'noValue'
         })
         if (!b.rules.length) out[`${p}.b${j}`] = 'noRules'
         Object.assign(out, treeProblems(b.nodes ?? [], fields, `${p}.b${j}`))

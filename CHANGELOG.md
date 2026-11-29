@@ -4,6 +4,308 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.27.0 (unreleased)
+
+This release fixes the findings of a full code audit of 0.26.1: every finding was confirmed by two independent reviews before it was fixed.
+
+### Security
+- Admins of the default tenant could approve user requests about global accounts (add, update, credential reset) and so receive their initial or reset credentials. Requests about global accounts can now only be decided in the global view.
+- One admin could switch four eyes off, weaken its options, swap the OIDC issuer, client or secret, change the allowed domain or role groups, or enable local login without a second admin. While four eyes is on, these settings changes now wait for approval (see Changed).
+- An OIDC login whose email was `local:<name>` signed in as the local break glass account of that name. Only plain email addresses are accepted from the identity provider now, and the `local:` prefix is refused.
+- Local login ran the Argon2 password check inside a transaction that held the account's row lock, so a burst of logins could use up the database pool. The password is checked before the transaction (unknown names hash a dummy so timing stays equal) and at most four checks run at once.
+- A credential reset left the old recovery codes and a pending TOTP enrollment valid as second factor. The reset now removes both.
+- Auditors with a device scope could read approvals of devices outside their scope and approvals that concern no device at all. They now see only approvals for devices in their scope; the pending counts on the home page and in the event stream follow the same rule.
+- A device could send any number of command results in one check in, and each was written to the audit log, also for command IDs it never received. Results are capped at 500 per check in, unknown IDs are ignored, a check in escrows at most 64 recovery keys and records at most 50 software requests.
+- The agent listener honoured `X-Forwarded-For`, so a client could pick its own address for the enrollment rate limit. The agent listener now uses the connection address (after the PROXY header).
+- A denied request wrote its raw request path into the audit log with no length limit. The path is cleaned (NUL removed, UTF-8 repaired) and cut to 200 characters.
+- The blueprint of a device and of an enrollment token was checked against the caller's tenant, so a global admin could bind a tenant's device to another tenant's blueprint. It is now checked against the tenant of the device or token.
+- A single escape sequence in a shell transcript with a huge cursor count could make the server allocate gigabytes while rendering the transcript text. Cursor counts and line width are capped at 4096 columns.
+- Shell transcript text could be read through the API without an audit entry. Reading a transcript is now audited like other audited reads, and the console stops polling a session once it has ended, so this does not write an entry every few seconds.
+- Any auditor could start any number of full audit chain verifications at the same time, each holding a database connection. Concurrent full verifications (and the daily run) now share one scan per instance.
+- A second attach to a running remote shell on the same relay instance replaced the live leg's mailbox and cut off the session. It is now refused with 409 and the live session continues.
+- Deleting the `data-signed-v1` settings row made the next start sign every catalog, remote and device row, including rows planted directly in the database. Signing of existing data now runs only when no row is signed yet, and it also leaves a `data-signed-v1` marker file in the CA directory.
+- `PATCH /api/v1/users/{login}` without `disabled`, `scope_tags` or `scope_groups` enabled a disabled account and removed its device scope. Fields left out now keep their stored value.
+- Global admins could assign library items of another tenant to a blueprint; the agent then silently dropped them. A blueprint now accepts only items of its own tenant and shared items of the default tenant.
+- The pilot list of a shared blueprint showed device IDs of other tenants. Each tenant now sees only its own pilot devices.
+- Report emails of the all tenants view could go out through a tenant's SMTP channel. Global reports now use only global email channels, both when sending and when the schedule is saved.
+- The CVE feed status showed global feed URLs (with any credentials in them) and their errors to every reader. URLs are redacted in errors and in the list, and hidden from tenant accounts.
+- Rotating the session key never resealed the secrets of backup targets and of the S3 package store, so they could no longer be opened after the old key was removed. Rotation (and its dry run) now covers them.
+- **Breaking**: backup targets (S3, B2, WebDAV) on loopback or link local addresses were refused only when a proxy was set. They are refused without a proxy too; private networks stay allowed.
+- Key rotation notices sent from the CLI also reached channels owned by tenants. They now pass the same event and tenant filter as every other notice.
+- Notification targets in NAT64 ranges (`64:ff9b::/96`) passed the address check, so a tenant channel could reach internal IPv4 addresses. The embedded IPv4 address is now checked with the same rules, and `64:ff9b:1::/48` is refused.
+- With **Allow root** on, the helpdesk role also got root shells and shells as privileged accounts. Allow root now applies to admins only; the agent also refuses privileged accounts for helpdesk, and the device API reports `allow_root` per caller role.
+- Plaintext passwords in pending user commands stayed in the database forever for devices that never came back or were retired. Open commands now expire after 7 days (at once for retired devices) and their secret payload is cleared, also by the hourly prune.
+- The agent checked the age of signed commands and shell requests against its own clock, so a device with a wrong clock accepted old commands. It now uses the server time of the last check in for these checks, for pruning done commands and for power action delays.
+- After a new enrollment the agent kept the old record's signed sequence, user list and catalog, so the previous users kept their sudo rights. A new enrollment resets this state, and the previous users are locked once the new record's user list arrives.
+- Confirming an escrow while the device was in lost mode bound the TPM again, so the disk unlocked without the recovery key. TPM binding is refused in lost mode, from the agent and from the CLI.
+- Custom file checks gave an admin a regular expression oracle on any file root can read, such as `/etc/shadow`. Content tests (`contains`, `not_contains`) are refused on secret paths at validation and on the agent, which resolves symlinks first, and the agent reads content only from files every user can read. **Breaking**: content tests on files that are not world readable (a 0600 `authorized_keys`, for example) now fail.
+- `disk.tpm` passed for TPM key slots that ignored the declared PIN and PCRs. The check now fails when no TPM token on the volume matches the declaration.
+- Idle lock enforcement trusted any running unit named like the agent's locker, which a user could start themselves. The agent now checks the unit's binary and arguments, stops a foreign unit of that name, detects compositors renamed through a symlink, and restarts the locker when the idle time changes.
+- `limdm recovery-key --all` added a second recovery key to volumes that were already escrowed, so the escrowed key stayed valid forever. It no longer adds a key to escrowed or pending volumes; with a TPM declaration it binds the TPM with the passphrase, with or without a PIN.
+- The offline lock was never enforced on running sessions. It now counts as a device lock: console sessions are ended and the device is relocked every minute.
+- Removing `--unrestricted` from the GRUB settings did not take effect: once added it stayed. With a boot loader item that sets `unrestricted: false` the agent restores the original menu entries and regenerates `grub.cfg`.
+- `accounts.admins` missed admins outside the supplementary sudo or wheel members: members by primary group, of other groups sudoers grants, and users sudoers names directly. All of them are reported now (root excluded), with the detail `unapproved admins: ...`.
+- A `DISPLAY` or `WAYLAND_DISPLAY` variable kept a text console session alive through a device lock. Only a verified compositor in the same session keeps it now.
+- The desktop socket decided too leniently whether a caller was local: when the client exited before its cgroup was read it counted as local, seatless sessions (user manager, cron) counted as local, and clients started under `user@.service` or `systemd-run --user` escaped the check. A session now counts as local only when it is active, has a seat and is a user session; anything unknown counts as remote.
+- Script parameters of declarations were shown unmasked to desktop and SSH users. Script parameters are now masked as a whole, as are keys containing `pass` or `pwd`.
+- Undeclared local accounts were locked but kept their running sessions and the groups the declaration had added. The groups are removed and the sessions ended.
+- Ending a support shell left background processes of the session running as the target user. The shell now runs in its own systemd scope, and ending it ends the logind session and kills the scope.
+- The check for privileged accounts ignored `doas` rules and sudoers lines that name a user by `#<uid>`. Both are recognized now.
+- The log file reader followed a parent directory swapped for a symlink after its checks. It now opens every path component without following symlinks and opens the file relative to the checked directory.
+- Templates could exhaust server memory and CPU through `replace` and nested `range`. `replace` fails when its result would exceed the template output limit, and a `range` inside another `range` is refused.
+- **Breaking**: files declarations could write to `/srv`, `/etc/opt` and `/var/opt` without script permission, although programs run content from there. Only `/etc/motd.d/` stays free; the other paths need `allow_scripts` on the device and four eyes approval.
+- The osquery SQL guard missed tables after an alias named `window` and table names given as string literals (`IN 'name'`). Both are checked now.
+- A services declaration could enable `debug-shell.service`, a root shell on tty9. Enabling shell, rescue, emergency and power targets is refused; disabling them stays possible.
+- sshd options `Banner`, `TrustedUserCAKeys`, `AuthorizedKeysFile` and `AuthorizedPrincipalsFile` accepted any path. `Banner` is limited to `none`, `/etc/issue` and `/etc/issue.net`, key files to paths under `/etc/ssh/` or relative to the home directory.
+- The polkit check blocked only pkexec, while rules for `org.freedesktop.machine1` or systemd unit management also grant root. Granting rules for the policykit and machine1 namespaces and for systemd unit management are refused; rules that deny or require admin authentication stay possible.
+- The install command shown in the console put the enrollment token in sudo's command line, visible in the process list. It now exports `LIMDM_TOKEN` and passes it with `sudo --preserve-env=LIMDM_TOKEN` (see Changed).
+- Editing a user whose account comes from a directory group pinned an empty device scope, which gave a scoped role the whole fleet. The account now keeps the scope tags its group mapping grants.
+- The vulnerability heatmap tooltip inserted tenant names into HTML unescaped. They are escaped now.
+
+### Fixed
+
+**Server**
+- An empty user list from Google deactivated every directory user and locked their devices. The sync now stops with "Google sync failed: no users from Google, nothing changed".
+- Accounts seeded from the environment were never enabled again or given their role again, so a disabled seeded admin stayed locked out. A restart now enables them and applies the role from the environment.
+- Removing a tenant logo always failed with a database error.
+- The last admin guard counted accounts derived from directory groups with a stale admin role, so the last real admin could be removed.
+- An approval reason over 500 characters answered 500 instead of 422; the message is translated now.
+- Automatic blocking of an agent release counted any failure report of any three devices, including download errors and reports for versions the device was never offered. Only real install failures of the offered version since the last approval count now, and the threshold is three devices or 5 % of the devices that tried, whichever is higher.
+- Large artifact downloads always timed out after two minutes on the agent and had no limit on the server. Downloads get a write deadline that grows with the file size, share the agent package download slots, and the agent allows up to 30 minutes.
+- A device whose chosen agent version was blocked or removed never updated again. It now falls back to the policy version in the same check in.
+- Enrollment reported database errors as an invalid token. They now answer 503 (with `Retry-After` when the database is busy) and are logged.
+- An instance with a partially downloaded agent release never completed it. A release counts as present only after all its packages are in place; files with a matching checksum are not downloaded again.
+- The render preview of templates and the script results answered 500 for tenant and scoped accounts.
+- `install.sh` asked GitHub's rate limited API for the latest release. It now installs the newest approved, unblocked version and falls back to the latest release only when none is approved.
+- An invalid recovery key in a check in aborted the whole check in with an unlogged 400. Only that case answers 400 now, with a warning in the log; other errors answer 500 or 503.
+- Text from devices (versions in update failures, tamper messages) reached notifications without a length limit. It is cut to fixed limits.
+- A software request notice was sent even when no request was recorded; it now lists only the requests actually recorded.
+- The database TLS check ignored fallback hosts when the first host was local. Every host is checked on its own now.
+- Templates in library items were never rendered, because the check for a template did not match the stored JSON.
+- The approvals list failed for tenant bound accounts and tokens.
+- The fleet workload list failed for tenant bound accounts.
+- Exports were cut off after five minutes by the console's write timeout; they may now run for 15 minutes, matching the query timeout.
+- An idempotent replay of a stored 4xx answer lost its body and `Retry-After`. Error answers are replayed with their problem details, and 409 and 429 answers are no longer stored, so a retry runs again.
+- `Idempotency-Key` always failed with 409 for console sessions; the header is ignored for sessions now.
+- A library item's ETag was read in a separate query from its content, so a concurrent save could be lost. Item and ETag are read together, and a save answers with the stored row and its ETag.
+- Approval requests that failed in the database answered 422 or 400 with raw database text. They now answer 500 or 503; only an over long reason answers 422.
+- The source shown for a device's blueprint ignored the tenant filter the assignment itself uses.
+- The `Bearer` scheme in the `Authorization` header was matched case sensitively.
+- A full audit chain verification ran as one statement and failed on large chains at the 30 second statement timeout. It now reads the chain in batches.
+- The device timeline answered 500 once a script result had lost its command.
+- Remote console input was relayed between instances in one message, so a paste over about 6 KB ended the session. Input is split into small parts, and a failed relay ends the session cleanly.
+- A device supplied check detail with a very long number broke the update statistics.
+- The activity category filter scanned only the newest 2000 entries and silently dropped older matches. The page now offers a cursor to continue.
+- The device timeline hid entries dated more than one hour ahead.
+- A device that moved to a private address kept its old location; location is now set only for public addresses.
+- Saving settings decoded the request into the running settings, so a rejected request still changed them, log ingestion could race with the save, and tenant log quotas could not be removed. The request is decoded into a copy; tenant quotas sent in a request replace the stored ones.
+- Deleting a parent blueprint silently removed the inherited configuration from its children. It is refused with 409 and names the child blueprints.
+- Deleting a pilot copy or its blueprint during a pilot lost the devices' previous assignment. It is refused with 409 while the pilot runs.
+- The inheritance check missed descendants and could race with a concurrent save, so a chain deeper than the limit made affected devices fail every check in. The check now runs under a lock in the save transaction and covers cycles and the full depth.
+- The library list held a database connection while it asked for more, which could deadlock a full pool.
+- Adopting firewall rules in the global view put the new item in the wrong tenant; it goes to the blueprint's tenant now.
+- Restoring a deleted item or blueprint recreated it in the default tenant. Versions now remember tenant and sharing, and a restore uses them while the tenant exists (see Changed).
+- Compliance counts per blueprint were grouped by name, although names are unique per tenant only.
+- Promoting a pilot silently overwrote changes saved to the blueprint during the pilot. Promote is refused with 409 then.
+- The one time signing of existing items wrote its marker even when reading the items failed halfway.
+- Taking over sources gave the tenth and later entries invalid repository names.
+- CVE findings of dnf and zypper devices were deleted whenever the device could not list pending updates. They stay while the list fails and are marked remediated instead of deleted when they leave the list.
+- The compliance policy locked a device again after a manual unlock and lifted manual locks. A manual lock or unlock during the same noncompliance now takes precedence.
+- Report schedules with only email recipients failed to save.
+- The "report ready" link pointed to an API route that refuses browser navigation; it opens the console's reports page now.
+- Scheduled reports buffered the whole export in memory before the 64 MB check. The buffer now stops at the limit and the run fails as too large.
+- Devices without update status broke the device updates API.
+- CVE matching of all devices raced with check ins and stopped at the first failing device. It locks each device like a check in and continues past errors.
+- Signed evidence silently dropped the newest changes beyond 200000. It keeps the newest changes, marks the bundle with `changes_truncated` and says so in the PDF.
+- One due or failing CVE feed downloaded every active feed again; only due feeds are imported now.
+- Duplicate fixes in a CVE feed kept the highest fixed version by text instead of by version.
+- Compliance history kept counting retired devices forever; retiring a device (also in a backup replay) now removes it from the history.
+- The vulnerability device count counted a device twice when its findings had different states.
+- Scheduled ring and wave audit entries were filed as global instead of under their tenant.
+- Scheduled evidence reports ignored the number of days and were served as `text/csv`; they now use the days and are served as JSON or PDF.
+- The source and result of update runs reported by devices were stored without a length limit.
+- A restore failed on device log rows, because the new database had no log partitions yet. The partitions are created during the restore, also for existing archives.
+- Backup and restore transactions were ended by the idle transaction timeout.
+- Failed backup runs were not recorded.
+- Backup retention outside schedules could not be lowered: zeros reverted to the defaults 3, 7, 4 and 12. Defaults apply only when no retention is stored.
+- SFTP targets ignored cancellation and had no handshake timeout, so a silent host could hang the backup lock forever.
+- SFTP host key pins for Ed25519 and RSA keys failed, because ECDSA was negotiated first. The pinned key type is now offered first, and a fingerprint pin tries each type.
+- Restoring an older archive skipped data migrations that came after it. A restore now runs the migrations again after it commits.
+- A package upload or delete during a backup made the backup fail.
+- Pruning backups on S3 buckets with Object Lock or versioning only added delete markers. The current version is deleted by its version ID; while a lock is active the prune is retried at the next run.
+- A reconnected HSM broke signing until the server was restarted. The PKCS#11 session logs in again and retries once.
+- Concurrent changes to backup settings could overwrite each other; they are serialized now.
+- `limdm-server restore-test` replaced the running audit key before recording its result.
+- Deleting a backup target ignored the log archive stored on it. It is refused while Settings, Logs uses the target or archived days are stored on it.
+- A partial or running log restore could be archived again over the complete archive.
+- Two log archive runs could run at the same time and corrupt archives; only one runs across all instances now.
+- With an archive retention below the log retention, log partitions were never dropped. Such settings are refused, and pruning skips days whose partition still exists.
+- A log export answered 200 with a truncated or empty file when the query failed. It now ends with "ERROR: export incomplete, run it again".
+- Log archive queries ran under the 30 second statement timeout and failed on large days.
+- A manual audit chain verification that found a break did not send the `audit.broken` notice.
+- Log lines resent by a device with a substituted timestamp were stored twice.
+- Log alert rules with regular expressions that PostgreSQL rejects were saved and never fired. They are refused with 422.
+- One notification channel whose secret could not be opened stopped all notifications. That channel is skipped and stays listed so it can be fixed.
+- Pruning the log archive removed the manifest and the record even when deleting objects failed. They are removed only after every object is gone, and the manifest is verified first.
+- Log archive retention was enforced only while archiving ran without errors. Pruning now runs on every log maintenance run, also with archiving off.
+- Discord notices longer than Discord's limits were lost; title and description are cut to fit.
+- An audit key switch that did not commit left the key file ahead of the database. The next start detects it and redoes the switch.
+- Retention never deleted old lock, unlock, lost, found and wipe commands. They are deleted now, except the newest of each type per device.
+- Deleting a device in the global view wrote its audit entry without the tenant.
+- Notification emails had no `Message-ID` header.
+- Exception, acceptance and alert name limits counted bytes while the console counted characters; they count characters now.
+- Merging repositories matched by name only and dropped repositories of other distribution families with the same name.
+- Domain checks rejected labels with `--`, so every internationalized (`xn--`) domain failed.
+- The server could hang on shutdown when startup failed after the background jobs had started.
+- The console TLS certificate was read once at start, so renewed certificates were never used. The server reloads the certificate when the files change and keeps the last good pair when a new one fails to load.
+
+**Agent**
+- Temporary errors during a self update (download, network, disk, a held dpkg lock) counted as failed versions, and three of them blocked the release. Only signature and checksum failures are reported now; everything else is retried. dpkg waits up to 10 minutes for its lock.
+- After a new enrollment recovery keys never reached the new record, because the agent still saw them as escrowed. A new enrollment escrows them again.
+- Package and artifact downloads were cut off by a two minute client timeout. Downloads may take up to 30 minutes.
+- A declared proxy was forced on the agent's own connection to the server without fallback. When the proxy fails, the agent retries the request directly.
+- The watchdog reported tamper while the agent waited in its automatic restart delay.
+- When signature filtering left no Flatpak remotes, the agent fell back to Flathub even if the server signs its data. The fallback is used only for unsigned servers.
+- The obsoletes section of `dnf check-update` (dnf4) was read as bogus third party updates.
+- `state.json`, `device.pem` and `ca.crt` were replaced without fsync and could be empty after a power loss.
+- Services declarations checked only whether a unit was running, never whether it was enabled. Enable and disable now also act on the unit file state (and the default runlevel on OpenRC).
+- `limdm-agent enroll` while the agent was running left it on the old device ID and server. The running agent is restarted after a successful enrollment.
+- Downloaded agent packages piled up in `/var/lib/limdm/updates`; at most one stays now.
+- `artifacts-done.json` was written non atomically, and a file that could not be read made the agent run every artifact again. It is written atomically, and a broken file stops artifact installs instead.
+- A device whose clock lagged behind the server delayed reboots by that lag.
+- Errors writing the dnf5 proxy drop in were discarded when `dnf.conf` existed.
+- Lost mode in the same check in as a key rotation could leave the disk without a usable key slot. Lost mode keeps the newly rotated key, and the previous recovery key is removed only after the new one is known to open the volume.
+- Lost mode discarded a device lock that was active before it; found mode returns to the lock.
+- TPM binding needed `systemd-cryptenroll --unlock-key-file`, which exists only from systemd 253. The key is passed through the environment now, which works from systemd 248, never on the command line.
+- `disk.tpm` counted every LUKS volume, including USB sticks it can never bind; it covers system volumes now.
+- `logging.sudo` failed permanently on devices without sudo; it reports not applicable there.
+- Screen lock and login screen settings removed from a declaration were never reverted. The managed files are removed when the item or a key is removed.
+- The password quality check read `pwquality.conf` before its drop ins, the opposite of libpwquality, and the fix left conflicting lines in the main file.
+- The PAM hook accepted local passwords that the PAM password policy then rejected. With `pam_pwquality` in the stack and `pwscore` installed, the password is checked first and refused with a translated message.
+- Custom file checks on a hanging mount or a FIFO could block the check in loop forever. File tests time out after 10 seconds and read only regular files.
+- `logging.journald` passed on systems without systemd once its fix had failed. On OpenRC it checks for a running syslog service; on systemd it also requires persistent storage.
+- Audit rules missed the 32 bit syscall interface on amd64 and changes to `/etc/localtime`.
+- The network certificate was issued again on every full check in, because the renewal flag was never cleared. Older network certificates of the device are now revoked as superseded when a new one is issued.
+- The firewall backend was chosen by distribution family instead of by the firewall actually running. The agent uses firewalld if active, else ufw, and reports an error when neither runs.
+- nftables rules carried live counters, so removing a rule was refused and the inventory was sent again every cycle.
+- Packages on hold in dpkg were reported as not installed.
+- Package holds wiped local pins and released holds an admin had set by hand. The agent now adds and removes only its own entries.
+- The nftables file was written before it loaded successfully, so a failed load was never retried.
+- OS updates on dnf and zypper ran with only their own repository enabled, so dependencies from other repositories failed.
+- An outbound deny rule could go live before the allow rules for the server were in place. The deny is set last, and old allow rules are kept while any new one failed.
+- One failing apt repository blocked every install and update. Repository errors are now a warning while at least one list was refreshed.
+- The Flatpak update rule failed every day on hosts without Flatpak; it reports no updates there.
+- Screen lockers running as the user could not run the SSO check of the PAM hook, so a locked password trapped the session. The hook now asks the agent over its socket, which runs the same checks and the device flow for that user.
+- An account locked while undeclared stayed locked after it was declared again unlocked.
+- Journal messages over 4096 bytes were shipped empty.
+- A failed `dconf update` was never retried and the item was reported active. The agent runs it again while the database is missing or older than its key files.
+- A script timeout killed only the interpreter; its child processes kept running as root. The whole process group is killed now.
+- A log line over 4 MiB stalled a file source until the file was rotated, then its data was lost.
+- The SSO device flow at login ignored the declared proxy.
+- An update rule with its own window ignored the days of the declaration.
+- Removing a firewall rule for SSH on a port other than 22 was not flagged as risky. The agent now uses the declared and the running SSH ports.
+- Removing the agent queued the tamper event and then stopped the agent before it was sent. The removal now waits up to 30 seconds for the event to reach the server.
+
+**Console**
+- The edit dialog of a device, opened before the device details had loaded, cleared tags, users and attributes on save. It is offered only after the details load and sends only changed fields.
+- The edit dialog pinned devices that inherit their blueprint to the default blueprint on save. Inheriting stays the default choice, and a default blueprint set on the device has its own option.
+- `j` and `k` in an open dialog moved the side sheet to another device and retargeted the dialog.
+- The shell page polled forever, and ended sessions filled the audit log with 403 entries. Polling stops when a session ends or fails.
+- The home page cached only seven pending approvals under the inbox's key, so the inbox showed too few.
+- Expired protective commands were shown as waiting for the device.
+- Every device check in refetched every device query, including full package lists. Only the queries of that device are refetched, other lists at most every 10 seconds.
+- A bulk selection survived filter changes, so bulk actions also hit devices no longer shown.
+- A click in the fleet grid showed no device unless it was among the first 200 rows.
+- Packages with several versions of the same name and architecture collided in the package list.
+- Text limits counted UTF-16 units while the server counts UTF-8 bytes; the fields and their counters count bytes now.
+- "Find in fleet" turned a partial package filter into an exact package match. It is offered only for an exact package name.
+- The command palette searched only the first 100 library items and blueprints.
+- CSV export links were offered to helpdesk users, who then got audited 403 answers.
+- Column headers of the device list kept the old language after a language switch. A language change also no longer reconnects a live shell.
+- Device attributes named like built in object properties (`constructor`, `valueOf`) were rejected.
+- The live terminal never released its terminal instance.
+- The user sheet split scope group names on spaces, which corrupted the device scope. Groups are separated by commas only.
+- The hidden "clear secret" choice stayed on after saving and discarded the next OIDC client secret.
+- Blueprint and item saves sent no `If-Match`, so concurrent edits were lost. Both editors now send the version they loaded and show a conflict when someone else saved first.
+- A new webhook signing secret was shown only in a four second toast. It opens in a dialog with a copy button.
+- A JSON map of the wrong shape crashed the blueprint editor and lost the edits. It is shown as a problem and blocks saving.
+- Renaming a backup schedule or target in its edit dialog created a duplicate; the name is read only when editing.
+- Discard kept a chosen or removed logo, and the next save applied it anyway.
+- A user change waiting for four eyes approval was shown as saved.
+- Pilot device choices included devices of child blueprints, which the server refuses. Only the blueprint's own devices are offered.
+- The backup schedule preview could show the answer of an older input.
+- The CRL token button was shown to tenant admins, although the API refuses them.
+- The token form sent hidden scope tags after the role was switched.
+- Rollback and restore were offered on shared read only objects and always failed.
+- The syslog target check rejected IPv6 targets the server accepts.
+- Arch packages were not detected as pacman packages on upload.
+- Quick ranges in the log explorer stayed anchored to the time the page was loaded unless live mode was on.
+- The device field of the log explorer brought back a cleared device filter after a moment.
+- Exception and acceptance expiry dates were shown without year and one day off.
+- "Clear filters" in the empty state of the vulnerability list did nothing.
+- The unit picker in the log explorer built `unit:` for lines without a unit, which broke the search.
+- Live tail emptied the log list and closed the open entry every minute.
+- Saved log views stored the device filter unquoted and unvalidated.
+- KEV added and due dates were shown one day early west of UTC.
+- The query suggestion for `field.` inserted the invalid key `field:`.
+- The first update ring was detected by its position value, which was wrong when rings shared a position.
+- Adding an exception directly treated an answer waiting for approval as added; it shows "requested" now.
+- The live event stream never recovered after one failed reply. It reconnects with a growing delay and sends you to the login page when the session has ended.
+- Dates without time were read as UTC, so day labels were one day early west of UTC.
+- The map editor dropped entries or edited the wrong row while a key was typed. Duplicate keys are marked instead of merged.
+- Charts kept stale colors and labels after an OS theme change or a language switch.
+- Tab in the JSON editor could save content other than what was shown.
+- Settings forms discarded unsaved edits whenever the server values were refreshed.
+- Exports saved an error answer as the export file. They now download through the API client and show an error instead.
+- The evidence export in the command palette was shown to every role and, without audit rights, replaced the console with an error page.
+- Pressing Enter in the save view dialog could create the same saved view twice.
+
+**CLI, tray and packaging**
+- The Caddy `request_body` limit of 2 MB blocked package uploads, although the server allows 512 MiB. Package uploads are exempt; the server enforces its own limit.
+- In the Docker setup Caddy stayed detached from the network after the limdm container restarted. It now restarts itself after two minutes without an answer from limdm (see Changed).
+- Removing the agent on SUSE left a `pam_exec` line in `common-auth-pc`. Every PAM file the agent changed is restored now.
+- Removing the server package left `limdm-server` running. Removal (not an upgrade) stops and disables the service.
+- `keygen` silently overwrote an existing release signing key; it refuses now.
+- The tray refreshed from two goroutines at once.
+- A tray menu entry did not open its page when the LiMDM app window was already open.
+- The fail2ban jail file set a `[DEFAULT] ignoreip` that replaced the host's own list for every jail (see Changed).
+- Release provenance attestations skipped the Arch and Alpine agent packages.
+
+### Changed
+- **Breaking**: enabling four eyes needs two active global admins; tenant admins no longer count, since they cannot decide global requests.
+- **Breaking**: while four eyes is on, settings changes that weaken it are queued as an approval (`settings.save`, decided by global admins only) and the settings `PATCH` answers 202: turning four eyes or its options off, changing the SSO issuer, client, client secret, allowed domain or role groups, and enabling local login.
+- **Breaking**: artifact downloads now share the agent package download slots (`LIMDM_UPDATE_DOWNLOADS`); raise it if many devices fetch artifacts at once.
+- **Breaking**: the install command in the console now runs `sudo --preserve-env=LIMDM_TOKEN`. Sudoers rules that do not allow `ALL` may refuse to keep the variable.
+- **Breaking**: S3 and B2 targets now send a `HEAD` before deleting an object, so the key needs read permission on the bucket.
+- **Breaking**: the Docker `compose.yaml` and the `Caddyfile` changed (Caddy supervisor, upload limit). Take over the new files on existing installs. If limdm is down for more than two minutes, Caddy restarts until it answers.
+- **Breaking**: the fail2ban jail no longer sets `[DEFAULT] ignoreip`. Add office or VPN addresses to `[DEFAULT]` in `jail.local`.
+- New database columns (tenant and sharing of library item and blueprint versions) are added automatically at start. Versions saved before keep no tenant and restore into the caller's tenant as before.
+- A restore runs the database migrations again after it commits, so data migrations newer than the archive run on the restored data.
+- Saving tenant log quotas replaces the stored map instead of merging into it; retention still merges.
+- Deleting a blueprint that has children or a running pilot answers 409, also through the admin API. Promoting a pilot answers 409 when the blueprint was saved during the pilot.
+- Saving log settings with an archive retention above 0 but below the log retention answers 422. Archive pruning runs on every log maintenance run, also with archiving off.
+- A device timestamp up to 24 hours ahead is stored as sent; missing or farther ahead timestamps get the arrival hour.
+- A backup target cannot be deleted while archived log days reference it, even after the archive target was changed.
+- With **Allow root** on, helpdesk no longer gets root or privileged shells, and the device API shows `allow_root: false` to helpdesk.
+- Retiring a device expires its open commands at once, wipe and lock included.
+- `install.sh` pins the newest approved agent version once one exists.
+- A console session sending `Idempotency-Key` runs the request without idempotency instead of failing with 409; answers of 409 and 429 are no longer stored for replay. An approval request that fails in the database answers 500 or 503 instead of 422 or 400.
+- Issuing a network certificate revokes the device's earlier network certificates (reason `superseded`), so they appear on the network CRL.
+- `PUT` and `POST /api/v1/library-items` answer with the row as stored together with its ETag.
+- The config preview API (`ConfigPreview.sample`) returns the effective `blueprint` of each sample device.
+- Signed evidence bundles may carry `changes_truncated`; existing bundles are unchanged.
+- The desktop socket counts a session as local only with a seat and a user session class. A tray started under `user@.service` is refused changing requests while the same user also has an SSH or cron session.
+- Journal collection uses `journalctl --output-fields`, which needs systemd 236 or later.
+- Masking for desktop and SSH users also hides keys whose names contain `pass` or `pwd`, such as `nopasswd` and `pwd_locked`.
+- The support shell runs in a `systemd-run --scope` unit when `systemd-run` is available.
+- `limdm recovery-key --all` binds the TPM with the passphrase on escrowed volumes instead of adding a second recovery key. `disk.tpm` counts only system volumes and also fails when PCRs or PIN differ from the declaration.
+- `SIGUSR1` (sent by `tamper-report` and `recovery-key`) starts a quick check in; escrow requests and tamper events are sent at the start of every cycle. `limdm-agent tamper-report` waits up to 30 seconds and exits 1 when the event is still queued.
+- apt updates run with `-q` instead of `-qq`, so fetched lists are visible in the output.
+- firewalld egress policies created from now on get `REJECT` only after their allow rules are in; existing policies stay as they are.
+- The polkit check now refuses only granting rules for root actions; rules that deny or require admin authentication for pkexec are allowed again.
+- Exports in reports and activity are buttons that download through the API client instead of plain links.
+- The footer of the login and error pages sits under the card at the card's width, version left, languages right.
+
 ## 0.26.2 (2026-11-29)
 
 ### Fixed

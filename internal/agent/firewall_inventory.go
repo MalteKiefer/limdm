@@ -405,10 +405,14 @@ func nftValue(raw json.RawMessage) string {
 	return ""
 }
 
-var nftHandleRe = regexp.MustCompile(`\s+# handle (\d+)$`)
+var (
+	nftHandleRe  = regexp.MustCompile(`\s+# handle (\d+)$`)
+	nftCounterRe = regexp.MustCompile(`counter packets \d+ bytes \d+`)
+)
 
 // nftTexts maps "family table chain handle" to the rule text of
-// `nft -a list ruleset`.
+// `nft -a list ruleset`, without counter values: they move with every
+// packet and would change the text a removal checks and the inventory hash.
 func nftTexts(text string) map[string]string {
 	out := map[string]string{}
 	table, chain := "", ""
@@ -424,7 +428,7 @@ func nftTexts(text string) map[string]string {
 			chain = ""
 		case chain != "" && !strings.HasSuffix(t, "{"):
 			if m := nftHandleRe.FindStringSubmatchIndex(t); m != nil {
-				out[table+" "+chain+" "+t[m[2]:m[3]]] = t[:m[0]]
+				out[table+" "+chain+" "+t[m[2]:m[3]]] = nftCounterRe.ReplaceAllString(t[:m[0]], "counter")
 			}
 		}
 	}
@@ -632,6 +636,32 @@ func (a *Agent) serverPort() int {
 	return 443
 }
 
+// sshPorts are the ports sshd listens on besides 22: the SSH declaration's
+// Port and what sshd -T reports.
+func (a *Agent) sshPorts() []int {
+	var ports []int
+	add := func(s string) {
+		if p, err := strconv.Atoi(strings.TrimSpace(s)); err == nil && p > 0 && p < 65536 {
+			ports = append(ports, p)
+		}
+	}
+	for k, v := range a.policy().Extra.SSH {
+		if strings.EqualFold(k, "port") {
+			add(v)
+		}
+	}
+	if bin := sshdBinary(); bin != "" {
+		if out, err := sh(bin, "-T"); err == nil {
+			for _, line := range strings.Split(out, "\n") {
+				if v, ok := strings.CutPrefix(line, "port "); ok {
+					add(v)
+				}
+			}
+		}
+	}
+	return ports
+}
+
 // extraRules are the nftables (or, without nftables rules, iptables) rules
 // beside ufw or firewalld; skip drops the backend's own.
 func extraRules(inv *api.FirewallInventory, skip func(api.FirewallInvRule) bool) []api.FirewallInvRule {
@@ -741,7 +771,7 @@ func (a *Agent) collectFirewall() api.FirewallInventory {
 	if len(rules) > api.MaxFirewallRules {
 		rules, inv.Truncated = rules[:api.MaxFirewallRules], true
 	}
-	port := a.serverPort()
+	port, sshPorts := a.serverPort(), a.sshPorts()
 	inv.BridgeNets = bridgeNets()
 	bridges := api.ParseBridgeNets(inv.BridgeNets)
 	for i := range rules {
@@ -749,7 +779,7 @@ func (a *Agent) collectFirewall() api.FirewallInventory {
 		r.Raw = truncateText(r.Raw, 900)
 		r.Comment = truncateText(r.Comment, 200)
 		r.Finish(bridges...)
-		r.Risk = api.RuleRisk(*r, inv.Policy, port)
+		r.Risk = api.RuleRisk(*r, inv.Policy, port, sshPorts...)
 	}
 	inv.Rules = rules
 	if inv.Rules == nil {

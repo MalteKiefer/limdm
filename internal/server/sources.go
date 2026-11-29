@@ -6,6 +6,7 @@ import (
 	"errors"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -53,7 +54,7 @@ func (s *Server) sourceTemplate(ctx context.Context, deviceID, file, mode string
 		for i, r := range entries {
 			name := stem
 			if i > 0 {
-				name = stem + "-" + string(rune('1'+i))
+				name = stem + "-" + strconv.Itoa(i+1)
 			}
 			fam := "debian"
 			if r.Type == "rpm" {

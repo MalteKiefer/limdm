@@ -36,9 +36,10 @@ const (
 // must not be used concurrently, hence the lock.
 // ponytail: one session, every signature serialized; a session pool if the HSM becomes the bottleneck.
 type hsmToken struct {
-	mu   sync.Mutex
-	ctx  *pkcs11.Ctx
-	sess pkcs11.SessionHandle
+	mu                 sync.Mutex
+	ctx                *pkcs11.Ctx
+	sess               pkcs11.SessionHandle
+	module, token, pin string
 }
 
 var (
@@ -59,27 +60,50 @@ func hsmOpen(module, token, pin string) (*hsmToken, error) {
 	if err := ctx.Initialize(); err != nil && !errors.Is(err, pkcs11.Error(pkcs11.CKR_CRYPTOKI_ALREADY_INITIALIZED)) {
 		return nil, fmt.Errorf("pkcs11: initialize: %w", err)
 	}
-	slots, err := ctx.GetSlotList(true)
+	t := &hsmToken{ctx: ctx, module: module, token: token, pin: pin}
+	if err := t.login(); err != nil {
+		return nil, err
+	}
+	hsmTokens[module+"\x00"+token] = t
+	return t, nil
+}
+
+// login opens a session on the token (found by label: its slot can change
+// when the HSM comes back) and logs in.
+func (t *hsmToken) login() error {
+	slots, err := t.ctx.GetSlotList(true)
 	if err != nil {
-		return nil, fmt.Errorf("pkcs11: slots: %w", err)
+		return fmt.Errorf("pkcs11: slots: %w", err)
 	}
 	for _, slot := range slots {
-		ti, err := ctx.GetTokenInfo(slot)
-		if err != nil || strings.TrimSpace(ti.Label) != token {
+		ti, err := t.ctx.GetTokenInfo(slot)
+		if err != nil || strings.TrimSpace(ti.Label) != t.token {
 			continue
 		}
-		sess, err := ctx.OpenSession(slot, pkcs11.CKF_SERIAL_SESSION)
+		sess, err := t.ctx.OpenSession(slot, pkcs11.CKF_SERIAL_SESSION)
 		if err != nil {
-			return nil, fmt.Errorf("pkcs11: open session: %w", err)
+			return fmt.Errorf("pkcs11: open session: %w", err)
 		}
-		if err := ctx.Login(sess, pkcs11.CKU_USER, pin); err != nil && !errors.Is(err, pkcs11.Error(pkcs11.CKR_USER_ALREADY_LOGGED_IN)) {
-			return nil, fmt.Errorf("pkcs11: login to token %q: %w", token, err)
+		if err := t.ctx.Login(sess, pkcs11.CKU_USER, t.pin); err != nil && !errors.Is(err, pkcs11.Error(pkcs11.CKR_USER_ALREADY_LOGGED_IN)) {
+			_ = t.ctx.CloseSession(sess)
+			return fmt.Errorf("pkcs11: login to token %q: %w", t.token, err)
 		}
-		t := &hsmToken{ctx: ctx, sess: sess}
-		hsmTokens[module+"\x00"+token] = t
-		return t, nil
+		t.sess = sess
+		return nil
 	}
-	return nil, fmt.Errorf("pkcs11: no token labeled %q in %s", token, module)
+	return fmt.Errorf("pkcs11: no token labeled %q in %s", t.token, t.module)
+}
+
+// hsmLost reports errors after which the session or the object handles
+// are gone: an HSM restart or a network interruption.
+func hsmLost(err error) bool {
+	for _, code := range []uint{pkcs11.CKR_SESSION_HANDLE_INVALID, pkcs11.CKR_SESSION_CLOSED, pkcs11.CKR_DEVICE_REMOVED,
+		pkcs11.CKR_TOKEN_NOT_PRESENT, pkcs11.CKR_USER_NOT_LOGGED_IN, pkcs11.CKR_OBJECT_HANDLE_INVALID, pkcs11.CKR_KEY_HANDLE_INVALID} {
+		if errors.Is(err, pkcs11.Error(code)) {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *hsmToken) find(class uint, label string) (pkcs11.ObjectHandle, error) {
@@ -103,6 +127,7 @@ func (t *hsmToken) find(class uint, label string) (pkcs11.ObjectHandle, error) {
 // hsmKey is a private key in the token.
 type hsmKey struct {
 	tok    *hsmToken
+	label  string
 	handle pkcs11.ObjectHandle
 	pub    crypto.PublicKey
 }
@@ -131,7 +156,15 @@ func openHSMKey(module, token, pin, label string) (crypto.Signer, error) {
 	if err != nil {
 		return nil, fmt.Errorf("pkcs11: public key %q: %w", label, err)
 	}
-	return &hsmKey{tok: t, handle: priv, pub: pub}, nil
+	return &hsmKey{tok: t, label: label, handle: priv, pub: pub}, nil
+}
+
+// sign runs one signature in the session (tok.mu held).
+func (k *hsmKey) sign(mech uint, msg []byte) ([]byte, error) {
+	if err := k.tok.ctx.SignInit(k.tok.sess, []*pkcs11.Mechanism{pkcs11.NewMechanism(mech, nil)}, k.handle); err != nil {
+		return nil, fmt.Errorf("pkcs11: sign: %w", err)
+	}
+	return k.tok.ctx.Sign(k.tok.sess, msg)
 }
 
 // hsmPublicKey decodes CKA_KEY_TYPE, CKA_EC_PARAMS and CKA_EC_POINT.
@@ -188,10 +221,15 @@ func (k *hsmKey) Sign(_ io.Reader, msg []byte, opts crypto.SignerOpts) ([]byte, 
 	}
 	k.tok.mu.Lock()
 	defer k.tok.mu.Unlock()
-	if err := k.tok.ctx.SignInit(k.tok.sess, []*pkcs11.Mechanism{pkcs11.NewMechanism(mech, nil)}, k.handle); err != nil {
-		return nil, fmt.Errorf("pkcs11: sign: %w", err)
+	sig, err := k.sign(mech, msg)
+	if hsmLost(err) { // a new session, the key found again, one more try
+		_ = k.tok.ctx.CloseSession(k.tok.sess)
+		if err = k.tok.login(); err == nil {
+			if k.handle, err = k.tok.find(pkcs11.CKO_PRIVATE_KEY, k.label); err == nil {
+				sig, err = k.sign(mech, msg)
+			}
+		}
 	}
-	sig, err := k.tok.ctx.Sign(k.tok.sess, msg)
 	if err != nil || ed {
 		return sig, err
 	}

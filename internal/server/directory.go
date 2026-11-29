@@ -238,6 +238,11 @@ func (s *Server) syncGoogle(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// no users is more likely a narrowed admin role or an API hiccup than
+	// an empty organization: it must not deactivate everybody
+	if len(users) == 0 {
+		return "", errors.New("no users from Google, nothing changed")
+	}
 	groups, err := googleList[struct {
 		ID    string `json:"id"`
 		Email string `json:"email"`

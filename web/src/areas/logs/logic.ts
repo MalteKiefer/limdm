@@ -58,7 +58,8 @@ export function timeRange(s: LogSearch, now = Date.now()): { from: string; to: s
   return { from: new Date(to - rangeMs[r]).toISOString(), to: new Date(to).toISOString() }
 }
 
-const quote = (v: string) => (/[\s"]/.test(v) ? `"${v.replaceAll('"', '')}"` : v)
+/** A query value, quoted when it holds spaces or quotes. */
+export const quote = (v: string) => (/[\s"]/.test(v) ? `"${v.replaceAll('"', '')}"` : v)
 
 /** The query the server gets: the typed query plus the filter fields. */
 export function buildQuery(s: LogSearch): string {

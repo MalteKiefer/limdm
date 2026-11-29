@@ -53,9 +53,9 @@ func newestVersion(list []string) string {
 func (s *Server) updateStats(ctx context.Context, sess session) (statsUpdates, error) {
 	var st statsUpdates
 	scope, args := scopeCond(sess, 1)
-	err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE x.n > 0)::int, coalesce(sum(x.n), 0)::int,
+	err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE x.n > 0)::int, least(coalesce(sum(x.n), 0), 2147483647)::int,
 			count(*) FILTER (WHERE x.n > 0 AND x.since < now() - interval '14 days')::int
-		FROM (SELECT coalesce(substring(c->>'detail' from '^(\d+) security updates')::int, 0) AS n,
+		FROM (SELECT coalesce(substring(c->>'detail' from '^(\d{1,6}) security updates')::int, 0) AS n,
 				CASE WHEN c->>'status' = 'fail' THEN (SELECT h.at FROM compliance_changes h WHERE h.device_id = d.id AND h.check_id = $1 ORDER BY h.id DESC LIMIT 1) END AS since
 			FROM devices d CROSS JOIN LATERAL jsonb_array_elements(d.checks) c
 			WHERE NOT d.retired AND c->>'id' = $1 AND `+scope+`) x`, append([]any{securityCheck}, args...)...).

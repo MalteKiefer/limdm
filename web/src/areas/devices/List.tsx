@@ -34,6 +34,7 @@ export function DevicesPage() {
   const list = useDeviceList(q, sort)
   const facets = useFacets(q)
   const [vis, setVis] = useColumnVisibility('devices')
+  const canExport = useCan('audit')
   const [selection, setSelection] = useState<RowSelectionState>({})
   const [pkg, setPkg] = useState('')
   const rows = useMemo(() => list.data?.pages.flatMap((p) => p.items) ?? [], [list.data])
@@ -47,7 +48,8 @@ export function DevicesPage() {
     values: (facets.data?.facets[k] ?? []).map((v) => ({ value: k === 'status' ? v.value.replace(' ', '-') : v.value, count: v.count, label: k === 'status' ? t(`status.${v.value}` as MessageKey) : undefined })),
   }))
   const chooser = columns.filter((c) => c.id !== 'hostname').map((c) => ({ id: c.id as string, label: c.meta?.label ?? '' }))
-  const selected = Object.keys(selection).filter((id) => selection[id])
+  // Only listed rows: a selection made under another filter must not reach hidden devices.
+  const selected = rows.filter((r) => selection[r.id]).map((r) => r.id)
   return (
     <div className="flex flex-col gap-[var(--gap)]">
       <PageHeader
@@ -55,12 +57,16 @@ export function DevicesPage() {
         sub={facets.data ? t('devices.count', { count: facets.data.total }) : undefined}
         actions={
           <>
-            <a className="btn" href="/api/v1/exports/inventory.csv">
-              <Download size={15} aria-hidden /> {t('devices.export.inventory')}
-            </a>
-            <a className="btn" href="/api/v1/exports/packages.csv">
-              <Download size={15} aria-hidden /> {t('devices.export.packages')}
-            </a>
+            {canExport && (
+              <>
+                <a className="btn" href="/api/v1/exports/inventory.csv">
+                  <Download size={15} aria-hidden /> {t('devices.export.inventory')}
+                </a>
+                <a className="btn" href="/api/v1/exports/packages.csv">
+                  <Download size={15} aria-hidden /> {t('devices.export.packages')}
+                </a>
+              </>
+            )}
             <Link to="/devices/enroll" className="btn btn-primary">
               <Plus size={15} aria-hidden /> {t('devices.add')}
             </Link>
@@ -136,7 +142,7 @@ export function DevicesPage() {
                   }
                 />
               }
-              detail={active && <DeviceSheet d={active} onClose={() => go({ sel: undefined })} onPrev={idx > 0 ? () => go({ sel: rows[idx - 1].id }) : undefined} onNext={idx < rows.length - 1 ? () => go({ sel: rows[idx + 1].id }) : undefined} />}
+              detail={active && <DeviceSheet key={active.id} d={active} onClose={() => go({ sel: undefined })} onPrev={idx > 0 ? () => go({ sel: rows[idx - 1].id }) : undefined} onNext={idx < rows.length - 1 ? () => go({ sel: rows[idx + 1].id }) : undefined} />}
             />
           )}
         </div>

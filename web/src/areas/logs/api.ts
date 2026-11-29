@@ -1,5 +1,5 @@
 // TanStack Query hooks of the Logs area; keys start with 'logs'.
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { keepPreviousData, useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, unwrap, type Schemas } from '../../api/client'
 import { saveBlob } from '../../components/download'
 import { tailDelay, type apiParams } from './logic'
@@ -27,12 +27,14 @@ export function useLogs(p: Params, live: boolean) {
     queryFn: ({ pageParam }) => unwrap(api.GET('/api/v1/logs', { params: { query: { ...p, limit: 200, cursor: pageParam || undefined } } })),
     getNextPageParam: (pg) => pg.next_cursor || undefined,
     refetchInterval: (q) => (live ? tailDelay(q.state.fetchFailureCount) : false),
+    // the live window moves every minute (new key): keep the lines meanwhile
+    placeholderData: live ? keepPreviousData : undefined,
     retry: live ? 0 : 1,
   })
 }
 
 export const useHistogram = (p: Params, live: boolean) =>
-  useQuery({ queryKey: keys.hist(p), queryFn: () => unwrap(api.GET('/api/v1/logs/histogram', { params: { query: p } })), refetchInterval: (q) => (live ? tailDelay(q.state.fetchFailureCount) * 2 : false) })
+  useQuery({ queryKey: keys.hist(p), queryFn: () => unwrap(api.GET('/api/v1/logs/histogram', { params: { query: p } })), placeholderData: live ? keepPreviousData : undefined, refetchInterval: (q) => (live ? tailDelay(q.state.fetchFailureCount) * 2 : false) })
 
 export const useFacets = (p: Params) => useQuery({ queryKey: keys.facets(p), queryFn: () => unwrap(api.GET('/api/v1/logs/facets', { params: { query: p } })), staleTime: 60_000 })
 

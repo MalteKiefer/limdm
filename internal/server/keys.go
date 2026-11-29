@@ -19,7 +19,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"time"
 
@@ -689,7 +688,7 @@ func (s *Server) keyNotice(n notice) {
 		return
 	}
 	for _, c := range chans {
-		if len(c.Events) == 0 || slices.Contains(c.Events, n.Type) {
+		if channelWants(c, n) {
 			if err := s.deliver(ctx, c, n); err != nil {
 				s.log.Warn("notification not delivered", "channel", c.Name, "err", err)
 			}

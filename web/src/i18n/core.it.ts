@@ -141,6 +141,7 @@ export default {
   'schema.addItem': 'Aggiungi voce',
   'schema.removeItem': 'Rimuovi voce {n}',
   'schema.addKey': 'Aggiungi chiave',
+  'schema.duplicateKey': 'Chiave duplicata',
   'schema.key': 'Chiave',
   'schema.value': 'Valore',
   'schema.chipsPlaceholder': 'Voce, Invio per aggiungere',

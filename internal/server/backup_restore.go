@@ -197,7 +197,8 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0`); err != nil {
+	// idle while the CA files and packages of the archive are written
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL idle_in_transaction_session_timeout = 0`); err != nil {
 		return err
 	}
 	current, err := dbTables(ctx, tx)
@@ -268,6 +269,9 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 			if !ok {
 				return errors.New("table not in the manifest")
 			}
+			if t.Name == "device_logs" {
+				return restoreLogs(ctx, tx, body, t.Columns)
+			}
 			_, err := tx.Conn().PgConn().CopyFrom(ctx, body, `COPY `+pgx.Identifier{t.Name}.Sanitize()+` (`+columnList(t.Columns)+`) FROM STDIN`)
 			return err
 		case "ca":
@@ -304,15 +308,52 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 		m.Name, m.CreatedAt, o.Window.Seconds()); err != nil {
 		return err
 	}
+	// schema_migrations now is the archive's: forget that this schema was
+	// applied, so the data migrations newer than the archive run below on
+	// the restored rows, not at some later upgrade on live data
+	if _, err := tx.Exec(ctx, `DELETE FROM schema_applied`); err != nil {
+		return err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	committed = true
+	if err := migrate(ctx, db); err != nil {
+		return fmt.Errorf("migrate the restored data: %w", err)
+	}
 	if err := placeStaged(staged, o.CADir); err != nil {
 		keep = true
 		return fmt.Errorf("database restored, but moving the CA files into %s failed; they are in %s: %w", o.CADir, staged, err)
 	}
 	return nil
+}
+
+// restoreLogs loads device_logs: a new database has none of its daily
+// partitions, so the rows go to a temporary table first and the
+// partitions of their days are created before they move over.
+func restoreLogs(ctx context.Context, tx pgx.Tx, body io.Reader, cols []string) error {
+	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE restore_logs (LIKE device_logs) ON COMMIT DROP`); err != nil {
+		return err
+	}
+	list := columnList(cols)
+	if _, err := tx.Conn().PgConn().CopyFrom(ctx, body, `COPY restore_logs (`+list+`) FROM STDIN`); err != nil {
+		return err
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT date_trunc('day', at, 'UTC') FROM restore_logs`)
+	if err != nil {
+		return err
+	}
+	days, err := pgx.CollectRows(rows, pgx.RowTo[time.Time])
+	if err != nil {
+		return err
+	}
+	for _, d := range days {
+		if err := ensureLogPartitions(ctx, tx, d, d); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO device_logs (`+list+`) SELECT `+list+` FROM restore_logs`)
+	return err
 }
 
 // ensureEmptyDir accepts a missing or empty directory (or any with force).
@@ -489,7 +530,10 @@ func (s *Server) replay(ctx context.Context, actor string, head int64, entries [
 			continue
 		}
 		if err := s.auditAction(ctx, actor, "backup.replay", e.Target, fmt.Sprintf("%s from audit entry #%d applied again after the restore", e.Action, e.ID), func(tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, sql, args...)
+			tag, err := tx.Exec(ctx, sql, args...)
+			if err == nil && tag.RowsAffected() > 0 && strings.HasPrefix(sql, "UPDATE devices SET retired=true") {
+				err = retireHistory(ctx, tx, e.Target) // comphistory.go
+			}
 			return err
 		}); err != nil {
 			return applied, manual, err
@@ -782,6 +826,12 @@ func (s *Server) restoreTest(ctx context.Context, actor string, open func() (io.
 // checks the audit chain and the sealed settings secret.
 func checkRestored(ctx context.Context, cfg Config, log *slog.Logger, dbURL, caDir string) (string, error) {
 	cfg.DatabaseURL, cfg.CADir = dbURL, caDir
+	// OpenKeys sets the process wide audit and item keys to the archive's;
+	// the live server records the result with its own keys afterwards
+	prevKey, prevFrom, prevKeys, prevCur, prevItem, prevItemPrev := auditKey, auditKeyedFrom, auditKeys, auditKeyCur, itemKey, itemPrevKey
+	defer func() {
+		auditKey, auditKeyedFrom, auditKeys, auditKeyCur, itemKey, itemPrevKey = prevKey, prevFrom, prevKeys, prevCur, prevItem, prevItemPrev
+	}()
 	rs, err := OpenKeys(ctx, cfg, log)
 	if err != nil {
 		return "", fmt.Errorf("open restored keys: %w", err)

@@ -39,8 +39,9 @@ type DesktopLogLine struct {
 
 // Masking is deliberately broad: anything that may carry a credential is
 // hidden. Script bodies and file contents are never shown, URLs lose their
-// user info (proxy credentials).
-var secretWords = []string{"secret", "password", "passphrase", "token", "private", "key", "credential", "auth",
+// user info (proxy credentials). Script params, environment variables of
+// root scripts, are hidden as a whole.
+var secretWords = []string{"secret", "pass", "pwd", "params", "token", "private", "key", "credential", "auth",
 	"psk", "pin", "apikey", "body", "content", "hash", "otp"}
 
 const masked = "••••••"
@@ -133,7 +134,7 @@ func certInfo(certs []api.Certificate) []api.CertInfo {
 // agentJournal returns the latest entries of the agent and its watchdog.
 func agentJournal(n int) []DesktopLogLine {
 	out, err := run(10*time.Second, "journalctl", "-u", agentUnit, "-u", "limdm-watchdog.service",
-		"-n", strconv.Itoa(n), "-o", "json", "--no-pager", "-q")
+		"-n", strconv.Itoa(n), "-o", "json", "--all", "--output-fields=MESSAGE,PRIORITY", "--no-pager", "-q") // --all: long messages are not null
 	if err != nil {
 		return nil
 	}

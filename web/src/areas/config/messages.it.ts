@@ -161,6 +161,7 @@ export default {
   'config.problem.noRules': 'Un ramo richiede almeno una regola.',
   'config.problem.badRule': 'L’operatore non è adatto all’attributo.',
   'config.problem.noValue': 'Valore mancante.',
+  'config.problem.badShape': 'Il JSON non è una mappa valida: nodi, rami o regole senza i campi previsti.',
   'config.field.os.id': 'Sistema operativo',
   'config.field.os.version': 'Versione del sistema',
   'config.field.arch': 'Architettura',

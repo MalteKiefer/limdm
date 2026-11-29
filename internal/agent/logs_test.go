@@ -315,3 +315,29 @@ func TestLogFilePatterns(t *testing.T) {
 		t.Errorf("duplicates: %v", got)
 	}
 }
+
+// A line longer than one read is shipped in pieces instead of stalling the
+// file; a short unfinished line still waits for its newline.
+func TestReadFileOverlongLine(t *testing.T) {
+	defer func(n int64) { readChunk = n }(readChunk)
+	readChunk = 8
+	p := filepath.Join(t.TempDir(), "x.log")
+	os.WriteFile(p, []byte("abcdefghijkl\nxy\nz"), 0o644)
+	f, _ := os.Open(p)
+	defer f.Close()
+	var got []string
+	cur := fileCursor{}
+	for range 5 {
+		lines, off, err := readFileFrom(f, "x", cur, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, l := range lines {
+			got = append(got, l.Message)
+		}
+		cur.Offset = off
+	}
+	if !slices.Equal(got, []string{"abcdefgh", "ijkl", "xy"}) || cur.Offset != 16 {
+		t.Fatalf("%q at %d", got, cur.Offset)
+	}
+}

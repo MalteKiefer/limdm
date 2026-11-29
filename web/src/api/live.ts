@@ -4,7 +4,7 @@
 //   ['devices', ...]  ['stats', ...]  ['activity', ...]  ['approvals', ...]
 import { QueryClient } from '@tanstack/react-query'
 import { useSyncExternalStore } from 'react'
-import { ApiError } from './client'
+import { api, ApiError } from './client'
 
 export const queryClient = new QueryClient({
   defaultOptions: {
@@ -46,46 +46,90 @@ function parse<T>(e: Event): T | null {
   }
 }
 
-/** Opens the stream; the returned function closes it. EventSource reconnects by itself. */
+/**
+/**
+ * Second parts of device query keys followed by an id: ['devices', kind, id, ...].
+ * A check in refreshes only those of the devices it names; 'shell' is keyed
+ * by session and polls by itself.
+ */
+const perDevice = new Set(['detail', 'packages', 'timeline', 'shells', 'firewall', 'workloads', 'updates', 'shell'])
+
+/**
+ * Opens the stream; the returned function closes it. EventSource retries a
+ * dropped connection by itself, but an answer other than 200 (429, 502 in a
+ * deploy, 401) closes it for good: then it is opened again after a backoff,
+ * and a 401 found on the way sends the browser to the login page.
+ */
 export function startLive(qc: QueryClient = queryClient) {
   if (typeof EventSource === 'undefined') return () => {}
-  const es = new EventSource('/api/v1/events/stream')
+  let es: EventSource | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
-  // check ins arrive in bursts: refetch at most every two seconds
-  const devicesChanged = () => {
+  let slow: ReturnType<typeof setTimeout> | undefined
+  let retry: ReturnType<typeof setTimeout> | undefined
+  let backoff = 2000
+  const changed = new Set<string>()
+  // check ins arrive in bursts: the queries of the devices that checked in
+  // refetch at most every two seconds, lists and stats every ten
+  const devicesChanged = (e: Event) => {
+    const d = parse<{ id?: string }>(e)
+    if (d?.id) changed.add(d.id)
     timer ??= setTimeout(() => {
       timer = undefined
-      void qc.invalidateQueries({ queryKey: ['devices'] })
-      void qc.invalidateQueries({ queryKey: ['stats'] })
+      const ids = new Set(changed)
+      changed.clear()
+      void qc.invalidateQueries({ queryKey: ['devices'], predicate: (q) => q.queryKey[1] !== 'shell' && perDevice.has(String(q.queryKey[1])) && ids.has(String(q.queryKey[2])) })
     }, 2000)
+    slow ??= setTimeout(() => {
+      slow = undefined
+      void qc.invalidateQueries({ queryKey: ['devices'], predicate: (q) => !perDevice.has(String(q.queryKey[1])) })
+      void qc.invalidateQueries({ queryKey: ['stats'] })
+    }, 10_000)
   }
-  es.onopen = () => {
-    state = 'live'
-    emit()
+  const open = () => {
+    const s = new EventSource('/api/v1/events/stream')
+    es = s
+    s.onopen = () => {
+      backoff = 2000
+      state = 'live'
+      emit()
+    }
+    s.onerror = () => {
+      if (s.readyState !== EventSource.CLOSED) {
+        state = 'connecting'
+        emit()
+        return
+      }
+      state = 'offline'
+      emit()
+      s.close()
+      // the session middleware sends a 401 to the login page
+      void api.GET('/api/v1/me').catch(() => {})
+      retry = setTimeout(open, backoff)
+      backoff = Math.min(backoff * 2, 60_000)
+    }
+    s.addEventListener('device', devicesChanged)
+    s.addEventListener('activity', (e) => {
+      const a = parse<ActivityEvent>(e)
+      if (!a) return
+      recent = [a, ...recent].slice(0, 30)
+      emit()
+      void qc.invalidateQueries({ queryKey: ['activity'] })
+    })
+    s.addEventListener('inbox', (e) => {
+      const v = parse<{ pending: number; requests?: number }>(e)
+      if (!v) return
+      pending = v.pending + (v.requests ?? 0)
+      emit()
+      void qc.invalidateQueries({ queryKey: ['approvals'] })
+      void qc.invalidateQueries({ queryKey: ['stats', 'attention'] })
+      void qc.invalidateQueries({ queryKey: ['config', 'software'] })
+    })
   }
-  es.onerror = () => {
-    state = es.readyState === EventSource.CLOSED ? 'offline' : 'connecting'
-    emit()
-  }
-  es.addEventListener('device', devicesChanged)
-  es.addEventListener('activity', (e) => {
-    const a = parse<ActivityEvent>(e)
-    if (!a) return
-    recent = [a, ...recent].slice(0, 30)
-    emit()
-    void qc.invalidateQueries({ queryKey: ['activity'] })
-  })
-  es.addEventListener('inbox', (e) => {
-    const v = parse<{ pending: number; requests?: number }>(e)
-    if (!v) return
-    pending = v.pending + (v.requests ?? 0)
-    emit()
-    void qc.invalidateQueries({ queryKey: ['approvals'] })
-    void qc.invalidateQueries({ queryKey: ['stats', 'attention'] })
-    void qc.invalidateQueries({ queryKey: ['config', 'software'] })
-  })
+  open()
   return () => {
     clearTimeout(timer)
-    es.close()
+    clearTimeout(slow)
+    clearTimeout(retry)
+    es?.close()
   }
 }

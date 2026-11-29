@@ -128,7 +128,8 @@ func auditTokenFailure() bool {
 // minute.
 func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (apiCaller, bool) {
 	ctx := r.Context()
-	tok, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	ok = ok && strings.EqualFold(scheme, "Bearer") // RFC 9110 11.1: the scheme is case insensitive
 	th := sha(tok)
 	src := "apifail:" + rateKey(r)
 	key := src + ":" + hex.EncodeToString(th[:8])
@@ -190,7 +191,7 @@ func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (apiCaller, bool
 
 // deny refuses a request the token's role does not allow, and audits it.
 func (s *Server) deny(w http.ResponseWriter, r *http.Request, c apiCaller, msg string) {
-	if err := s.auditAction(r.Context(), c.actor(), "api.denied", r.Method+" "+r.URL.Path, "role="+c.Role+" read_only="+strconv.FormatBool(c.ReadOnly), nil); err != nil {
+	if err := s.auditAction(r.Context(), c.actor(), "api.denied", r.Method+" "+truncate(r.URL.Path, 200), "role="+c.Role+" read_only="+strconv.FormatBool(c.ReadOnly), nil); err != nil {
 		s.log.Error("audit api.denied", "err", err)
 	}
 	problem(w, http.StatusForbidden, msg)
@@ -437,7 +438,7 @@ func (s *Server) createAPIToken(ctx context.Context, sess session, t tokenSpec) 
 	if t.Role == "admin" && s.settings().FourEyes { // four eyes: the approver gets the token once (foureyes.go)
 		aid, err := s.requestApproval(ctx, sess, "token.add", t.Name, ta, "")
 		if err != nil {
-			return bad(err.Error())
+			return "", 0, err
 		}
 		return "", 0, approvalPending(aid)
 	}
@@ -713,12 +714,10 @@ func (s *Server) apiDevicePatch(w http.ResponseWriter, r *http.Request, c apiCal
 			problemField(w, http.StatusUnprocessableEntity, "blueprint_id", "blueprint_id must be a number or null")
 			return
 		}
-		if !s.tenantOwns(ctx, c.sess(), "blueprints", *bpID, true) {
-			problemField(w, http.StatusUnprocessableEntity, "blueprint_id", "unknown blueprint")
-			return
-		}
+		// the device's tenant decides, not the caller's (a super admin sees all)
 		var ok bool
-		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprints WHERE id=$1)`, *bpID).Scan(&ok); err != nil || !ok {
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprints b JOIN devices d ON d.id=$2
+			WHERE b.id=$1 AND (b.tenant_id=d.tenant_id OR b.tenant_id=1 AND b.shared))`, *bpID, id).Scan(&ok); err != nil || !ok {
 			problemField(w, http.StatusUnprocessableEntity, "blueprint_id", "unknown blueprint")
 			return
 		}
@@ -850,8 +849,13 @@ func (s *Server) apiCommandCreate(w http.ResponseWriter, r *http.Request, c apiC
 	}
 	if s.needsApproval(body.Type, payload) { // four eyes: an admin decides in the console
 		aid, err := s.requestApproval(ctx, c.sess(), "command", id, commandApproval{Type: body.Type, Payload: payload}, strings.TrimSpace(form.Get("reason")))
+		var fe *fieldError
+		if errors.As(err, &fe) {
+			problemField(w, http.StatusUnprocessableEntity, "params.reason", fe.Msg)
+			return
+		}
 		if err != nil {
-			problemField(w, http.StatusUnprocessableEntity, "params.reason", err.Error())
+			s.apiFail(w, err)
 			return
 		}
 		w.Header().Set("Location", "/api/v1/approvals/"+strconv.FormatInt(aid, 10))
@@ -987,7 +991,7 @@ func (s *Server) apiItemGet(w http.ResponseWriter, r *http.Request, c apiCaller)
 		problem(w, http.StatusNotFound, "library item not found")
 		return
 	}
-	it, err := collectOne(r.Context(), s.db, scanItem, `SELECT id, name, type, description, payload FROM library_items WHERE id=$1`, id)
+	it, err := s.itemWithETag(r.Context(), w, id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		problem(w, http.StatusNotFound, "library item not found")
 		return
@@ -996,9 +1000,26 @@ func (s *Server) apiItemGet(w http.ResponseWriter, r *http.Request, c apiCaller)
 		s.apiFail(w, err)
 		return
 	}
-	maskItem(&it)
-	s.setETag(r.Context(), w, "library_items", id)
 	writeJSON(w, it)
+}
+
+// itemWithETag reads library item id (masked) and sets its ETag from the
+// same row, so body and entity tag never belong to different saves.
+func (s *Server) itemWithETag(ctx context.Context, w http.ResponseWriter, id int64) (api.LibraryItem, error) {
+	var at time.Time
+	it, err := collectOne(ctx, s.db, func(row pgx.CollectableRow) (api.LibraryItem, error) {
+		var it api.LibraryItem
+		var raw []byte
+		err := row.Scan(&it.ID, &it.Name, &it.Type, &it.Description, &raw, &at)
+		it.Payload = raw
+		return it, err
+	}, `SELECT id, name, type, description, payload, updated_at FROM library_items WHERE id=$1`, id)
+	if err != nil {
+		return it, err
+	}
+	maskItem(&it)
+	w.Header().Set("ETag", etagOf(at))
+	return it, nil
 }
 
 // apiItemSave creates (POST) or replaces (PUT) a library item through the
@@ -1044,9 +1065,12 @@ func (s *Server) apiItemSave(w http.ResponseWriter, r *http.Request, c apiCaller
 		status = http.StatusCreated
 		w.Header().Set("Location", "/api/v1/library-items/"+strconv.FormatInt(it.ID, 10))
 	}
-	maskItem(&it)
-	s.setETag(r.Context(), w, "library_items", it.ID)
-	writeJSONStatus(w, status, it)
+	saved, err := s.itemWithETag(r.Context(), w, it.ID) // the stored row and its ETag, read together
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	writeJSONStatus(w, status, saved)
 }
 
 func (s *Server) apiItemDelete(w http.ResponseWriter, r *http.Request, c apiCaller) {

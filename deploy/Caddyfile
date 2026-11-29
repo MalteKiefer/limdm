@@ -6,7 +6,10 @@ mdm.example.com {
 	encode zstd gzip
 
 	header -Server
-	request_body {
+	# package uploads may be as large as the upload limit under Settings
+	# (512 MiB by default); the server enforces it, every other request 1 MiB
+	@forms not path /api/v1/packages /software/packages
+	request_body @forms {
 		max_size 2MB
 	}
 

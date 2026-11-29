@@ -52,7 +52,8 @@ export function JsonEditor({ value, onChange, label, rows = 18, readOnly }: { va
             const el = e.currentTarget
             const s = el.selectionStart
             const next = `${value.slice(0, s)}  ${value.slice(el.selectionEnd)}`
-            onChange(next, undefined)
+            const r = parseJSON(next)
+            onChange(next, r.ok ? r.value : undefined)
             requestAnimationFrame(() => el.setSelectionRange(s + 2, s + 2))
           }}
           className="min-w-0 flex-1 resize-y bg-transparent px-2 py-2 font-mono text-meta leading-5 outline-none"

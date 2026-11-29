@@ -91,6 +91,16 @@ func (s *Server) enforceCompliance(ctx context.Context, tx pgx.Tx, deviceID stri
 			Console: s.cfg.PublicURL + "/devices/" + deviceID}
 	}
 	if c.LockAfterHours > 0 && !locked && !now.Before(since.Add(time.Duration(c.LockAfterHours)*time.Hour)) {
+		// a manual action takes over: a lock that is still the last one, or
+		// an unlock during this episode (the helpdesk lets the user fix it)
+		var manual bool
+		if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT created_by <> 'policy' AND (type = 'lock' OR created_at >= $2) FROM commands
+			WHERE device_id=$1 AND type IN ('lock', 'unlock') ORDER BY id DESC LIMIT 1), false)`, deviceID, *since).Scan(&manual); err != nil {
+			return nil, err
+		}
+		if manual {
+			return ev, nil
+		}
 		if err := s.queuePolicyCommand(ctx, tx, deviceID, "lock", true); err != nil {
 			return nil, err
 		}

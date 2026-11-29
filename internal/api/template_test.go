@@ -21,6 +21,8 @@ func TestRenderTemplate(t *testing.T) {
 		`{{$n := 9}}{{range $n}}{{end}}`,        // same through a variable
 		`{{.Env}}`,                              // nothing else is reachable
 		`{{call .Hostname}}`,
+		`{{range .Tags}}{{with $}}{{range .Tags}}{{end}}{{end}}{{end}}`, // tags^depth loop
+		`{{replace (replace (replace (replace .ID "" "` + strings.Repeat("x", 100) + `") "" "` + strings.Repeat("x", 100) + `") "" "` + strings.Repeat("x", 100) + `") "" "` + strings.Repeat("x", 100) + `"}}`, // exponential growth
 	} {
 		if _, err := RenderTemplate(bad, v); err == nil {
 			t.Errorf("%s accepted", bad)

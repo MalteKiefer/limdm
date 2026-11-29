@@ -160,6 +160,7 @@ export default {
   'schema.addItem': 'Ajouter une entrée',
   'schema.removeItem': 'Retirer l’entrée {n}',
   'schema.addKey': 'Ajouter une clé',
+  'schema.duplicateKey': 'Clé en double',
   'schema.key': 'Clé',
   'schema.value': 'Valeur',
   'schema.chipsPlaceholder': 'Entrée, Entrée pour ajouter',

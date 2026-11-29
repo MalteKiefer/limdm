@@ -60,22 +60,32 @@ func parseSlots(dump string) ([]int, error) {
 	return slots, nil
 }
 
-// keepOnlyKey removes every key slot except the one key opens.
-func keepOnlyKey(dev, key string) error {
-	return withKeyFiles([]string{key}, func(f []string) error {
-		out, err := sh("cryptsetup", "open", "--test-passphrase", "--verbose", "--key-file", f[0], dev)
-		m := unlocked.FindStringSubmatch(out)
-		if err != nil || m == nil {
-			return fmt.Errorf("recovery key does not open %s", dev)
+// keepOnlyKey removes every key slot except those the keys open. The first
+// key (the escrowed recovery key) must open dev; the others are recovery keys
+// waiting for escrow (a rotation in the same check in), whose slot must
+// survive: once escrowed, escrowConfirmed removes the old key.
+func keepOnlyKey(dev string, keys ...string) error {
+	return withKeyFiles(keys, func(f []string) error {
+		keep := map[int]bool{}
+		for i := range f {
+			out, err := sh("cryptsetup", "open", "--test-passphrase", "--verbose", "--key-file", f[i], dev)
+			m := unlocked.FindStringSubmatch(out)
+			if err != nil || m == nil {
+				if i == 0 {
+					return fmt.Errorf("recovery key does not open %s", dev)
+				}
+				continue
+			}
+			n, _ := strconv.Atoi(m[1])
+			keep[n] = true
 		}
-		keep, _ := strconv.Atoi(m[1])
 		slots, err := activeSlots(dev)
 		if err != nil {
 			return err
 		}
 		var errs []error
 		for _, n := range slots {
-			if n == keep {
+			if keep[n] {
 				continue
 			}
 			if out, err := sh("cryptsetup", "luksKillSlot", "--batch-mode", "--key-file", f[0], dev, strconv.Itoa(n)); err != nil {
@@ -84,6 +94,18 @@ func keepOnlyKey(dev, key string) error {
 		}
 		return errors.Join(errs...)
 	})
+}
+
+// lostKeys are the keys whose slots lost mode keeps on the volume uuid: the
+// escrowed recovery key first, then keys of that volume waiting for escrow.
+func lostKeys(uuid, recovery string, pending []pendingKey) []string {
+	keys := []string{recovery}
+	for _, k := range pending {
+		if k.UUID == uuid && k.Key != "" && k.Key != recovery {
+			keys = append(keys, k.Key)
+		}
+	}
+	return keys
 }
 
 func (a *Agent) lostMode(payload string, attached []api.RecoveryKey) (string, error) {
@@ -95,6 +117,11 @@ func (a *Agent) lostMode(payload string, attached []api.RecoveryKey) (string, er
 	text := lostPrefix
 	if m := strings.TrimSpace(lm.Message); m != "" {
 		text += m + "\n"
+	}
+	if readFile(nologinFile) == nologinText { // locked before: "found" ends lost mode into this lock
+		if err := os.WriteFile(lockAfterLost, nil, 0o600); err != nil {
+			return "", err
+		}
 	}
 	if _, err := writeIfChanged(nologinFile, text, 0o644); err != nil {
 		return "", err
@@ -133,7 +160,7 @@ func (a *Agent) lostMode(payload string, attached []api.RecoveryKey) (string, er
 			report = append(report, v.Path+": no escrowed recovery key, key slots unchanged")
 			continue
 		}
-		if err := keepOnlyKey(v.Path, key); err != nil {
+		if err := keepOnlyKey(v.Path, lostKeys(v.UUID, key, a.state.PendingKeys)...); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", v.Path, err))
 			continue
 		}

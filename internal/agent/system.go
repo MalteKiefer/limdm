@@ -201,10 +201,23 @@ func writeIfChanged(path, content string, mode os.FileMode) (bool, error) {
 		tmp.Close()
 		return false, err
 	}
+	// synced before and after the rename: a crash leaves the old or the new
+	// file, never an empty one (XFS, ext4 without auto_da_alloc)
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return false, err
+	}
 	if err := tmp.Close(); err != nil {
 		return false, err
 	}
-	return true, os.Rename(tmp.Name(), path)
+	if err := os.Rename(tmp.Name(), path); err != nil {
+		return false, err
+	}
+	if d, err := os.Open(filepath.Dir(path)); err == nil {
+		_ = d.Sync() // not every file system syncs directories; the file itself is synced
+		d.Close()
+	}
+	return true, nil
 }
 
 // ---- package management ----
@@ -261,7 +274,7 @@ func (h *host) nativePackages() ([]api.Package, error) {
 	var pkgs []api.Package
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) >= 4 && strings.HasPrefix(f[0], "ii") && f[1] != "gpg-pubkey" {
+		if len(f) >= 4 && dpkgInstalled(f[0]) && f[1] != "gpg-pubkey" {
 			p := api.Package{Name: f[1], Version: f[2], Arch: f[3]}
 			if len(f) > 4 {
 				p.Source = sourceName(p.Name, f[4])
@@ -275,6 +288,10 @@ func (h *host) nativePackages() ([]api.Package, error) {
 	return pkgs, nil
 }
 
+// dpkgInstalled reads a dpkg Status-Abbrev: the second letter is the state,
+// the first only the wanted action ("hi" is a held, installed package).
+func dpkgInstalled(abbrev string) bool { return len(abbrev) >= 2 && abbrev[1] == 'i' }
+
 func (h *host) isInstalled(name string) bool {
 	// answered from the cached list while the package database is unchanged
 	h.cacheMu.Lock()
@@ -287,7 +304,7 @@ func (h *host) isInstalled(name string) bool {
 	switch h.family {
 	case "debian":
 		out, err := run(30*time.Second, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}", name)
-		return err == nil && strings.HasPrefix(out, "ii")
+		return err == nil && dpkgInstalled(out)
 	case "arch":
 		_, err := run(30*time.Second, "pacman", "-Q", "--", name)
 		return err == nil
@@ -306,10 +323,10 @@ func (h *host) aptUpdate() error {
 	if !h.aptStale.Swap(false) && time.Since(h.aptUpdated) < time.Hour {
 		return nil
 	}
-	out, err := run(10*time.Minute, "apt-get", "update", "-qq")
+	out, err := run(10*time.Minute, "apt-get", "update", "-q") // -q keeps the Hit/Get lines aptPartial reads
 	warn := ""
 	if err != nil {
-		if warn = aptEnterpriseOnly(out); warn == "" {
+		if warn = firstNonEmpty(aptEnterpriseOnly(out), aptPartial(out)); warn == "" {
 			h.aptStale.Store(true)
 			return err
 		}
@@ -317,6 +334,32 @@ func (h *host) aptUpdate() error {
 	h.aptWarn.Store(warn)
 	h.aptUpdated = time.Now()
 	return nil
+}
+
+// aptPartial returns a warning when apt-get update failed only for some
+// repositories: apt refreshed the other lists and keeps the old ones of the
+// failing repositories, so installs and updates go on. A general error
+// (lock, broken sources) or no refreshed list at all stays an error.
+func aptPartial(out string) string {
+	refreshed, first := false, ""
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		switch {
+		case strings.HasPrefix(line, "Hit:"), strings.HasPrefix(line, "Get:"):
+			refreshed = true
+		case !strings.HasPrefix(line, "E: "), strings.HasPrefix(line, "E: Some index files failed to download"):
+		case strings.HasPrefix(line, "E: Failed to fetch"), strings.HasPrefix(line, "E: The repository '"):
+			if first == "" {
+				first = line
+			}
+		default:
+			return ""
+		}
+	}
+	if !refreshed || first == "" {
+		return ""
+	}
+	return "apt-get update failed for some repositories, the others were refreshed: " + truncate(first, 200)
 }
 
 func (h *host) install(pkgs ...string) error {

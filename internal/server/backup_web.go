@@ -48,6 +48,13 @@ func (s *Server) changeBackup(ctx context.Context, sess session, what string, fn
 	if !backupAdmin(sess) {
 		return errBackupAdmin
 	}
+	// held from reading to storing: two changes at once (two admins, two
+	// instances) must not overwrite each other
+	unlock, err := clusterLock(ctx, s.db, lockSettings, 30*time.Second)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	c, err := s.backupConfig(ctx, s.db)
 	if err != nil {
 		return err
@@ -158,7 +165,8 @@ func (s *Server) testTarget(ctx context.Context, sess session, name string) (str
 	return note, nil
 }
 
-// deleteTarget removes a target no schedule uses; its archives stay.
+// deleteTarget removes a target no schedule and no log archive uses; its
+// archives stay.
 func (s *Server) deleteTarget(ctx context.Context, sess session, name string) error {
 	return s.changeBackup(ctx, sess, "target "+name+" removed", func(c *BackupConfig) error {
 		i := slices.IndexFunc(c.Targets, func(t StoreTarget) bool { return t.Name == name })
@@ -169,6 +177,16 @@ func (s *Server) deleteTarget(ctx context.Context, sess session, name string) er
 			if slices.Contains(sc.Targets, name) {
 				return &userError{http.StatusConflict, "Schedule " + sc.Name + " still uses this target; change the schedule first."}
 			}
+		}
+		if rt := s.rt.Load(); rt != nil && rt.set.Logs.ArchiveTarget == name {
+			return &userError{http.StatusConflict, "The log archive (Settings, Logs) still uses this target; change it first."}
+		}
+		var archived bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM log_archives WHERE target=$1)`, name).Scan(&archived); err != nil {
+			return err
+		}
+		if archived {
+			return &userError{http.StatusConflict, "Archived log days are stored on this target; they could no longer be restored or pruned."}
 		}
 		c.Targets = slices.Delete(c.Targets, i, i+1)
 		return nil

@@ -1,9 +1,10 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { useState } from 'react'
 import { describe, expect, it } from 'vitest'
 import { setPrefs } from '../lib/prefs'
 import { diffRows } from './diff'
 import { parseJSON } from './jsoneditor'
-import { validate, type JSONSchema } from './schemaform'
+import { SchemaForm, validate, type JSONSchema } from './schemaform'
 import { Field } from './form'
 
 setPrefs({ locale: 'en' })
@@ -58,5 +59,26 @@ describe('field', () => {
     expect(input.getAttribute('aria-invalid')).toBe('true')
     const ids = input.getAttribute('aria-describedby')!.split(' ')
     expect(ids.map((i) => document.getElementById(i)?.textContent)).toEqual(['Shown in lists', ' Must not be empty'])
+  })
+})
+
+describe('map editor', () => {
+  it('keeps both rows while a key is typed equal to another', () => {
+    const schema: JSONSchema = { type: 'object', properties: { labels: { type: 'object', additionalProperties: { type: 'string' } } } }
+    let last: Record<string, unknown> = {}
+    function Host() {
+      const [v, setV] = useState<Record<string, unknown>>({ labels: { a: 'x', ab: 'y' } })
+      const change = (n: Record<string, unknown>) => {
+        last = n
+        setV(n)
+      }
+      return <SchemaForm schema={schema} value={v} onChange={change} errors={{}} />
+    }
+    render(<Host />)
+    const second = () => screen.getAllByRole('textbox')[2] as HTMLInputElement
+    fireEvent.change(second(), { target: { value: 'a' } })
+    expect(screen.getAllByText('Duplicate key')).toHaveLength(2)
+    fireEvent.change(second(), { target: { value: 'ac' } })
+    expect(last.labels).toEqual({ a: 'x', ac: 'y' })
   })
 })

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -153,13 +154,19 @@ func (a *Agent) syncNftables() error {
 			return err
 		}
 	}
-	changed, err := writeIfChanged(nftFile, nftRuleset(wantRules(a.pol.Firewall, false, server), deny), 0o600)
-	if err != nil {
-		return err
-	}
-	if _, err := sh("nft", "list", "table", "inet", "limdm"); err != nil || changed {
-		// only LiMDM's table: the file deletes and recreates inet limdm
-		if _, err := sh("nft", "-f", nftFile); err != nil {
+	rules := nftRuleset(wantRules(a.pol.Firewall, false, server), deny)
+	if _, err := sh("nft", "list", "table", "inet", "limdm"); err != nil || readFile(nftFile) != rules {
+		// only LiMDM's table: the file deletes and recreates inet limdm. It
+		// replaces nftFile once loaded, so a failed load is tried again.
+		next := nftFile + ".new"
+		defer os.Remove(next)
+		if _, err := writeIfChanged(next, rules, 0o600); err != nil {
+			return err
+		}
+		if _, err := sh("nft", "-f", next); err != nil {
+			return err
+		}
+		if err := os.Rename(next, nftFile); err != nil {
 			return err
 		}
 		a.event("firewall: nftables table inet limdm loaded")

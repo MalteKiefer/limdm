@@ -22,7 +22,8 @@ var roles = []string{"admin", "helpdesk", "auditor"}
 
 // seedConsoleUsers adds the bootstrap OIDC users from the environment and
 // disables seeded users that were removed from it, so taking someone out of
-// LIMDM_ADMINS revokes their access at the next start. Changes made in the
+// LIMDM_ADMINS revokes their access at the next start; listed again, they
+// are enabled again with the listed role. Changes made in the
 // console win: such users are no longer managed by the environment.
 func (s *Server) seedConsoleUsers(ctx context.Context) error {
 	listed := []string{}
@@ -30,7 +31,7 @@ func (s *Server) seedConsoleUsers(ctx context.Context) error {
 		for _, email := range list {
 			listed = append(listed, email)
 			if _, err := s.db.Exec(ctx, `INSERT INTO console_users(email, role, from_env) VALUES ($1,$2,true)
-				ON CONFLICT (email) DO NOTHING`, email, role); err != nil {
+				ON CONFLICT (email) DO UPDATE SET disabled=false, role=EXCLUDED.role WHERE console_users.from_env`, email, role); err != nil {
 				return err
 			}
 		}
@@ -127,10 +128,11 @@ func (s *Server) consoleUsers(ctx context.Context, sess session) ([]consoleUser,
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[consoleUser])
 }
 
-// enabledAdminsExcept counts active admins other than login.
+// enabledAdminsExcept counts active admins other than login; group derived
+// accounts do not count, as in activeAdmins.
 func enabledAdminsExcept(ctx context.Context, tx pgx.Tx, login string) (int, error) {
 	var n int
-	err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND email<>$1)
+	err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND NOT from_group AND email<>$1)
 		+ (SELECT count(*) FROM local_admins WHERE role='admin' AND NOT disabled AND 'local:' || name <> $1)`, login).Scan(&n)
 	return n, err
 }
@@ -237,6 +239,21 @@ func (s *Server) currentRole(ctx context.Context, login string) string {
 	return role
 }
 
+// storedUserChange is the stored state of an account as a userChange; an
+// unknown account gives the zero value (updateUser answers not found).
+func (s *Server) storedUserChange(ctx context.Context, login string) (userChange, error) {
+	var c userChange
+	q, key := `SELECT role, disabled, scope_tags, scope_groups FROM console_users WHERE email=$1`, login
+	if name, ok := strings.CutPrefix(login, localPrefix); ok {
+		q, key = `SELECT role, disabled, scope_tags, scope_groups FROM local_admins WHERE name=$1`, name
+	}
+	err := s.db.QueryRow(ctx, q, key).Scan(&c.Role, &c.Disabled, &c.Tags, &c.Groups)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return c, err
+}
+
 // applyUserChange stores c; losing the last admin, or the second one while
 // four eyes approval is on, is refused.
 func (s *Server) applyUserChange(ctx context.Context, tx pgx.Tx, login string, c userChange) error {
@@ -269,6 +286,18 @@ func (s *Server) applyUserChange(ctx context.Context, tx pgx.Tx, login string, c
 		tag, err = tx.Exec(ctx, `UPDATE local_admins SET role=$2, disabled=$3, scope_tags=$4, scope_groups=$5, session_gen=session_gen+1 WHERE name=$1`,
 			name, c.Role, c.Disabled, c.Tags, c.Groups)
 	} else {
+		// a group derived account keeps the scope its group gave it: pinned
+		// without one it would see the whole fleet
+		var fromGroup bool
+		var claim []string
+		if err := tx.QueryRow(ctx, `SELECT from_group, oidc_groups FROM console_users WHERE email=$1`, login).Scan(&fromGroup, &claim); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		if fromGroup && c.Role != "admin" && len(c.Tags) == 0 && len(c.Groups) == 0 {
+			if _, tags := s.groupRole(ctx, login, claim); tags != nil {
+				c.Tags = tags
+			}
+		}
 		tag, err = tx.Exec(ctx, `UPDATE console_users SET role=$2, disabled=$3, scope_tags=$4, scope_groups=$5, from_env=false, from_group=false,
 			session_gen=session_gen+1 WHERE email=$1`, login, c.Role, c.Disabled, c.Tags, c.Groups)
 	}

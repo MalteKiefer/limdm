@@ -95,9 +95,7 @@ func (u Updates) EffectiveRules() []UpdateRule {
 	for _, s := range UpdateSources { // run order
 		for _, r := range rules {
 			if r.Source == s {
-				if r.Window == "" {
-					r.Window, r.Days = u.Window, firstNonNil(r.Days, u.Days)
-				}
+				r.Window, r.Days = cmpOr(r.Window, u.Window), firstNonNil(r.Days, u.Days)
 				out = append(out, r)
 			}
 		}

@@ -8,7 +8,10 @@ import { fmt } from '../i18n/format'
 import { addToken, formatToken, hasToken, removeToken, tokenize, trailing } from '../lib/query'
 import { cx } from '../lib/cx'
 
+/** A key of the query language; one ending in a dot (field.) is a prefix the user completes. */
 export type QueryKey = { key: string; help: string }
+
+const completion = (key: string) => (key.endsWith('.') ? key : key + ':')
 
 export function QueryBar({ value, onChange, keys, placeholder, label }: { value: string; onChange: (q: string) => void; keys: QueryKey[]; placeholder?: string; label?: string }) {
   const t = useT()
@@ -28,7 +31,7 @@ export function QueryBar({ value, onChange, keys, placeholder, label }: { value:
   const suggestions = typing != null && typing !== '' ? keys.filter((k) => k.key.startsWith(typing) && k.key !== typing) : []
   const showList = open && suggestions.length > 0
   const pick = (k: QueryKey) => {
-    setDraft(draft.slice(0, draft.length - (typing?.length ?? 0)) + k.key + ':')
+    setDraft(draft.slice(0, draft.length - (typing?.length ?? 0)) + completion(k.key))
     setActive(0)
   }
   const tokens = tokenize(value)
@@ -87,7 +90,7 @@ export function QueryBar({ value, onChange, keys, placeholder, label }: { value:
                 }}
                 className={cx('flex cursor-default items-baseline gap-3 rounded-md px-2 py-1.5', i === active && 'bg-surface-2')}
               >
-                <span className="font-mono text-body">{k.key}:</span>
+                <span className="font-mono text-body">{completion(k.key)}</span>
                 <span className="truncate text-meta text-muted">{k.help}</span>
               </li>
             ))}

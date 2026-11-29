@@ -36,10 +36,14 @@ type apiPilot struct {
 	At      time.Time `json:"at"`
 }
 
-// pilots lists the running pilots by the blueprint they test.
+// pilots lists the running pilots by the blueprint they test, with the
+// devices of the caller's tenant only: a pilot of a shared blueprint can
+// hold devices of other tenants.
 func (s *Server) pilots(ctx context.Context) (map[int64]apiPilot, error) {
-	rows, err := s.db.Query(ctx, `SELECT blueprint_id, pilot_id, array_agg(device_id ORDER BY device_id), min(created_by), min(created_at)
-		FROM blueprint_pilots GROUP BY 1, 2`)
+	cond, args := tenantDevices(ctx, 0)
+	rows, err := s.db.Query(ctx, `SELECT p.blueprint_id, p.pilot_id,
+		coalesce(array_agg(p.device_id ORDER BY p.device_id) FILTER (WHERE `+cond+`), '{}'), min(p.created_by), min(p.created_at)
+		FROM blueprint_pilots p JOIN devices d ON d.id = p.device_id GROUP BY 1, 2`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -155,7 +159,12 @@ func (s *Server) apiConfigPilotEnd(w http.ResponseWriter, r *http.Request, c api
 	}
 	if op == "promote" {
 		bp, err := scanBlueprint(s.db.QueryRow(ctx, `SELECT `+blueprintCols+` FROM blueprints WHERE id=$1`, id))
+		if err == nil && bp.Updated.After(p.At) {
+			// the pilot copy holds the map of its start: promoting it would revert this change
+			err = &userError{http.StatusConflict, "the blueprint was saved during the pilot: abort the pilot and start it again with the current map"}
+		}
 		if err == nil {
+			ctx := context.WithValue(ctx, ifMatchKey{}, etagOf(bp.Updated)) // nor a save from now on
 			var pilot blueprintRec
 			if pilot, err = scanBlueprint(s.db.QueryRow(ctx, `SELECT `+blueprintCols+` FROM blueprints WHERE id=$1`, p.ID)); err == nil {
 				bp.Tree = pilot.Tree

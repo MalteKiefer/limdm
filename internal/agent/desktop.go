@@ -100,7 +100,7 @@ type DesktopSystem struct {
 
 // DesktopRequest and DesktopResponse are the socket protocol (one JSON line each).
 type DesktopRequest struct {
-	Op         string `json:"op"` // status | info | sync | escrow | catalog | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end
+	Op         string `json:"op"` // status | info | sync | escrow | catalog | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end | sso-status | sso-confirm | pam-auth
 	App        string `json:"app,omitempty"`
 	Query      string `json:"query,omitempty"`   // search
 	Flatpak    string `json:"flatpak,omitempty"` // app-request-new
@@ -312,13 +312,21 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 // a remote session (SSH) is refused them. shell-end is among them: a remote
 // support session is ended by the person at the device, not by anyone who
 // can log in over SSH as that user.
-var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "sso-confirm", "reboot-defer", "shell-end"}
+var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "sso-confirm", "pam-auth", "reboot-defer", "shell-end"}
 
 func (d *desktopServer) handle(c *net.UnixConn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(2 * time.Minute)) // cryptsetup with argon2 takes a few seconds
 	uid, pid, err := peerCred(c)
-	if err != nil || !activeLocalUser(uid) {
+	if err != nil {
+		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed"})
+		return
+	}
+	// the cgroup is read first, before the peer can exit and its pid be
+	// reused; unreadable counts as remote
+	cgroup := readFile("/proc/" + strconv.Itoa(int(pid)) + "/cgroup")
+	local, other := userSessions(uid)
+	if !local {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed"})
 		return
 	}
@@ -334,7 +342,7 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 	// the active local session is checked per uid; a process of the same
 	// user in an SSH session may read status but not change anything and
 	// gets no journal lines
-	req.remote = remoteProcess(pid)
+	req.remote = remotePeer(cgroup, other)
 	if slices.Contains(desktopChangingOps, req.Op) && req.remote {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed from a remote session, use the device itself"})
 		return
@@ -417,7 +425,13 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		if err != nil {
 			return DesktopResponse{Error: "unknown user"}
 		}
-		return d.ssoOp(u.Username, req.Op == "sso-confirm")
+		return d.ssoOp(u.Username, req.Op == "sso-confirm", "")
+	case "pam-auth": // the PAM hook of a screen locker running as the user
+		u, err := user.LookupId(itoa(uid))
+		if err != nil {
+			return DesktopResponse{Error: "unknown user"}
+		}
+		return d.pamAuth(u.Username, req.Passphrase)
 	case "app-request-new":
 		name := itoa(uid)
 		if u, err := user.LookupId(name); err == nil {
@@ -536,32 +550,54 @@ func queueEscrow(k pendingKey) error {
 	return withEscrowRequests(func(ks []pendingKey) ([]pendingKey, error) { return append(ks, k), nil })
 }
 
-// activeLocalUser reports whether uid has an active, non-remote session.
-func activeLocalUser(uid uint32) bool {
+// userSessions reports whether uid has an active local session at a seat
+// (local), and whether it has a remote session or one without a seat other
+// than its systemd user manager (other: SSH, cron). logind reports every
+// seatless session as active, so the seat is what proves a person at the
+// device.
+func userSessions(uid uint32) (local, other bool) {
 	if uid == 0 {
-		return true
+		return true, false
 	}
 	if !hasCmd("loginctl") {
 		// no logind (OpenRC without elogind): the user must run something on
 		// a virtual console, which only someone at the device can. A process
 		// environment (DISPLAY) proves nothing: ssh -X or any user sets it.
-		return onVirtualConsole(uid)
+		return onVirtualConsole(uid), false
 	}
 	out, err := sh("loginctl", "list-sessions", "--no-legend")
 	if err != nil {
-		return false
+		return false, false
 	}
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 || f[1] != itoa(uid) || !sessionIDRe.MatchString(f[0]) {
 			continue
 		}
-		props, err := sh("loginctl", "show-session", f[0], "-p", "Active", "-p", "Remote")
-		if err == nil && strings.Contains(props, "Active=yes") && strings.Contains(props, "Remote=no") {
-			return true
+		props, err := sh("loginctl", "show-session", f[0], "-p", "Active", "-p", "Remote", "-p", "Seat", "-p", "Class")
+		if err != nil {
+			continue
+		}
+		l, o := sessionKind(props)
+		local, other = local || l, other || o
+	}
+	return local, other
+}
+
+// sessionKind classifies loginctl show-session output (Active, Remote,
+// Seat, Class): an active local user session at a seat, or a remote or
+// seatless one that is not the user manager.
+func sessionKind(props string) (local, other bool) {
+	p := map[string]string{}
+	for _, kv := range strings.Split(props, "\n") {
+		if k, v, ok := strings.Cut(strings.TrimSpace(kv), "="); ok {
+			p[k] = v
 		}
 	}
-	return false
+	if p["Remote"] != "no" || p["Seat"] == "" {
+		return false, !strings.HasPrefix(p["Class"], "manager")
+	}
+	return p["Active"] == "yes" && strings.HasPrefix(p["Class"], "user"), false
 }
 
 // onVirtualConsole reports whether a process of uid has a virtual console
@@ -606,7 +642,31 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 // ssoOp reports the company account state of a user and, with start, begins
 // a confirmation: the app shows URI and code, the agent waits for the
 // identity provider and records the confirmation.
-func (d *desktopServer) ssoOp(name string, start bool) DesktopResponse {
+// pamAuth makes the hook's checks for a screen locker running as the user
+// and starts the device flow; on success the typed password becomes the
+// local password (local_password mode). Without a running flow in the
+// answer the hook leaves the decision to pam_unix.
+func (d *desktopServer) pamAuth(name, pw string) DesktopResponse {
+	cfg, _, key, arg, flow := pamCheck(name, pw, time.Now())
+	if key != "" {
+		return DesktopResponse{Error: key, SSO: &SSOStatus{Error: arg}}
+	}
+	if !flow {
+		return DesktopResponse{OK: true}
+	}
+	if !cfg.LocalPassword {
+		pw = ""
+	}
+	resp := d.ssoOp(name, true, pw)
+	if resp.Error != "" {
+		return DesktopResponse{Error: "Login failed: %v", SSO: &SSOStatus{Error: resp.Error}}
+	}
+	return resp
+}
+
+// ssoOp reports and, with start, runs the SSO confirmation of name; a
+// non-empty localPW is set as the local password once it succeeds.
+func (d *desktopServer) ssoOp(name string, start bool, localPW string) DesktopResponse {
 	email, managed := readUsers()[name]
 	cfg, ok := readPAMPolicy()
 	if !managed || !ok || !cfg.Enabled {
@@ -634,7 +694,7 @@ func (d *desktopServer) ssoOp(name string, start bool) DesktopResponse {
 		f = &ssoFlow{running: true, started: now}
 		d.flows[name] = f
 		d.mu.Unlock()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+		ctx, cancel := context.WithTimeout(idpContext(context.Background(), agentProxy), 10*time.Minute)
 		startCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 		flow, err := startDeviceFlow(startCtx, cfg.Login)
 		stop()
@@ -648,6 +708,9 @@ func (d *desktopServer) ssoOp(name string, start bool) DesktopResponse {
 		go func() {
 			defer cancel()
 			err := flow.finish(ctx, cfg.Login, email)
+			if err == nil && localPW != "" {
+				err = setLocalPassword(name, localPW)
+			}
 			if err == nil {
 				err = recordSSO(name, time.Now())
 			}

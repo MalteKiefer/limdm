@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -41,6 +42,17 @@ func TestPresetExport(t *testing.T) {
 	if _, _, err := presetExport("kind=audit.csv&days=-1", now); err == nil {
 		t.Fatal("negative days passed")
 	}
+	if _, q, err := presetExport("kind=evidence.pdf&days=30", now); err != nil || q.Encode() != "days=30" {
+		t.Fatalf("evidence days: %s %v", q.Encode(), err)
+	}
+	// the export buffer stops at its limit instead of holding everything
+	b := &bufferWriter{h: http.Header{}, max: 10}
+	if _, err := b.Write([]byte("12345678")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.Write([]byte("12345678")); err == nil || !b.over || b.buf.Len() != 8 {
+		t.Fatalf("over the limit: %v %v %d", err, b.over, b.buf.Len())
+	}
 }
 
 func TestAppReportSchedules(t *testing.T) {
@@ -51,6 +63,15 @@ func TestAppReportSchedules(t *testing.T) {
 	}
 	var chanID int64
 	db.QueryRow(ctx, `SELECT id FROM notification_channels`).Scan(&chanID)
+	// a secret that does not open leaves the other channels working
+	db.Exec(ctx, `INSERT INTO notification_channels(name, kind, config, secret, events, enabled) VALUES ('broken', 'slack', '{}', 'bm90IHNlYWxlZA==', '{}', true)`)
+	if on, err := s.loadChannels(ctx, true); err != nil || len(on) != 1 || on[0].ID != chanID {
+		t.Fatalf("delivery channels: %+v %v", on, err)
+	}
+	if all, err := s.loadChannels(ctx, false); err != nil || len(all) != 2 {
+		t.Fatalf("listed channels: %+v %v", all, err)
+	}
+	db.Exec(ctx, `DELETE FROM notification_channels WHERE name='broken'`)
 	code, body := call(dashAuditor, "POST", "/api/v1/views", `{"list":"reports","name":"Inventory weekly","query":"kind=inventory.csv"}`)
 	var v savedView
 	if json.Unmarshal([]byte(body), &v); code != 201 {
@@ -65,6 +86,16 @@ func TestAppReportSchedules(t *testing.T) {
 	}
 	if code, body := call(dashAuditor, "POST", "/api/v1/report-schedules", strings.Replace(in, `"emails":[]`, `"emails":["a@b.de"]`, 1)); code != 422 || !strings.Contains(body, "e-mail channel") {
 		t.Fatalf("emails without a mail channel: %d %s", code, body)
+	}
+	// e-mail only: the all tenants view mails through a global channel, never a tenant's
+	mailOnly := strings.Replace(strings.Replace(in, `"emails":[]`, `"emails":["ciso@example.com"]`, 1), `"channels":[`+itoa(chanID)+`]`, `"channels":[]`, 1)
+	db.Exec(ctx, `INSERT INTO notification_channels(name, kind, config, secret, events, enabled, tenant_id) VALUES ('acme mail', 'email', '{}', '', '{}', true, 1)`)
+	if code, body := call(dashAuditor, "POST", "/api/v1/report-schedules", mailOnly); code != 422 || !strings.Contains(body, "e-mail channel") {
+		t.Fatalf("emails through a tenant channel: %d %s", code, body)
+	}
+	db.Exec(ctx, `INSERT INTO notification_channels(name, kind, config, secret, events, enabled) VALUES ('ops mail', 'email', '{}', '', '{}', true)`)
+	if code, body := call(dashAuditor, "POST", "/api/v1/report-schedules", mailOnly); code != 200 || !strings.Contains(body, `"channels":[]`) {
+		t.Fatalf("emails only: %d %s", code, body)
 	}
 	var sch reportSchedule
 	code, body = call(dashAuditor, "POST", "/api/v1/report-schedules", in)

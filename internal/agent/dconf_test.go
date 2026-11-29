@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -25,5 +27,21 @@ func TestDconfFiles(t *testing.T) {
 	ok := api.LibraryItem{Name: "x", Type: api.TypeDconf, Payload: []byte(`{"settings":{"/org/gnome/desktop/interface/clock-show-seconds":"true"},"locks":["/org/gnome/desktop/interface/"]}`)}
 	if err := ok.Validate(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A database never compiled (a failed install or update) is retried.
+func TestDconfStale(t *testing.T) {
+	defer func(p string) { dconfLocalDB = p }(dconfLocalDB)
+	dconfLocalDB = filepath.Join(t.TempDir(), "local")
+	if !dconfStale() {
+		t.Fatal("missing database not stale")
+	}
+	os.WriteFile(dconfLocalDB, nil, 0o644)
+	if exists(dconfCustom) {
+		t.Skip("dconf keyfiles on this host")
+	}
+	if dconfStale() {
+		t.Fatal("fresh database stale")
 	}
 }

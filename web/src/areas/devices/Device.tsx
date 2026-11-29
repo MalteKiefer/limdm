@@ -218,7 +218,9 @@ function Notices({ d }: { d: DeviceDetail }) {
       <>
         <strong>{t(protectiveKey[p.type] ?? 'devices.prot.uninstall')}</strong>
         <span>{t('devices.prot.by', { by: p.by, at: dateTime(p.at) })}</span>
-        <Badge tone={p.status === 'ok' ? 'ok' : p.status === 'failed' ? 'bad' : 'warn'}>{t(p.status === 'ok' ? 'devices.prot.done' : p.status === 'failed' ? 'devices.prot.failed' : 'devices.prot.waiting')}</Badge>
+        <Badge tone={p.status === 'ok' ? 'ok' : p.status === 'failed' || p.status === 'expired' ? 'bad' : 'warn'}>
+          {t(p.status === 'ok' ? 'devices.prot.done' : p.status === 'failed' ? 'devices.prot.failed' : p.status === 'expired' ? 'devices.cstatus.expired' : 'devices.prot.waiting')}
+        </Badge>
       </>,
     )
   if (d.tampered_at)
@@ -452,6 +454,7 @@ function Refs({ list }: { list?: string[] }) {
 
 function Compliance({ d }: { d: DeviceDetail }) {
   const t = useT()
+  const audit = useCan('audit')
   const checks = d.check_results as Check[]
   return (
     <div className="flex flex-col gap-3">
@@ -459,9 +462,11 @@ function Compliance({ d }: { d: DeviceDetail }) {
         <Link className="btn" to="/compliance/exceptions" search={{ new: checks.find((c) => c.status === 'fail')?.id ?? '1' }}>
           {t('devices.comp.exception')}
         </Link>
-        <a className="btn" href="/api/v1/exports/compliance.csv">
-          <Download size={14} aria-hidden /> {t('devices.comp.evidence')}
-        </a>
+        {audit && (
+          <a className="btn" href="/api/v1/exports/compliance.csv">
+            <Download size={14} aria-hidden /> {t('devices.comp.evidence')}
+          </a>
+        )}
       </div>
       {!checks.length ? (
         <div className="card">

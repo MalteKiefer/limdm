@@ -5,7 +5,7 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { ArrowRight, Download, History, Search, ShieldCheck, ShieldOff } from 'lucide-react'
 import { useCallback, useMemo } from 'react'
 import { useMe, useCan } from '../../api/me'
-import { Bullet, ChartFrame, EChart, Sparkline, baseOption, type Colors } from '../../components/charts'
+import { Bullet, ChartFrame, EChart, Sparkline, baseOption, escapeHTML, type Colors } from '../../components/charts'
 import { DataGrid, type GridColumn } from '../../components/datagrid'
 import { SideSheet, SplitView } from '../../components/layout'
 import { EmptyState, ErrorState, LoadingState } from '../../components/states'
@@ -481,7 +481,8 @@ function Heatmap({ group, onGroup }: { group: 'blueprint' | 'tenant'; onGroup: (
           trigger: 'item',
           formatter: (p: { value: [number, number, number] }) => {
             const cell = m.cell(m.areas[p.value[1]], m.columns[p.value[0]])
-            return t('compliance.heat.tip', { area: m.areas[p.value[1]], column: m.columns[p.value[0]], rate: pct(p.value[2]), fail: cell?.fail ?? 0 })
+            // ECharts renders the string as HTML: tenant names are user input
+            return t('compliance.heat.tip', { area: escapeHTML(m.areas[p.value[1]]), column: escapeHTML(m.columns[p.value[0]]), rate: pct(p.value[2]), fail: cell?.fail ?? 0 })
           },
         },
         grid: { left: 8, right: 8, top: 4, bottom: 4, containLabel: true },

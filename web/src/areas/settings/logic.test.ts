@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import { badNet, badTime, cleanSchedule, colorCheck, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
+import { badNet, badTime, cleanSchedule, colorCheck, commaList, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
 
 describe('settings logic', () => {
   it('splits lists', () => {
     expect(lines(' 10.0.0.0/8\n2001:db8::/32,  1.2.3.4 ')).toEqual(['10.0.0.0/8', '2001:db8::/32', '1.2.3.4'])
+    expect(commaList('IT Support, berlin ,,')).toEqual(['IT Support', 'berlin'])
   })
   it('checks networks', () => {
     for (const ok of ['10.0.0.0/8', '1.2.3.4', '2001:db8::/32', '::1', 'fe80::1/64']) expect(isNet(ok), ok).toBe(true)
@@ -20,6 +21,8 @@ describe('settings logic', () => {
   it('checks syslog, PEM and times', () => {
     expect(isSyslog('tcp+tls://siem.example.com:6514')).toBe(true)
     expect(isSyslog('https://siem')).toBe(false)
+    expect(isSyslog('tcp+tls://[2001:db8::5]:6514')).toBe(true)
+    expect(isSyslog('tcp://2001:db8::5:6514')).toBe(false)
     expect(isPEM('-----BEGIN CERTIFICATE-----\nMII\n-----END CERTIFICATE-----')).toBe(true)
     expect(isPEM('garbage')).toBe(false)
     expect(badTime('02:00, 14:30')).toBeUndefined()

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -175,6 +176,7 @@ func loadWaves(ctx context.Context, q querier, tenant int64) ([]updateWave, erro
 // advanceTenant starts a scheduled wave and moves waves along the rings
 // of one tenant, audited as the system.
 func (s *Server) advanceTenant(ctx context.Context, tenant int64) error {
+	ctx = withTenant(ctx, tenant) // the audit entries name a ring, not a device
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -209,6 +211,7 @@ func (s *Server) advanceTenant(ctx context.Context, tenant int64) error {
 }
 
 func startWave(ctx context.Context, tx pgx.Tx, tenant int64, actor string) (updateWave, error) {
+	ctx = withTenant(ctx, tenant)
 	w := updateWave{Tenant: tenant, StartedBy: actor}
 	err := tx.QueryRow(ctx, `INSERT INTO update_waves(tenant_id, wave, started_by)
 		SELECT $1, coalesce(max(wave), 0) + 1, $2 FROM update_waves WHERE tenant_id=$1 RETURNING wave, started_at`, tenant, actor).Scan(&w.Wave, &w.StartedAt)
@@ -303,11 +306,16 @@ func storeUpdateStatus(ctx context.Context, tx pgx.Tx, id string, st *api.Update
 			st.Runs = st.Runs[:len(api.UpdateSources)]
 		}
 		for i := range st.Runs {
-			st.Runs[i].Detail = truncate(st.Runs[i].Detail, 500)
+			st.Runs[i].Detail, st.Runs[i].Source, st.Runs[i].Result = truncate(st.Runs[i].Detail, 500), truncate(st.Runs[i].Source, 20), truncate(st.Runs[i].Result, 20)
 		}
 		st.PendingError, st.PendingWarning, st.Ring = truncate(st.PendingError, 300), truncate(st.PendingWarning, 300), truncate(st.Ring, 64)
 	}
-	_, err := tx.Exec(ctx, `UPDATE devices SET updates=$2 WHERE id=$1`, id, jsonb(st))
+	var raw *string // no status (agents before 0.19.0): NULL, not jsonb's []
+	if st != nil {
+		v := jsonb(st)
+		raw = &v
+	}
+	_, err := tx.Exec(ctx, `UPDATE devices SET updates=$2 WHERE id=$1`, id, raw)
 	return err
 }
 
@@ -415,7 +423,7 @@ func (s *Server) apiUpdateRingSave(w http.ResponseWriter, r *http.Request, c api
 			return
 		}
 	}
-	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
+	err := s.auditActionFn(withTenant(ctx, tenant), func(tx pgx.Tx) (string, string, string, string, error) {
 		var err error
 		if id == 0 {
 			err = tx.QueryRow(ctx, `INSERT INTO update_rings(tenant_id, name, position, deferral_days, wave_days, require_approval, all_devices, tags, groups, blueprints)
@@ -472,11 +480,11 @@ func (s *Server) ownRing(w http.ResponseWriter, r *http.Request, c apiCaller) (i
 }
 
 func (s *Server) apiUpdateRingDelete(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	id, _, ok := s.ownRing(w, r, c)
+	id, tenant, ok := s.ownRing(w, r, c)
 	if !ok {
 		return
 	}
-	ctx := r.Context()
+	ctx := withTenant(r.Context(), tenant)
 	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		var name string
 		err := tx.QueryRow(ctx, `DELETE FROM update_rings WHERE id=$1 RETURNING name`, id).Scan(&name)
@@ -501,7 +509,7 @@ func (s *Server) apiUpdateRingAction(w http.ResponseWriter, r *http.Request, c a
 	if !ok {
 		return
 	}
-	ctx := r.Context()
+	ctx := withTenant(r.Context(), tenant)
 	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		var name string
 		var err error
@@ -595,7 +603,7 @@ func (s *Server) apiDeviceUpdates(w http.ResponseWriter, r *http.Request, c apiC
 		return
 	}
 	var out deviceUpdates
-	if raw != nil && string(raw) != "null" {
+	if bytes.HasPrefix(raw, []byte("{")) { // not NULL, null or the [] older servers stored
 		if err := json.Unmarshal(raw, &out.Status); err != nil {
 			s.apiFail(w, err)
 			return
@@ -715,7 +723,7 @@ func (s *Server) apiUpdatesFleet(w http.ResponseWriter, r *http.Request, c apiCa
 		NoCVEData int            `json:"security_no_cve"`   // security updates without CVE IDs (apt)
 		Sources   map[string]int `json:"devices_by_source"` // devices with pending updates per source
 	}
-	err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE d.updates IS NOT NULL AND d.updates <> 'null')::int,
+	err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE jsonb_typeof(d.updates) = 'object')::int,
 			count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.updates->'pending') = 'array' THEN d.updates->'pending' ELSE '[]' END) p WHERE (p->>'security')::bool))::int,
 			count(*) FILTER (WHERE jsonb_array_length(CASE WHEN jsonb_typeof(d.updates->'pending') = 'array' THEN d.updates->'pending' ELSE '[]' END) > 0)::int
 		FROM devices d WHERE NOT d.retired AND `+scope, args...).Scan(&st.Reporting, &st.Security, &st.Pending)

@@ -61,6 +61,15 @@ func recordCheckChanges(ctx context.Context, tx pgx.Tx, deviceID string, cur []a
 	return err
 }
 
+// retireHistory ends the history of a retired device: its checks are
+// recorded as removed, so later states leave the device out.
+func retireHistory(ctx context.Context, tx pgx.Tx, deviceID string) error {
+	_, err := tx.Exec(ctx, `INSERT INTO compliance_changes(device_id, at, check_id, status, detail, catalog_version)
+		SELECT $1, now(), s.check_id, 'removed', 'device retired', s.catalog_version FROM (SELECT DISTINCT ON (check_id) check_id, status, catalog_version
+			FROM compliance_changes WHERE device_id = $1 ORDER BY check_id, id DESC) s WHERE s.status <> 'removed'`, deviceID)
+	return err
+}
+
 // historyStateSQL is the last known result per device and check before $1
 // ($2: one device ID, or ” for all).
 const historyStateSQL = `SELECT * FROM (SELECT DISTINCT ON (c.device_id, c.check_id) c.device_id, c.check_id, c.status, c.detail, c.at, c.catalog_version

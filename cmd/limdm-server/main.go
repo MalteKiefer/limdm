@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/signal"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -82,7 +83,12 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	defer srv.Close()
+	// cancel first: the leader loops hold pool connections until ctx ends,
+	// and srv.Close waits for every connection (it would hang on a startup error)
+	defer func() {
+		stop()
+		srv.Close()
+	}()
 	srv.Background(ctx)
 	agentTLS, err := srv.AgentTLSConfig()
 	if err != nil {
@@ -96,7 +102,16 @@ func serve(log *slog.Logger) error {
 			ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 120 * time.Second,
 		}
 	}
-	admin := newServer(cfg.Listen, srv.AdminHandler(), &tls.Config{MinVersion: tls.VersionTLS12})
+	adminTLS := &tls.Config{MinVersion: tls.VersionTLS12}
+	if cfg.TLSCert != "" {
+		// certbot and other ACME clients replace the files: reload them
+		cr := &certReloader{cert: cfg.TLSCert, key: cfg.TLSKey}
+		if _, err := cr.get(nil); err != nil {
+			return err
+		}
+		adminTLS.GetCertificate = cr.get
+	}
+	admin := newServer(cfg.Listen, srv.AdminHandler(), adminTLS)
 	agent := newServer(cfg.AgentListen, srv.AgentHandler(), agentTLS)
 	agentLn, err := srv.AgentListener(cfg.AgentListen)
 	if err != nil {
@@ -107,7 +122,7 @@ func serve(log *slog.Logger) error {
 	go func() {
 		log.Info("admin UI listening", "addr", cfg.Listen, "tls", cfg.TLSCert != "")
 		if cfg.TLSCert != "" {
-			errc <- admin.ListenAndServeTLS(cfg.TLSCert, cfg.TLSKey)
+			errc <- admin.ListenAndServeTLS("", "") // GetCertificate
 		} else {
 			errc <- admin.ListenAndServe() // loopback only, enforced in config
 		}
@@ -130,6 +145,39 @@ func serve(log *slog.Logger) error {
 		return nil
 	}
 	return err
+}
+
+// certReloader serves the admin certificate and loads it again when the
+// certificate or key file changes. A pair that does not load (cert and key
+// replaced one after the other) keeps the previous certificate.
+type certReloader struct {
+	cert, key string
+	mu        sync.Mutex
+	mod       time.Time
+	c         *tls.Certificate
+}
+
+func (r *certReloader) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	var mod time.Time
+	for _, f := range []string{r.cert, r.key} {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().After(mod) {
+			mod = fi.ModTime()
+		}
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.c != nil && mod.Equal(r.mod) {
+		return r.c, nil
+	}
+	c, err := tls.LoadX509KeyPair(r.cert, r.key)
+	if err != nil {
+		if r.c != nil {
+			return r.c, nil
+		}
+		return nil, err
+	}
+	r.c, r.mod = &c, mod
+	return r.c, nil
 }
 
 // localAdmin manages fallback admin accounts. Generated credentials go to
@@ -292,7 +340,17 @@ func keygen(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(*out, []byte(hex.EncodeToString(priv)), 0o600); err != nil {
+	// O_EXCL: never replace an existing release key (every agent in the
+	// field trusts only its public key)
+	f, err := os.OpenFile(*out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.WriteString(hex.EncodeToString(priv))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
 		return err
 	}
 	fmt.Printf("private key: %s\npublic key (build agent with UPDATE_PUBKEY=...): %s\n", *out, hex.EncodeToString(pub))

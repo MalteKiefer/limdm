@@ -294,6 +294,30 @@ var sshAllowed = map[string]bool{
 	"ciphers": true, "macs": true, "kexalgorithms": true, "hostkeyalgorithms": true, "pubkeyacceptedalgorithms": true,
 }
 
+// sshPathOK limits options that name files sshd reads as root: Banner is
+// sent to clients before authentication, so only the issue files; key
+// files stay in the home directory (relative paths) or below /etc/ssh/,
+// which only an approved files item can write.
+func sshPathOK(k, val string) bool {
+	inSSH := func(p string) bool {
+		return p == "none" || strings.HasPrefix(p, "/etc/ssh/") && !strings.Contains(p, "..")
+	}
+	switch k {
+	case "banner":
+		return val == "none" || val == "/etc/issue" || val == "/etc/issue.net"
+	case "trustedusercakeys":
+		return inSSH(val)
+	case "authorizedkeysfile", "authorizedprincipalsfile":
+		for _, p := range strings.Fields(val) {
+			home := !strings.HasPrefix(p, "/") && !strings.Contains(p, "..")
+			if !inSSH(p) && !home {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func httpsURL(s string) bool {
 	u, err := url.Parse(s)
 	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
@@ -398,7 +422,7 @@ func (d Declaration) applyExtra(p *Policy) (bool, error) {
 			return true, err
 		}
 		for k, val := range v.Options {
-			if !sshAllowed[strings.ToLower(k)] || !sshValRe.MatchString(val) {
+			if !sshAllowed[strings.ToLower(k)] || !sshValRe.MatchString(val) || !sshPathOK(strings.ToLower(k), val) {
 				bad("sshd option %q is not allowed or has an invalid value", k)
 			}
 		}
@@ -578,7 +602,9 @@ func mergeExtra(typ string, a, b json.RawMessage) (json.RawMessage, bool, error)
 		for _, it := range in {
 			replaced := false
 			for i, e := range out {
-				if e["name"] == it["name"] {
+				// a repository belongs to one family: debian and fedora
+				// entries of the same name are different repositories
+				if e["name"] == it["name"] && (key != "repositories" || e["family"] == it["family"]) {
 					out[i], replaced = it, true
 				}
 			}

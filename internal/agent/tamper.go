@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,18 +26,79 @@ const (
 )
 
 // TamperReport queues a tamper event and wakes the agent (used by the
-// package scripts and the watchdog).
+// watchdog).
 func TamperReport(msg string) error {
-	f, err := os.OpenFile(tamperLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
-	if err != nil {
+	_, err := queueTamper(msg)
+	return err
+}
+
+// TamperReportWait is the "tamper-report" command of the package scripts.
+// They stop the agent right after it, so it waits up to wait until the
+// running agent has sent the event (a quick check in on the wake signal).
+func TamperReportWait(msg string, wait time.Duration) error {
+	woken, err := queueTamper(msg)
+	if err != nil || !woken {
 		return err
 	}
-	_, err = fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), strings.ReplaceAll(msg, "\n", " "))
+	for deadline := time.Now().Add(wait); time.Now().Before(deadline); time.Sleep(500 * time.Millisecond) {
+		logB, _ := os.ReadFile(tamperLog)
+		stateB, _ := os.ReadFile(stateFile)
+		if !tamperPending(logB, stateB, msg) {
+			return nil
+		}
+	}
+	return errors.New("the agent has not sent the tamper event yet; it stays queued")
+}
+
+func queueTamper(msg string) (woken bool, err error) {
+	f, err := os.OpenFile(tamperLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return false, err
+	}
+	_, err = fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), tamperText(msg))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	_, _ = run(10*time.Second, "systemctl", "kill", "--kill-who=main", "--signal=SIGUSR1", agentUnit) // check in now, if running
-	return err
+	_, kerr := run(10*time.Second, "systemctl", "kill", "--kill-who=main", "--signal=SIGUSR1", agentUnit) // check in now, if running
+	return kerr == nil, err
+}
+
+// tamperText is msg as one line, as it is queued and reported.
+func tamperText(msg string) string {
+	return strings.NewReplacer("\n", " ", "\r", " ").Replace(msg)
+}
+
+// tamperPending: msg is still in tamper.log, or queued in the saved agent
+// state and not yet confirmed by a check in. collectTamper saves the state
+// before it removes tamper.log, so the event is always in one of them.
+func tamperPending(logB, stateB []byte, msg string) bool {
+	msg = tamperText(msg)
+	for _, line := range strings.Split(string(logB), "\n") {
+		if _, m, ok := strings.Cut(line, " "); ok && m == msg {
+			return true
+		}
+	}
+	var st struct {
+		Events []string `json:"events"`
+	}
+	_ = json.Unmarshal(stateB, &st)
+	return slices.ContainsFunc(st.Events, func(e string) bool { return strings.HasSuffix(e, " tamper: "+msg) })
+}
+
+// RestartRunning restarts an agent that is already running after "enroll",
+// so it uses the new server, device ID and state instead of the ones in its
+// memory. RefuseManualStop blocks "restart"; Restart=always starts it again.
+func RestartRunning() {
+	switch {
+	case systemd():
+		if unitStatus(agentUnit).active {
+			_, _ = run(15*time.Second, "systemctl", "kill", "--kill-who=main", "--signal=SIGTERM", agentUnit)
+		}
+	case openrc():
+		if unitActive("limdm-agent") {
+			_, _ = sh("rc-service", "limdm-agent", "restart")
+		}
+	}
 }
 
 // ensureUnit makes unit enabled, unmasked and active; it reports what it fixed.
@@ -50,7 +114,7 @@ func ensureUnit(unit string, start bool) []string {
 			fixed = append(fixed, unit+" was disabled, enabled again")
 		}
 	}
-	if start && !unitActive(unit) {
+	if start && !unitStatus(unit).active { // a pending auto restart (agent update, rollback) counts as running
 		if _, err := sh("systemctl", "start", unit); err == nil {
 			fixed = append(fixed, unit+" was not running, started")
 		}
@@ -88,13 +152,16 @@ func (a *Agent) collectTamper() {
 	if err != nil || len(b) == 0 {
 		return
 	}
-	if err := os.Remove(tamperLog); err != nil {
-		return // keep them for the next cycle rather than sending twice
-	}
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
 		if _, msg, ok := strings.Cut(line, " "); ok && msg != "" {
 			a.tamperEvent(msg)
 		}
+	}
+	// on disk before tamper.log goes: the agent may be stopped before the
+	// check in (package removal), and tamper-report waits for the state
+	a.saveState()
+	if err := os.Remove(tamperLog); err != nil {
+		a.log.Error("remove tamper log", "err", err) // sent again with the next cycle
 	}
 }
 

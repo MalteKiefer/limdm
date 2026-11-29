@@ -39,6 +39,8 @@ func TestSecurityTypes(t *testing.T) {
 		"sudo newline":       {TypeSudo, `{"rules":[{"name":"x","principals":["%dev"],"run_as":"root\nALL ALL=(ALL) NOPASSWD: ALL","commands":["ALL"],"nopasswd":false}]}`},
 		"sudo timeout":       {TypeSudo, `{"rules":[],"timestamp_timeout":999}`},
 		"polkit yes for all": {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.systemd1.manage-units"],"groups":[],"result":"yes","local_active_only":false}]}`},
+		"machine shell":      {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.machine1.host-shell"],"groups":["dev"],"result":"yes","local_active_only":true}]}`},
+		"systemd prefix":     {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.systemd1.*"],"groups":["dev"],"result":"auth_self","local_active_only":true}]}`},
 		"grub bad hash":      {TypeBootloader, `{"superuser":"b","password_pbkdf2":"x\nset superusers=\"\"","unrestricted":true}`},
 	}
 	for name, c := range bad {

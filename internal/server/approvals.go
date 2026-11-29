@@ -14,7 +14,9 @@ import (
 
 // Four eyes approval: with the setting on, wipe, lost mode, scripts,
 // console role changes, root effective library items, required catalog apps
-// or ones with a repository and admin API tokens (foureyes.go), and
+// or ones with a repository and admin API tokens (foureyes.go), settings
+// changes that weaken four eyes itself (four eyes or its options off, SSO
+// provider or role mapping, local login on; settings.go), and
 // optionally recovery key views and remote shells, are stored as a request; another admin approves or rejects it. The requester can never
 // approve their own request, requests expire after a day, every step is
 // audited. With the setting off nothing changes.
@@ -53,7 +55,7 @@ func (s *Server) needsApproval(typ, payload string) bool {
 // requestApproval stores a request, audits and announces it, and returns its ID.
 func (s *Server) requestApproval(ctx context.Context, sess session, action, target string, payload any, reason string) (int64, error) {
 	if len(reason) > 500 {
-		return 0, errors.New("reason: up to 500 characters")
+		return 0, &fieldError{"reason", "reason: up to 500 characters"}
 	}
 	b, err := json.Marshal(payload)
 	if err != nil {
@@ -148,11 +150,16 @@ func rootActor(ctx context.Context, q querier, actor string) (string, bool) {
 }
 
 // globalRequest reports whether approving a acts beyond one tenant: the
-// catalog, a global API token, a library item saved in the global view.
+// catalog, a global API token, a library item saved in the global view, a
+// new global account. Changes of existing global accounts are checked
+// against the account in decideApproval.
 func globalRequest(a approval) bool {
 	switch a.Action {
-	case "catalog.save":
+	case "catalog.save", "settings.save":
 		return true
+	case "user.add":
+		var c userAddition
+		return json.Unmarshal(a.Payload, &c) != nil || c.Tenant == nil
 	case "token.add":
 		var t tokenApproval
 		return json.Unmarshal(a.Payload, &t) != nil || t.Tenant == nil
@@ -192,7 +199,7 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			return errApproval("this request has expired")
 		case s.sameActor(ctx, tx, a.RequestedBy, sess.Email):
 			return errApproval("you cannot decide your own request")
-		case sess.Tenant != 0 && globalRequest(a):
+		case sess.Tenant != 0 && (globalRequest(a) || (a.Action == "user.update" || a.Action == "user.reset") && !s.userInTenant(ctx, sess, a.Target)):
 			// stored under tenant 1 (or the tenant its name matched), but
 			// approving it acts for every tenant
 			return errApproval("a global request is decided in the global view")
@@ -263,6 +270,14 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				}
 			case "catalog.save":
 				if err := s.applyCatalogApproval(ctx, tx, a, sess.Email); err != nil {
+					return err
+				}
+			case "settings.save": // applied under the settings locks; on a refusal the request stays pending
+				if err := s.applySettingsApproval(ctx, sess, a); err != nil {
+					var ue *userError
+					if errors.As(err, &ue) {
+						return errApproval(ue.Msg)
+					}
 					return err
 				}
 			case "token.add":

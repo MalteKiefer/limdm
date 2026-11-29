@@ -44,3 +44,12 @@ func TestTerminalText(t *testing.T) {
 		}
 	}
 }
+
+// Cursor counts come from the device: huge ones must not grow a line.
+func TestTerminalTextHugeCounts(t *testing.T) {
+	for _, in := range []string{"\x1b[2147483647Cx", "ab\x1b[2147483647G\x1b[2147483647@x", "\x1b[99999999999Cx"} {
+		if got := terminalText([]byte(in)); len(got) > termMaxCols {
+			t.Errorf("%q: line of %d bytes", in, len(got))
+		}
+	}
+}

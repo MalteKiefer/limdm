@@ -57,7 +57,13 @@ func hashPassword(pw string) string {
 	return fmt.Sprintf("$argon2id$v=19$m=%d,t=%d,p=%d$%s$%s", argonMemory, argonTime, argonThreads, enc.EncodeToString(salt), enc.EncodeToString(key))
 }
 
+// argonSlots bounds concurrent password checks: each takes 64 MiB, and
+// anyone can send login attempts.
+var argonSlots = make(chan struct{}, 4)
+
 func checkPassword(encoded, pw string) bool {
+	argonSlots <- struct{}{}
+	defer func() { <-argonSlots }()
 	var m, t uint32
 	var p uint8
 	parts := strings.Split(encoded, "$")
@@ -360,7 +366,7 @@ func (s *Server) localLogin(w http.ResponseWriter, r *http.Request) {
 
 var errLoginFailed = errors.New("invalid credentials")
 
-// checkLocal verifies password and TOTP in one transaction with a row lock,
+// checkLocal verifies the password, then TOTP in a transaction with a row lock,
 // counts failures per account and client network (source, see rateKey),
 // locks the account for that source after maxFailures, and audits every
 // success and failed attempts within localFailures. A lockout from one
@@ -382,12 +388,17 @@ func (s *Server) checkLocal(ctx context.Context, name, password, code, ip, sourc
 		}
 		return result
 	}
+	// the password is checked before the transaction: Argon2 under the row
+	// lock would keep a pooled connection per queued attempt, so parallel
+	// attempts on one name could drain the pool. Same work for unknown names.
+	var preHash string
+	_ = s.db.QueryRow(ctx, `SELECT password_hash FROM local_admins WHERE name=$1 AND NOT disabled`, name).Scan(&preHash)
+	pwOK := checkPassword(firstNonEmpty(preHash, dummyHash), password) && preHash != ""
 	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		var accountLock *time.Time // set by failed checks of a signed in user (profile.go)
 		qerr := tx.QueryRow(ctx, `SELECT role, password_hash, totp_secret, totp_last_step, locked_until FROM local_admins WHERE name=$1 AND NOT disabled FOR UPDATE`, name).
 			Scan(&role, &hash, &secret, &lastStep, &accountLock)
 		if errors.Is(qerr, pgx.ErrNoRows) {
-			checkPassword(dummyHash, password)
 			return localPrefix + name, failed(), ip, "unknown user", nil
 		}
 		if qerr != nil {
@@ -400,10 +411,9 @@ func (s *Server) checkLocal(ctx context.Context, name, password, code, ip, sourc
 			return "", "", "", "", qerr
 		}
 		if lockedUntil != nil && time.Now().Before(*lockedUntil) || accountLock != nil && time.Now().Before(*accountLock) {
-			checkPassword(dummyHash, password) // same timing as an active account
 			return localPrefix + name, failed(), ip, "account locked for this source", nil
 		}
-		pwOK := checkPassword(hash, password)
+		pwOK = pwOK && hash == preHash // a password changed meanwhile fails
 		step, totpOK := verifyTOTP(secret, code, time.Now(), lastStep)
 		usedRecovery := false
 		if pwOK && !totpOK {
@@ -493,17 +503,21 @@ func localAdd(ctx context.Context, tx pgx.Tx, name, role string) (string, error)
 	return credentials(name, role, pw, secret), nil
 }
 
-// localReset replaces password and TOTP secret and clears a lockout.
+// localReset replaces password and TOTP secret, revokes recovery codes and
+// a pending TOTP secret, and clears a lockout.
 func localReset(ctx context.Context, tx pgx.Tx, name string) (string, error) {
 	pw, secret := generatedPassword(), newTOTPSecret()
 	var role string
-	err := tx.QueryRow(ctx, `UPDATE local_admins SET password_hash=$2, totp_secret=$3, totp_last_step=0, session_gen=session_gen+1, failures=0, locked_until=NULL
+	err := tx.QueryRow(ctx, `UPDATE local_admins SET password_hash=$2, totp_secret=$3, totp_pending=NULL, totp_last_step=0, session_gen=session_gen+1, failures=0, locked_until=NULL
 		WHERE name=$1 RETURNING role`, name, hashPassword(pw), secret).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = &userError{http.StatusNotFound, "account not found"}
 	}
 	if err == nil {
 		_, err = tx.Exec(ctx, `DELETE FROM local_login_failures WHERE name=$1`, name)
+	}
+	if err == nil {
+		_, err = tx.Exec(ctx, `DELETE FROM local_recovery_codes WHERE name=$1`, name)
 	}
 	if err != nil {
 		return "", err

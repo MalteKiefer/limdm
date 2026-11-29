@@ -17,7 +17,8 @@ import { ago, dateTime, fmt } from '../../i18n/format'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRun, type Dialog } from './actions'
 import { usePackages, useTimeline, type DeviceDetail, type Params, type TimelineEntry } from './api'
-import { accountActionable, checkTone, filterByName, statusTone, usedPct } from './logic'
+import { addToken } from '../../lib/query'
+import { accountActionable, checkTone, filterByName, pkgValue, statusTone, usedPct } from './logic'
 
 type Col = { label: ReactNode; className?: string }
 
@@ -132,6 +133,7 @@ function Packages({ d }: { d: DeviceDetail }) {
   const [q, setQ] = useState('')
   const { remove, dialog } = useRemove(d)
   const rows = useMemo(() => filterByName(pk.data ?? [], q), [pk.data, q])
+  const exact = pk.data?.find((p) => p.name === q.trim())
   const columns = useMemo<GridColumn<{ name: string; version: string; arch: string }>[]>(
     () => [
       { id: 'name', header: t('devices.sw.package'), cell: ({ row }) => mono(row.original.name) },
@@ -162,11 +164,14 @@ function Packages({ d }: { d: DeviceDetail }) {
           {({ id }) => <input id={id} type="search" className="field !h-9 w-72" value={q} onChange={(e) => setQ(e.target.value)} placeholder={t('devices.sw.filterPlaceholder')} />}
         </Field>
         <span className="pb-2 text-body text-muted">{t('devices.sw.shown', { shown: fmt(rows.length), total: fmt(pk.data?.length ?? 0) })}</span>
-        <Link to="/devices" search={{ q: q ? `pkg:${q}` : '' }} className="btn ml-auto">
-          <Search size={14} aria-hidden /> {t('devices.sw.fleet')}
-        </Link>
+        {/* pkg: matches a name exactly, so only an installed package name is searched in the fleet */}
+        {exact && (
+          <Link to="/devices" search={{ q: addToken('', { key: 'pkg', value: pkgValue(exact.name) }) }} className="btn ml-auto">
+            <Search size={14} aria-hidden /> {t('devices.sw.fleet')}
+          </Link>
+        )}
       </div>
-      {pk.isPending ? <LoadingState /> : <DataGrid label={t('devices.sw.packages')} data={rows} columns={columns} getRowId={(r) => `${r.name}:${r.arch}`} maxHeight="60dvh" empty={t('devices.sw.noPackages')} />}
+      {pk.isPending ? <LoadingState /> : <DataGrid label={t('devices.sw.packages')} data={rows} columns={columns} getRowId={(r) => `${r.name}:${r.arch}:${r.version}`} maxHeight="60dvh" empty={t('devices.sw.noPackages')} />}
       {dialog}
     </div>
   )

@@ -47,7 +47,7 @@ import {
   type DeviceDetail,
   type Params,
 } from './api'
-import { badParamLine, formatAttrs, mayCommand, parseAttrs, parseTags, runningGuests, suggestUsername, userError, type DesktopUser } from './logic'
+import { badParamLine, clipUtf8, formatAttrs, mayCommand, parseAttrs, parseTags, runningGuests, suggestUsername, userError, utf8Len, type DesktopUser } from './logic'
 import { useDeviceWorkloads } from '../workloads/api'
 
 export type Dialog =
@@ -122,7 +122,8 @@ export function useDeviceMenu(target: Target, open: (d: Dialog) => void): MenuEn
     can('diagnostics') && { label: t('devices.cmd.diagnostics'), icon: Download, onClick: () => run('diagnostics', undefined, () => void nav({ to: '/devices/$id', params: { id: target.id }, search: { tab: 'activity' } })) },
     admin && confirm('allow_uninstall', 'devices.cmd.allowUninstall', 'devices.confirm.allowUninstall', KeyRound),
     admin && { group: t('devices.menu.details') },
-    admin && { label: t('devices.cmd.edit'), icon: Pencil, onClick: () => open({ kind: 'edit' }) },
+    // the form starts from the detail: opened before it loads, saving would clear tags, users and attributes
+    admin && !!target.detail && { label: t('devices.cmd.edit'), icon: Pencil, onClick: () => open({ kind: 'edit' }) },
   ]
   return items.filter((x): x is MenuEntry => !!x)
 }
@@ -142,15 +143,16 @@ function Foot({ onClose, label, busy, danger, disabled, form }: { onClose: () =>
 }
 
 function Text({ label, value, onChange, help, required, error, type = 'text', mono, area, max, autoFocus, name }: { label: ReactNode; value: string; onChange: (v: string) => void; help?: ReactNode; required?: boolean; error?: string; type?: string; mono?: boolean; area?: number; max?: number; autoFocus?: boolean; name?: string }) {
-  // a multi line field with a limit counts its characters
-  const counter = area && max ? `${value.length} / ${max}` : undefined
+  // the server limits UTF-8 bytes: the field clips input to them, a multi line field counts them
+  const counter = area && max ? `${utf8Len(value)} / ${max}` : undefined
+  const change = (v: string) => onChange(max ? clipUtf8(v, max) : v)
   return (
     <Field label={label} help={counter ? (help ? <>{help} · {counter}</> : counter) : help} required={required} error={error}>
       {({ id, describedBy, invalid }) =>
         area ? (
-          <textarea id={id} name={name} rows={area} className={cx('field resize-y', mono && 'font-mono text-meta')} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={value} maxLength={max} required={required} spellCheck={!mono} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} />
+          <textarea id={id} name={name} rows={area} className={cx('field resize-y', mono && 'font-mono text-meta')} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={value} required={required} spellCheck={!mono} onChange={(e) => change(e.target.value)} autoFocus={autoFocus} />
         ) : (
-          <input id={id} name={name} type={type} className={mono ? 'field font-mono' : 'field'} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={value} maxLength={max} required={required} autoComplete="off" spellCheck={false} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} />
+          <input id={id} name={name} type={type} className={mono ? 'field font-mono' : 'field'} aria-describedby={describedBy} aria-invalid={invalid || undefined} value={value} required={required} autoComplete="off" spellCheck={false} onChange={(e) => change(e.target.value)} autoFocus={autoFocus} />
         )
       }
     </Field>
@@ -433,23 +435,31 @@ function EditDialog({ target, onClose }: { target: Target; onClose: () => void }
   const d = target.detail
   const patch = usePatch()
   const bps = useBlueprintList(true)
-  const assigned = d?.blueprints.find((b) => b.assigned)
-  const [bp, setBp] = useState(String(assigned?.id ?? 0))
-  const [primary, setPrimary] = useState(d?.primary_user ?? '')
-  const [tags, setTags] = useState((d?.tags ?? []).join(', '))
-  const [users, setUsers] = useState<DesktopUser[]>(d?.desktop_users ?? [])
-  const [attrs, setAttrs] = useState(formatAttrs(d?.attributes))
+  // set on the device or inherited (group, default): '0' sends null and keeps inheriting
+  const pinned = d?.blueprint_source.Kind === 'device' ? d.blueprints.find((b) => b.assigned) : undefined
+  const [init] = useState(() => ({ bp: String(pinned?.id ?? 0), primary: d?.primary_user ?? '', tags: (d?.tags ?? []).join(', '), users: d?.desktop_users ?? [], attrs: formatAttrs(d?.attributes) }))
+  const [bp, setBp] = useState(init.bp)
+  const [primary, setPrimary] = useState(init.primary)
+  const [tags, setTags] = useState(init.tags)
+  const [users, setUsers] = useState<DesktopUser[]>(init.users)
+  const [attrs, setAttrs] = useState(init.attrs)
   const pa = parseAttrs(attrs)
   const people = usePeople(primary, primary.length >= 2)
   const usersBad = users.some((_, i) => userError(users, i))
   const pt = parseTags(tags)
   const [err, setErr] = useState<string>()
   const list = d?.blueprints.length ? d.blueprints : (bps.data ?? []).map((b) => ({ id: b.id, name: b.name }))
-  const submit = () =>
-    patch.mutate(
-      { id: target.id, body: { blueprint_id: Number(bp) > 0 ? Number(bp) : null, primary_user: primary.trim(), tags: pt.tags, users, attributes: pa.attrs } },
-      { onSuccess: () => (toast(t('devices.edit.saved')), onClose()), onError: (e) => setErr(fieldError(e)) },
-    )
+  // only what changed: the server overwrites every field it gets
+  const submit = () => {
+    const body: Parameters<typeof patch.mutate>[0]['body'] = {}
+    if (bp !== init.bp) body.blueprint_id = Number(bp) > 0 ? Number(bp) : null
+    if (primary.trim() !== init.primary) body.primary_user = primary.trim()
+    if (pt.tags.join(',') !== parseTags(init.tags).tags.join(',')) body.tags = pt.tags
+    if (JSON.stringify(users) !== JSON.stringify(init.users)) body.users = users
+    if (JSON.stringify(pa.attrs) !== JSON.stringify(parseAttrs(init.attrs).attrs)) body.attributes = pa.attrs
+    if (!Object.keys(body).length) return onClose()
+    patch.mutate({ id: target.id, body }, { onSuccess: () => (toast(t('devices.edit.saved')), onClose()), onError: (e) => setErr(fieldError(e)) })
+  }
   return (
     <Modal open wide onClose={onClose} title={t('devices.cmd.edit')} description={target.hostname} footer={<Foot form="dlg-edit" onClose={onClose} label={t('common.save')} busy={patch.isPending} disabled={usersBad || !!pt.error || !!pa.error} />}>
       <form id="dlg-edit" className="flex flex-col gap-4" onSubmit={(e) => (e.preventDefault(), submit())}>
@@ -466,6 +476,8 @@ function EditDialog({ target, onClose }: { target: Target; onClose: () => void }
                   {b.name}
                 </option>
               ))}
+              {/* default set on the device has its own entry, so it can be told apart from inheriting and unset */}
+              {pinned?.name === 'default' && <option value={pinned.id}>{`${pinned.name} (${t('devices.bp.device')})`}</option>}
             </select>
           )}
         </Field>

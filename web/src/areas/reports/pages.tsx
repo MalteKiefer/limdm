@@ -8,6 +8,7 @@ import { Download, FileBarChart2 } from 'lucide-react'
 import { useState } from 'react'
 import { api, unwrap } from '../../api/client'
 import { useCan } from '../../api/me'
+import { saveExport } from '../../components/download'
 import { Field } from '../../components/form'
 import { SavedViewsMenu } from '../../components/savedviews'
 import { EmptyState, ErrorState, LoadingState } from '../../components/states'
@@ -68,9 +69,9 @@ function History({ canExport }: { canExport: boolean }) {
       id="r-hist"
       action={
         canExport && (
-          <a className="btn" href={csv} download>
+          <button type="button" className="btn" onClick={() => void saveExport(csv)}>
             <Download size={14} aria-hidden /> {t('reports.csv')}
-          </a>
+          </button>
         )
       }
     >
@@ -185,9 +186,9 @@ function Exports() {
               <div className="font-medium">{t(`reports.kind.${k}` as MessageKey)}</div>
               <p className="text-meta text-muted">{t(`reports.kindHelp.${k}` as MessageKey)}</p>
             </div>
-            <a className="btn shrink-0" href={presetHref({ kind: k })} download aria-label={`${t('reports.download')}: ${t(`reports.kind.${k}` as MessageKey)}`}>
+            <button type="button" className="btn shrink-0" onClick={() => void saveExport(presetHref({ kind: k }))} aria-label={`${t('reports.download')}: ${t(`reports.kind.${k}` as MessageKey)}`}>
               <Download size={14} aria-hidden />
-            </a>
+            </button>
           </li>
         ))}
       </ul>
@@ -233,9 +234,9 @@ function Builder() {
         {params.includes('target') && text('target')}
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <a className="btn btn-primary" href={presetHref(p)} download>
+        <button type="button" className="btn btn-primary" onClick={() => void saveExport(presetHref(p))}>
           <Download size={14} aria-hidden /> {t('reports.run')}
-        </a>
+        </button>
         <span className="font-mono text-meta break-all text-muted">{presetHref(p)}</span>
       </div>
       {!params.length && <p className="mt-3 text-meta text-muted">{t('reports.noParams')}</p>}

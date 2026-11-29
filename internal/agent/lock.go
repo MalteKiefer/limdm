@@ -194,7 +194,8 @@ func (a *Agent) releasePasswords() ([]string, error) {
 // enforceDeviceLock keeps sessions locked while the device is locked; run
 // every minute, so ending the locker does not help.
 func (a *Agent) enforceDeviceLock() {
-	locked := readFile(nologinFile) == nologinText
+	s := readFile(nologinFile)
+	locked := s == nologinText || s == offlineText // the offline lock keeps sessions locked too
 	if err := setLockdown(locked || inLostMode()); err != nil {
 		a.event("lock screen lockdown: %v", err)
 	}
@@ -212,17 +213,34 @@ func consoleSession(l loginSession) bool {
 	if !l.person() || (!l.Remote && l.Type != "tty" && l.Type != "unspecified") {
 		return false
 	}
-	if !l.Remote { // a compositor started from the console is graphical: locked, not ended
-		if env, _ := sessionDisplay(l); env != nil {
-			return false
+	// a compositor started from the console is graphical: locked, not ended.
+	// Only a verified compositor or X server counts: DISPLAY in a process
+	// environment is the user's to set.
+	audit := l.Audit
+	if audit == "0" || audit == "4294967295" {
+		audit = "" // cannot be told apart: a compositor of the user anywhere keeps it rather than end a desktop
+	}
+	return l.Remote || !compositorIn(l.UID, audit)
+}
+
+// compositorIn: a verified compositor or X server runs in the audit session
+// (also as root: the setuid X wrapper keeps the session ID), or without one
+// among the processes of uid.
+func compositorIn(uid, audit string) bool {
+	dirs, _ := filepath.Glob("/proc/[0-9]*")
+	for _, d := range dirs {
+		var st syscall.Stat_t
+		switch {
+		case audit != "" && strings.TrimSpace(readFile(d+"/sessionid")) != audit:
+			continue
+		case audit == "" && (syscall.Stat(d, &st) != nil || strconv.FormatUint(uint64(st.Uid), 10) != uid):
+			continue
 		}
-		// without an audit session ID the session cannot be told apart: when
-		// the user has a display anywhere, keep it rather than end a desktop
-		if (l.Audit == "" || l.Audit == "0" || l.Audit == "4294967295") && graphicalEnv(l.UID, "") != nil {
-			return false
+		if verifiedCompositor(filepath.Base(d)) {
+			return true
 		}
 	}
-	return true
+	return false
 }
 
 // endConsoleSessions ends terminal and SSH sessions of people; they have

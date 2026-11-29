@@ -1,9 +1,6 @@
 package agent
 
-import (
-	"strconv"
-	"strings"
-)
+import "strings"
 
 // sessionsDir holds logind's session records (systemd and elogind).
 var sessionsDir = "/run/systemd/sessions"
@@ -14,12 +11,8 @@ var sessionsDir = "/run/systemd/sessions"
 // the user's systemd manager (user@.service) belong to no session.
 func logindSession(cgroup string) map[string]string {
 	for _, l := range strings.Split(cgroup, "\n") {
-		i := strings.LastIndex(l, "/session-")
-		if i < 0 || !strings.HasSuffix(l, ".scope") {
-			continue
-		}
-		id := strings.TrimSuffix(l[i+len("/session-"):], ".scope")
-		if !sessionIDRe.MatchString(id) {
+		id := sessionScopeID(l)
+		if id == "" {
 			continue
 		}
 		rec := map[string]string{}
@@ -35,6 +28,19 @@ func logindSession(cgroup string) map[string]string {
 	return nil
 }
 
+// sessionScopeID is the logind session ID of a cgroup line ending in
+// /session-<id>.scope; "" for any other line.
+func sessionScopeID(l string) string {
+	i := strings.LastIndex(l, "/session-")
+	if i < 0 || !strings.HasSuffix(l, ".scope") {
+		return ""
+	}
+	if id := strings.TrimSuffix(l[i+len("/session-"):], ".scope"); sessionIDRe.MatchString(id) {
+		return id
+	}
+	return ""
+}
+
 // remoteCgroup reports whether a process cgroup is a remote logind session
 // or lies below the SSH daemon (sshd without pam_systemd).
 func remoteCgroup(cgroup string) bool {
@@ -47,7 +53,17 @@ func remoteCgroup(cgroup string) bool {
 	return s != nil && s["REMOTE"] == "1"
 }
 
-// remoteProcess is remoteCgroup for a running process.
-func remoteProcess(pid int32) bool {
-	return remoteCgroup(readFile("/proc/" + strconv.Itoa(int(pid)) + "/cgroup"))
+// remotePeer decides whether a socket peer (its cgroup text) counts as remote: below sshd
+// or in a remote session, in a session without a seat (cron, the user
+// manager), unreadable (exited: fail closed), or outside any session (under
+// user@.service, systemd-run --user) while the user has a remote or
+// seatless session that could have started it.
+func remotePeer(cgroup string, otherSession bool) bool {
+	if strings.TrimSpace(cgroup) == "" || remoteCgroup(cgroup) {
+		return true
+	}
+	if s := logindSession(cgroup); s != nil {
+		return s["SEAT"] == ""
+	}
+	return otherSession
 }

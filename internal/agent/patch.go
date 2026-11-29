@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -152,7 +153,7 @@ func changedPackages(before, after map[string]string) int {
 
 // installSource installs the updates of one source. OS updates use the
 // plain full upgrade unless third party updates are pending; then only the
-// distribution's packages (apt: name=version, dnf and zypper: their repos).
+// distribution's packages (apt: name=version, dnf: name-version, zypper: names).
 // Arch, Alpine and rolling openSUSE have no third party source the agent
 // can separate.
 func (h *host) installSource(r api.UpdateRule) (string, error) {
@@ -160,10 +161,7 @@ func (h *host) installSource(r api.UpdateRule) (string, error) {
 	case api.SourceOSSecurity:
 		return h.upgrade(true)
 	case api.SourceFlatpak:
-		if !hasCmd("flatpak") {
-			return "", errors.New("flatpak is not installed")
-		}
-		return flatpakUpgrade()
+		return flatpakUpgrade() // without flatpak: nothing to update
 	}
 	if h.family == "arch" || h.family == "alpine" || h.rolling() {
 		if r.Source == api.SourceThirdParty {
@@ -200,10 +198,16 @@ func (h *host) upgradeSelected(sel []api.PendingUpdate) (string, error) {
 	h.pkgMu.Lock()
 	defer h.pkgMu.Unlock()
 	h.pending = pendingCache{}
-	var repos []string
+	// by name and version with every repository enabled: a new dependency
+	// may come from another repository of the distribution
+	var specs []string
 	for _, p := range sel {
-		if p.Origin != "" && !slices.Contains(repos, p.Origin) {
-			repos = append(repos, p.Origin)
+		spec := p.Name + "-" + p.Candidate // dnf: name-[epoch:]version-release
+		if h.family == "suse" {
+			spec = p.Name
+		}
+		if !slices.Contains(specs, spec) {
+			specs = append(specs, spec)
 		}
 	}
 	switch h.family {
@@ -215,13 +219,9 @@ func (h *host) upgradeSelected(sel []api.PendingUpdate) (string, error) {
 		}
 		return aptGet(2*time.Hour, args...)
 	case "suse":
-		return h.zypperUpgrade(false, repos)
+		return h.zypperUpgrade(false, specs)
 	}
-	args := []string{"upgrade", "-y", "-q", "--refresh"}
-	for _, r := range repos {
-		args = append(args, "--repo="+r)
-	}
-	return run(2*time.Hour, "dnf", args...)
+	return run(2*time.Hour, "dnf", append([]string{"upgrade", "-y", "-q", "--refresh"}, specs...)...)
 }
 
 // securitySince tracks since when security updates are pending without a
@@ -471,7 +471,14 @@ func (a *Agent) applyHolds(hold []string) error {
 		if err := errors.Join(errs...); err != nil {
 			return err
 		}
-		a.state.Held = hold
+		// only what LiMDM held itself: a hold set by hand stays when the declaration drops it
+		var held []string
+		for _, n := range hold {
+			if slices.Contains(add, n) || slices.Contains(a.state.Held, n) {
+				held = append(held, n)
+			}
+		}
+		a.state.Held = held
 	case "fedora":
 		content := ""
 		if len(hold) > 0 {
@@ -481,7 +488,7 @@ func (a *Agent) applyHolds(hold []string) error {
 		var e2 error
 		if exists(dnfConf) {
 			var owned string
-			if owned, e2 = syncINIKey(dnfConf, "main", "excludepkgs", strings.Join(hold, ","), a.state.DNFExclude); e2 == nil {
+			if owned, e2 = syncINIList(dnfConf, "main", "excludepkgs", ",", hold, a.state.DNFExclude); e2 == nil {
 				a.state.DNFExclude = owned
 			}
 		}
@@ -490,7 +497,7 @@ func (a *Agent) applyHolds(hold []string) error {
 		if !exists(pacmanConf) {
 			return nil
 		}
-		owned, err := syncINIKey(pacmanConf, "options", "IgnorePkg", strings.Join(hold, " "), a.state.PacmanIgnore)
+		owned, err := syncINIList(pacmanConf, "options", "IgnorePkg", " ", hold, a.state.PacmanIgnore)
 		if err == nil {
 			a.state.PacmanIgnore = owned
 		}
@@ -501,6 +508,48 @@ func (a *Agent) applyHolds(hold []string) error {
 		}
 	}
 	return nil
+}
+
+// syncINIList merges the names want into the list key of an INI style file
+// (excludepkgs, IgnorePkg) and keeps the names set there by hand. owned are
+// the names LiMDM added before (joined with sep); it returns the new ones.
+// The key goes only when nothing is left in it.
+func syncINIList(path, section, key, sep string, want []string, owned string) (string, error) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return owned, err
+	}
+	split := func(v string) []string {
+		return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
+	}
+	s, mine := string(b), split(owned)
+	cur := split(iniValue(s, section, key))
+	var list, added []string
+	for _, n := range cur {
+		if !slices.Contains(mine, n) || slices.Contains(want, n) {
+			list = append(list, n) // set by hand, or still declared
+		}
+		if slices.Contains(mine, n) && slices.Contains(want, n) {
+			added = append(added, n)
+		}
+	}
+	for _, n := range want {
+		if !slices.Contains(list, n) {
+			list, added = append(list, n), append(added, n)
+		}
+	}
+	switch {
+	case slices.Equal(list, cur):
+		return strings.Join(added, sep), nil
+	case len(list) == 0:
+		s = removeINIKey(s, section, key)
+	default:
+		s = setINIValue(s, section, key, strings.Join(list, sep))
+	}
+	if _, err := writeIfChanged(path, s, 0o644); err != nil {
+		return owned, err
+	}
+	return strings.Join(added, sep), nil
 }
 
 // autoremove removes packages nothing depends on any more, old kernels

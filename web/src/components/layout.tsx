@@ -114,7 +114,8 @@ export function SideSheet({ title, sub, onClose, onPrev, onNext, actions, childr
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement
-      if (/INPUT|TEXTAREA|SELECT/.test(el.tagName) || el.isContentEditable || e.metaKey || e.ctrlKey || e.altKey) return
+      // Keys inside an open dialog belong to it: stepping would retarget the dialog to another item.
+      if (/INPUT|TEXTAREA|SELECT/.test(el.tagName) || el.isContentEditable || el.closest?.('[role=dialog],[role=alertdialog]') || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === 'Escape') onClose()
       else if (e.key === 'j' && onNext) onNext()
       else if (e.key === 'k' && onPrev) onPrev()

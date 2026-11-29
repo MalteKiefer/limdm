@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { validate, type JSONSchema } from '../../components/schemaform'
+import { etagOf } from './api'
 import { fromForm } from './software'
-import { move, newIf, treeItems, treeProblems } from './tree'
+import { isTree, move, newIf, treeItems, treeProblems } from './tree'
 
 const fields = { tag: ['has', 'not_has'], desktop: ['present', 'absent', 'contains'] }
 
@@ -12,6 +13,10 @@ describe('blueprint map', () => {
       { kind: 'if' as const, branches: [{ match: 'all' as const, rules: [{ field: 'tag', op: 'has', value: 'x' }], nodes: [{ kind: 'assign' as const, items: [2, 3] }] }], else: [{ kind: 'assign' as const, items: [4] }] },
     ]
     expect(treeItems(tree)).toEqual([1, 2, 3, 4])
+  })
+  it('accepts only maps the editor can render', () => {
+    expect(isTree([{ kind: 'assign', items: [1] }, { kind: 'if', branches: [{ match: 'all', rules: [{ field: 'tag', op: 'has', value: 'x' }], nodes: null }] }])).toBe(true)
+    for (const bad of [{}, [null], [{ kind: 'if', branches: [{ match: 'all' }] }], [{ kind: 'if', branches: [{ rules: [{ field: 'tag', op: 'eq', value: 1 }] }] }], [{ kind: 'assign', items: ['1'] }]]) expect(isTree(bad), JSON.stringify(bad)).toBe(false)
   })
   it('moves within bounds only', () => {
     expect(move([1, 2, 3], 0, 1)).toEqual([2, 1, 3])
@@ -44,5 +49,14 @@ describe('schema form values', () => {
     const s: JSONSchema = { type: 'object', properties: { level: { type: 'integer', enum: [1, 2] }, pcrs: { type: 'array', items: { type: 'integer' } }, n: { type: 'integer', minimum: 30 } } }
     expect(validate(s, { level: 2, pcrs: [7], n: 30 })).toEqual({})
     expect(Object.keys(validate(s, { level: '2', pcrs: ['7'], n: 5 })).sort()).toEqual(['/level', '/n', '/pcrs/0'])
+  })
+})
+
+describe('etag', () => {
+  it('matches the server tag of updated_at to the microsecond', () => {
+    expect(etagOf('2026-03-04T05:06:07.123456+01:00')).toBe('"hgbzwa7aps"')
+    expect(etagOf('2026-03-04T05:06:07Z')).toBe('"hgc1jth58g"')
+    expect(etagOf('2026-03-04T05:06:07.5Z')).toBe('"hgc1jtrv1c"')
+    expect(etagOf(undefined)).toBeUndefined()
   })
 })

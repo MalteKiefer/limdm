@@ -205,12 +205,17 @@ func (a *Agent) applyGrub(b *api.Bootloader, editors int) error {
 	if err != nil {
 		return err
 	}
-	if b != nil && b.Unrestricted {
-		// default entries stay bootable without the password; only editing and the console need it
-		cur := readFile(grubLinuxScript)
+	if b != nil {
+		// unrestricted: default entries stay bootable without the password,
+		// only editing and the console need it; otherwise booting needs it too
 		const plain = `CLASS="--class gnu-linux --class gnu --class os"`
-		if strings.Contains(cur, plain) {
-			if err := os.WriteFile(grubLinuxScript, []byte(strings.Replace(cur, plain, `CLASS="--class gnu-linux --class gnu --class os --unrestricted"`, 1)), 0o755); err != nil { //nolint:gosec // grub.d scripts are executable
+		const unres = `CLASS="--class gnu-linux --class gnu --class os --unrestricted"`
+		from, to := unres, plain
+		if b.Unrestricted {
+			from, to = plain, unres
+		}
+		if cur := readFile(grubLinuxScript); strings.Contains(cur, from) {
+			if err := os.WriteFile(grubLinuxScript, []byte(strings.Replace(cur, from, to, 1)), 0o755); err != nil { //nolint:gosec // grub.d scripts are executable
 				return err
 			}
 			changed = true
@@ -555,6 +560,16 @@ func luksAddKey(dev, unlock, newKey string) error {
 	})
 }
 
+// luksKeyOpens: key opens a key slot of dev.
+func luksKeyOpens(dev, key string) error {
+	return withKeyFiles([]string{key}, func(f []string) error {
+		if out, err := sh("cryptsetup", "open", "--test-passphrase", "--key-file", f[0], dev); err != nil {
+			return fmt.Errorf("the new recovery key does not open %s, previous key kept: %s", dev, lastLines(out, 1))
+		}
+		return nil
+	})
+}
+
 func luksRemoveKey(dev, key string) error {
 	return withKeyFiles([]string{key}, func(f []string) error {
 		if out, err := sh("cryptsetup", "luksRemoveKey", "--batch-mode", dev, f[0]); err != nil {
@@ -653,7 +668,11 @@ func (a *Agent) escrowConfirmed(sent []pendingKey) {
 	}
 	for _, k := range sent {
 		if k.OldKey != "" && k.OldKey != k.Key {
-			if err := luksRemoveKey(k.Device, k.OldKey); err != nil {
+			// the new key must still open the volume: removing the old one
+			// could otherwise leave no key slot at all
+			if err := luksKeyOpens(k.Device, k.Key); err != nil {
+				a.event("removing previous recovery key of %s: %v", k.Device, err)
+			} else if err := luksRemoveKey(k.Device, k.OldKey); err != nil {
 				a.event("removing previous recovery key of %s: %v", k.Device, err)
 			}
 		}
@@ -837,8 +856,22 @@ func CreateRecoveryKeys(readPass func(prompt string) (string, error), all bool) 
 	}
 	done := 0
 	for _, v := range vols {
-		if _, ok := st.Escrowed[v.UUID]; (ok || hasPending(st.PendingKeys, v.UUID) || hasPending(req, v.UUID)) && !all {
-			fmt.Printf("%s: recovery key already escrowed\n", v.Path)
+		if _, ok := st.Escrowed[v.UUID]; ok || hasPending(st.PendingKeys, v.UUID) || hasPending(req, v.UUID) {
+			// a second recovery key would replace the escrowed one on the
+			// server while it keeps opening the disk, never rotated out:
+			// --all binds the TPM with the passphrase instead
+			pol, _ := api.Compose(st.Declarations)
+			if de := pol.Extra.DiskEncryption; !all || de == nil || de.TPM2 == nil {
+				fmt.Printf("%s: recovery key already escrowed\n", v.Path)
+				continue
+			}
+			pw, err := readPass(fmt.Sprintf("Current passphrase for %s: ", v.Path))
+			if err != nil {
+				return err
+			}
+			if err := bindWithPIN(st.Declarations, v.Path, pw, readPass, true); err != nil {
+				fmt.Printf("%s: TPM binding failed: %v\n", v.Path, err)
+			}
 			continue
 		}
 		pw, err := readPass(fmt.Sprintf("Current passphrase for %s: ", v.Path))
@@ -854,7 +887,7 @@ func CreateRecoveryKeys(readPass func(prompt string) (string, error), all bool) 
 		}
 		done++
 		fmt.Printf("%s: recovery key added\n", v.Path)
-		if err := bindWithPIN(st.Declarations, v.Path, k, readPass); err != nil {
+		if err := bindWithPIN(st.Declarations, v.Path, k, readPass, false); err != nil {
 			fmt.Printf("%s: TPM binding failed: %v\n", v.Path, err)
 		}
 	}

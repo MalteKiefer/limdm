@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -61,39 +62,74 @@ func tpmBound(dev string) bool {
 	return err == nil && strings.Contains(out, "systemd-tpm2")
 }
 
-// tpm2EnrollArgs builds the systemd-cryptenroll call: unlock with the key in
-// keyFile, seal a new key to the PCRs and replace an earlier TPM2 slot, so a
-// changed PCR list applies at the next binding.
-func tpm2EnrollArgs(dev, keyFile string, b *api.TPM2Binding) []string {
-	args := []string{"--unlock-key-file=" + keyFile, "--tpm2-device=auto", "--tpm2-pcrs=" + b.PCRList(), "--wipe-slot=tpm2"}
+var luksEntry = regexp.MustCompile(`^\s+\d+: (\S+)\s*$`) // a key slot or token in luksDump
+
+// tpmBoundAs reads the systemd-tpm2 tokens of a luksDump: bound when there
+// is one, matches when one is sealed to exactly the declared PCRs with the
+// declared PIN setting.
+func tpmBoundAs(dump string, b *api.TPM2Binding) (bound, matches bool) {
+	var in, pin bool
+	pcrs := ""
+	end := func() {
+		matches = matches || in && pcrs == b.PCRList() && pin == b.PIN
+	}
+	for _, l := range strings.Split(dump, "\n") {
+		if m := luksEntry.FindStringSubmatch(l); m != nil || l != "" && l[0] != ' ' && l[0] != '\t' {
+			end()
+			in = m != nil && m[1] == "systemd-tpm2"
+			bound = bound || in
+			pcrs, pin = "", false
+			continue
+		}
+		if k, v, ok := strings.Cut(strings.TrimSpace(l), ":"); in && ok {
+			switch k {
+			case "tpm2-hash-pcrs", "tpm2-pcrs": // tpm2-pcrs before systemd 252
+				pcrs = strings.Join(strings.FieldsFunc(v, func(r rune) bool { return r == '+' || r == ',' || r == ' ' || r == '\t' }), "+")
+			case "tpm2-pin":
+				pin = strings.TrimSpace(v) == "true"
+			}
+		}
+	}
+	end()
+	return bound, matches
+}
+
+// tpm2EnrollArgs builds the systemd-cryptenroll call: seal a new key to the
+// PCRs and replace an earlier TPM2 slot, so a changed PCR list applies at
+// the next binding. The unlock key goes in the PASSWORD environment variable
+// (systemd 248 and newer; --unlock-key-file needs 253).
+func tpm2EnrollArgs(dev string, b *api.TPM2Binding) []string {
+	args := []string{"--tpm2-device=auto", "--tpm2-pcrs=" + b.PCRList(), "--wipe-slot=tpm2"}
 	if b.PIN {
 		args = append(args, "--tpm2-with-pin=yes")
 	}
 	return append(args, dev)
 }
 
-// bindTPM2 enrolls the TPM for dev, unlocking with key. pin goes to
-// systemd-cryptenroll in the NEWPIN environment variable, never in argv.
+// bindTPM2 enrolls the TPM for dev, unlocking with key. key and pin go to
+// systemd-cryptenroll in the PASSWORD and NEWPIN environment variables,
+// never in argv.
 func bindTPM2(dev, key string, b *api.TPM2Binding, pin string) error {
+	if inLostMode() {
+		return errors.New("the device is in lost mode, only the recovery key may open the disk")
+	}
 	if tpmVersion() != "2.0" {
 		return errors.New("no TPM 2.0 found")
 	}
 	if !hasCmd("systemd-cryptenroll") {
-		return errors.New("systemd-cryptenroll missing (systemd 252 or newer)")
+		return errors.New("systemd-cryptenroll missing (systemd 248 or newer)")
 	}
-	return withKeyFiles([]string{key}, func(f []string) error {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
-		cmd := exec.CommandContext(ctx, "systemd-cryptenroll", tpm2EnrollArgs(dev, f[0], b)...)
-		cmd.Env = append(os.Environ(), "LC_ALL=C")
-		if b.PIN {
-			cmd.Env = append(cmd.Env, "NEWPIN="+pin)
-		}
-		if out, err := cmd.CombinedOutput(); err != nil {
-			return fmt.Errorf("systemd-cryptenroll %s: %s", dev, lastLines(string(out), 2))
-		}
-		return nil
-	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "systemd-cryptenroll", tpm2EnrollArgs(dev, b)...)
+	cmd.Env = append(os.Environ(), "LC_ALL=C", "PASSWORD="+key)
+	if b.PIN {
+		cmd.Env = append(cmd.Env, "NEWPIN="+pin)
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return fmt.Errorf("systemd-cryptenroll %s: %s", dev, lastLines(string(out), 2))
+	}
+	return nil
 }
 
 // ensureTPMInitrd adds dracut's tpm2-tss module, so the initrd can unseal
@@ -117,8 +153,8 @@ func ensureTPMInitrd() error {
 // With a PIN the user binds in "limdm-agent recovery-key".
 func (a *Agent) bindEscrowed(sent []pendingKey) {
 	de := a.pol.Extra.DiskEncryption
-	if de == nil || de.TPM2 == nil || de.TPM2.PIN || len(sent) == 0 || tpmVersion() != "2.0" {
-		return
+	if de == nil || de.TPM2 == nil || de.TPM2.PIN || len(sent) == 0 || tpmVersion() != "2.0" || inLostMode() {
+		return // lost mode removed the TPM slot on purpose: only the recovery key opens the disk
 	}
 	if err := ensureTPMInitrd(); err != nil {
 		a.problem(api.TypeDiskEncryption, "TPM initrd: %v", err)
@@ -135,11 +171,23 @@ func (a *Agent) bindEscrowed(sent []pendingKey) {
 
 // bindWithPIN is the binding with a PIN, run by the user in "limdm-agent
 // recovery-key" right after the new recovery key was added: only the user
-// knows the PIN. Without a PIN declaration it does nothing.
-func bindWithPIN(decls []api.Declaration, dev, key string, readPass func(string) (string, error)) error {
+// knows the PIN. Without a PIN declaration it does nothing, unless noPIN:
+// then it binds without one (a volume whose recovery key is escrowed
+// already, bound with the passphrase the user just entered).
+func bindWithPIN(decls []api.Declaration, dev, key string, readPass func(string) (string, error), noPIN bool) error {
 	pol, _ := api.Compose(decls)
 	de := pol.Extra.DiskEncryption
-	if de == nil || de.TPM2 == nil || !de.TPM2.PIN {
+	if de == nil || de.TPM2 == nil || !de.TPM2.PIN && !noPIN {
+		return nil
+	}
+	if !de.TPM2.PIN {
+		if err := ensureTPMInitrd(); err != nil {
+			return err
+		}
+		if err := bindTPM2(dev, key, de.TPM2, ""); err != nil {
+			return err
+		}
+		fmt.Printf("%s: bound to the TPM; the recovery key keeps working\n", dev)
 		return nil
 	}
 	pin, err := readPass("New TPM PIN for " + dev + " (asked at every boot): ")
@@ -171,7 +219,7 @@ func runTPMBinding(a *Agent) (string, string) {
 	if de == nil || de.TPM2 == nil {
 		return na, "TPM binding not declared"
 	}
-	vols := luksVolumes()
+	vols := escrowVolumes() // only these get a recovery key and with it a binding
 	if len(vols) == 0 {
 		return na, "no LUKS volumes"
 	}
@@ -182,18 +230,29 @@ func runTPMBinding(a *Agent) (string, string) {
 	if v := tpmVersion(); v != "2.0" {
 		return status, "no TPM 2.0 (" + firstNonEmpty(v, "none") + ")"
 	}
-	var open []string
+	var open, differ []string
 	for _, v := range vols {
-		if !tpmBound(v.Path) {
+		out, err := sh("cryptsetup", "luksDump", v.Path)
+		switch bound, ok := tpmBoundAs(out, de.TPM2); {
+		case err != nil || !bound:
 			open = append(open, v.Path)
+		case !ok:
+			differ = append(differ, v.Path)
 		}
 	}
-	if len(open) > 0 {
+	if len(open)+len(differ) > 0 {
 		how := "bound with the next recovery key rotation or limdm-agent recovery-key --all"
 		if de.TPM2.PIN {
 			how = "the user binds them with sudo limdm-agent recovery-key --all"
 		}
-		return status, "not bound to the TPM: " + strings.Join(open, ", ") + "; " + how
+		var p []string
+		if len(open) > 0 {
+			p = append(p, "not bound to the TPM: "+strings.Join(open, ", "))
+		}
+		if len(differ) > 0 {
+			p = append(p, "TPM binding differs from the declared PCRs or PIN: "+strings.Join(differ, ", "))
+		}
+		return status, strings.Join(p, "; ") + "; " + how
 	}
 	return pass, strconv.Itoa(len(vols)) + " LUKS volume(s) bound to the TPM, PCR " + de.TPM2.PCRList()
 }

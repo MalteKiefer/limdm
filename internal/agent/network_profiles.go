@@ -401,5 +401,6 @@ func (a *Agent) ensureNetworkCert(ctx context.Context) {
 		a.event("storing network certificate failed: %v", err)
 		return
 	}
+	a.renewNetNow = false
 	a.event("network certificate issued, valid until %s", c.Leaf.NotAfter.Format(time.DateOnly))
 }

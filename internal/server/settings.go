@@ -49,8 +49,9 @@ type Settings struct {
 	// Password rules for passwords chosen in the console: local accounts on
 	// devices (create, reset) and local console accounts.
 	Rules PasswordPolicy `json:"password_policy"` // password rules
-	// FourEyes: wipe, lost mode, scripts and console role changes need a
-	// second admin's approval; FourEyesRecovery adds recovery key views.
+	// FourEyes: wipe, lost mode, scripts, console role changes and settings
+	// changes that weaken four eyes (weakensFourEyes) need a second admin's
+	// approval; FourEyesRecovery adds recovery key views.
 	FourEyes         bool `json:"four_eyes,omitempty"`
 	FourEyesRecovery bool `json:"four_eyes_recovery,omitempty"`
 	FourEyesShell    bool `json:"four_eyes_shell,omitempty"` // remote shell sessions
@@ -474,8 +475,71 @@ var settingsSections = []string{"general", "sso", "monitoring", "network", "bran
 // saveSettings stores the fields of one settings section taken from in and
 // makes them active. The console form and the admin API both call it, so
 // validation, lockout guards and the audit entry are the same. It returns
-// the settings it tried to store; a rejected change is a *userError.
+// the settings it tried to store; a rejected change is a *userError. With
+// four eyes on, a change that weakens dual control is not stored: it waits
+// as a settings.save request (approvalPending) for another global admin.
 func (s *Server) saveSettings(ctx context.Context, sess session, ip, section string, in Settings) (Settings, error) {
+	return s.storeSettings(ctx, sess, ip, section, in, nil)
+}
+
+// settingsApproval is the payload of a settings.save request: the section
+// and the values sent, with the client secret sealed (never in plain text).
+type settingsApproval struct {
+	Section   string   `json:"section"`
+	Weakens   []string `json:"weakens"` // what the change weakens, shown to the approver
+	Settings  Settings `json:"settings"`
+	SecretEnc string   `json:"oidc_client_secret_enc,omitempty"`
+}
+
+const approvalSecretField = "approval.settings.oidc_client_secret"
+
+// weakensFourEyes lists what next turns off or bypasses compared to cur:
+// four eyes or one of its options off, another identity provider or role
+// mapping, local login on. Empty when four eyes is off in cur.
+func weakensFourEyes(cur, next Settings) []string {
+	if !cur.FourEyes {
+		return nil
+	}
+	var w []string
+	add := func(cond bool, name string) {
+		if cond {
+			w = append(w, name)
+		}
+	}
+	add(!next.FourEyes, "four_eyes")
+	add(cur.FourEyesRecovery && !next.FourEyesRecovery, "four_eyes_recovery")
+	add(cur.FourEyesShell && !next.FourEyesShell, "four_eyes_shell")
+	add(cur.FourEyesWorkloads && !next.FourEyesWorkloads, "four_eyes_workloads")
+	add(cur.OIDCIssuer != next.OIDCIssuer, "oidc_issuer")
+	add(cur.OIDCClientID != next.OIDCClientID, "oidc_client_id")
+	add(cur.OIDCClientSecret != next.OIDCClientSecret, "oidc_client_secret")
+	add(cur.AllowedDomain != next.AllowedDomain, "allowed_domain")
+	add(!slices.EqualFunc(cur.RoleGroups, next.RoleGroups, func(a, b RoleGroup) bool {
+		return a.Group == b.Group && a.Role == b.Role && slices.Equal(a.Tags, b.Tags)
+	}), "role_groups")
+	add(!cur.LocalLogin && next.LocalLogin, "local_login")
+	return w
+}
+
+// applySettingsApproval stores an approved settings.save request through
+// the same checks as a direct save, audited for the requester.
+func (s *Server) applySettingsApproval(ctx context.Context, sess session, a approval) error {
+	var c settingsApproval
+	if err := json.Unmarshal(a.Payload, &c); err != nil {
+		return err
+	}
+	secret, err := s.openField(approvalSecretField, c.SecretEnc)
+	if err != nil {
+		return err
+	}
+	c.Settings.OIDCClientSecret = secret
+	_, err = s.storeSettings(ctx, sess, "", c.Section, c.Settings, &a)
+	return err
+}
+
+// storeSettings is saveSettings; approved is the request being applied
+// (no new request, the audit entry names the requester and approver).
+func (s *Server) storeSettings(ctx context.Context, sess session, ip, section string, in Settings, approved *approval) (Settings, error) {
 	if !backupAdmin(sess) {
 		return in, &userError{http.StatusForbidden, "settings are managed by global administrators"}
 	}
@@ -578,8 +642,22 @@ func (s *Server) saveSettings(ctx context.Context, sess session, ip, section str
 		}
 		set.Logs = in.Logs
 	}
-	// never lock the admin who saves out of the console
-	if rt, err := (&Server{}).netsOnly(set); err == nil && !consoleAllowed(rt, ip) {
+	if w := weakensFourEyes(cur, set); len(w) > 0 && approved == nil {
+		enc, err := s.sealField(approvalSecretField, in.OIDCClientSecret)
+		if err != nil {
+			return in, err
+		}
+		c := settingsApproval{Section: section, Weakens: w, Settings: in, SecretEnc: enc}
+		c.Settings.Logo = nil // no section that can weaken four eyes reads it
+		id, err := s.requestApproval(ctx, sess, "settings.save", "server", c, "")
+		if err != nil {
+			return in, err
+		}
+		return cur, approvalPending(id)
+	}
+	// never lock the admin who saves out of the console; an approved request
+	// never changes networks (only sso, general and security can weaken four eyes)
+	if rt, err := (&Server{}).netsOnly(set); err == nil && approved == nil && !consoleAllowed(rt, ip) {
 		return reject(set, "Your own address would be refused; add it to the allowed networks first.")
 	}
 	// never lock everybody out
@@ -613,7 +691,11 @@ func (s *Server) saveSettings(ctx context.Context, sess session, ip, section str
 			set.Ops.LogLevel, set.Ops.AccessLog, set.Ops.AuditAPIReads, set.Ops.UpdateDownloads, set.Ops.MaxCheckins, set.Ops.AgentProxyFrom, set.Ops.Syslog, len(set.Ops.SyslogCA)) +
 		fmt.Sprintf(" cve_feeds=%+v", set.CVEFeeds) + fmt.Sprintf(" logs=%+v", set.Logs.withDefaults()) +
 		fmt.Sprintf(" four_eyes_workloads=%v workloads_helpdesk=%v", set.FourEyesWorkloads, set.WorkloadsHelpdesk)
-	err = s.auditAction(ctx, sess.Email, "settings.save", "server", detail, func(tx pgx.Tx) error {
+	actor := sess.Email
+	if approved != nil {
+		actor, detail = approved.RequestedBy, detail+fmt.Sprintf(" (approval #%d by %s)", approved.ID, sess.Email)
+	}
+	err = s.auditAction(ctx, actor, "settings.save", "server", detail, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `INSERT INTO settings(key, value) VALUES ('server', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()
 			RETURNING updated_at`, string(doc)).Scan(&at)
 	})

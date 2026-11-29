@@ -281,6 +281,11 @@ func initAuditKey(ctx context.Context, db *pgxpool.Pool, caDir string, cmd, prev
 		return err
 	}
 	lines, err := readAuditKeyLines(caDir)
+	if n := len(lines); err == nil && n > 1 && lines[n-1].id == auditKeyID(key) && dbKey != "" && dbKey == lines[n-2].id {
+		// an earlier switch wrote the file but did not commit: start it
+		// again from the current end of the chain
+		lines = lines[:n-1]
+	}
 	var entry, action string
 	switch {
 	case errors.Is(err, os.ErrNotExist):
@@ -518,7 +523,7 @@ func (s *Server) verifyAuditChain(ctx context.Context, actor string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := s.storeAuditVerification(ctx, broken); err != nil {
+	if err := s.recordAuditVerification(ctx, broken); err != nil {
 		return err
 	}
 	result := "chain intact"
@@ -526,6 +531,21 @@ func (s *Server) verifyAuditChain(ctx context.Context, actor string) error {
 		result = fmt.Sprintf("chain broken at entry %d", broken)
 	}
 	return s.auditAction(ctx, actor, "audit.verify", "", result, nil)
+}
+
+// recordAuditVerification stores a full verification and announces a newly
+// found break, whether the daily job or a manual verification found it.
+func (s *Server) recordAuditVerification(ctx context.Context, broken int64) error {
+	prev, err := s.storeAuditVerification(ctx, broken)
+	if err != nil {
+		return err
+	}
+	if broken != 0 && prev != broken {
+		s.notify(notice{Type: "audit.broken", Severity: "critical", Title: "Audit log verification failed",
+			Text: fmt.Sprintf("The hash chain of the audit log is broken at entry %d: entries were changed or removed outside LiMDM.", broken),
+			URL:  s.cfg.PublicURL + "/audit"})
+	}
+	return nil
 }
 
 // auditBudget limits audit entries of failed sign ins: anyone can cause

@@ -21,7 +21,7 @@ func fileAllowed(f api.File, allowScripts bool) error {
 		return nil
 	}
 	if !api.SafeFilePath(f.Path) {
-		return errors.New("only /etc/motd, /etc/issue, /etc/issue.net, /etc/motd.d, /srv, /etc/opt and /var/opt on devices enrolled without allow_scripts")
+		return errors.New("only /etc/motd, /etc/issue, /etc/issue.net and /etc/motd.d on devices enrolled without allow_scripts")
 	}
 	if m, _ := f.FileMode(); m&0o111 != 0 {
 		return errors.New("executable files only on devices enrolled with allow_scripts")

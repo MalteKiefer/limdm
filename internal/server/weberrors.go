@@ -31,6 +31,7 @@ var errorRules = []struct {
 	{regexp.MustCompile(`^([\w ]+?) must be (-?\d+) \(off\) up to (\d+)`), "%s must be between %s and %s."},
 	{regexp.MustCompile(`^([\w ]+?):? (\d+) to (\d+) characters`), "%s must have %s to %s characters."},
 	{regexp.MustCompile(`^item is used by blueprints: (.+)$`), "The library item is still used by these blueprints: %s. Remove it there first."},
+	{regexp.MustCompile(`^blueprints inherit from it: (.+); change their parent first$`), "These blueprints inherit from it: %s. Change their parent first."},
 }
 
 // friendlyError translates msg for the console. A message with a catalog

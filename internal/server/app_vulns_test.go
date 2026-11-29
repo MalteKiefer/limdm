@@ -81,6 +81,15 @@ func TestVulnerabilities(t *testing.T) {
 	if count(`cve='CVE-2016-1255' AND remediated_at IS NULL`) != 1 || count(`device_id='d2' AND cve='CVE-2024-9681'`) != 1 {
 		t.Fatal("initial matches")
 	}
+	// dnf failed: the empty pending list keeps the Fedora finding open
+	exec(`UPDATE devices SET updates='{"pending":[],"pending_error":"dnf check-update failed"}' WHERE id='d2'`)
+	if err := s.matchAllCVEs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if count(`device_id='d2' AND cve='CVE-2024-9681' AND remediated_at IS NULL`) != 1 {
+		t.Fatal("pending error dropped the finding")
+	}
+	exec(`UPDATE devices SET updates='{"pending":[{"name":"curl","current":"8.9.1-1","candidate":"8.9.1-3","source":"os_all","security":true,"severity":"Important","cves":["CVE-2024-9681"]}]}' WHERE id='d2'`)
 	// the agent reports the source version: the finding is dropped, not remediated
 	exec(`UPDATE device_packages SET source_version='278+deb13u1' WHERE name='postgresql'`)
 	if err := s.matchAllCVEs(ctx); err != nil {
@@ -166,6 +175,12 @@ func TestVulnerabilities(t *testing.T) {
 	exec(`INSERT INTO cve_acceptances(cve, reason, expires_at, created_by) VALUES ('CVE-2024-9681', 'old', now() - interval '1 day', 'x')`)
 	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities", ``); code != 200 || !strings.Contains(body, `"cve":"CVE-2024-9681"`) || !strings.Contains(body, `"status":"active"`) {
 		t.Fatalf("expired acceptance: %d %s", code, body)
+	}
+	// one device, one package active and one accepted: counted once
+	exec(`INSERT INTO device_cves(device_id, package, cve, installed, fixed, severity, via) VALUES ('d2', 'libcurl', 'CVE-2024-9681', '8.9.1-1', '8.9.1-3', 'Important', '');
+		INSERT INTO cve_acceptances(cve, reason, expires_at, created_by, device_id, package) VALUES ('CVE-2024-9681', 'lab', now() + interval '1 day', 'x', 'd2', 'libcurl')`)
+	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities?q=curl", ``); code != 200 || !strings.Contains(body, `"devices":1,"active_devices":1,"accepted_devices":1`) {
+		t.Fatalf("mixed states: %d %s", code, body)
 	}
 	if code, _ := call(dashAuditor, "GET", "/api/v1/vulnerabilities/CVE-2099-0001", ``); code != 404 {
 		t.Fatal("unknown cve")

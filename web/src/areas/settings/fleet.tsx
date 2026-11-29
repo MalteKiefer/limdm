@@ -266,7 +266,7 @@ export function Network() {
             [t('settings.dir.state'), n.crl_token_set ? <Badge tone="ok">{t('settings.dir.tokenSet')}</Badge> : <Badge tone="off">{t('settings.dir.noToken')}</Badge>],
           ]}
         />
-        {admin && (
+        {global && (
           <button type="button" className="btn self-start" onClick={() => setRotate(true)}>
             {n.crl_token_set ? t('settings.dir.rotate') : t('settings.dir.create')}
           </button>

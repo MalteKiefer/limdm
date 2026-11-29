@@ -107,8 +107,9 @@ export function UpdatesTab({ d }: { d: DeviceDetail }) {
               { label: 'CVE' },
               ...(admin ? [{ label: '' }] : []),
             ]}
-            rows={pending.map((p) => ({
-              key: `${p.name}-${p.source}-${p.patch ? 'patch' : ''}`,
+            rows={pending.map((p, i) => ({
+              // The list has no arch: multiarch packages repeat name and source, the index keeps keys unique.
+              key: `${i}-${p.name}-${p.source}-${p.patch ? 'patch' : ''}`,
               cells: [
                 <span>
                   {mono(p.name)} {p.patch && <Badge>{t('updates.dev.patch')}</Badge>}

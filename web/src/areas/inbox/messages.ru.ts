@@ -41,6 +41,7 @@ export default {
   'inbox.action.recovery.view': 'Просмотр ключа восстановления',
   'inbox.action.library.save': 'Элемент библиотеки',
   'inbox.action.catalog.save': 'Приложение каталога',
+  'inbox.action.settings.save': 'Изменение настроек (ослабляет принцип четырёх глаз)',
   'inbox.action.token.add': 'Токен Admin API',
   'inbox.action.artifact.upload': 'Загруженный пакет',
   'inbox.cmd.wipe': 'Стереть устройство',

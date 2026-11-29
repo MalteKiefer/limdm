@@ -167,6 +167,7 @@ export function InboxPage() {
     <SideSheet title={sel.title} sub={sel.meta} onClose={close} onPrev={step(-1)} onNext={step(1)}>
       {sel.approval ? (
         <ApprovalDetail
+          key={sel.id}
           a={sel.approval}
           onDone={(c) => {
             if (c) setCreds(c)

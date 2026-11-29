@@ -63,10 +63,11 @@ type apiApproval struct {
 
 const apiApprovalCols = `id, action, target, payload, reason, requested_by, status, decided_by, decided_at, created_at, expires_at, decision_reason, ''`
 
-// approvalCond limits approvals to the caller's tenant; helpdesk tokens see
-// their own requests only, as in the console.
+// approvalCond limits approvals to the caller's tenant and, for scoped
+// callers, to requests about devices in the scope (as the audit log);
+// helpdesk tokens see their own requests only, as in the console.
 func approvalCond(c apiCaller, n int) (string, []any) {
-	cond, args := tenantCond(c.sess(), "tenant_id", n)
+	cond, args := auditScope(c.sess(), n)
 	if c.Role == "helpdesk" {
 		cond += " AND requested_by = $" + strconv.Itoa(n+len(args)+1)
 		args = append(args, c.actor())
@@ -91,7 +92,7 @@ func (s *Server) apiApprovals(w http.ResponseWriter, r *http.Request, c apiCalle
 		problem(w, http.StatusBadRequest, "status: pending, approved, rejected, expired or used")
 		return
 	}
-	cond, args := approvalCond(c, 3)
+	cond, args := approvalCond(c, 2)
 	list, err := collect(r.Context(), s.db, pgx.RowToStructByPos[apiApproval], `SELECT `+apiApprovalCols+` FROM approvals
 		WHERE id < $1 AND ($2 = '' OR status = $2) AND `+cond+` ORDER BY id DESC LIMIT `+strconv.Itoa(limit+1), append([]any{before, status}, args...)...)
 	if err != nil {
@@ -430,11 +431,13 @@ func (c *captureWriter) Write(b []byte) (int, error) {
 // first answer is stored for 24 hours per token and key, and a repetition
 // with the same request gets that answer again (Idempotent-Replayed: true)
 // instead of queuing a second command. The same key with another request
-// is refused (422), one still running answers 409.
+// is refused (422), one still running answers 409. Answers that ask for a
+// retry (409, 429) are not stored. Console sessions have no token to key
+// the answer by: their requests run without it.
 func (s *Server) idempotent(h apiHandlerFunc) apiHandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request, c apiCaller) {
 		key := r.Header.Get("Idempotency-Key")
-		if key == "" {
+		if key == "" || c.ID == 0 {
 			h(w, r, c)
 			return
 		}
@@ -479,7 +482,11 @@ func (s *Server) idempotent(h apiHandlerFunc) apiHandlerFunc {
 				if location != "" {
 					w.Header().Set("Location", location)
 				}
-				w.Header().Set("Content-Type", "application/json")
+				ct := "application/json"
+				if status >= 400 { // stored refusals are problem documents
+					ct = "application/problem+json"
+				}
+				w.Header().Set("Content-Type", ct)
 				w.Header().Set("Idempotent-Replayed", "true")
 				w.WriteHeader(status)
 				w.Write(prev)
@@ -488,7 +495,7 @@ func (s *Server) idempotent(h apiHandlerFunc) apiHandlerFunc {
 		}
 		rec := &captureWriter{ResponseWriter: w}
 		h(rec, r, c)
-		if rec.status == 0 || rec.status >= 500 { // failed: a retry with the key runs again
+		if rec.status == 0 || rec.status >= 500 || rec.status == http.StatusConflict || rec.status == http.StatusTooManyRequests { // failed or busy: a retry with the key runs again
 			_, err = s.db.Exec(context.WithoutCancel(ctx), `DELETE FROM api_idempotency WHERE token_id=$1 AND key=$2`, c.ID, key)
 		} else {
 			_, err = s.db.Exec(context.WithoutCancel(ctx), `UPDATE api_idempotency SET status=$3, location=$4, body=$5 WHERE token_id=$1 AND key=$2`,

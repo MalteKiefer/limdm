@@ -450,9 +450,17 @@ func openFeed(ctx context.Context, u string) (*http.Response, error) {
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s: HTTP %d", u, resp.StatusCode)
+		return nil, fmt.Errorf("%s: HTTP %d", req.URL.Redacted(), resp.StatusCode)
 	}
 	return resp, nil
+}
+
+// redactURL hides the password of a feed URL.
+func redactURL(u string) string {
+	if p, err := url.Parse(u); err == nil {
+		return p.Redacted()
+	}
+	return u
 }
 
 // fetchFixes downloads and parses one feed, handing fixes to fn. It
@@ -587,6 +595,9 @@ func (s *Server) importFeedTx(ctx context.Context, distro, u string, limit int64
 	if rows == 0 {
 		return errors.New("the feed holds no fixes for known releases")
 	}
+	if err := dedupeFixes(ctx, tx, versionCompare(distro)); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `DELETE FROM cve_fixes WHERE distro=$1`, distro); err != nil {
 		return err
 	}
@@ -607,6 +618,28 @@ func (s *Server) importFeedTx(ctx context.Context, distro, u string, limit int64
 	return tx.Commit(ctx)
 }
 
+// dedupeFixes keeps the highest fixed version of a CVE listed more than
+// once for a package (Arch AVGs, Alpine secfixes), compared as versions.
+func dedupeFixes(ctx context.Context, tx pgx.Tx, cmp func(a, b string) int) error {
+	rows, err := tx.Query(ctx, `SELECT release, package, cve, array_agg(DISTINCT fixed) FROM cve_import
+		GROUP BY release, package, cve HAVING count(DISTINCT fixed) > 1`)
+	if err != nil {
+		return err
+	}
+	var rels, pkgs, cves, keep []string
+	var rel, pkg, cve string
+	var fixed []string
+	if _, err := pgx.ForEachRow(rows, []any{&rel, &pkg, &cve, &fixed}, func() error {
+		rels, pkgs, cves, keep = append(rels, rel), append(pkgs, pkg), append(cves, cve), append(keep, slices.MaxFunc(fixed, cmp))
+		return nil
+	}); err != nil || len(keep) == 0 {
+		return err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM cve_import i USING unnest($1::text[], $2::text[], $3::text[], $4::text[]) k(r, p, c, f)
+		WHERE i.release = k.r AND i.package = k.p AND i.cve = k.c AND i.fixed <> k.f`, rels, pkgs, cves, keep)
+	return err
+}
+
 // matchDeviceCVEs records the vulnerabilities of a device: the CVEs of
 // its release whose fixed version is newer than the installed source
 // version (Debian, Ubuntu, Arch, Alpine security data) and the CVEs of the
@@ -615,10 +648,12 @@ func (s *Server) importFeedTx(ctx context.Context, distro, u string, limit int64
 // when its package changed or went away, and dropped when the package is
 // unchanged, because then the data was corrected and it never applied.
 func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
-	var osID, version, like, base string
+	var osID, version, like, base, pendingErr string
 	var pendingRaw []byte
+	// the row lock orders this against a check in of the same device
 	if err := tx.QueryRow(ctx, `SELECT `+osReleaseCols+`,
-		CASE WHEN jsonb_typeof(updates->'pending') = 'array' THEN updates->'pending' ELSE '[]' END FROM devices WHERE id=$1`, id).Scan(&osID, &version, &like, &base, &pendingRaw); err != nil {
+		CASE WHEN jsonb_typeof(updates->'pending') = 'array' THEN updates->'pending' ELSE '[]' END,
+		coalesce(updates->>'pending_error', '') FROM devices WHERE id=$1 FOR UPDATE`, id).Scan(&osID, &version, &like, &base, &pendingRaw, &pendingErr); err != nil {
 		return err
 	}
 	var pkgs, cves, inst, fixed, sevs, vias []string
@@ -629,7 +664,8 @@ func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
 			pkgs, cves, inst, fixed, sevs, vias = append(pkgs, pkg), append(cves, cve), append(inst, installed), append(fixed, fix), append(sevs, sev), append(vias, via)
 		}
 	}
-	if distro, release, via, ok := cveRelease(osID, version, like, base); ok {
+	distro, release, via, tracked := cveRelease(osID, version, like, base)
+	if tracked {
 		// the trackers list source packages and versions (Debian, Ubuntu,
 		// Alpine origin) or package names and pkgbase (Arch): the source
 		// when the agent sent it, else the package itself. A Debian binary
@@ -666,14 +702,21 @@ func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
 			}
 		}
 	}
-	// gone: dropped when the package is unchanged, else remediated
+	// gone: dropped when the package is unchanged, else remediated.
+	// Without tracker data all findings come from the pending updates: an
+	// empty list after a failed package manager run says nothing, and one
+	// that left the list (50 CVEs per package) is never dropped.
 	gone := `c.device_id=$1 AND c.remediated_at IS NULL AND (c.cve, c.package) NOT IN (SELECT u.c, u.p FROM unnest($2::text[], $3::text[]) u(c, p))`
-	if _, err := tx.Exec(ctx, `DELETE FROM device_cves c WHERE `+gone+`
-		AND EXISTS (SELECT 1 FROM device_packages p WHERE p.device_id = c.device_id AND p.name = c.package AND p.version = c.installed)`, id, cves, pkgs); err != nil {
-		return err
+	if tracked {
+		if _, err := tx.Exec(ctx, `DELETE FROM device_cves c WHERE `+gone+`
+			AND EXISTS (SELECT 1 FROM device_packages p WHERE p.device_id = c.device_id AND p.name = c.package AND p.version = c.installed)`, id, cves, pkgs); err != nil {
+			return err
+		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE device_cves c SET remediated_at = now() WHERE `+gone, id, cves, pkgs); err != nil {
-		return err
+	if tracked || pendingErr == "" {
+		if _, err := tx.Exec(ctx, `UPDATE device_cves c SET remediated_at = now() WHERE `+gone, id, cves, pkgs); err != nil {
+			return err
+		}
 	}
 	if len(pkgs) == 0 {
 		return nil
@@ -692,12 +735,16 @@ func (s *Server) matchAllCVEs(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var errs []error
 	for _, id := range ids {
 		if err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error { return matchDeviceCVEs(ctx, tx, id) }); err != nil {
-			return err
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			errs = append(errs, fmt.Errorf("%s: %w", id, err))
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // cveRunning keeps one import per instance; the leader loop and the
@@ -734,9 +781,10 @@ func activeFeeds(on, fleet []string) []string {
 	return slices.DeleteFunc(slices.Clone(on), func(d string) bool { return d != "kev" && !slices.Contains(fleet, d) })
 }
 
-// refreshCVEFeeds imports the active feeds and matches the devices again.
-// A feed that fails keeps its last data.
-func (s *Server) refreshCVEFeeds(ctx context.Context) error {
+// refreshCVEFeeds imports the active feeds (only those named, when only
+// is not nil) and matches the devices again. A feed that fails keeps its
+// last data.
+func (s *Server) refreshCVEFeeds(ctx context.Context, only []string) error {
 	if !cveRunning.CompareAndSwap(false, true) {
 		return errors.New("an import is running")
 	}
@@ -748,6 +796,9 @@ func (s *Server) refreshCVEFeeds(ctx context.Context) error {
 	}
 	var errs []error
 	for _, d := range activeFeeds(set.enabled(), fleet) {
+		if only != nil && !slices.Contains(only, d) {
+			continue
+		}
 		if err := s.importFeed(ctx, d, set.urls()[d], set.limit()); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", d, err))
 		}
@@ -756,23 +807,21 @@ func (s *Server) refreshCVEFeeds(ctx context.Context) error {
 	return errors.Join(errs...)
 }
 
-// cveFeedsDue reports whether the daily import should run: an active
-// feed was never imported, or its last import is a day old and its last
-// failure at least cveRetryAfter ago.
-func (s *Server) cveFeedsDue(ctx context.Context) (bool, error) {
+// cveFeedsDue names the active feeds the daily import should fetch: never
+// imported, or last imported a day ago and last failed at least
+// cveRetryAfter ago.
+func (s *Server) cveFeedsDue(ctx context.Context) ([]string, error) {
 	fleet, err := s.fleetDistros(ctx)
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	on := activeFeeds(s.settings().CVEFeeds.enabled(), fleet)
 	if len(on) == 0 {
-		return false, nil
+		return nil, nil
 	}
-	var due bool
-	err = s.db.QueryRow(ctx, `SELECT count(*) < cardinality($3::text[]) OR coalesce(bool_or(coalesce(fetched_at, 'epoch') < now() - make_interval(secs => $1)
-			AND coalesce(error_at, 'epoch') < now() - make_interval(secs => $2)), false)
-		FROM cve_feeds WHERE distro = ANY($3)`, cveFeedPeriod.Seconds(), cveRetryAfter.Seconds(), on).Scan(&due)
-	return due, err
+	return collect(ctx, s.db, pgx.RowTo[string], `SELECT d FROM unnest($3::text[]) d LEFT JOIN cve_feeds f ON f.distro = d
+		WHERE coalesce(f.fetched_at, 'epoch') < now() - make_interval(secs => $1)
+			AND coalesce(f.error_at, 'epoch') < now() - make_interval(secs => $2) ORDER BY d`, cveFeedPeriod.Seconds(), cveRetryAfter.Seconds(), on)
 }
 
 func (s *Server) cveLoop(ctx context.Context) {
@@ -788,8 +837,8 @@ func (s *Server) cveLoop(ctx context.Context) {
 		if len(s.settings().CVEFeeds.enabled()) > 0 {
 			if due, err := s.cveFeedsDue(ctx); err != nil {
 				s.log.Error("cve feeds", "err", err)
-			} else if due {
-				if err := s.refreshCVEFeeds(ctx); err != nil {
+			} else if len(due) > 0 {
+				if err := s.refreshCVEFeeds(ctx, due); err != nil {
 					s.log.Error("cve feeds", "err", err)
 				}
 			}
@@ -814,7 +863,7 @@ type cveFeedState struct {
 	Skipped   bool       `json:"skipped"` // switched on, but no device runs the distribution: not downloaded
 }
 
-func (s *Server) apiCVEFeeds(w http.ResponseWriter, r *http.Request, _ apiCaller) {
+func (s *Server) apiCVEFeeds(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	list, err := collect(r.Context(), s.db, pgx.RowToStructByPos[cveFeedState], `SELECT distro, false, url, fetched_at, rows, bytes, error, error_at, false FROM cve_feeds ORDER BY distro`)
 	if err != nil {
 		s.apiFail(w, err)
@@ -834,6 +883,10 @@ func (s *Server) apiCVEFeeds(w http.ResponseWriter, r *http.Request, _ apiCaller
 	on := set.enabled()
 	active := activeFeeds(on, fleet)
 	for i := range list {
+		list[i].URL = redactURL(list[i].URL)
+		if c.sess().Tenant != 0 { // the feed settings are global
+			list[i].URL = ""
+		}
 		list[i].Enabled = slices.Contains(on, list[i].Distro)
 		list[i].Skipped = list[i].Enabled && !slices.Contains(active, list[i].Distro)
 	}
@@ -862,7 +915,7 @@ func (s *Server) apiCVEFeedsRefresh(w http.ResponseWriter, r *http.Request, c ap
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 2*feedTimeout)
 	go func() {
 		defer cancel()
-		if err := s.refreshCVEFeeds(ctx); err != nil {
+		if err := s.refreshCVEFeeds(ctx, nil); err != nil {
 			s.log.Error("cve feeds", "err", err)
 		}
 	}()

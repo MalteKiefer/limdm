@@ -17,8 +17,8 @@ import { Badge, Modal } from '../../components/ui'
 import { ago, dateTime, fmt } from '../../i18n/format'
 import { useT, type MessageKey } from '../../i18n'
 import { useAction, useShared, useTenant, useTenantList, useTokens, useUsers } from './api'
-import { Confirm, Facts, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
-import { colorCheck, fileBase64, lines } from './logic'
+import { Confirm, Facts, NOT_APPLIED, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
+import { colorCheck, commaList, fileBase64, lines } from './logic'
 import { FilePreview } from '../../lib/blob'
 
 type Pending = { approval_id?: number }
@@ -212,8 +212,11 @@ function UserSheet({ user, fourEyes, onClose, onPrev, onNext, onSecret }: { user
         values={{ role: user.role as 'admin', disabled: user.disabled, scope_tags: user.scope_tags.join(', '), scope_groups: user.scope_groups.join(', '), reason: '' }}
         okText={t('settings.saved')}
         onSave={async (v) => {
-          const r = await update.mutateAsync({ role: v.role, disabled: v.disabled, scope_tags: lines(v.scope_tags), scope_groups: lines(v.scope_groups), ...(v.reason ? { reason: v.reason } : {}) })
-          if (isPending(r)) pendingToast(t)
+          const r = await update.mutateAsync({ role: v.role, disabled: v.disabled, scope_tags: lines(v.scope_tags), scope_groups: commaList(v.scope_groups), ...(v.reason ? { reason: v.reason } : {}) })
+          if (isPending(r)) {
+            pendingToast(t)
+            return NOT_APPLIED
+          }
         }}
       >
         {(f) => {
@@ -386,7 +389,14 @@ function AddToken({ onClose, onSecret }: { onClose: () => void; onSecret: (s: st
         values={{ name: '', role: 'auditor', days: 90, read_only: false, scope_tags: '', scopes: [] }}
         okText={t('settings.tokens.createdToast')}
         onSave={async (v) => {
-          const r = await add.mutateAsync({ ...v, name: v.name.trim(), scope_tags: lines(v.scope_tags) })
+          // only the fields the role shows: values left from another role would be refused
+          const r = await add.mutateAsync({
+            ...v,
+            name: v.name.trim(),
+            read_only: v.role !== 'metrics' && v.read_only,
+            scopes: v.role !== 'metrics' ? v.scopes : [],
+            scope_tags: v.role === 'helpdesk' || v.role === 'auditor' ? lines(v.scope_tags) : [],
+          })
           if (isPending(r)) pendingToast(t)
           else if (r.token) onSecret(r.token)
           onClose()
@@ -532,6 +542,10 @@ function TenantEdit({ id, embedded }: { id: number; embedded?: boolean }) {
         require_tpm: z.boolean(),
       })}
       values={{ name: x.name, disabled: x.disabled, company_name: x.company_name, color: x.color, logo: '', require_tpm: x.require_tpm }}
+      onDiscard={() => {
+        setLogo(null)
+        setRemove(false)
+      }}
       onSave={async (v) => {
         await save.mutateAsync({ ...(supr ? { name: v.name, disabled: v.disabled } : {}), company_name: v.company_name, color: v.color, require_tpm: v.require_tpm, ...(logo ? { logo_png: logo.b64 } : {}), ...(remove ? { remove_logo: true } : {}) })
         setLogo(null)

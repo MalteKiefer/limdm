@@ -1,9 +1,9 @@
 # /etc/fail2ban/jail.d/limdm.local
 # LiMDM already locks accounts after 5 wrong passwords and rate limits sign
 # ins per address; these jails stop the source at the firewall as well.
-[DEFAULT]
-# your office or VPN egress addresses, so a typo never locks out IT
-ignoreip = 127.0.0.1/8 ::1
+# Loopback is never banned. Add your office or VPN egress addresses to
+# ignoreip in [DEFAULT] of /etc/fail2ban/jail.local, so a typo never locks
+# out IT; a [DEFAULT] here would replace that list for every jail (sshd too).
 
 [limdm]
 enabled  = true

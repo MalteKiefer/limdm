@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -203,6 +204,9 @@ func (s *Server) resignRows(ctx context.Context, need func(storedData) bool) err
 // data-signed-v1), so an instance added or rebuilt later never signs rows
 // written into the database meanwhile; the caller holds lockStartup.
 // Migrations that seed such rows later must sign them themselves.
+// Deleting the settings row alone does not sign again: a file next to the
+// key records it too, and once any row carries a signature this is
+// neither the upgrade nor a fresh installation.
 func (s *Server) signExistingData(ctx context.Context) error {
 	if itemKey == nil {
 		return nil
@@ -211,9 +215,18 @@ func (s *Server) signExistingData(ctx context.Context) error {
 	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE key='data-signed-v1')`).Scan(&done); err != nil || done {
 		return err
 	}
-	// pre-release builds recorded it in a file next to the key
-	if _, err := os.Stat(filepath.Join(s.cfg.CADir, "data-signed-v1")); err != nil {
+	marker := filepath.Join(s.cfg.CADir, "data-signed-v1")
+	var signed bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_apps WHERE signature <> '')
+		OR EXISTS(SELECT 1 FROM catalog_remotes WHERE signature <> '')
+		OR EXISTS(SELECT 1 FROM devices WHERE users_sig <> '')`).Scan(&signed); err != nil {
+		return err
+	}
+	if _, err := os.Stat(marker); err != nil && !signed {
 		if err := s.resignRows(ctx, func(d storedData) bool { return d.sig == "" }); err != nil {
+			return err
+		}
+		if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
 			return err
 		}
 	}

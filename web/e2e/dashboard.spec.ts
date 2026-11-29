@@ -14,9 +14,17 @@ async function csrfOf(ctx: APIRequestContext) {
   return ((await (await ctx.get('/api/v1/me')).json()) as { csrf_token: string }).csrf_token
 }
 
-async function fourEyes(ctx: APIRequestContext, on: boolean) {
+async function fourEyes(ctx: APIRequestContext, on: boolean, approver?: APIRequestContext) {
   const res = await ctx.patch('/api/v1/settings/security', { data: { four_eyes: on }, headers: { 'X-CSRF-Token': await csrfOf(ctx), Origin: baseURL } })
-  expect(res.status(), await res.text()).toBe(200)
+  if (on || !approver) {
+    expect(res.status(), await res.text()).toBe(200)
+    return
+  }
+  // switching four eyes off weakens it: a second admin approves the change
+  expect(res.status(), await res.text()).toBe(202)
+  const id = ((await res.json()) as { approval_id: number }).approval_id
+  const ok = await approver.post(`/api/v1/approvals/${id}/approve`, { data: {}, headers: { 'X-CSRF-Token': await csrfOf(approver), Origin: baseURL } })
+  expect(ok.status(), await ok.text()).toBe(200)
 }
 
 async function requestToken(ctx: APIRequestContext, name: string) {
@@ -61,7 +69,7 @@ test('inbox: reject needs a reason, approve shows the credentials once', async (
     await page.keyboard.press('Escape')
     expect(((await (await me.get(`/api/v1/approvals/${approveID}`)).json()) as { status: string }).status).toBe('approved')
   } finally {
-    await fourEyes(me, false)
+    await fourEyes(me, false, other)
     await other.dispose()
     await me.dispose()
   }
@@ -85,10 +93,17 @@ test('activity: timeline, filter, verify the chain', async ({ page }) => {
 test('reports: compliance history and presets', async ({ page }) => {
   await page.goto('/app/reports')
   await expect(page.getByRole('heading', { name: 'Compliance zum Stichtag' })).toBeVisible()
-  await expect(page.getByRole('link', { name: /Herunterladen: Inventar/ })).toHaveAttribute('href', '/api/v1/exports/inventory.csv')
+  // exports download through the API client (session and CSRF), not plain links
+  const inventory = page.waitForRequest((r) => new URL(r.url()).pathname === '/api/v1/exports/inventory.csv')
+  const saved = page.waitForEvent('download')
+  await page.getByRole('button', { name: /Herunterladen: Inventar/ }).click()
+  await inventory
+  await saved
   await page.getByLabel('Bericht', { exact: true }).selectOption('audit.jsonl')
   await page.getByLabel('Letzte Tage').fill('7')
-  await expect(page.getByRole('link', { name: 'Bericht erzeugen' })).toHaveAttribute('href', /audit\.jsonl\?from=/)
+  const audit = page.waitForRequest((r) => /\/api\/v1\/exports\/audit\.jsonl\?from=/.test(r.url()))
+  await page.getByRole('button', { name: 'Bericht erzeugen' }).click()
+  await audit
 })
 
 test('reports: schedule a saved report and run it now', async ({ page }) => {

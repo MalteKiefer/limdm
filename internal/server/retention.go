@@ -94,13 +94,18 @@ func (s *Server) prune(ctx context.Context) error {
 	if _, err := s.db.Exec(ctx, `DELETE FROM device_metrics WHERE at < now() - make_interval(days => $1)`, d("metrics")); err != nil {
 		return err
 	}
+	if err := expireCommands(ctx, s.db, ""); err != nil {
+		return err
+	}
 	for _, q := range []struct {
 		sql  string
 		days int
 	}{
 		{`DELETE FROM fleet_history WHERE day < current_date - 400`, 0},
-		{`DELETE FROM commands WHERE status IN ('ok', 'failed', 'expired') AND updated_at < now() - make_interval(days => $1)
-			AND type NOT IN ('lock', 'unlock', 'lost', 'found', 'wipe')`, d("commands")},
+		// of the protective commands the newest of each type stays per device
+		{`DELETE FROM commands c WHERE c.status IN ('ok', 'failed', 'expired') AND c.updated_at < now() - make_interval(days => $1)
+			AND (c.type NOT IN ('lock', 'unlock', 'lost', 'found', 'wipe')
+				OR EXISTS (SELECT 1 FROM commands n WHERE n.device_id = c.device_id AND n.type = c.type AND n.id > c.id))`, d("commands")},
 		{`DELETE FROM compliance_changes c WHERE c.at < now() - make_interval(days => $1) AND EXISTS (SELECT 1 FROM compliance_changes n
 			WHERE n.device_id = c.device_id AND n.check_id = c.check_id AND n.id > c.id AND n.at < now() - make_interval(days => $1))`, d("compliance")},
 		{`DELETE FROM script_results WHERE received_at < now() - make_interval(days => $1)`, d("script_results")},
@@ -220,10 +225,13 @@ func (s *Server) deleteDevice(ctx context.Context, actor, id, confirm string) er
 	if !strings.EqualFold(strings.TrimSpace(confirm), host) {
 		return &userError{http.StatusBadRequest, "type the host name to confirm"}
 	}
+	// audited before the delete: a global request finds the device's tenant
+	// only while the row exists
 	return s.retentionTx(ctx, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1 AND retired`, id); err != nil {
+		if err := audit(ctx, tx, actor, "device.delete", id, "hostname="+host+"; device, events, metrics, commands, recovery keys and app requests deleted"); err != nil {
 			return err
 		}
-		return audit(ctx, tx, actor, "device.delete", id, "hostname="+host+"; device, events, metrics, commands, recovery keys and app requests deleted")
+		_, err := tx.Exec(ctx, `DELETE FROM devices WHERE id=$1 AND retired`, id)
+		return err
 	})
 }

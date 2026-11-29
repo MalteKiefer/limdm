@@ -1974,7 +1974,7 @@ export interface paths {
         head?: never;
         /**
          * Save one settings section
-         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. Audited as settings.save.
+         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. With four eyes on, a save that weakens it (four eyes or one of its options off, another OIDC issuer, client ID, client secret, allowed domain or role group mapping, local login on) is not applied: it waits as a settings.save approval (202) for another global administrator and is applied with the same checks on approval. Audited as settings.save.
          */
         patch: operations["saveSettings"];
         trace?: never;
@@ -4435,6 +4435,8 @@ export interface components {
                 id: string;
                 hostname: string;
                 status: string;
+                /** @description Effective blueprint of the device; a pilot takes only devices of the edited blueprint itself. */
+                blueprint: string;
             }[];
             needs_approval: boolean;
             impact: {
@@ -9501,6 +9503,17 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Settings"];
+                };
+            };
+            /** @description Four eyes: the change weakens dual control and waits for another global administrator */
+            202: {
+                headers: {
+                    /** @description The approval */
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalPending"];
                 };
             };
             400: components["responses"]["Problem"];

@@ -86,6 +86,8 @@ func (l LogSettings) validate() string {
 		return "logs: tenant_mb_per_day must be 0 to 1048576"
 	case l.ArchiveRetentionDays < 0 || l.ArchiveRetentionDays > 3650:
 		return "logs: archive_retention_days must be 0 to 3650"
+	case l.ArchiveRetentionDays > 0 && l.ArchiveRetentionDays < l.RetentionDays:
+		return "logs: archive_retention_days must be 0 or at least retention_days"
 	case l.RestoreHours < 1 || l.RestoreHours > 720:
 		return "logs: restore_hours must be 1 to 720"
 	case l.Archive && l.ArchiveTarget == "":
@@ -303,8 +305,12 @@ func (s *Server) storeLogLines(ctx context.Context, device string, tenant int64,
 	)
 	for _, l := range lines {
 		t := l.Time.UTC()
-		if t.After(now.Add(5*time.Minute)) || t.IsZero() {
-			t = now.UTC() // a device clock ahead or no time: when it arrived
+		// a device clock up to a day ahead keeps its time (the partitions
+		// reach two days ahead), so a resent batch keeps its unique keys;
+		// no time or a clock further off: the hour it arrived, stable for
+		// a resend within that hour
+		if t.After(now.Add(24*time.Hour)) || t.IsZero() {
+			t = now.UTC().Truncate(time.Hour)
 		}
 		switch l.Source {
 		case api.LogSourceJournald, api.LogSourceContainer, api.LogSourceFile:
@@ -412,7 +418,9 @@ func (s *Server) maintainLogs(ctx context.Context, now time.Time) error {
 	}
 	var archErr error
 	if set.Archive {
-		archErr = s.archiveLogs(ctx, set, today)
+		if archErr = s.archiveLogs(ctx, set, today); errors.Is(archErr, errArchiveRunning) {
+			archErr = nil // a manual run is busy; the drop loop below checks what is verified
+		}
 	}
 	days, err := logDays(ctx, s.db)
 	if err != nil {
@@ -448,6 +456,12 @@ func (s *Server) maintainLogs(ctx context.Context, now time.Time) error {
 	}
 	if _, err := s.db.Exec(ctx, `DELETE FROM log_usage WHERE day < $1`, today.AddDate(0, 0, -95)); err != nil {
 		return err
+	}
+	// archive retention holds also with archiving off or a failing archive run
+	if set.ArchiveRetentionDays > 0 {
+		if err := s.pruneLogArchives(ctx, today.AddDate(0, 0, -set.ArchiveRetentionDays)); err != nil {
+			archErr = errors.Join(archErr, fmt.Errorf("prune log archives: %w", err))
+		}
 	}
 	return archErr
 }

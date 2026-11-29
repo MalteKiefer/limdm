@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -194,6 +195,13 @@ func TestAppDevicesAPI(t *testing.T) {
 	if code, _ := call(auditor, "GET", "/api/v1/devices/d1/timeline?kind=nope", ""); code != 400 {
 		t.Fatalf("bad kind: %d", code)
 	}
+	// a script result whose command retention deleted, from a clock two hours ahead
+	if _, err := db.Exec(ctx, `INSERT INTO script_results(device_id, name, exit_code, started_at, ended_at) VALUES ('d1', '', 0, now(), now() + interval '2 hours')`); err != nil {
+		t.Fatal(err)
+	}
+	if code, tl := call(auditor, "GET", "/api/v1/devices/d1/timeline?kind=script", ""); code != 200 || len(tl["items"].([]any)) != 1 {
+		t.Fatalf("script timeline: %d %v", code, tl)
+	}
 
 	// agent update and recovery key: role checks and validation
 	if code, _ := call(help, "POST", "/api/v1/devices/d1/agent-update", `{}`); code != 403 {
@@ -219,8 +227,12 @@ func TestAppDevicesAPI(t *testing.T) {
 	if code, _ := call(admin, "DELETE", "/api/v1/devices/d2?confirm=beta", ""); code != 409 {
 		t.Fatalf("delete before retire: %d", code)
 	}
+	db.Exec(ctx, `INSERT INTO compliance_changes(device_id, at, check_id, status) VALUES ('d2', now() - interval '1 day', 'fw', 'fail')`)
 	if code, _ := call(admin, "POST", "/api/v1/devices/d2/retire", ""); code != 200 {
 		t.Fatalf("retire: %d", code)
+	}
+	if _, state, _, err := s.historyState(ctx, session{Role: "admin"}, time.Now().Add(time.Hour), "d2"); err != nil || len(state) != 0 {
+		t.Fatalf("retired device in the history: %v %v", state, err)
 	}
 	if code, _ := call(admin, "DELETE", "/api/v1/devices/d2?confirm=wrong", ""); code != 422 {
 		t.Fatalf("delete wrong name: %d", code)
@@ -275,5 +287,19 @@ func TestAppDevicesAPI(t *testing.T) {
 	}
 	if code, _ := call(tadmin, "GET", "/api/v1/devices/d1/detail", ""); code != 404 {
 		t.Fatalf("tenant sees a foreign device: %d", code)
+	}
+	// the global view binds a device only to blueprints of the device's tenant
+	var one, two int64
+	if err := db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('one', 1) RETURNING id`).Scan(&one); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('two', 2) RETURNING id`).Scan(&two); err != nil {
+		t.Fatal(err)
+	}
+	if code, _ := call(admin, "PATCH", "/api/v1/devices/d3", fmt.Sprintf(`{"blueprint_id":%d}`, one)); code != 422 {
+		t.Fatalf("foreign tenant's blueprint: %d", code)
+	}
+	if code, _ := call(admin, "PATCH", "/api/v1/devices/d3", fmt.Sprintf(`{"blueprint_id":%d}`, two)); code != 200 {
+		t.Fatalf("own tenant's blueprint: %d", code)
 	}
 }

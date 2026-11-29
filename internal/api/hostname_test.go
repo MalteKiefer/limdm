@@ -24,6 +24,14 @@ func TestSanitizeLabel(t *testing.T) {
 	}
 }
 
+func TestValidDomainIDN(t *testing.T) {
+	for d, want := range map[string]bool{"xn--mnchen-3ya.de": true, "a--b.example": true, "-a.example": false, "a-.example": false, "a..b": false} {
+		if validDomain(d) != want {
+			t.Errorf("%s: want %v", d, want)
+		}
+	}
+}
+
 func TestPlaceholderDMI(t *testing.T) {
 	for _, s := range []string{"", " ", "To be filled by O.E.M.", "Default string", "0", "System Serial Number", "N/A"} {
 		if !PlaceholderDMI(s) {
