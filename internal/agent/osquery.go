@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -263,7 +264,7 @@ func nativeVolumes() []api.Volume {
 		v := api.Volume{Device: dev, Mount: f.Target, FS: f.FSType, SizeGB: f.Size >> 30, FreeGB: f.Avail >> 30,
 			Encrypted: method != "", Encryption: method}
 		if strings.HasPrefix(dev, "/dev/") {
-			out, _ := sh("lsblk", "-ndro", "RM,HOTPLUG,PARTTYPE", dev)
+			out, _ := sh("lsblk", "-nsPo", "RM,TRAN,PARTTYPE", dev)
 			v.Role, v.Removable = volumeKind(f.Target, f.FSType, out)
 		}
 		vols = append(vols, v)
@@ -275,19 +276,33 @@ func nativeVolumes() []api.Volume {
 // espType is the GPT partition type of the EFI system partition.
 const espType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b"
 
-// volumeKind reads lsblk -ndro RM,HOTPLUG,PARTTYPE of a volume's device: the
-// role "esp" for the EFI system partition (by type, or vfat at a boot mount
-// point) and whether the medium is removable or hotplugged (USB).
+var (
+	lsblkPair = regexp.MustCompile(`(\w+)="([^"]*)"`)
+	// systemMounts are never removable media, whatever lsblk reports
+	systemMounts = []string{"/", "/boot", "/boot/efi", "/efi", "/usr", "/var", "/home", "/sysroot"}
+)
+
+// volumeKind reads lsblk -nsPo RM,TRAN,PARTTYPE of a volume's device (the
+// device first, then every device it is built on): the role "esp" for the
+// EFI system partition (by type, or vfat at a boot mount point) and whether
+// the medium is removable: RM set or USB transport anywhere below it.
+// HOTPLUG does not count: eMMC and SD controllers report it for built in
+// storage, which would exempt an unencrypted root.
 func volumeKind(mount, fstype, lsblk string) (role string, removable bool) {
-	f := strings.Fields(lsblk)
-	if len(f) >= 2 {
-		removable = f[0] == "1" || f[1] == "1"
+	for i, l := range strings.Split(strings.TrimSpace(lsblk), "\n") {
+		kv := map[string]string{}
+		for _, m := range lsblkPair.FindAllStringSubmatch(l, -1) {
+			kv[m[1]] = m[2]
+		}
+		if i == 0 && strings.EqualFold(kv["PARTTYPE"], espType) {
+			role = "esp"
+		}
+		removable = removable || kv["RM"] == "1" || kv["TRAN"] == "usb"
 	}
-	if (len(f) >= 3 && strings.EqualFold(f[2], espType)) ||
-		fstype == "vfat" && slices.Contains([]string{"/boot", "/boot/efi", "/efi"}, mount) {
+	if fstype == "vfat" && slices.Contains([]string{"/boot", "/boot/efi", "/efi"}, mount) {
 		role = "esp"
 	}
-	return role, removable
+	return role, removable && !slices.Contains(systemMounts, mount)
 }
 
 // volumeEncryption names how a mounted file system is encrypted, "" when it

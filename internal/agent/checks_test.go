@@ -12,12 +12,14 @@ func TestVolumeKind(t *testing.T) {
 		mount, fs, lsblk, role string
 		removable              bool
 	}{
-		{"/boot", "vfat", "0 0 c12a7328-f81f-11d2-ba4b-00a0c93ec93b", "esp", false}, // CachyOS with Limine
-		{"/efi", "vfat", "0 0", "esp", false},                                       // MBR or no type reported
-		{"/data", "vfat", "0 0 C12A7328-F81F-11D2-BA4B-00A0C93EC93B", "esp", false}, // by type wherever mounted
-		{"/run/media/anna/Ventoy", "exfat", "1 1 ", "", true},                       // USB stick
-		{"/mnt/card", "ext4", "0 1 0fc63daf-8483-4772-8e79-3d69d8477de4", "", true}, // hotplugged reader
-		{"/", "btrfs", "0 0 ", "", false},                                           // dm device: no part type
+		{"/boot", "vfat", `RM="0" TRAN="" PARTTYPE="c12a7328-f81f-11d2-ba4b-00a0c93ec93b"` + "\n" + `RM="0" TRAN="nvme" PARTTYPE=""`, "esp", false}, // CachyOS with Limine
+		{"/efi", "vfat", `RM="0" TRAN="" PARTTYPE=""`, "esp", false},                                                                                // MBR or no type reported
+		{"/data", "vfat", `RM="0" TRAN="" PARTTYPE="C12A7328-F81F-11D2-BA4B-00A0C93EC93B"`, "esp", false},                                           // by type wherever mounted
+		{"/run/media/anna/Ventoy", "exfat", `RM="1" TRAN="" PARTTYPE=""` + "\n" + `RM="1" TRAN="usb" PARTTYPE=""`, "", true},                        // USB stick
+		{"/mnt/backup", "ext4", `RM="0" TRAN="" PARTTYPE=""` + "\n" + `RM="0" TRAN="usb" PARTTYPE=""`, "", true},                                    // USB disk
+		{"/mnt/card", "ext4", `RM="0" TRAN="" PARTTYPE="0fc63daf-8483-4772-8e79-3d69d8477de4"`, "", false},                                          // built in reader: HOTPLUG alone does not count
+		{"/", "btrfs", `RM="0" TRAN="" PARTTYPE=""` + "\n" + `RM="0" TRAN="" PARTTYPE="ca7d7ccb-63ed-4c53-861c-1742536059cc"`, "", false},           // dm device on a LUKS partition
+		{"/", "ext4", `RM="1" TRAN="mmc" PARTTYPE=""`, "", false},                                                                                   // eMMC root reported removable
 		{"/home", "ext4", "", "", false},
 	} {
 		role, rm := volumeKind(c.mount, c.fs, c.lsblk)

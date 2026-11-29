@@ -23,8 +23,10 @@ field with its limits: [declarations.md](declarations.md#comlimdmdiskencryption)
 
 Two kinds of volume never count, with or without `exclude`: the EFI system partition (GPT
 type EFI system, or vfat mounted at `/boot`, `/boot/efi` or `/efi`), which the firmware reads
-and which cannot be encrypted, and removable or hotplugged media such as USB sticks (lsblk
-`RM` or `HOTPLUG`). The agent reports both in the inventory (`role: esp`, `removable`) and
+and which cannot be encrypted, and removable media such as USB sticks (lsblk `RM`, or `TRAN`
+usb on the device or any device below it). `HOTPLUG` alone does not count, since eMMC and SD
+controllers report it for built in storage, and `/`, `/boot`, `/usr`, `/var`, `/home` and
+`/sysroot` are never removable. The agent reports both in the inventory (`role: esp`, `removable`) and
 the device page marks them **not required** and **removable media** instead of a red badge.
 
 ## How the key is created
