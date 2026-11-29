@@ -1,0 +1,261 @@
+package agent
+
+import (
+	"errors"
+	"io/fs"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/maltekiefer/limdm/internal/api"
+)
+
+const hdparmGood = `
+/dev/sda:
+
+ATA device, with non-removable media
+	Model Number:       Samsung SSD 870
+Commands/features:
+	Enabled	Supported:
+	   *	SMART feature set
+Security:
+	Master password revision code = 65534
+		supported
+	not	enabled
+	not	locked
+	not	frozen
+	not	expired: security count
+		supported: enhanced erase
+	4min for SECURITY ERASE UNIT. 8min for ENHANCED SECURITY ERASE UNIT.
+Logical Unit WWN Device Identifier: 5002538e40000000
+`
+
+var (
+	hdparmFrozen      = strings.Replace(hdparmGood, "not\tfrozen", "\tfrozen", 1)
+	hdparmUnsupported = strings.Replace(hdparmGood, "\t\tsupported\n", "\tnot\tsupported\n", 1)
+)
+
+type fakeDir string
+
+func (f fakeDir) Name() string             { return string(f) }
+func (fakeDir) IsDir() bool                { return false }
+func (fakeDir) Type() fs.FileMode          { return 0 }
+func (fakeDir) Info() (fs.FileInfo, error) { return nil, errors.New("fake") }
+func lsblkLine(path, fstype, typ, rota string) string {
+	return `PATH="` + path + `" FSTYPE="` + fstype + `" TYPE="` + typ + `" ROTA="` + rota + `"` + "\n"
+}
+
+// TestPlanWipe picks the tier from the read only probes.
+func TestPlanWipe(t *testing.T) {
+	oldProbe, oldDir := wipeProbe, wipeReadDir
+	defer func() { wipeProbe, wipeReadDir = oldProbe, oldDir }()
+	wipeReadDir = func(string) ([]os.DirEntry, error) { return []os.DirEntry{fakeDir("sda2"), fakeDir("sdb2")}, nil }
+	root := func(src, fstype string) string { return `SOURCE="` + src + `" FSTYPE="` + fstype + `" UUID="u-1"` }
+	nvmeStack := lsblkLine("/dev/nvme0n1p2", "ext4", "part", "0") + lsblkLine("/dev/nvme0n1", "", "disk", "0")
+	sata := lsblkLine("/dev/sda2", "ext4", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1")
+	md := lsblkLine("/dev/md0", "ext4", "raid1", "0") + lsblkLine("/dev/sda1", "linux_raid_member", "part", "0") + lsblkLine("/dev/sda", "", "disk", "0") +
+		lsblkLine("/dev/sdb1", "linux_raid_member", "part", "0") + lsblkLine("/dev/sdb", "", "disk", "0")
+	for _, c := range []struct {
+		name   string
+		probes map[string]string // command -> output; missing: the command fails
+		method string
+		hdd    bool
+	}{
+		{"nvme sanitize crypto", map[string]string{"findmnt": root("/dev/nvme0n1p2", "ext4"), "lsblk /dev/nvme0n1p2": nvmeStack,
+			"nvme id-ctrl -o json /dev/nvme0n1": `{"oacs":23,"fna":4,"sanicap":3}`}, wipeNVMeSanCrypto, false},
+		{"nvme sanitize block", map[string]string{"findmnt": root("/dev/nvme0n1p2", "ext4"), "lsblk /dev/nvme0n1p2": nvmeStack,
+			"nvme id-ctrl -o json /dev/nvme0n1": `{"oacs":23,"fna":0,"sanicap":2}`}, wipeNVMeSanBlock, false},
+		{"nvme format crypto", map[string]string{"findmnt": root("/dev/nvme0n1p2", "ext4"), "lsblk /dev/nvme0n1p2": nvmeStack,
+			"nvme id-ctrl -o json /dev/nvme0n1": `{"oacs":2,"fna":4,"sanicap":0}`}, wipeNVMeFmtCrypto, false},
+		{"nvme format", map[string]string{"findmnt": root("/dev/nvme0n1p2", "ext4"), "lsblk /dev/nvme0n1p2": nvmeStack,
+			"nvme id-ctrl -o json /dev/nvme0n1": `{"oacs":2,"fna":0,"sanicap":0}`}, wipeNVMeFmt, false},
+		{"nvme neither", map[string]string{"findmnt": root("/dev/nvme0n1p2", "ext4"), "lsblk /dev/nvme0n1p2": nvmeStack,
+			"nvme id-ctrl -o json /dev/nvme0n1": `{"oacs":0,"fna":0,"sanicap":0}`}, wipeBestEffort, false},
+		{"lvm on nvme", map[string]string{"findmnt": root("/dev/mapper/vg-root", "xfs"),
+			"lsblk /dev/mapper/vg-root":         lsblkLine("/dev/mapper/vg-root", "xfs", "lvm", "0") + lsblkLine("/dev/nvme0n1p3", "LVM2_member", "part", "0") + lsblkLine("/dev/nvme0n1", "", "disk", "0"),
+			"nvme id-ctrl -o json /dev/nvme0n1": `{"oacs":23,"fna":4,"sanicap":1}`}, wipeNVMeSanCrypto, false},
+		{"luks root", map[string]string{"findmnt": root("/dev/mapper/vg-root", "ext4"),
+			"lsblk /dev/mapper/vg-root": lsblkLine("/dev/mapper/vg-root", "ext4", "lvm", "0") + lsblkLine("/dev/mapper/luks-1", "LVM2_member", "crypt", "0") +
+				lsblkLine("/dev/nvme0n1p3", "crypto_LUKS", "part", "0") + lsblkLine("/dev/nvme0n1", "", "disk", "0")}, wipeLUKS, false},
+		{"sata not frozen", map[string]string{"findmnt": root("/dev/sda2", "ext4"), "lsblk /dev/sda2": sata, "hdparm -I /dev/sda": hdparmGood}, wipeATAEnhanced, true},
+		{"sata frozen", map[string]string{"findmnt": root("/dev/sda2", "ext4"), "lsblk /dev/sda2": sata, "hdparm -I /dev/sda": hdparmFrozen}, wipeBestEffort, false},
+		{"sata unsupported", map[string]string{"findmnt": root("/dev/sda2", "ext4"), "lsblk /dev/sda2": sata, "hdparm -I /dev/sda": hdparmUnsupported}, wipeBestEffort, false},
+		{"md raid mixed", map[string]string{"findmnt": root("/dev/md0", "ext4"), "lsblk /dev/md0": md,
+			"hdparm -I /dev/sda": hdparmGood, "hdparm -I /dev/sdb": hdparmFrozen}, wipeBestEffort, false},
+		{"md raid both", map[string]string{"findmnt": root("/dev/md0", "ext4"), "lsblk /dev/md0": md,
+			"hdparm -I /dev/sda": hdparmGood, "hdparm -I /dev/sdb": strings.Replace(hdparmGood, "\t\tsupported: enhanced erase\n", "", 1)}, wipeATA, false},
+		{"btrfs over two disks", map[string]string{"findmnt": root("/dev/sda2", "btrfs"), "lsblk /dev/sda2": sata,
+			"lsblk /dev/sdb2":    lsblkLine("/dev/sdb2", "btrfs", "part", "0") + lsblkLine("/dev/sdb", "", "disk", "0"),
+			"hdparm -I /dev/sda": hdparmGood, "hdparm -I /dev/sdb": hdparmFrozen}, wipeBestEffort, false},
+		{"no tools", map[string]string{"findmnt": root("/dev/nvme0n1p2", "ext4"), "lsblk /dev/nvme0n1p2": nvmeStack}, wipeBestEffort, false},
+		{"root disk not found", map[string]string{"findmnt": root("rpool/ROOT/ubuntu", "zfs")}, wipeBestEffort, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wipeProbe = func(name string, args ...string) (string, error) {
+				key := name
+				switch name {
+				case "lsblk":
+					key += " " + args[len(args)-1]
+				case "nvme", "hdparm":
+					key = strings.Join(append([]string{name}, args...), " ")
+				}
+				if out, ok := c.probes[key]; ok {
+					return out, nil
+				}
+				return "", errors.New(key + ": not found")
+			}
+			info, plan := planWipe()
+			if info.Method != c.method || info.HDD != c.hdd || info.Forensic != (c.method != wipeBestEffort) {
+				t.Fatalf("got %+v, want %s hdd %v", info, c.method, c.hdd)
+			}
+			if c.method == wipeBestEffort && (info.Detail == "" || plan != nil) {
+				t.Fatalf("best effort without a reason or with a plan: %+v %v", info, plan)
+			}
+		})
+	}
+}
+
+// wipeFakes replaces every side effect of the erase: commands are recorded,
+// the clock moves only in wipeSleep, and the goroutine ends when a power
+// off command was accepted (the device went down while waiting).
+func wipeFakes(t *testing.T, fail func(cmd string) bool) (a *Agent, calls func() []string, done chan struct{}) {
+	oldRun, oldWrite, oldNow, oldSleep, oldFile, oldLock, oldGlob := wipeRun, wipeWrite, wipeNow, wipeSleep, wipedFile, wipeLock, wipeGlob
+	t.Cleanup(func() {
+		wipeRun, wipeWrite, wipeNow, wipeSleep, wipedFile, wipeLock, wipeGlob = oldRun, oldWrite, oldNow, oldSleep, oldFile, oldLock, oldGlob
+	})
+	wipedFile = filepath.Join(t.TempDir(), "wiped")
+	a = &Agent{log: slog.New(slog.DiscardHandler)}
+	var mu sync.Mutex
+	var cmds []string
+	clock := time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)
+	down := false
+	done = make(chan struct{})
+	wipeNow = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+	wipeSleep = func(d time.Duration) {
+		mu.Lock()
+		clock = clock.Add(d)
+		gone := down
+		mu.Unlock()
+		if clock.Sub(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC)) >= 30*time.Second {
+			a.wipeSent.Store(true) // the check in delivered the result meanwhile
+		}
+		if gone {
+			close(done)
+			runtime.Goexit()
+		}
+	}
+	wipeRun = func(_ time.Duration, name string, args ...string) (string, error) {
+		cmd := strings.Join(append([]string{name}, args...), " ")
+		mu.Lock()
+		defer mu.Unlock()
+		cmds = append(cmds, cmd)
+		if (name == "nvme" || name == "hdparm") && !a.wipeSent.Load() {
+			t.Errorf("%s before the server had the result", cmd)
+		}
+		if fail(cmd) {
+			return "", errors.New("refused")
+		}
+		down = down || strings.HasPrefix(cmd, "systemctl poweroff")
+		return "", nil
+	}
+	wipeWrite = func(string, string) error { return nil }
+	wipeLock = func() error { return nil }
+	wipeGlob = func(p string) ([]string, error) {
+		return map[string][]string{"/home/*": {"/home/alice"}, "/root/.[^.]*": {"/root/.ssh"}, "/etc/ssh/ssh_host_*": {"/etc/ssh/ssh_host_ed25519_key"}}[p], nil
+	}
+	return a, func() []string { mu.Lock(); defer mu.Unlock(); return slices.Clone(cmds) }, done
+}
+
+// TestWipeEraseNVMe: report first, then the exact erase, then power off.
+func TestWipeEraseNVMe(t *testing.T) {
+	a, calls, done := wipeFakes(t, func(string) bool { return false })
+	info := api.WipeInfo{Method: wipeNVMeSanCrypto, Forensic: true, Disk: "/dev/nvme0n1"}
+	out := a.startWipe(info, []diskErase{{Disk: "/dev/nvme0n1", Method: wipeNVMeSanCrypto}})
+	<-done
+	if !strings.HasPrefix(out, "wipe started: nvme-sanitize-crypto, forensic yes, at 2026-11-29T10:00:00Z") {
+		t.Fatalf("result %q", out)
+	}
+	if _, m := readWiped(); m != wipeNVMeSanCrypto {
+		t.Fatalf("marker method %q", m)
+	}
+	want := []string{"systemctl mask --runtime sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target",
+		"nvme sanitize /dev/nvme0 --sanact=4", "systemctl poweroff --force"}
+	if got := calls(); !slices.Equal(got, want) {
+		t.Fatalf("calls\n%q\nwant\n%q", got, want)
+	}
+	if ev := strings.Join(a.pendingEvents(), "\n"); !strings.Contains(ev, "wipe finished: nvme-sanitize-crypto") {
+		t.Fatalf("events %q", ev)
+	}
+}
+
+// TestWipeEraseATAFallback: the ATA erase fails, the password comes off
+// again, best effort deletes the files, the device key last, then trim,
+// sync and every way to power off.
+func TestWipeEraseATAFallback(t *testing.T) {
+	a, calls, done := wipeFakes(t, func(cmd string) bool {
+		return strings.Contains(cmd, "--security-erase-enhanced") || strings.HasPrefix(cmd, "systemctl poweroff") || cmd == "poweroff -f"
+	})
+	info := api.WipeInfo{Method: wipeATAEnhanced, Forensic: true, Disk: "/dev/sda", HDD: true}
+	plan := []diskErase{{Disk: "/dev/sda", Method: wipeATAEnhanced, Minutes: 8}}
+	out := a.startWipe(info, plan)
+	for i := 0; i < 1000 && !strings.Contains(strings.Join(a.pendingEvents(), "\n"), "still running"); i++ {
+		time.Sleep(5 * time.Millisecond)
+	}
+	select {
+	case <-done:
+		t.Fatal("powered off although every command failed")
+	default:
+	}
+	got := calls()
+	pass := got[1][strings.Index(got[1], "--security-set-pass ")+len("--security-set-pass ") : strings.LastIndex(got[1], " ")]
+	if len(pass) != 20 || !strings.Contains(out, "temporary ATA password of /dev/sda, needed only when the erase is interrupted: "+pass) {
+		t.Fatalf("password %q not in the result %q", pass, out)
+	}
+	rm := "rm -rf --one-file-system --preserve-root -- /home/alice /root/.ssh /etc/ssh/ssh_host_ed25519_key " + strings.Join(bestEffortPaths()[3:], " ")
+	want := []string{"systemctl mask --runtime sleep.target suspend.target hibernate.target hybrid-sleep.target suspend-then-hibernate.target",
+		"hdparm --user-master u --security-set-pass " + pass + " /dev/sda",
+		"hdparm --user-master u --security-erase-enhanced " + pass + " /dev/sda",
+		"hdparm --user-master u --security-disable " + pass + " /dev/sda",
+		rm, "rm -f -- " + identityFile, "fstrim -av", "sync",
+		"systemctl poweroff --force", "systemctl poweroff --force --force", "poweroff -f"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("calls\n%q\nwant\n%q", got, want)
+	}
+	ev := strings.Join(a.pendingEvents(), "\n")
+	for _, s := range []string{"wipe erase of /dev/sda failed", "wipe finished: best-effort", "wipe power off failed: poweroff -f: refused"} {
+		if !strings.Contains(ev, s) {
+			t.Errorf("event %q missing in\n%s", s, ev)
+		}
+	}
+	if eraseTimeout(plan[0], 1) != 26*time.Minute || eraseTimeout(diskErase{Method: wipeATA}, 1) != 24*time.Hour {
+		t.Fatal("ATA erase timeout")
+	}
+}
+
+// TestBestEffortPaths: only homes, root's home, network and VPN secrets and
+// keys; the device key is not among them (it goes last, on its own).
+func TestBestEffortPaths(t *testing.T) {
+	old := wipeGlob
+	defer func() { wipeGlob = old }()
+	wipeGlob = func(p string) ([]string, error) {
+		return map[string][]string{"/home/*": {"/home/alice", "/home/bob"}, "/home/.[^.]*": {"/home/.ecryptfs"}, "/root/*": {"/root/x"},
+			"/root/.[^.]*": {"/root/.bashrc"}, "/etc/ssh/ssh_host_*": {"/etc/ssh/ssh_host_rsa_key", "/etc/ssh/ssh_host_rsa_key.pub"}}[p], nil
+	}
+	allowed := []string{"/home/", "/root/", "/etc/ssh/ssh_host_", "/etc/NetworkManager/system-connections", "/etc/wireguard", "/etc/openvpn",
+		"/etc/ipsec.secrets", "/etc/ipsec.d/private", "/etc/swanctl/private", "/etc/wpa_supplicant", "/var/lib/iwd", "/etc/krb5.keytab", loginFile, netDir}
+	paths := bestEffortPaths()
+	if len(paths) != 7+11 {
+		t.Fatalf("paths %q", paths)
+	}
+	for _, p := range paths {
+		if p == identityFile || p == "/" || filepath.Clean(p) != p || !slices.ContainsFunc(allowed, func(a string) bool { return strings.HasPrefix(p, a) }) {
+			t.Errorf("unexpected path %q", p)
+		}
+	}
+}

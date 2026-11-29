@@ -284,7 +284,7 @@ var itCatalog = map[string]string{
 	"Enrollment token revoked":              "Token di registrazione revocato",
 	"Environment":                           "Ambiente",
 	"Environment variables for the script.": "Variabili d’ambiente per lo script.",
-	"Erases the disk encryption headers: all data on the device is lost for good. Only for encrypted devices.": "Cancella gli header della crittografia del disco: tutti i dati sul dispositivo vanno persi definitivamente. Solo per dispositivi crittografati.",
+	"Erases the device for good: the disk encryption headers, else a firmware erase of the root disk or, as a best effort, homes, secrets and keys.": "Cancella il dispositivo in modo definitivo: le intestazioni della cifratura del disco, altrimenti il disco di sistema tramite firmware o, al meglio possibile, le cartelle personali, i segreti e le chiavi.",
 	"Escalation": "Escalation",
 	"Escrow of LUKS recovery keys with the server.":                                                        "Deposito delle chiavi di ripristino LUKS sul server.",
 	"Escrow recovery keys":                                                                                 "Deposita le chiavi di ripristino",
@@ -1573,4 +1573,8 @@ var itCatalog = map[string]string{
 	"wipe restart failed: %s: %v":                                    "riavvio dopo la cancellazione non riuscito: %s: %v",
 	"wipe restart: %s accepted, waiting %s":                          "riavvio dopo la cancellazione: %s accettato, attesa di %s",
 	"wipe restart failed: the device is still running, power it off": "riavvio dopo la cancellazione non riuscito: il dispositivo è ancora acceso, spegnerlo",
+	// wipe-tiers
+	"wipe erase of %s failed, deleting what best effort reaches: %v": "cancellazione di %s non riuscita, si elimina al meglio ciò che è raggiungibile: %v",
+	"wipe finished: %s":             "cancellazione completata: %s",
+	"wipe power off failed: %s: %v": "spegnimento dopo la cancellazione non riuscito: %s: %v",
 }

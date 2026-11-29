@@ -188,12 +188,19 @@ func pinnedTLS(caPEM []byte, server string) (*tls.Config, error) {
 	}
 	tc := &tls.Config{MinVersion: tls.VersionTLS13, RootCAs: pool}
 	if server != "" {
+		var last atomic.Pointer[tls.Certificate]
 		tc.GetClientCertificate = func(*tls.CertificateRequestInfo) (*tls.Certificate, error) {
 			b, err := os.ReadFile(identityFile)
 			if err != nil {
+				if c := last.Load(); c != nil && exists(wipedFile) { // the wipe erased the disk: report its end
+					return c, nil
+				}
 				return nil, err
 			}
 			c, err := loadIdentity(b)
+			if err == nil {
+				last.Store(&c)
+			}
 			return &c, err
 		}
 	}
@@ -498,7 +505,11 @@ func New(log *slog.Logger) (*Agent, error) {
 	fallbackDNS.Store(a.state.FallbackDNS && !cfg.NoFallbackDNS)
 	a.compose()
 	_ = os.Remove(stateDir + "/wiped") // the persistent marker of 0.25: it outlived the restart
-	if exists(wipedFile) {             // wiped, but the restart did not happen yet
+	// the agent restarted before the erase ran: start it again
+	if _, m := readWiped(); m != "" && m != wipeLUKS {
+		info, plan := planWipe()
+		_ = a.startWipe(info, plan)
+	} else if exists(wipedFile) { // wiped, but the restart did not happen yet
 		go a.wipeReboot()
 	}
 	return a, nil

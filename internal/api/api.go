@@ -814,6 +814,20 @@ type Inventory struct {
 	IPs            []string            `json:"ips,omitempty"`             // only with privacy.network_info
 	Users          []string            `json:"logged_in_users,omitempty"` // only with privacy.logged_in_users
 	TPM            *TPMInfo            `json:"tpm,omitempty"`
+	Wipe           *WipeInfo           `json:"wipe,omitempty"` // how a wipe would erase the device (agent 0.26 and later)
+}
+
+// WipeInfo is how a wipe erases the device, best first: luks (the LUKS
+// headers of the root volume), nvme-sanitize-crypto, nvme-sanitize-block,
+// nvme-format-crypto, nvme-format, ata-erase-enhanced, ata-erase (a
+// firmware erase of the disks that back /) or best-effort (deletes homes,
+// network secrets and keys; not forensic). See docs/wipe.md.
+type WipeInfo struct {
+	Method   string `json:"method"`
+	Forensic bool   `json:"forensic"`
+	Disk     string `json:"disk,omitempty"`   // the disks that back /, comma separated
+	Detail   string `json:"detail,omitempty"` // why a better method does not apply
+	HDD      bool   `json:"hdd,omitempty"`    // a rotating disk: the ATA erase takes hours
 }
 
 type Account struct {
