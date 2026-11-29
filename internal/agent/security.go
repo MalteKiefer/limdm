@@ -354,7 +354,7 @@ func ukiHasCmdline() bool {
 				continue
 			}
 			ok := f.Section(".linux") != nil && f.Section(".cmdline") != nil
-			f.Close()
+			_ = f.Close()
 			if ok {
 				return true
 			}

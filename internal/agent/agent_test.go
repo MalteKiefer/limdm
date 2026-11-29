@@ -1265,7 +1265,7 @@ func TestBootEditors(t *testing.T) {
 	// \EFI\Linux\arch.efi as an EFI variable: attributes, UTF-16LE, NUL
 	v := "\x07\x00\x00\x00"
 	for _, c := range `\EFI\Linux\arch.efi` {
-		v += string(rune(c)) + "\x00"
+		v += string(c) + "\x00"
 	}
 	if got := efiPath(v + "\x00\x00"); got != "EFI/Linux/arch.efi" {
 		t.Errorf("efiPath %q", got)
