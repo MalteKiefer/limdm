@@ -443,10 +443,28 @@ func (s *Server) queueCommandID(ctx context.Context, actor, id, typ, payload str
 			return 0, err
 		}
 	}
+	if typ == "wipe" {
+		detail = wipeMethod(ctx, tx, id)
+	}
 	if err := audit(ctx, tx, actor, "command."+typ, id, truncate(fmt.Sprintf("command %d %s", cmdID, detail), 2000)); err != nil {
 		return 0, err
 	}
 	return cmdID, tx.Commit(ctx)
+}
+
+// wipeMethod names for the audit how the device said a wipe erases it
+// (inventory.wipe, agent 0.26 and later).
+func wipeMethod(ctx context.Context, tx pgx.Tx, id string) string {
+	var method string
+	var forensic bool
+	if err := tx.QueryRow(ctx, `SELECT coalesce(inventory->'wipe'->>'method', ''), coalesce((inventory->'wipe'->>'forensic')::boolean, false)
+		FROM devices WHERE id=$1`, id).Scan(&method, &forensic); err != nil || method == "" {
+		return "method unknown (agent older than 0.26)"
+	}
+	if forensic {
+		return "method " + method + " (forensic)"
+	}
+	return "method " + method + " (not forensic)"
 }
 
 // commandPayload checks a command from the form and builds its payload; a

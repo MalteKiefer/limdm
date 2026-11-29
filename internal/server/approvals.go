@@ -217,7 +217,11 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				if err != nil {
 					return err
 				}
-				if err := audit(ctx, tx, a.RequestedBy, "command."+c.Type, a.Target, fmt.Sprintf("command %d ", cmdID)+truncate(c.Payload, 2000)+fmt.Sprintf(" (approval #%d by %s)", a.ID, sess.Email)); err != nil {
+				detail := truncate(c.Payload, 2000)
+				if c.Type == "wipe" {
+					detail = wipeMethod(ctx, tx, a.Target)
+				}
+				if err := audit(ctx, tx, a.RequestedBy, "command."+c.Type, a.Target, fmt.Sprintf("command %d ", cmdID)+detail+fmt.Sprintf(" (approval #%d by %s)", a.ID, sess.Email)); err != nil {
 					return err
 				}
 				notices = append(notices, func() { s.notifyCommand(a.RequestedBy, a.Target, c.Type) })
