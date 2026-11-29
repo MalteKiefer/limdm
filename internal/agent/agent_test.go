@@ -1255,4 +1255,22 @@ func TestBootEditors(t *testing.T) {
 	if st, _ := bootEditorResult(nil); st != na {
 		t.Error("no loader")
 	}
+	zeros := strings.Repeat("0", 128)
+	if hashEnrolled([]byte("MZ..."+limineSig+zeros+"tail")) || hashEnrolled([]byte("grub")) || hashEnrolled([]byte(limineSig+"ab")) {
+		t.Error("Limine without an enrolled hash taken as enrolled")
+	}
+	if !hashEnrolled([]byte("MZ..." + limineSig + "a1" + zeros[2:] + "tail")) {
+		t.Error("enrolled config hash not found")
+	}
+	// \EFI\Linux\arch.efi as an EFI variable: attributes, UTF-16LE, NUL
+	v := "\x07\x00\x00\x00"
+	for _, c := range `\EFI\Linux\arch.efi` {
+		v += string(rune(c)) + "\x00"
+	}
+	if got := efiPath(v + "\x00\x00"); got != "EFI/Linux/arch.efi" {
+		t.Errorf("efiPath %q", got)
+	}
+	if got := efiPath("\x07\x00\x00\x00.\x00.\x00/\x00e\x00"); got != "e" {
+		t.Errorf("efiPath leaves the ESP: %q", got)
+	}
 }

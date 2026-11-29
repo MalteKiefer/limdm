@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"bytes"
+	"debug/pe"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +14,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
@@ -157,14 +160,19 @@ const (
 	grubLinuxScript  = "/etc/grub.d/10_linux"
 )
 
+// applyBootloader turns the editors of systemd-boot, Limine and extlinux off
+// and sets the GRUB password; a failing editor does not stop the GRUB part.
 func (a *Agent) applyBootloader(b *api.Bootloader) error {
 	editors, err := applyBootEditors(b != nil)
-	if err != nil {
-		return err
-	}
 	if ukiSecure() {
 		editors++ // the signed UKI fixes the command line, nothing to set
 	}
+	return errors.Join(err, a.applyGrub(b, editors))
+}
+
+// applyGrub sets or removes the GRUB password; editors counts the other
+// loaders found, without which a missing GRUB is an error.
+func (a *Agent) applyGrub(b *api.Bootloader, editors int) error {
 	if a.host.family == "fedora" {
 		if !exists("/boot/grub2") {
 			if b == nil || editors > 0 {
@@ -231,10 +239,29 @@ func grubConfig(family string) (mkconfig, cfg string) {
 	return "grub-mkconfig", "/boot/grub/grub.cfg"
 }
 
+// runBootPassword checks GRUB and the editors of the other loaders first:
+// one of them failing fails the check, also under a signed UKI, since their
+// other entries may start a kernel with any command line. The UKI counts
+// only where no other loader is found.
 func runBootPassword(a *Agent) (string, string) {
-	if ukiSecure() { // whatever loader started it: systemd-stub ignores a passed command line under Secure Boot
+	st, detail := grubResult(a)
+	if st != fail {
+		est, edetail := bootEditorResult(bootEditors())
+		switch {
+		case est == fail || est == pass && st == na:
+			st, detail = est, edetail
+		case est == pass:
+			detail += "; " + edetail
+		}
+	}
+	if st == na && ukiSecure() { // systemd-stub ignores a passed command line under Secure Boot
 		return pass, "unified kernel image with Secure Boot: the kernel command line is signed"
 	}
+	return st, detail
+}
+
+// grubResult is the GRUB part of runBootPassword, na without GRUB.
+func grubResult(a *Agent) (string, string) {
 	if a.host.family == "fedora" && exists("/boot/grub2") {
 		if strings.Contains(readFile(grubFedoraUser), "GRUB2_PASSWORD=grub.pbkdf2.") {
 			return pass, "GRUB password set in " + grubFedoraUser
@@ -248,7 +275,7 @@ func runBootPassword(a *Agent) (string, string) {
 		}
 		return fail, "no GRUB password (declare a boot loader item)"
 	}
-	return bootEditorResult(bootEditors())
+	return na, ""
 }
 
 // ---- systemd-boot and Limine ----
@@ -299,9 +326,56 @@ func bootEditors() []bootEditor {
 }
 
 // ukiSecure: booted through systemd-stub (a unified kernel image) with
-// Secure Boot on; the stub then uses only the signed .cmdline section.
+// Secure Boot on, from an image with a .cmdline section; the stub then uses
+// only that signed section. Without one it takes the command line the loader
+// passes, so an image that cannot be found and read does not count.
 func ukiSecure() bool {
-	return exists("/sys/firmware/efi/efivars/StubInfo-4a67b082-0a4c-41cf-b6c7-440b29bb8c4f") && secureBootOn()
+	return exists(efiVars+"StubInfo-"+loaderGUID) && secureBootOn() && ukiHasCmdline()
+}
+
+const (
+	efiVars    = "/sys/firmware/efi/efivars/"
+	loaderGUID = "4a67b082-0a4c-41cf-b6c7-440b29bb8c4f"
+)
+
+// ukiHasCmdline opens the running image on the ESP: systemd-stub names it
+// in StubImageIdentifier (recent systemd); started straight by the
+// firmware, LoaderImageIdentifier names it too. A path naming systemd-boot
+// has no .linux section and does not count.
+func ukiHasCmdline() bool {
+	for _, name := range []string{"StubImageIdentifier-", "LoaderImageIdentifier-"} {
+		p := efiPath(readFile(efiVars + name + loaderGUID))
+		if p == "" {
+			continue
+		}
+		for _, esp := range []string{"/efi", "/boot", "/boot/efi"} {
+			f, err := pe.Open(filepath.Join(esp, p))
+			if err != nil {
+				continue
+			}
+			ok := f.Section(".linux") != nil && f.Section(".cmdline") != nil
+			f.Close()
+			if ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// efiPath decodes an EFI path variable (four attribute bytes, then UTF-16LE
+// up to a NUL, backslashes) into a path relative to the ESP.
+func efiPath(v string) string {
+	var u []uint16
+	for i := 4; i+1 < len(v); i += 2 {
+		c := uint16(v[i]) | uint16(v[i+1])<<8
+		if c == 0 {
+			break
+		}
+		u = append(u, c)
+	}
+	p := filepath.Clean("/" + strings.ReplaceAll(string(utf16.Decode(u)), `\`, "/"))
+	return strings.TrimPrefix(p, "/")
 }
 
 func secureBootOn() bool {
@@ -354,14 +428,60 @@ func applyBootEditors(on bool) (int, error) {
 			errs = append(errs, err)
 			continue
 		}
-		cur := readFile(e.path)
-		if next := editorConf(e, cur, on); next != cur {
-			if err := os.WriteFile(e.path, []byte(next), info.Mode().Perm()); err != nil {
-				errs = append(errs, err)
+		b, err := os.ReadFile(e.path)
+		if err != nil { // an empty read would replace the config with two lines
+			errs = append(errs, err)
+			continue
+		}
+		cur := string(b)
+		next := editorConf(e, cur, on)
+		if next == cur {
+			continue
+		}
+		if e.name == "Limine" { // reads the EFI binaries: only when a change is due
+			if bin := limineEnrolled(); bin != "" {
+				errs = append(errs, fmt.Errorf("%s left unchanged: %s carries an enrolled config hash (limine enroll-config) and would refuse to boot; turn the editor off there and enroll the config again", e.path, bin))
+				continue
 			}
+		}
+		// atomic: a loader update (limine-update) may rewrite the file meanwhile
+		if _, err := writeIfChanged(e.path, next, info.Mode().Perm()); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return len(eds), errors.Join(errs...)
+}
+
+// limineSig marks the config hash in a Limine EFI binary: 128 zeros
+// unless limine enroll-config stored the BLAKE2B hash of limine.conf, which
+// Limine then checks at boot.
+const limineSig = "++CONFIG_B2SUM_SIGNATURE++"
+
+// limineEnrolled names a Limine EFI binary on the ESP with an enrolled
+// config hash, "" when there is none. One binary is enough to leave every
+// Limine config alone: which binary reads which config is not known here.
+func limineEnrolled() string {
+	for _, esp := range []string{"/boot", "/efi", "/boot/efi"} {
+		files, _ := filepath.Glob(filepath.Join(esp, "EFI", "*", "*"))
+		for _, f := range files {
+			if !strings.EqualFold(filepath.Ext(f), ".efi") {
+				continue
+			}
+			if b, err := os.ReadFile(f); err == nil && hashEnrolled(b) {
+				return f
+			}
+		}
+	}
+	return ""
+}
+
+// hashEnrolled: the binary is Limine and its config hash is not zeros.
+func hashEnrolled(bin []byte) bool {
+	i := bytes.Index(bin, []byte(limineSig))
+	if i < 0 || len(bin) < i+len(limineSig)+128 {
+		return false
+	}
+	return strings.Trim(string(bin[i+len(limineSig):i+len(limineSig)+128]), "0") != ""
 }
 
 // editorConf is cfg with the editor turned off (on) or without the lines
