@@ -147,7 +147,7 @@ nfpms:
     overrides:
       deb:
         dependencies: [osquery, systemd, util-linux, cryptsetup-bin, iproute2, procps, kmod, gpg, "openssl (>= 3)"]
-        recommends: [unattended-upgrades, ufw, libpam-pwquality, auditd, nftables]
+        recommends: [unattended-upgrades, ufw, libpam-pwquality, auditd, nftables, nvme-cli, hdparm]
         suggests: [zenity, kdialog, libnotify-bin, dconf-cli, flatpak, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1]
       # one rpm for Fedora and SUSE: hard dependencies only on names both use;
       # iproute, procps-ng and gnupg2 are named iproute2, procps and gpg2 on
@@ -156,7 +156,7 @@ nfpms:
       # names the package openssl-3, a rich dependency accepts either
       rpm:
         dependencies: [osquery, systemd, util-linux, cryptsetup, kmod, "(openssl >= 3 or openssl-3)"]
-        recommends: [iproute, procps-ng, gnupg2, firewalld, audit, dnf-plugins-core, nftables]
+        recommends: [iproute, procps-ng, gnupg2, firewalld, audit, dnf-plugins-core, nftables, nvme-cli, hdparm]
         suggests: [zenity, kdialog, libnotify, dconf, flatpak, python3-gobject, gtk4, libadwaita]
       # osquery is not packaged for Arch and Alpine; the agent uses its native inventory there.
       # nfpm writes no optdepends for pacman or apk: what remediation and declared

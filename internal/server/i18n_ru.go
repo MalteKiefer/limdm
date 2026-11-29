@@ -284,7 +284,7 @@ var ruCatalog = map[string]string{
 	"Enrollment token revoked":              "Токен регистрации отозван",
 	"Environment":                           "Окружение",
 	"Environment variables for the script.": "Переменные окружения для скрипта.",
-	"Erases the disk encryption headers: all data on the device is lost for good. Only for encrypted devices.": "Стирает заголовки шифрования диска: все данные на устройстве теряются безвозвратно. Только для зашифрованных устройств.",
+	"Erases the device for good: the disk encryption headers, else a firmware erase of the root disk or, as a best effort, homes, secrets and keys.": "Окончательно стирает устройство: заголовки шифрования диска, иначе системный диск средствами прошивки или, по возможности, домашние каталоги, секреты и ключи.",
 	"Escalation": "Эскалация",
 	"Escrow of LUKS recovery keys with the server.":                                                        "Депонирование ключей восстановления LUKS на сервере.",
 	"Escrow recovery keys":                                                                                 "Депонировать ключи восстановления",
@@ -1573,4 +1573,8 @@ var ruCatalog = map[string]string{
 	"wipe restart failed: %s: %v":                                    "перезагрузка после стирания не удалась: %s: %v",
 	"wipe restart: %s accepted, waiting %s":                          "перезагрузка после стирания: %s принято, ожидание %s",
 	"wipe restart failed: the device is still running, power it off": "перезагрузка после стирания не удалась: устройство всё ещё работает, выключите его",
+	// wipe-tiers
+	"wipe erase of %s failed, deleting what best effort reaches: %v": "стирание %s не удалось, удаляется по возможности всё доступное: %v",
+	"wipe finished: %s":             "стирание завершено: %s",
+	"wipe power off failed: %s: %v": "выключение после стирания не удалось: %s: %v",
 }

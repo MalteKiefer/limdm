@@ -4,6 +4,17 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.26.0 (2026-11-29)
+
+### Added
+- Wipe for devices whose root file system is not on LUKS, in tiers: an NVMe firmware erase (`nvme sanitize` with crypto or block erase, else `nvme format` with crypto or user data erase), an ATA secure erase (enhanced if supported) for SATA disks that are not frozen, else a best effort deletion of homes, network and VPN secrets, SSH keys and, last, the device key, followed by `fstrim`. Firmware erases are forensic, best effort is not and says so. With several disks (md RAID, LVM, btrfs) a firmware erase is used only when every disk supports one. See [wipe.md](docs/wipe.md).
+- The agent reports the wipe method in the inventory (`wipe`: method, forensic, disks, reason, HDD), probed read only at most once an hour; the wipe dialog shows it before you confirm, warns for best effort and for the hours an HDD erase takes, and says "method unknown" for agents older than 0.26.
+- The audit entry of a wipe names the method the device reported.
+- `nvme-cli` and `hdparm` are Recommends of the deb and rpm agent packages.
+
+### Changed
+- For the new tiers the agent answers `wipe started: <method>, forensic yes/no, at <time>` first, waits up to three minutes until the server has it, then erases, reports `wipe finished` if it still can and powers off (`systemctl poweroff --force`, `poweroff -f`, sysrq). Devices with a LUKS root are wiped and restarted as before.
+
 ## 0.25.2 (2026-11-29)
 
 ### Fixed

@@ -523,7 +523,7 @@
       "post": {
         "operationId": "enqueueCommand",
         "summary": "Queue a command",
-        "description": "Warning: queues a command on a real device; wipe, lost mode, reboot, shutdown and scripts act on the machine and wipe cannot be undone. Same commands and rules as the console: scripts, lost mode, wipe, allow_uninstall, user, software and app commands need the admin role; lost and wipe need confirm set to the host name. Audited as command.<type>. Roles admin and helpdesk, not read only. With four eyes approval on (wipe, lost mode, scripts) nothing is queued: the answer is 202 with the approval_id of a pending request that another admin decides in the console or through /api/v1/approvals/{id}. sync is accepted once per device and 30 seconds (429 with Retry-After otherwise); workload_action is refused with 409 while another action for the same workload or 5 actions in all wait for the device.",
+        "description": "Warning: queues a command on a real device; wipe, lost mode, reboot, shutdown and scripts act on the machine and wipe cannot be undone. A wipe erases the LUKS headers when the root file system is on LUKS; otherwise an agent 0.26 or later erases the root disk by firmware (NVMe sanitize or format, ATA secure erase) or, as a best effort that is not forensic, deletes homes, network secrets and keys, then powers off. The method the agent reports is inventory.wipe of the device detail and is written to the audit entry. Same commands and rules as the console: scripts, lost mode, wipe, allow_uninstall, user, software and app commands need the admin role; lost and wipe need confirm set to the host name. Audited as command.<type>. Roles admin and helpdesk, not read only. With four eyes approval on (wipe, lost mode, scripts) nothing is queued: the answer is 202 with the approval_id of a pending request that another admin decides in the console or through /api/v1/approvals/{id}. sync is accepted once per device and 30 seconds (429 with Retry-After otherwise); workload_action is refused with 409 while another action for the same workload or 5 actions in all wait for the device.",
         "requestBody": {
           "required": true,
           "content": {
@@ -13470,7 +13470,7 @@
           },
           "inventory": {
             "type": "object",
-            "description": "Inventory as reported by the agent (single device only)"
+            "description": "Inventory as reported by the agent (single device only). wipe (agent 0.26 and later): method (luks, nvme-sanitize-crypto, nvme-sanitize-block, nvme-format-crypto, nvme-format, ata-erase-enhanced, ata-erase, best-effort), forensic, disk, detail, hdd."
           },
           "attributes": {
             "type": "object",

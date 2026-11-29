@@ -284,7 +284,7 @@ var frCatalog = map[string]string{
 	"Enrollment token revoked":              "Jeton d’enrôlement révoqué",
 	"Environment":                           "Environnement",
 	"Environment variables for the script.": "Variables d’environnement du script.",
-	"Erases the disk encryption headers: all data on the device is lost for good. Only for encrypted devices.": "Efface les en-têtes du chiffrement de disque : toutes les données de l’appareil sont définitivement perdues. Uniquement pour les appareils chiffrés.",
+	"Erases the device for good: the disk encryption headers, else a firmware erase of the root disk or, as a best effort, homes, secrets and keys.": "Efface l'appareil définitivement : les en-têtes du chiffrement de disque, sinon le disque système par le firmware ou, au mieux, les dossiers personnels, secrets et clés.",
 	"Escalation": "Escalade",
 	"Escrow of LUKS recovery keys with the server.":                                                        "Dépôt des clés de récupération LUKS sur le serveur.",
 	"Escrow recovery keys":                                                                                 "Déposer les clés de récupération",
@@ -1573,4 +1573,8 @@ var frCatalog = map[string]string{
 	"wipe restart failed: %s: %v":                                    "échec du redémarrage après effacement : %s : %v",
 	"wipe restart: %s accepted, waiting %s":                          "redémarrage après effacement : %s accepté, attente de %s",
 	"wipe restart failed: the device is still running, power it off": "échec du redémarrage après effacement : l'appareil fonctionne encore, éteignez-le",
+	// wipe-tiers
+	"wipe erase of %s failed, deleting what best effort reaches: %v": "échec de l'effacement de %s, suppression au mieux de ce qui est accessible : %v",
+	"wipe finished: %s":             "effacement terminé : %s",
+	"wipe power off failed: %s: %v": "échec de l'extinction après effacement : %s : %v",
 }

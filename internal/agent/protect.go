@@ -23,8 +23,9 @@ import (
 // set again with the recovery key (see docs/disk-encryption.md).
 //
 // wipe: erases the LUKS headers (cryptsetup luksErase), which makes the data
-// unrecoverable, and forces a restart two minutes later (see wipeReboot). Devices without LUKS, or whose root file
-// system is not on LUKS, are refused: there is no fast way to guarantee deletion.
+// unrecoverable, and forces a restart two minutes later (see wipeReboot).
+// Devices whose root file system is not on LUKS get a firmware erase of the
+// root disk or a best effort deletion, then power off (wipe.go).
 
 const lostPrefix = "This device was reported lost and is locked by IT (LiMDM).\n"
 
@@ -162,18 +163,19 @@ func (a *Agent) foundMode() (string, error) {
 }
 
 func (a *Agent) wipe() (string, error) {
-	vols := luksVolumes()
-	if len(vols) == 0 {
-		return "", errors.New("no LUKS volumes: the data cannot be erased reliably, use lost mode instead")
+	info, plan := planWipe()
+	if info.Method != wipeLUKS { // the root disk itself is erased (wipe.go)
+		out := a.startWipe(info, plan)
+		a.syncNow = true
+		select { // report the result before the erase starts
+		case a.quick <- struct{}{}:
+		default:
+		}
+		return out, nil
 	}
-	// erasing a USB stick or a second disk leaves an unencrypted system readable
-	root, err := luksBacking("/")
-	if err != nil {
-		return "", fmt.Errorf("finding the disk of the root file system: %w", err)
-	}
-	if root == "" {
-		return "", errors.New("the root file system is not on a LUKS volume: the data cannot be erased reliably, use lost mode instead")
-	}
+	// erasing a USB stick or a second disk leaves an unencrypted system
+	// readable: planWipe answers luks only when the root is on LUKS
+	vols, root := luksVolumes(), info.Disk
 	var report []string
 	var errs []error
 	rootErased := false
@@ -239,6 +241,18 @@ func luksIn(lsblk string) string {
 // variable for tests.
 var wipedFile = "/run/limdm/wiped"
 
+// readWiped returns the time and the method of the wipe that wipedFile
+// records; the method is empty for a LUKS wipe of an agent before 0.26.
+func readWiped() (time.Time, string) {
+	b, err := os.ReadFile(wipedFile)
+	if err != nil {
+		return time.Time{}, ""
+	}
+	at, method, _ := strings.Cut(strings.TrimSpace(string(b)), "\n")
+	t, _ := time.Parse(time.RFC3339, strings.TrimSpace(at))
+	return t, strings.TrimSpace(method)
+}
+
 // wipeRebootAfter leaves time to report the result.
 const wipeRebootAfter = 2 * time.Minute
 
@@ -277,10 +291,8 @@ func (a *Agent) wipeReboot() {
 		a.event("wipe restart failed: %s: %v", "masking sleep", err)
 	}
 	at := wipeNow()
-	if b, err := os.ReadFile(wipedFile); err == nil {
-		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(string(b))); err == nil {
-			at = t
-		}
+	if t, _ := readWiped(); !t.IsZero() {
+		at = t
 	}
 	deadline := at.Add(wipeRebootAfter)
 	a.event("wipe restart scheduled at %s", deadline.UTC().Format(time.RFC3339))

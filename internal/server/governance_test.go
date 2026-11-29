@@ -181,8 +181,14 @@ func TestGovernance(t *testing.T) {
 	if _, body := ui("POST", idPath+"/approve", "", "a@x.de", "admin"); !strings.Contains(body, "own request") {
 		t.Fatal("requester approved their own request")
 	}
+	must(`UPDATE devices SET inventory = inventory || '{"wipe":{"method":"nvme-format","forensic":true}}' WHERE id='d1'`)
 	if code, _ := ui("POST", idPath+"/approve", "", "b@x.de", "admin"); code != http.StatusOK {
 		t.Fatalf("approve: %d", code)
+	}
+	var wipeAudit string
+	db.QueryRow(ctx, `SELECT detail FROM audit_log WHERE action='command.wipe' ORDER BY id DESC LIMIT 1`).Scan(&wipeAudit)
+	if !strings.Contains(wipeAudit, "method nvme-format (forensic)") {
+		t.Fatalf("wipe audit without the method: %q", wipeAudit)
 	}
 	var by string
 	db.QueryRow(ctx, `SELECT count(*), max(created_by) FROM commands WHERE type='wipe' AND device_id='d1'`).Scan(&n, &by)

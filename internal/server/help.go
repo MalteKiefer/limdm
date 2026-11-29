@@ -103,7 +103,7 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"Retire", "Ends management: the client certificate is revoked and the device can no longer check in. Data on the device and its history in the console stay. Not reversible; the device must enroll again.", "concepts.md#commands"},
 	{"SCIM", "Standard to sync users and groups from an identity provider into the directory.", "concepts.md#directory"},
 	{"Version history", "Every saved version of a library item or blueprint, with diff, roll back and restore after deletion.", "concepts.md#versions-and-preview"},
-	{"Wipe", "Erases the disk encryption headers: all data on the device is lost for good. Only for encrypted devices.", "disk-encryption.md#lost-or-stolen-devices"},
+	{"Wipe", "Erases the device for good: the disk encryption headers, else a firmware erase of the root disk or, as a best effort, homes, secrets and keys.", "disk-encryption.md#lost-or-stolen-devices"},
 }
 
 // auditActions names audit log actions; command.<type> uses the command name.
