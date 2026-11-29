@@ -14,9 +14,17 @@ async function csrfOf(ctx: APIRequestContext) {
   return ((await (await ctx.get('/api/v1/me')).json()) as { csrf_token: string }).csrf_token
 }
 
-async function fourEyes(ctx: APIRequestContext, on: boolean) {
+async function fourEyes(ctx: APIRequestContext, on: boolean, approver?: APIRequestContext) {
   const res = await ctx.patch('/api/v1/settings/security', { data: { four_eyes: on }, headers: { 'X-CSRF-Token': await csrfOf(ctx), Origin: baseURL } })
-  expect(res.status(), await res.text()).toBe(200)
+  if (on || !approver) {
+    expect(res.status(), await res.text()).toBe(200)
+    return
+  }
+  // switching four eyes off weakens it: a second admin approves the change
+  expect(res.status(), await res.text()).toBe(202)
+  const id = ((await res.json()) as { approval_id: number }).approval_id
+  const ok = await approver.post(`/api/v1/approvals/${id}/approve`, { data: {}, headers: { 'X-CSRF-Token': await csrfOf(approver), Origin: baseURL } })
+  expect(ok.status(), await ok.text()).toBe(200)
 }
 
 async function requestToken(ctx: APIRequestContext, name: string) {
@@ -61,7 +69,7 @@ test('inbox: reject needs a reason, approve shows the credentials once', async (
     await page.keyboard.press('Escape')
     expect(((await (await me.get(`/api/v1/approvals/${approveID}`)).json()) as { status: string }).status).toBe('approved')
   } finally {
-    await fourEyes(me, false)
+    await fourEyes(me, false, other)
     await other.dispose()
     await me.dispose()
   }
