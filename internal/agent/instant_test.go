@@ -57,6 +57,27 @@ func TestPollStartsQuickCheckin(t *testing.T) {
 	}
 }
 
+// TestQuickAllowed: quick check ins reuse the last full status only while
+// it is younger than the check in interval.
+func TestQuickAllowed(t *testing.T) {
+	a := &Agent{}
+	if a.quickAllowed() {
+		t.Fatal("quick without a full cycle")
+	}
+	a.lastStatus, a.lastFullAt = &api.Status{}, time.Now()
+	if !a.quickAllowed() {
+		t.Fatal("fresh full cycle not reused")
+	}
+	a.lastFullAt = time.Now().Add(-6 * time.Minute)
+	if a.quickAllowed() {
+		t.Fatal("full cycle older than the default interval still reused")
+	}
+	a.pol.CheckinSeconds = 3600
+	if !a.quickAllowed() {
+		t.Fatal("declared interval ignored")
+	}
+}
+
 // TestWipeReboot runs the restart sequence with a fake clock and runner:
 // it waits for the deadline, logs each failed way, and stops once a way
 // takes the device down (here: the goroutine ends inside the wait).

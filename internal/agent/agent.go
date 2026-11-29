@@ -162,6 +162,7 @@ type Agent struct {
 	lastError    string
 	lastChecks   []api.CheckResult
 	lastStatus   *api.Status      // of the last full cycle, reused by a quick check in
+	lastFullAt   time.Time        // when that full cycle ran
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
 	lastSystem   DesktopSystem    // from the last inventory, for limdm info
 	shell        atomic.Pointer[runningShell]
@@ -616,10 +617,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			continue
 		}
 		quick = false
-		interval := time.Duration(a.pol.CheckinSeconds) * time.Second
-		if interval <= 0 {
-			interval = 5 * time.Minute
-		}
+		interval := a.checkinInterval()
 		// jitter spreads the fleet: after a blueprint change every device would
 		// otherwise check in at the same moment
 		wait := checkinWait(interval, a.checkinFailures)
@@ -627,6 +625,10 @@ func (a *Agent) Run(ctx context.Context) error {
 			a.syncNow, wait = false, 5*time.Second+time.Duration(mrand.Int64N(int64(55*time.Second))) //nolint:gosec // scheduling jitter
 		}
 		wait = a.busy.wait(wait)
+		qc := a.quick
+		if a.checkinFailures > 0 { // the server is unreachable: quick check ins wait for the backoff too
+			qc = nil
+		}
 		select {
 		case <-ctx.Done():
 			a.saveState()
@@ -634,10 +636,26 @@ func (a *Agent) Run(ctx context.Context) error {
 		case <-time.After(wait):
 		case <-wake:
 		case <-a.kick:
-		case <-a.quick:
+		case <-qc:
 			quick = true
 		}
 	}
+}
+
+// quickAllowed: a quick check in reuses the last full status, which must
+// exist and be younger than the check in interval. Pending commands every
+// few seconds would otherwise starve the full cycle (converging, inventory,
+// certificate renewal).
+func (a *Agent) quickAllowed() bool {
+	return a.lastStatus != nil && time.Since(a.lastFullAt) < a.checkinInterval()
+}
+
+// checkinInterval is the declared time between full check ins.
+func (a *Agent) checkinInterval() time.Duration {
+	if d := time.Duration(a.pol.CheckinSeconds) * time.Second; d > 0 {
+		return d
+	}
+	return 5 * time.Minute
 }
 
 // checkToDecl links compliance checks to the declaration whose goal they verify.
@@ -714,13 +732,13 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 func (a *Agent) cycle(ctx context.Context, quick bool) {
 	defer a.saveState()
 	defer a.publishDesktop()
-	quick = quick && a.lastStatus != nil
+	quick = quick && a.quickAllowed()
 	var status api.Status
 	if quick {
 		status = *a.lastStatus
 	} else {
 		status = a.collectStatus(ctx)
-		a.lastStatus = &status
+		a.lastStatus, a.lastFullAt = &status, time.Now()
 	}
 	statusHash := statusHashOf(status)
 	req := api.CheckinRequest{AgentVersion: Version, Arch: runtime.GOARCH, DeclarationsToken: a.state.DeclToken,
