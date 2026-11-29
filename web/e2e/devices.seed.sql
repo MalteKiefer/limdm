@@ -14,7 +14,7 @@ VALUES
      "flatpaks":[{"id":"org.mozilla.firefox","name":"Firefox","version":"130.0","branch":"stable","origin":"flathub","installation":"system"}]}',
    '{prod,berlin}', now(), '[{"id":"ssh.root","title":"SSH root login disabled","level":1,"status":"pass","refs":{"bsi":["SYS.1.3.A2"]}},{"id":"firewall.active","title":"Host firewall is active","level":1,"status":"pass"}]', 0, '0.17.0', now() - interval '30 days'),
   ('e2e-ws2', 's2', now() + interval '300 days', 'e2e-ws2',
-   '{"os_name":"Debian 12","desktop":"KDE","memory_mb":8192,"serial":"PF67890"}',
+   '{"os_name":"Debian 12","desktop":"KDE","memory_mb":8192,"serial":"PF67890","wipe":{"method":"best-effort","forensic":false,"disk":"/dev/sda","detail":"/dev/sda: ATA security frozen"}}',
    '{prod}', now() - interval '2 hours', '[{"id":"disk.encryption","title":"Disk encryption","level":1,"status":"fail","detail":"/ is not encrypted"}]', 1, '0.16.0', now() - interval '10 days'),
   ('e2e-srv1', 's3', now() + interval '300 days', 'e2e-srv1',
    '{"os_name":"Debian GNU/Linux 12 (bookworm)","os_id":"debian","os_version":"12","os_product":"Proxmox VE 8.4","proxmox":{"version":"8.4.1","node":"e2e-srv1","cluster":"lab"},"memory_mb":32768}',

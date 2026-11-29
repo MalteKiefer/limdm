@@ -303,6 +303,23 @@ test('shell transcript: replay in a read only terminal, plain text, downloads', 
   expect((await dl2).suggestedFilename()).toBe('shell-e2e-sh1.txt')
 })
 
+test('wipe dialog: shows the erase method before confirming, unknown for older agents', async ({ page }) => {
+  await page.goto('/app/devices/e2e-ws2')
+  await page.getByRole('button', { name: 'Aktionen für e2e-ws2' }).click()
+  await page.getByRole('menuitem', { name: 'Gerät löschen (Wipe)' }).click()
+  const method = page.getByRole('dialog').getByTestId('wipe-method')
+  await expect(method).toContainText('Nach bestem Bemühen (Dateien löschen)')
+  await expect(method).toContainText('Nicht forensisch sicher.')
+  await expect(method).toContainText('/dev/sda: ATA security frozen')
+  await expect(page.getByRole('dialog').getByRole('button', { name: 'Gerät löschen (Wipe)' })).toBeDisabled()
+  await page.getByRole('dialog').getByRole('button', { name: 'Abbrechen' }).click()
+
+  await page.goto('/app/devices/e2e-ws1')
+  await page.getByRole('button', { name: 'Aktionen für e2e-ws1' }).click()
+  await page.getByRole('menuitem', { name: 'Gerät löschen (Wipe)' }).click()
+  await expect(page.getByRole('dialog').getByTestId('wipe-method')).toContainText('Agent älter als 0.26')
+})
+
 test('retire and delete a device', async ({ page }) => {
   await page.goto('/app/devices/e2e-srv1')
   await page.getByRole('button', { name: 'Aktionen für e2e-srv1' }).click()

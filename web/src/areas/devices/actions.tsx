@@ -42,6 +42,7 @@ import {
   useRecoveryView,
   useRetire,
   useShellStart,
+  useDetail,
   type CommandResult,
   type DeviceDetail,
   type Params,
@@ -295,11 +296,36 @@ function ProtectDialog({ type, target, onClose }: { type: 'lost' | 'wipe'; targe
     >
       <form id="dlg-protect" className="flex flex-col gap-4" onSubmit={(e) => (e.preventDefault(), run(type, params, onClose))}>
         <p className="rounded-lg bg-bad-soft p-3 text-body text-bad">{t(type === 'lost' ? 'devices.f.lostHelp' : 'devices.f.wipeHelp')}</p>
+        {type === 'wipe' && <WipeMethod id={target.id} />}
         {type === 'lost' && <Text label={t('devices.f.lostMessage')} help={t('devices.f.lostMessageHelp')} value={message} onChange={setMessage} area={3} max={500} />}
         <Text label={<ConfirmHostLabel host={target.hostname} />} value={confirm} onChange={setConfirm} required mono autoFocus />
         <Reason show={fourEyes(target.detail, type)} value={reason} onChange={setReason} />
       </form>
     </Modal>
+  )
+}
+
+const wipeMethods = ['luks', 'nvme-sanitize-crypto', 'nvme-sanitize-block', 'nvme-format-crypto', 'nvme-format', 'ata-erase-enhanced', 'ata-erase', 'best-effort']
+
+/** How the agent will erase the device (inventory.wipe); older agents do not say. */
+function WipeMethod({ id }: { id: string }) {
+  const t = useT()
+  const { data } = useDetail(id)
+  if (!data) return null
+  const w = data.inventory.wipe
+  if (!w) return <p className="rounded-lg bg-warn-soft p-3 text-body text-warn" data-testid="wipe-method">{t('devices.wipe.unknown')}</p>
+  const best = !w.forensic
+  return (
+    <div className={cx('flex flex-col gap-1 rounded-lg p-3 text-body', best || w.hdd ? 'bg-warn-soft text-warn' : 'bg-ok-soft text-ok')} data-testid="wipe-method">
+      <p>
+        <strong>{t('devices.wipe.method')}:</strong> {wipeMethods.includes(w.method) ? t(`devices.wipe.m.${w.method}` as MessageKey) : w.method}
+        {w.disk ? <span className="font-mono"> ({w.disk})</span> : null}
+      </p>
+      <p>{t(w.forensic ? 'devices.wipe.forensic' : 'devices.wipe.notForensic')}</p>
+      {best && <p>{t('devices.wipe.bestEffort')}</p>}
+      {w.hdd && <p>{t('devices.wipe.hdd')}</p>}
+      {w.detail && <p className="text-meta">{w.detail}</p>}
+    </div>
   )
 }
 
