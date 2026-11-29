@@ -497,7 +497,8 @@ func New(log *slog.Logger) (*Agent, error) {
 	}
 	fallbackDNS.Store(a.state.FallbackDNS && !cfg.NoFallbackDNS)
 	a.compose()
-	if exists(wipedFile) { // wiped, but the restart did not happen yet
+	_ = os.Remove(stateDir + "/wiped") // the persistent marker of 0.25: it outlived the restart
+	if exists(wipedFile) {             // wiped, but the restart did not happen yet
 		go a.wipeReboot()
 	}
 	return a, nil
