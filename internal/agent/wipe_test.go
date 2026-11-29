@@ -259,3 +259,90 @@ func TestBestEffortPaths(t *testing.T) {
 		}
 	}
 }
+
+// TestPlanWipeDataMounts: a plain /home disk next to a LUKS root is erased
+// too, so the plan is not "luks"; with /home on LUKS as well it is.
+func TestPlanWipeDataMounts(t *testing.T) {
+	oldProbe := wipeProbe
+	defer func() { wipeProbe = oldProbe }()
+	luksRoot := lsblkLine("/dev/mapper/root", "ext4", "crypt", "0") + lsblkLine("/dev/nvme0n1p2", "crypto_LUKS", "part", "0") + lsblkLine("/dev/nvme0n1", "", "disk", "0")
+	for _, c := range []struct {
+		name, home string
+		method     string
+		disks      int
+	}{
+		{"plain home disk", lsblkLine("/dev/sda1", "ext4", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"), wipeATAEnhanced, 2},
+		{"luks home disk", lsblkLine("/dev/mapper/home", "ext4", "crypt", "1") + lsblkLine("/dev/sda1", "crypto_LUKS", "part", "1") + lsblkLine("/dev/sda", "", "disk", "1"), wipeLUKS, 0},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			wipeProbe = func(name string, args ...string) (string, error) {
+				switch key := name + " " + args[len(args)-1]; key {
+				case "findmnt /":
+					return `SOURCE="/dev/mapper/root" FSTYPE="ext4" UUID="r"`, nil
+				case "findmnt /home":
+					return `SOURCE="/dev/mapper/home" FSTYPE="ext4" UUID="h"`, nil
+				case "lsblk /dev/mapper/root":
+					return luksRoot, nil
+				case "lsblk /dev/mapper/home":
+					return c.home, nil
+				case "nvme /dev/nvme0n1":
+					return `{"oacs":2,"fna":4,"sanicap":1}`, nil
+				case "hdparm /dev/sda":
+					return hdparmGood, nil
+				}
+				return "", errors.New("no such mount")
+			}
+			info, plan := planWipe()
+			if info.Method != c.method || len(plan) != c.disks {
+				t.Fatalf("got %+v plan %v, want %s with %d disks", info, plan, c.method, c.disks)
+			}
+		})
+	}
+}
+
+// TestEraseDiskNVMeFlags: a step nvme-cli refuses is retried with --force
+// toggled before the erase counts as failed.
+func TestEraseDiskNVMeFlags(t *testing.T) {
+	old := wipeRun
+	defer func() { wipeRun = old }()
+	var got []string
+	wipeRun = func(_ time.Duration, name string, args ...string) (string, error) {
+		cmd := strings.Join(append([]string{name}, args...), " ")
+		got = append(got, cmd)
+		if strings.HasSuffix(cmd, "--force") {
+			return "", errors.New("unrecognized option '--force'")
+		}
+		return "", nil
+	}
+	if err := eraseDisk(diskErase{Disk: "/dev/nvme0n1", Method: wipeNVMeFmtCrypto}); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(got, []string{"nvme format /dev/nvme0n1 --ses=2 --force", "nvme format /dev/nvme0n1 --ses=2"}) {
+		t.Fatalf("calls %q", got)
+	}
+}
+
+// TestWipeForensicWithoutPlan: a forensic method with no disk to erase (a
+// resumed wipe that now finds LUKS) still deletes what best effort reaches
+// and removes btrfs snapshots first.
+func TestWipeForensicWithoutPlan(t *testing.T) {
+	a, calls, done := wipeFakes(t, func(cmd string) bool { return cmd == "btrfs subvolume delete /.snapshots/1/snapshot" })
+	wipeGlob = func(p string) ([]string, error) {
+		return map[string][]string{"/home/*": {"/home/alice"}, "/.snapshots/*/snapshot": {"/.snapshots/1/snapshot", "/.snapshots/2/snapshot"}}[p], nil
+	}
+	a.startWipe(api.WipeInfo{Method: wipeLUKS, Forensic: true}, nil)
+	<-done
+	got := strings.Join(calls(), "\n")
+	for _, want := range []string{"btrfs subvolume delete /.snapshots/2/snapshot", "rm -rf --one-file-system --preserve-root -- /home/alice", "rm -f -- " + identityFile} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q missing in\n%s", want, got)
+		}
+	}
+	if strings.Index(got, "btrfs subvolume delete") > strings.Index(got, "rm -rf") {
+		t.Error("snapshots deleted after the files")
+	}
+	ev := strings.Join(a.pendingEvents(), "\n")
+	if !strings.Contains(ev, "wipe finished: best-effort") || !strings.Contains(ev, "left: /.snapshots/1/snapshot") {
+		t.Fatalf("events %q", ev)
+	}
+}

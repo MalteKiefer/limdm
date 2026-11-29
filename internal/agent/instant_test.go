@@ -181,9 +181,14 @@ func TestLuksIn(t *testing.T) {
 	if got := luksIn("/dev/sda2 ext4\n/dev/sda \n"); got != "" {
 		t.Fatalf("plain root: %q", got)
 	}
-	tab := "# <name> <device>\nluks-a UUID=AB-12 none luks\ndata /dev/sdb1 /etc/key\nswap /dev/disk/by-uuid/cd-34 none\n"
+	old := crypttabDevice
+	defer func() { crypttabDevice = old }()
+	crypttabDevice = func(spec string) string {
+		return map[string]string{"PARTUUID=p-1": "/dev/sdf1", "/dev/disk/by-label/srv": "/dev/sdg1"}[spec]
+	}
+	tab := "# <name> <device>\nluks-a UUID=AB-12 none luks\ndata /dev/sdb1 /etc/key\nswap /dev/disk/by-uuid/cd-34 none\nsrv PARTUUID=p-1 none\nweb /dev/disk/by-label/srv none\n"
 	for v, want := range map[luksVolume]bool{
-		{"/dev/nvme0n1p3", "ab-12"}: true, {"/dev/sdb1", "x"}: true, {"/dev/sdc1", "cd-34"}: true,
+		{"/dev/nvme0n1p3", "ab-12"}: true, {"/dev/sdb1", "x"}: true, {"/dev/sdc1", "cd-34"}: true, {"/dev/sdf1", "y"}: true, {"/dev/sdg1", "z"}: true,
 		{"/dev/sdd1", "usb-1"}: false, {"/dev/sde1", "<device>"}: false,
 	} {
 		if inCrypttab(tab, v) != want {

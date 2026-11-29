@@ -708,15 +708,32 @@ func escrowVolumes() []luksVolume {
 	return slices.DeleteFunc(vols, func(v luksVolume) bool { return !sys[v.Path] && !inCrypttab(tab, v) })
 }
 
+// crypttabDevice resolves a crypttab source (PARTUUID=, LABEL=, a
+// /dev/disk/by-* link) to its device path, "" when it cannot. A variable for
+// tests.
+var crypttabDevice = func(spec string) string {
+	switch {
+	case strings.HasPrefix(spec, "/dev/"):
+		if p, err := filepath.EvalSymlinks(spec); err == nil {
+			return p
+		}
+	case strings.Contains(spec, "="):
+		if out, err := sh("findfs", spec); err == nil {
+			return strings.TrimSpace(out)
+		}
+	}
+	return ""
+}
+
 // inCrypttab: the volume is the source device of a crypttab line (path,
-// UUID= or /dev/disk/by-uuid/).
+// UUID=, /dev/disk/by-uuid/, or anything crypttabDevice resolves to it).
 func inCrypttab(tab string, v luksVolume) bool {
 	for _, l := range strings.Split(tab, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 || strings.HasPrefix(f[0], "#") {
 			continue
 		}
-		if dev := f[1]; dev == v.Path || strings.EqualFold(dev, "UUID="+v.UUID) || strings.EqualFold(dev, "/dev/disk/by-uuid/"+v.UUID) {
+		if dev := f[1]; dev == v.Path || strings.EqualFold(dev, "UUID="+v.UUID) || strings.EqualFold(dev, "/dev/disk/by-uuid/"+v.UUID) || crypttabDevice(dev) == v.Path {
 			return true
 		}
 	}
@@ -765,7 +782,7 @@ func (a *Agent) notifyEscrow() {
 // recovery key and hands it to the agent for escrow.
 func CreateRecoveryKeys(readPass func(prompt string) (string, error), all bool) error {
 	if exists(wipedFile) {
-		return errors.New("this device was wiped by IT and restarts now")
+		return errors.New("this device was wiped by IT and restarts or shuts down now")
 	}
 	var st State
 	if b, err := os.ReadFile(stateFile); err == nil {

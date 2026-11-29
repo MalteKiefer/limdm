@@ -4,6 +4,19 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.26.2 (2026-11-29)
+
+### Fixed
+- Wipe: the plan covers every local file system with data (/, /home, /var, /srv, /opt), not only the root: LUKS is used only when all of them are encrypted, otherwise every backing disk is erased by firmware or the wipe falls back to best effort. Before, /home on a second disk stayed readable while the result said forensic.
+- Wipe, best effort: btrfs snapshots (snapper, timeshift) are deleted before the files; snapshots that refuse (the running root) are reported.
+- Wipe: a forensic method without a disk to erase (a wipe resumed after an agent restart) runs best effort instead of powering off without erasing.
+- Wipe: nvme-cli steps are retried with --force toggled (nvme-cli 1.x does not know it for format, newer versions may ask for confirmation).
+- Wipe method probe every six hours instead of hourly (hdparm -I may wake a disk from standby).
+- Approve and install: after the install was reported, a later approval with install installs the app again.
+- Recovery key escrow also covers volumes that /etc/crypttab names by PARTUUID=, LABEL= or a /dev/disk/by-* link.
+- Migration 13 no longer clears install on Flatpak requests.
+- Desktop, tray and CLI say the wiped device restarts or shuts down.
+
 ## 0.26.1 (2026-11-29)
 
 ### Changed

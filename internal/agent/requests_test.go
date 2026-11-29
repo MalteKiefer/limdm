@@ -50,4 +50,10 @@ func TestAutoInstall(t *testing.T) {
 	if a.autoInstall(all, false) {
 		t.Fatal("available app installed again after the user removed it")
 	}
+	done := all
+	done.Install = false // the server got the install report
+	a.autoInstall(done, false)
+	if !a.autoInstall(all, false) {
+		t.Fatal("a new approval with install after a removal does not install")
+	}
 }

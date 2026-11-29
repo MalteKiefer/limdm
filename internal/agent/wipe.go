@@ -83,37 +83,71 @@ func pairs(line string) map[string]string {
 
 type blockDev struct{ Path, FSType, Type, Rota string }
 
-// rootStack lists the block devices below the root file system: the file
-// system's device and everything it is built on (LVM, crypt, md, partition,
-// disk), for every device of a multi device btrfs.
-func rootStack() ([]blockDev, error) {
-	out, err := wipeProbe("findmnt", "-nvPo", "SOURCE,FSTYPE,UUID", "-T", "/")
-	if err != nil {
-		return nil, err
-	}
-	m := pairs(out)
-	srcs := []string{m["SOURCE"]}
-	if m["FSTYPE"] == "btrfs" && m["UUID"] != "" {
-		if es, err := wipeReadDir("/sys/fs/btrfs/" + m["UUID"] + "/devices"); err == nil && len(es) > 0 {
-			srcs = srcs[:0]
-			for _, e := range es {
-				srcs = append(srcs, "/dev/"+e.Name())
-			}
-		}
-	}
-	var devs []blockDev
-	for _, src := range srcs {
-		out, err := wipeProbe("lsblk", "-snPpo", "PATH,FSTYPE,TYPE,ROTA", src)
+// wipeMounts are the mounts whose data a wipe must reach: the system and the
+// usual places of user and service data. A path that is no mount of its own
+// resolves to the file system that holds it (findmnt -T), counted once.
+var wipeMounts = []string{"/", "/home", "/var", "/srv", "/opt"}
+
+// wipeStacks lists, for every local file system behind wipeMounts (every
+// device of a multi device btrfs on its own), the block devices it is built
+// on: the device itself, LVM, crypt, md, partition and disk. The root file
+// system comes first; other mounts that are not on a local block device
+// (NFS, tmpfs) are skipped.
+func wipeStacks() ([][]blockDev, error) {
+	seen := map[string]bool{}
+	var stacks [][]blockDev
+	for _, mnt := range wipeMounts {
+		out, err := wipeProbe("findmnt", "-nvPo", "SOURCE,FSTYPE,UUID", "-T", mnt)
 		if err != nil {
-			return nil, err
+			if mnt == "/" {
+				return nil, err
+			}
+			continue
 		}
-		for _, l := range strings.Split(out, "\n") {
-			if p := pairs(l); p["PATH"] != "" {
-				devs = append(devs, blockDev{p["PATH"], p["FSTYPE"], p["TYPE"], p["ROTA"]})
+		m := pairs(out)
+		srcs := []string{m["SOURCE"]}
+		if m["FSTYPE"] == "btrfs" && m["UUID"] != "" {
+			if es, err := wipeReadDir("/sys/fs/btrfs/" + m["UUID"] + "/devices"); err == nil && len(es) > 0 {
+				srcs = srcs[:0]
+				for _, e := range es {
+					srcs = append(srcs, "/dev/"+e.Name())
+				}
+			}
+		}
+		for _, src := range srcs {
+			if seen[src] {
+				continue
+			}
+			seen[src] = true
+			out, err := wipeProbe("lsblk", "-snPpo", "PATH,FSTYPE,TYPE,ROTA", src)
+			if err != nil {
+				if mnt == "/" {
+					return nil, err
+				}
+				continue
+			}
+			var st []blockDev
+			for _, l := range strings.Split(out, "\n") {
+				if p := pairs(l); p["PATH"] != "" {
+					st = append(st, blockDev{p["PATH"], p["FSTYPE"], p["TYPE"], p["ROTA"]})
+				}
+			}
+			if len(st) > 0 {
+				stacks = append(stacks, st)
 			}
 		}
 	}
-	return devs, nil
+	return stacks, nil
+}
+
+// luksOf is the LUKS device in a stack, "" when the stack is not encrypted.
+func luksOf(st []blockDev) string {
+	for _, d := range st {
+		if d.FSType == "crypto_LUKS" {
+			return d.Path
+		}
+	}
+	return ""
 }
 
 var nvmeNS = regexp.MustCompile(`^(/dev/nvme\d+)n\d+$`)
@@ -199,19 +233,23 @@ func planWipe() (api.WipeInfo, []diskErase) {
 	best := func(detail string) (api.WipeInfo, []diskErase) {
 		return api.WipeInfo{Method: wipeBestEffort, Detail: detail}, nil
 	}
-	devs, err := rootStack()
+	stacks, err := wipeStacks()
 	if err != nil {
 		return best("the disk of the root file system was not found: " + lastLines(err.Error(), 1))
 	}
+	// LUKS only when every file system with data is on it: erasing the root
+	// headers leaves a plain /home or a plain btrfs mirror readable
+	if len(stacks) > 0 && !slices.ContainsFunc(stacks, func(st []blockDev) bool { return luksOf(st) == "" }) {
+		return api.WipeInfo{Method: wipeLUKS, Forensic: true, Disk: luksOf(stacks[0])}, nil
+	}
 	var disks []string
 	hdd := false
-	for _, d := range devs {
-		if d.FSType == "crypto_LUKS" {
-			return api.WipeInfo{Method: wipeLUKS, Forensic: true, Disk: d.Path}, nil
-		}
-		if d.Type == "disk" && !slices.Contains(disks, d.Path) {
-			disks = append(disks, d.Path)
-			hdd = hdd || d.Rota == "1"
+	for _, st := range stacks {
+		for _, d := range st {
+			if d.Type == "disk" && !slices.Contains(disks, d.Path) {
+				disks = append(disks, d.Path)
+				hdd = hdd || d.Rota == "1"
+			}
 		}
 	}
 	if len(disks) == 0 {
@@ -254,12 +292,12 @@ var wipeCache struct {
 	at   time.Time
 }
 
-// wipeInventory is the wipe method for the inventory, probed at most once
-// an hour. A wipe probes again.
+// wipeInventory is the wipe method for the inventory, probed at most every
+// six hours (hdparm -I may wake a disk from standby). A wipe probes again.
 func wipeInventory() *api.WipeInfo {
 	wipeCache.Lock()
 	defer wipeCache.Unlock()
-	if wipeCache.at.IsZero() || time.Since(wipeCache.at) > time.Hour {
+	if wipeCache.at.IsZero() || time.Since(wipeCache.at) > 6*time.Hour {
 		wipeCache.info, _ = planWipe()
 		wipeCache.at = time.Now()
 	}
@@ -312,6 +350,11 @@ func eraseTimeout(d diskErase, step int) time.Duration {
 func eraseDisk(d diskErase) error {
 	for i, args := range eraseArgs(d) {
 		if _, err := wipeRun(eraseTimeout(d, i), args[0], args[1:]...); err != nil {
+			if alt := nvmeAlt(args); alt != nil {
+				if _, aerr := wipeRun(eraseTimeout(d, i), alt[0], alt[1:]...); aerr == nil {
+					continue
+				}
+			}
 			if i > 0 { // the password is set: take it off again, or the drive stays locked
 				_, _ = wipeRun(2*time.Minute, "hdparm", "--user-master", "u", "--security-disable", d.Pass, d.Disk)
 			}
@@ -320,6 +363,22 @@ func eraseDisk(d diskErase) error {
 	}
 	return nil
 }
+
+// nvmeAlt is an nvme-cli step with --force toggled: nvme-cli 1.x does not
+// know it for format, newer versions may want it to skip a confirmation.
+func nvmeAlt(args []string) []string {
+	if len(args) == 0 || args[0] != "nvme" {
+		return nil
+	}
+	if i := slices.Index(args, "--force"); i >= 0 {
+		return slices.Delete(slices.Clone(args), i, i+1)
+	}
+	return append(slices.Clone(args), "--force")
+}
+
+// wipeSnapshotGlobs find btrfs snapshots (snapper, timeshift): they keep
+// full copies of what best effort deletes.
+var wipeSnapshotGlobs = []string{"/.snapshots/*/snapshot", "/home/.snapshots/*/snapshot", "/timeshift-btrfs/snapshots/*/@*"}
 
 // bestEffortPaths are what the best effort wipe deletes, without the device
 // key, which goes last.
@@ -371,7 +430,10 @@ func (a *Agent) wipeErase(info api.WipeInfo, plan []diskErase) {
 		wipeSleep(5 * time.Second)
 	}
 	method := info.Method
-	if info.Forensic {
+	if info.Forensic && len(plan) == 0 { // nothing to erase by firmware (a resumed plan that found LUKS)
+		method = wipeBestEffort
+	}
+	if method != wipeBestEffort {
 		// the binary and its libraries stay in memory once the disk is gone
 		if err := wipeLock(); err != nil {
 			a.log.Warn("locking the agent in memory", "err", err)
@@ -386,6 +448,18 @@ func (a *Agent) wipeErase(info api.WipeInfo, plan []diskErase) {
 	}
 	best := method == wipeBestEffort
 	if best {
+		var left []string
+		for _, g := range wipeSnapshotGlobs {
+			snaps, _ := wipeGlob(g)
+			for _, snap := range snaps { // the running root (a snapper default subvolume) refuses, which is fine
+				if _, err := wipeRun(10*time.Minute, "btrfs", "subvolume", "delete", snap); err != nil {
+					left = append(left, snap)
+				}
+			}
+		}
+		if len(left) > 0 {
+			a.event("wipe erase of %s failed, deleting what best effort reaches: %v", "snapshots", fmt.Errorf("left: %s", strings.Join(left, ", ")))
+		}
 		if _, err := wipeRun(time.Hour, "rm", append([]string{"-rf", "--one-file-system", "--preserve-root", "--"}, bestEffortPaths()...)...); err != nil {
 			a.event("wipe erase of %s failed, deleting what best effort reaches: %v", "files", err)
 		}

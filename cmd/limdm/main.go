@@ -240,7 +240,7 @@ func info(args []string) error {
 		}
 		switch {
 		case st.Wiped:
-			fmt.Fprintf(w, "%s\t%s\n", tr("Device lock"), tr("This device was wiped by IT and restarts now"))
+			fmt.Fprintf(w, "%s\t%s\n", tr("Device lock"), tr("This device was wiped by IT and restarts or shuts down now"))
 		case st.LostMode:
 			fmt.Fprintf(w, "%s\t%s\n", tr("Device lock"), tr("lost mode"))
 		case st.OfflineLocked:
