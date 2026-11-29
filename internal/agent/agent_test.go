@@ -538,7 +538,10 @@ func TestDesktopInfoAndSync(t *testing.T) {
 	if info.Status == nil || info.Status.Version != "1.0" || len(info.Status.Failing) != 1 {
 		t.Fatalf("info: %+v", info)
 	}
-	if r := d.serve(1000, DesktopRequest{Op: "info", remote: true}); r.Status == nil || r.Log != nil || r.LogLines != nil {
+	if info.Log != nil || info.LogLines != nil {
+		t.Fatalf("info without logs requested carries journal lines: %+v", info)
+	}
+	if r := d.serve(1000, DesktopRequest{Op: "info", Logs: true, remote: true}); r.Status == nil || r.Log != nil || r.LogLines != nil {
 		t.Fatalf("info from a remote session must carry status but no journal: %+v", r)
 	}
 	if !slices.Contains(desktopChangingOps, "shell-end") {

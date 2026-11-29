@@ -109,6 +109,7 @@ type DesktopRequest struct {
 	Note       string `json:"note,omitempty"`
 	UUID       string `json:"uuid,omitempty"`
 	Passphrase string `json:"passphrase,omitempty"`
+	Logs       bool   `json:"logs,omitempty"` // info: attach the journal lines (two journalctl runs, so only on request)
 
 	remote bool // set by the socket handler: the peer runs in a remote (SSH) session
 }
@@ -371,7 +372,7 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		st.RemoteShell = d.a.shellInfo() // live, not from the last cycle
 		st.Locked, st.LostMode, st.Wiped = exists(nologinFile), inLostMode(), wiped
 		resp := DesktopResponse{Company: info.Company, Logo: info.Logo, Need: need, Status: &st, Profiles: info.Profiles, Certs: info.Certs}
-		if !req.remote { // the journal names users, hosts and errors: only at the device itself
+		if req.Logs && !req.remote { // the journal names users, hosts and errors: only at the device itself
 			resp.Log, resp.LogLines = agentLog(), agentJournal(200)
 		}
 		return resp
