@@ -4,6 +4,15 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.28.1 (2026-11-30)
+
+### Fixed
+- A new agent release reached the server only up to 6 hours after it was published: the server looked for releases at start and then every 6 hours, so a release published shortly after a restart waited, and the update action of a device did nothing meanwhile. The server looks every hour now; Settings, Agents and updates, **Check for versions** still fetches at once.
+- The install script installed everything with a wrong, revoked, expired or used up enrollment token, or when the agent could not reach the server, and ended with "installed" although the agent never came online. It now asks the server whether it accepts the token (from `LIMDM_TOKEN` or an existing `/etc/limdm/enroll.conf`) before it writes the config or installs a package, over TLS pinned to the CA fingerprint, and stops with a clear message when the server is unreachable or refuses the token. When enrollment still fails during the installation, the script exits with an error instead of reporting success. The check is the new agent API endpoint `POST /api/v1/enroll/check` (204 or the 403 of enroll); it uses no token use and counts failures against the rate limit of enrollment. A device already enrolled updates without a check.
+
+### Changed
+- A wiped device no longer offers actions that cannot run. When a wipe command reports ok, the server records it (`wiped_at` on the device in the list and detail of the API), expires every command still queued for the device and refuses new ones with 409: commands, bulk actions, agent updates and remote shells, also through the admin API and four eyes approvals. Bulk commands and agent updates skip wiped devices and report them as `skipped`; tags stay editable. The device page shows when and by which method the device was wiped, hides **Sync now** and **Remote shell**, and its actions menu offers only **Retire device** and **Edit device details**.
+
 ## 0.28.0 (2026-11-30)
 
 ### Fixed

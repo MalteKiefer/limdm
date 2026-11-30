@@ -1173,3 +1173,10 @@ ALTER TABLE library_item_versions ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
 ALTER TABLE library_item_versions ADD COLUMN IF NOT EXISTS shared BOOLEAN;
 ALTER TABLE blueprint_versions ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
 ALTER TABLE blueprint_versions ADD COLUMN IF NOT EXISTS shared BOOLEAN;
+-- Set when a wipe command reported ok: the device erases itself after the
+-- result, so the server queues nothing more for it (retire or delete it).
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS wiped_at TIMESTAMPTZ;
+-- devices wiped before 0.28.1 recorded only the command result
+UPDATE devices d SET wiped_at = w.at
+FROM (SELECT device_id, max(updated_at) AS at FROM commands WHERE type = 'wipe' AND status = 'ok' GROUP BY device_id) w
+WHERE d.id = w.device_id AND d.wiped_at IS NULL;

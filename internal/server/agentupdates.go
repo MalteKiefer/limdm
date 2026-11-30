@@ -312,8 +312,10 @@ type ghRelease struct {
 
 var releaseClient = &http.Client{Timeout: 5 * time.Minute}
 
+// releaseLoop looks for new releases at start and every hour: one GitHub
+// API request, well below its limit of 60 an hour per address.
 func (s *Server) releaseLoop(ctx context.Context) {
-	t := time.NewTicker(6 * time.Hour)
+	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
 		if n, err := s.fetchReleases(ctx); err != nil {
@@ -611,8 +613,13 @@ func splitOlder(rels []releaseView, fleet []versionCount) (current, older []rele
 // requestAgentUpdate marks a device for an agent update at its next check
 // in, without waiting for its rollout offset: target is an unblocked
 // version, or empty for the newest.
-// errNotFound when the device is unknown or retired.
+// errNotFound when the device is unknown or retired, errDeviceWiped when
+// it was wiped.
 func (s *Server) requestAgentUpdate(ctx context.Context, actor, id, target string) error {
+	var wiped bool
+	if err := s.db.QueryRow(ctx, `SELECT wiped_at IS NOT NULL FROM devices WHERE id=$1`, id).Scan(&wiped); err == nil && wiped {
+		return errDeviceWiped
+	}
 	if target != "" {
 		var ok bool
 		if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM agent_releases WHERE version=$1 AND NOT blocked)`, target).Scan(&ok); err != nil || !ok {

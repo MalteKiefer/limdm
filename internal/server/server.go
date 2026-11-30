@@ -559,8 +559,8 @@ func (s *Server) AdminHandler() http.Handler {
 	return s.countRequests("console", securityHeaders(s.consoleFilter(mux)))
 }
 
-// AgentHandler serves the agent API. Everything except fetching the CA and
-// enrolling requires a valid, current client certificate.
+// AgentHandler serves the agent API. Everything except fetching the CA,
+// enrolling and checking an enrollment token requires a valid, current client certificate.
 func (s *Server) AgentHandler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/ca", func(w http.ResponseWriter, r *http.Request) {
@@ -568,6 +568,7 @@ func (s *Server) AgentHandler() http.Handler {
 		w.Write(s.tlsCA().pem)
 	})
 	mux.HandleFunc("POST /api/v1/enroll", s.enroll)
+	mux.HandleFunc("POST /api/v1/enroll/check", s.enrollCheck) // install.sh: token valid before installing
 	mux.HandleFunc("POST /api/v1/renew", s.deviceAuth(s.renew, true))
 	mux.HandleFunc("POST /api/v1/checkin", s.deviceAuth(s.checkin, false))
 	mux.HandleFunc("POST /api/v1/poll", s.deviceAuth(s.poll, false))
@@ -741,31 +742,71 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 	}
 }
 
+// enrollAccepts is the condition under which enroll accepts a token
+// ($1 its hash); the install script's check uses the same.
+const enrollAccepts = `token_hash=$1 AND uses_left > 0 AND expires_at > now()
+	AND tenant_id IN (SELECT id FROM tenants WHERE NOT disabled)`
+
+// enrollGate limits unauthenticated token attempts before the database is
+// touched, per address and token (20 tries of one wrong token) and per
+// address (200 failures): only failures count, so a mass rollout behind one
+// office NAT or a load balancer without PROXY protocol is not blocked by a few
+// typos. It returns the token hash and reject, which counts a failure and
+// answers 403; ok is false when the limit already answered 429.
+func (s *Server) enrollGate(w http.ResponseWriter, r *http.Request, token, what string) (th []byte, reject func(), ok bool) {
+	th = sha(token)
+	src := "enroll:" + rateKey(r)
+	tokKey := src + ":" + hex.EncodeToString(th[:8])
+	if s.limit.over(tokKey, 20, 5*time.Minute) || s.limit.over(src, 200, 5*time.Minute) {
+		w.Header().Set("Retry-After", "300")
+		problem(w, http.StatusTooManyRequests, "too many enrollment attempts, try again later")
+		return nil, nil, false
+	}
+	return th, func() {
+		s.limit.allow(tokKey, 20, 5*time.Minute) // counts the failure
+		s.limit.allow(src, 200, 5*time.Minute)
+		s.log.Warn(what+" rejected", "remote", clientIP(r))
+		problem(w, http.StatusForbidden, "invalid or expired token")
+	}, true
+}
+
+// enrollCheck answers 204 when enroll would accept the token now, without
+// using it up, and otherwise exactly what enroll answers: /install.sh calls
+// it before it installs anything.
+func (s *Server) enrollCheck(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4<<10)).Decode(&req); err != nil {
+		problem(w, http.StatusBadRequest, "bad request")
+		return
+	}
+	th, reject, ok := s.enrollGate(w, r, req.Token, "enroll check")
+	if !ok {
+		return
+	}
+	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
+		s.failAPI(w, err)
+		return
+	}
+	if !ok {
+		reject()
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	var req api.EnrollRequest
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		problem(w, http.StatusBadRequest, "bad request")
 		return
 	}
-	// unauthenticated: failures are limited before touching the database, per
-	// address and token (20 tries of one wrong token) and per address (200
-	// failures): only failures count, so a mass rollout behind one office NAT
-	// or a load balancer without PROXY protocol is not blocked by a few typos
-	th := sha(req.Token)
-	src := "enroll:" + rateKey(r)
-	tokKey := src + ":" + hex.EncodeToString(th[:8])
-	if s.limit.over(tokKey, 20, 5*time.Minute) || s.limit.over(src, 200, 5*time.Minute) {
-		w.Header().Set("Retry-After", "300")
-		problem(w, http.StatusTooManyRequests, "too many enrollment attempts, try again later")
+	th, reject, ok := s.enrollGate(w, r, req.Token, "enroll")
+	if !ok {
 		return
 	}
 	ctx := r.Context()
-	reject := func() {
-		s.limit.allow(tokKey, 20, 5*time.Minute) // counts the failure
-		s.limit.allow(src, 200, 5*time.Minute)
-		s.log.Warn("enroll rejected", "remote", clientIP(r))
-		problem(w, http.StatusForbidden, "invalid or expired token")
-	}
 	// a TPM bound key: evidence checked, then two rounds (tpmattest.go)
 	var tpmBound bool
 	if ev := req.TPM; ev != nil {
@@ -780,9 +821,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(ev.Activated) == 0 {
-			var ok bool
-			if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE token_hash=$1 AND uses_left > 0 AND expires_at > now()
-				AND tenant_id IN (SELECT id FROM tenants WHERE NOT disabled))`, th).Scan(&ok); err != nil {
+			if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
 				s.failAPI(w, err)
 				return
 			}
@@ -816,8 +855,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	var usesLeft int
 	var note string
 	err = tx.QueryRow(ctx, `UPDATE enroll_tokens SET uses_left = uses_left - 1
-		WHERE token_hash=$1 AND uses_left > 0 AND expires_at > now()
-		AND tenant_id IN (SELECT id FROM tenants WHERE NOT disabled)
+		WHERE `+enrollAccepts+`
 		RETURNING blueprint_id, tenant_id, uses_left, note, (SELECT require_tpm FROM tenants WHERE id=tenant_id)`, th).Scan(&blueprintID, &tenantID, &usesLeft, &note, &requireTPM)
 	if errors.Is(err, pgx.ErrNoRows) {
 		reject()
@@ -1125,6 +1163,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	}
 	var notices []notice // sent after the commit
 	var refused []api.CommandResult
+	var wiped bool
 	// each result is an UPDATE and an audit entry under the global audit
 	// lock: a device has never more than a few commands open
 	req.Results = req.Results[:min(len(req.Results), 500)]
@@ -1147,6 +1186,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		if typ == "shell" && !res.OK {
 			refused = append(refused, res) // after the commit: it needs its own connection
 		}
+		wiped = wiped || typ == "wipe" && res.OK
 		if !res.OK && slices.Contains([]string{"lock", "unlock", "lost", "found", "wipe", "script"}, typ) {
 			notices = append(notices, notice{Type: "command.failed", Severity: "critical", Title: "Command failed: " + typ,
 				Text: truncate(strings.TrimSpace(res.Output), 500)})
@@ -1160,6 +1200,15 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			detail += ": " + truncate(lastLine(out), 200)
 		}
 		if err := audit(ctx, tx, "device:"+id, "command.result", id, detail); err != nil {
+			s.failAPI(w, err)
+			return
+		}
+	}
+	// the agent reports a wipe before it erases the disk and powers off:
+	// nothing queued for the device can run any more (expired below, at
+	// delivery; insertCommand refuses new ones)
+	if wiped {
+		if _, err := tx.Exec(ctx, `UPDATE devices SET wiped_at=now() WHERE id=$1 AND wiped_at IS NULL`, id); err != nil {
 			s.failAPI(w, err)
 			return
 		}
@@ -1698,14 +1747,14 @@ func (s *Server) notifyDevice(id string, notices []notice) {
 var secretCommands = []string{"user_create", "user_password"}
 
 // expireCommands ends the open commands of a device ("" every device) after
-// 7 days, or at once for a retired one, and clears the secrets in them. It
+// 7 days, or at once for a retired or wiped one, and clears the secrets in them. It
 // runs at check in, on retire and in the hourly prune: a device that never
 // checks in again must not keep a password in the database and its backups.
 func expireCommands(ctx context.Context, q execer, deviceID string) error {
 	_, err := q.Exec(ctx, `UPDATE commands SET status='expired', updated_at=now(),
 		payload=CASE WHEN type = ANY($2) THEN '' ELSE payload END
 		WHERE ($1 = '' OR device_id=$1) AND status IN ('pending','sent')
-		AND (created_at < now() - interval '7 days' OR device_id IN (SELECT id FROM devices WHERE retired))`, deviceID, secretCommands)
+		AND (created_at < now() - interval '7 days' OR device_id IN (SELECT id FROM devices WHERE retired OR wiped_at IS NOT NULL))`, deviceID, secretCommands)
 	return err
 }
 

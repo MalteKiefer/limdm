@@ -57,7 +57,7 @@ export type Dialog =
   | { kind: 'user-password'; user: string }
   | { kind: 'recovery'; uuid: string; path: string }
 
-export type Target = { id: string; hostname: string; retired?: boolean; detail?: DeviceDetail }
+export type Target = { id: string; hostname: string; retired?: boolean; wiped?: boolean; detail?: DeviceDetail }
 
 /** Whether a command needs a second admin under four eyes. */
 const fourEyes = (d: DeviceDetail | undefined, type: string) => !!d?.four_eyes_commands.includes(type)
@@ -98,6 +98,11 @@ export function useDeviceMenu(target: Target, open: (d: Dialog) => void): MenuEn
     onClick: () => open({ kind: 'confirm', type, title, body, danger }),
   })
   const shell = target.detail?.shell
+  const retire: MenuEntry = { label: t('devices.cmd.retire'), icon: Unplug, danger: true, onClick: () => open({ kind: 'retire' }) }
+  // the form starts from the detail: opened before it loads, saving would clear tags, users and attributes
+  const edit = admin && !!target.detail && { label: t('devices.cmd.edit'), icon: Pencil, onClick: () => open({ kind: 'edit' }) }
+  // a wiped device erased itself: the server refuses commands, only the record is left to handle
+  if (target.wiped) return admin ? [{ group: t('devices.menu.details') }, retire, ...(edit ? [edit] : [])] : []
   const items: (MenuEntry | false)[] = [
     { group: t('devices.menu.updates') },
     { label: t('devices.cmd.sync'), icon: RefreshCw, onClick: () => run('sync') },
@@ -115,7 +120,7 @@ export function useDeviceMenu(target: Target, open: (d: Dialog) => void): MenuEn
     { label: t('devices.cmd.unlock'), icon: LockOpen, onClick: () => run('unlock') },
     admin && { label: t('devices.cmd.lost'), icon: MapPinOff, danger: true, onClick: () => open({ kind: 'lost' }) },
     admin && { label: t('devices.cmd.found'), icon: Search, onClick: () => run('found') },
-    admin && { label: t('devices.cmd.retire'), icon: Unplug, danger: true, onClick: () => open({ kind: 'retire' }) },
+    admin && retire,
     admin && { label: t('devices.cmd.wipe'), icon: Trash2, danger: true, onClick: () => open({ kind: 'wipe' }) },
     { group: t('devices.menu.agent') },
     admin && { label: t('devices.cmd.script'), icon: FileCode2, onClick: () => open({ kind: 'script' }) },
@@ -123,8 +128,7 @@ export function useDeviceMenu(target: Target, open: (d: Dialog) => void): MenuEn
     can('diagnostics') && { label: t('devices.cmd.diagnostics'), icon: Download, onClick: () => run('diagnostics', undefined, () => void nav({ to: '/devices/$id', params: { id: target.id }, search: { tab: 'activity' } })) },
     admin && confirm('allow_uninstall', 'devices.cmd.allowUninstall', 'devices.confirm.allowUninstall', KeyRound),
     admin && { group: t('devices.menu.details') },
-    // the form starts from the detail: opened before it loads, saving would clear tags, users and attributes
-    admin && !!target.detail && { label: t('devices.cmd.edit'), icon: Pencil, onClick: () => open({ kind: 'edit' }) },
+    edit,
   ]
   return items.filter((x): x is MenuEntry => !!x)
 }
