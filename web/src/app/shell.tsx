@@ -159,12 +159,19 @@ function UserMenu({ collapsed }: { collapsed: boolean }) {
     <ActionMenu
       align="start"
       trigger={
-        <button type="button" className={cx('mt-1 flex w-full items-center gap-2 rounded-md p-1.5 text-left hover:bg-surface-2', collapsed && 'justify-center')} aria-label={t('user.menu')}>
+        <button
+          type="button"
+          className={cx('mt-1 flex w-full items-center gap-2 rounded-md p-1.5 text-left hover:bg-surface-2', collapsed && 'justify-center')}
+          aria-label={t('user.menu')}
+          title={collapsed ? `LiMDM ${me.version}` : undefined}
+        >
           <Avatar name={login} size={28} />
           {!collapsed && (
             <span className="min-w-0 leading-tight">
               <span className="block truncate text-body font-medium">{login}</span>
-              <span className="block text-micro text-muted">{t(`role.${me.role}` as MessageKey)}</span>
+              <span className="block text-micro text-muted">
+                {t(`role.${me.role}` as MessageKey)} · <span className="font-mono">LiMDM {me.version}</span>
+              </span>
             </span>
           )}
         </button>
