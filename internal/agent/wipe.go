@@ -332,14 +332,19 @@ var wipeRemote = []string{"iscsi", "fc", "tcp", "rdma", "nbd"}
 
 var nvmeNS = regexp.MustCompile(`^(/dev/nvme\d+)n\d+$`)
 
-// nvmeErase picks the NVMe erase from nvme id-ctrl -o json.
+// nvmeErase picks the NVMe erase from nvme id-ctrl -o json. nvme-cli 3
+// prints a deprecation warning before the JSON and names the command
+// "id ctrl"; the JSON is read from its first brace.
 func nvmeErase(disk string) (diskErase, string) {
 	out, err := wipeProbe("nvme", "id-ctrl", "-o", "json", disk)
 	if err != nil {
-		return diskErase{}, disk + ": nvme id-ctrl failed (nvme-cli installed?)"
+		if out, err = wipeProbe("nvme", "id", "ctrl", "-o", "json", disk); err != nil {
+			return diskErase{}, disk + ": nvme id-ctrl failed (nvme-cli installed?)"
+		}
 	}
 	var c struct{ OACS, FNA, SANICAP int }
-	if err := json.Unmarshal([]byte(out), &c); err != nil {
+	i := strings.IndexByte(out, '{')
+	if i < 0 || json.NewDecoder(strings.NewReader(out[i:])).Decode(&c) != nil {
 		return diskErase{}, disk + ": nvme id-ctrl output unreadable"
 	}
 	d := diskErase{Disk: disk}

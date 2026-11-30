@@ -9,6 +9,7 @@ change behavior they rely on.
 ### Fixed
 - New devices got an old agent: the install script and the rollout offered only a version an admin had approved, so a device enrolled after 0.27.0 was published still installed 0.25.0. Devices now always get the newest release.
 - Wipe offered only best effort on Arch, CachyOS and Alpine devices with an NVMe or SATA disk that supports a firmware erase: their packages cannot recommend `nvme-cli` and `hdparm`. The agent installs both with its other missing tools and right before a wipe, and probes the wipe method again afterwards; a best effort result is probed again every 15 minutes instead of every 6 hours, so tools installed by hand count soon.
+- Wipe with nvme-cli 3 (Arch, CachyOS and other rolling distributions) reported "nvme id-ctrl output unreadable" and fell back to best effort: nvme-cli 3 prints a deprecation warning before the JSON. The agent reads the JSON after such text and uses `nvme id ctrl` when `id-ctrl` is gone.
 
 ### Changed
 - The agent packages depend on `nftables`, `audit` (`auditd` on Debian and Ubuntu), `nvme-cli` and `hdparm` in every format (deb, rpm, pacman, apk) instead of recommending some of them for deb and rpm only; the agent installed most of them later anyway. On Debian and Ubuntu installing `auditd` starts the audit daemon. On Alpine `nvme-cli` comes from the community repository, which must be enabled. `ufw`, `firewalld` and the desktop packages stay optional.
