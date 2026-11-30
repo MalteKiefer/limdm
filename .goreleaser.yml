@@ -142,12 +142,15 @@ nfpms:
       postinstall: packaging/agent-postinstall.sh
       preremove: packaging/agent-preremove.sh
       postremove: packaging/agent-postremove.sh
-    # tools the agent calls; the agent also installs missing ones itself (deps.go).
+    # tools the agent calls are hard dependencies in every format (nftables,
+    # audit, nvme-cli and hdparm for the wipe's firmware erase); the agent also
+    # installs missing ones itself (deps.go). Firewall front ends stay weak:
+    # ufw and firewalld exclude each other.
     # Desktop tools are only suggested: servers must not pull in GTK.
     overrides:
       deb:
-        dependencies: [osquery, systemd, util-linux, cryptsetup-bin, iproute2, procps, kmod, gpg, "openssl (>= 3)"]
-        recommends: [unattended-upgrades, ufw, libpam-pwquality, auditd, nftables, nvme-cli, hdparm]
+        dependencies: [osquery, systemd, util-linux, cryptsetup-bin, iproute2, procps, kmod, gpg, "openssl (>= 3)", nftables, auditd, nvme-cli, hdparm]
+        recommends: [unattended-upgrades, ufw, libpam-pwquality]
         suggests: [zenity, kdialog, libnotify-bin, dconf-cli, flatpak, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1]
       # one rpm for Fedora and SUSE: hard dependencies only on names both use;
       # iproute, procps-ng and gnupg2 are named iproute2, procps and gpg2 on
@@ -155,17 +158,17 @@ nfpms:
       # openssl: the release signature needs OpenSSL 3 (install.sh); SUSE
       # names the package openssl-3, a rich dependency accepts either
       rpm:
-        dependencies: [osquery, systemd, util-linux, cryptsetup, kmod, "(openssl >= 3 or openssl-3)"]
-        recommends: [iproute, procps-ng, gnupg2, firewalld, audit, dnf-plugins-core, nftables, nvme-cli, hdparm]
+        dependencies: [osquery, systemd, util-linux, cryptsetup, kmod, "(openssl >= 3 or openssl-3)", nftables, audit, nvme-cli, hdparm]
+        recommends: [iproute, procps-ng, gnupg2, firewalld, dnf-plugins-core]
         suggests: [zenity, kdialog, libnotify, dconf, flatpak, python3-gobject, gtk4, libadwaita]
       # osquery is not packaged for Arch and Alpine; the agent uses its native inventory there.
       # nfpm writes no optdepends for pacman or apk: what remediation and declared
       # settings need (libpwquality, audit, nftables, ...) the agent installs when needed
       # (deps.go, installFor)
       archlinux:
-        dependencies: [systemd, util-linux, cryptsetup, iproute2, procps-ng, kmod, gnupg, shadow, pacman-contrib, "openssl>=3"]
+        dependencies: [systemd, util-linux, cryptsetup, iproute2, procps-ng, kmod, gnupg, shadow, pacman-contrib, "openssl>=3", nftables, audit, nvme-cli, hdparm]
       apk:
-        dependencies: [openrc, findmnt, lsblk, runuser, cryptsetup, iproute2, procps, kmod, gnupg, shadow, bash, "openssl>=3"]
+        dependencies: [openrc, findmnt, lsblk, runuser, cryptsetup, iproute2, procps, kmod, gnupg, shadow, bash, "openssl>=3", nftables, audit, nvme-cli, hdparm]
     # pacman and apk run separate hooks on upgrade (post_upgrade, .post-upgrade);
     # the agent update relies on the restart in the post install script
     archlinux:
