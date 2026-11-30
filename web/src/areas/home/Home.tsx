@@ -312,7 +312,7 @@ function SecurityKpi({ u }: { u?: Schemas['StatsUpdates'] }) {
   return (
     <KpiCard
       to="/devices"
-      search={{ q: 'check:updates.security' }}
+      search={{ q: 'updates:security' }}
       label={t('home.kpi.security')}
       value={fmt(u.security_devices)}
       unit={t('home.kpi.devices')}

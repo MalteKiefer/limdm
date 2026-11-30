@@ -1279,6 +1279,16 @@ func TestRecoveryEscrow(t *testing.T) {
 	if _, err := s.sourceTemplate(ctx, "d1", "/etc/apt/sources.list.d/limdm-osquery.sources", "disable"); err == nil {
 		t.Fatal("managed source offered")
 	}
+	db.Exec(ctx, `UPDATE devices SET inventory=$1 WHERE id='d1'`, `{"repos":[
+		{"type":"rpm","name":"fedora","url":"https://mirrors.fedoraproject.org/metalink?repo=fedora-$releasever","enabled":true,"file":"/etc/yum.repos.d/fedora.repo"},
+		{"type":"rpm","name":"vendor","url":"https://r.example/rpm","enabled":true,"file":"/etc/yum.repos.d/vendor.repo"},
+		{"type":"rpm","name":"vendor-src","url":"https://r.example/src","enabled":false,"file":"/etc/yum.repos.d/vendor.repo"}]}`)
+	if _, err := s.sourceTemplate(ctx, "d1", "/etc/yum.repos.d/fedora.repo", "edit"); err == nil {
+		t.Fatal("a metalink became a baseurl")
+	}
+	if it, err := s.sourceTemplate(ctx, "d1", "/etc/yum.repos.d/vendor.repo", "edit"); err != nil || strings.Contains(string(it.Payload), "r.example/src") || strings.Contains(string(it.Payload), "PGP") {
+		t.Fatalf("edit template: disabled entry or placeholder key kept: %v %s", err, it.Payload)
+	}
 	// directory deactivation removes device accounts
 	db.Exec(ctx, `INSERT INTO dir_users(source, user_name, email, active) VALUES ('scim','gone','Gone@Example.com',false),('scim','here','here@example.com',true)`)
 	tx, _ = db.Begin(ctx)
@@ -1424,7 +1434,7 @@ func TestAgentUpdates(t *testing.T) {
 	}
 	sums := strings.Repeat("a", 64) + "  " + api.PackageName("1.1.0", "amd64", "deb") + "\n"
 	// 1.2.0 is blocked for now: the first steps look at 1.1.0 alone
-	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, blocked) VALUES ('1.1.0', now(), $1, false), ('1.2.0', now(), $1, true)`, sums)
+	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, sums_sig, blocked) VALUES ('1.1.0', now(), $1, 'sig', false), ('1.2.0', now(), $1, 'sig', true)`, sums)
 	offer := func(id string) *api.AgentUpdate {
 		t.Helper()
 		tx, _ := db.Begin(ctx)
@@ -1518,6 +1528,11 @@ func TestAgentUpdates(t *testing.T) {
 	db.Exec(ctx, `UPDATE devices SET update_requested=true, update_target='1.2.0' WHERE id='d4'`)
 	if u := offer("d4"); u == nil || u.Version != "1.2.0" {
 		t.Fatalf("picked version not offered: %+v", u)
+	}
+	// offered long ago and still not installed: retried at the next check in, not at every poll
+	db.Exec(ctx, `UPDATE devices SET update_at=now() - interval '1 hour' WHERE id='d4'`)
+	if pollOf("d4") {
+		t.Fatal("an offered update keeps the poll pending")
 	}
 	// package download: only unblocked versions and files listed in the sums
 	s.cfg.ReleaseDir = t.TempDir()
@@ -1682,6 +1697,33 @@ func TestAgentUpdates(t *testing.T) {
 	if rc.Code != http.StatusOK || mode != "available" || linked != "notes" {
 		t.Fatalf("approve for everyone: %d mode=%q app=%q", rc.Code, mode, linked)
 	}
+	// the approval stays after 90 days (only the Requests list ages out)
+	db.Exec(ctx, `UPDATE catalog_requests SET created_at=now() - interval '100 days' WHERE id=$1`, reqID)
+	txOld, _ := db.Begin(ctx)
+	cat, _ = s.deviceCatalog(ctx, txOld, "d3", nil, nil)
+	txOld.Rollback(ctx)
+	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "notes" && a.Request == "approved" }) {
+		t.Fatal("approval from a Flatpak request lost after 90 days")
+	}
+	// a paused catalog app with the Flatpak: no approval the device cannot use
+	db.Exec(ctx, `INSERT INTO catalog_apps(slug, name, mode, enabled, sources) VALUES ('paused', 'Paused', 'available', false, '[{"kind":"flatpak","flatpak":"org.example.Paused"}]')`)
+	db.QueryRow(ctx, `INSERT INTO catalog_requests(device_id, flatpak, app_name, username, app) VALUES ('d3', 'org.example.Paused', 'Paused', 'bob', NULL) RETURNING id`).Scan(&reqID)
+	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve", reqID), "", admin); rc.Code != http.StatusConflict {
+		t.Fatalf("approval linked to a paused app: %d %s", rc.Code, rc.Body)
+	}
+	// a scoped app reaches the devices of a pilot copy of its blueprint
+	var orig, pilot int64
+	db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('eng', 1) RETURNING id`).Scan(&orig)
+	db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('eng.pilot', 1) RETURNING id`).Scan(&pilot)
+	db.Exec(ctx, `INSERT INTO blueprint_pilots(pilot_id, blueprint_id, device_id, created_by) VALUES ($1, $2, 'd3', 'a')`, pilot, orig)
+	db.Exec(ctx, `UPDATE catalog_apps SET scope=ARRAY[$1::bigint] WHERE slug='notes'`, orig)
+	txPilot, _ := db.Begin(ctx)
+	cat, _ = s.deviceCatalog(ctx, txPilot, "d3", []blueprintRec{{ID: pilot}}, nil)
+	txPilot.Rollback(ctx)
+	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "notes" }) {
+		t.Fatal("app scoped to the original blueprint missing on a pilot device")
+	}
+	db.Exec(ctx, `UPDATE catalog_apps SET scope='{}' WHERE slug='notes'`)
 
 	// approve and install: the poll reports the decision at once, the
 	// device's catalog asks for the install, the agent's result lands on the request
@@ -1763,8 +1805,27 @@ func TestAgentUpdates(t *testing.T) {
 	if !strings.Contains(srcJSON, `"url": "https://repo.example.com/apt"`) || !strings.Contains(srcJSON, `"name": "vendor-vpn"`) {
 		t.Fatalf("repository not stored: %s", srcJSON)
 	}
+	// another app may not take the repository name with other settings: the agent's files are named by it
+	clash := strings.Replace(strings.Replace(vpn, `"id":"vendor-vpn"`, `"id":"vendor-tools"`, 1), "https://repo.example.com/apt", "https://repo.example.com/other", 1)
+	if rc := apiServe(s.apiCatalogAppSave, "POST /api/v1/software/apps", "/api/v1/software/apps", clash, admin); rc.Code != http.StatusConflict {
+		t.Fatalf("repository name of another app taken: %d %s", rc.Code, rc.Body)
+	}
+	// approve for everyone does not open an app with a vendor repository past four eyes
+	paused := strings.Replace(strings.Replace(vpn, `"mode":"available"`, `"mode":"request"`, 1), `"sources":[`, `"sources":[{"kind":"flatpak","flatpak":"com.vendor.Vpn"},`, 1)
+	if rc := apiServe(s.apiCatalogAppSave, "PUT /api/v1/software/apps/{id}", "/api/v1/software/apps/vendor-vpn", paused, admin); rc.Code/100 != 2 {
+		t.Fatalf("save app on request: %d %s", rc.Code, rc.Body)
+	}
+	rt := *s.rt.Load()
+	rt.set.FourEyes = true
+	s.rt.Store(&rt)
+	db.QueryRow(ctx, `INSERT INTO catalog_requests(device_id, flatpak, app_name, username, app) VALUES ('d3', 'com.vendor.Vpn', 'VPN', 'bob', NULL) RETURNING id`).Scan(&reqID)
+	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), "", admin); rc.Code != http.StatusConflict {
+		t.Fatalf("approve for everyone opened a vendor repository app under four eyes: %d %s", rc.Code, rc.Body)
+	}
+	rt.set.FourEyes = false
+	s.rt.Store(&rt)
 	unsigned := api.CatalogApp{ID: "unsigned", Name: "Unsigned", Mode: api.AppAvailable, Sources: []api.AppSource{{Kind: "package", Debian: "x",
-		Repos: []api.Repository{{Name: "unsigned", Family: "debian", URL: "https://repo.example.com/apt", Suites: "stable"}}}}}
+		Repos: []api.Repository{{Name: "unsigned", Family: "debian", URL: "https://repo.example.com/apt", Suites: "stable", Components: "main"}}}}}
 	if err := unsigned.Validate(); err == nil || !strings.Contains(err.Error(), "unsigned repositories are not allowed") {
 		t.Fatalf("unsigned repository accepted: %v", err)
 	}

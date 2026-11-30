@@ -279,7 +279,7 @@ func TestStaggeredRollout(t *testing.T) {
 			SELECT 'd'||i, 's', now(), 'pc'||i FROM generate_series(1, 200) i`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums) VALUES ('9.0.0', now(), now() - interval '90 minutes', $1)`,
+	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums, sums_sig) VALUES ('9.0.0', now(), now() - interval '90 minutes', $1, 'sig')`,
 		strings.Repeat("a", 64)+"  "+file+"\n"); err != nil {
 		t.Fatal(err)
 	}

@@ -81,6 +81,15 @@ func (c CVEFeedSettings) urls() map[string]string {
 		"kev": firstNonEmpty(c.KEVURL, defaultKEVFeed)}
 }
 
+// redacted is the settings with the URLs as redactURL shows them, for
+// the audit log.
+func (c CVEFeedSettings) redacted() CVEFeedSettings {
+	for _, u := range []*string{&c.DebianURL, &c.UbuntuURL, &c.ArchURL, &c.AlpineURL, &c.KEVURL} {
+		*u = redactURL(*u)
+	}
+	return c
+}
+
 // enabled lists the feeds that are switched on.
 func (c CVEFeedSettings) enabled() []string {
 	on := map[string]bool{"debian": c.Debian, "ubuntu": c.Ubuntu, "arch": c.Arch, "alpine": c.Alpine, "kev": c.KEV}
@@ -326,9 +335,7 @@ func parseDebianTracker(r io.Reader, fn func(cveFix) error) error {
 
 // osvRecord is the part of an OSV record the Ubuntu import reads.
 type osvRecord struct {
-	ID       string   `json:"id"`
-	Aliases  []string `json:"aliases"`
-	Upstream []string `json:"upstream"`
+	ID       string `json:"id"`
 	Severity []struct {
 		Type  string `json:"type"`
 		Score string `json:"score"`
@@ -346,19 +353,12 @@ type osvRecord struct {
 
 // fixes turns an Ubuntu OSV record into fixes: the CVE ID, per affected
 // release ("Ubuntu:24.04:LTS"; Ubuntu Pro releases are left out) the last
-// fixed version of the source package.
+// fixed version of the source package. Only the UBUNTU-CVE records
+// count: a notice (USN) lists several CVEs for several packages, and the
+// CVE records cover every one of them.
 func (o osvRecord) fixes() []cveFix {
 	id := strings.TrimPrefix(o.ID, "UBUNTU-")
 	if !cveRe.MatchString(id) {
-		id = ""
-		for _, a := range slices.Concat(o.Aliases, o.Upstream) {
-			if cveRe.MatchString(a) {
-				id = a
-				break
-			}
-		}
-	}
-	if id == "" {
 		return nil
 	}
 	sev, vector := "", ""
@@ -446,21 +446,30 @@ func openFeed(ctx context.Context, u string) (*http.Response, error) {
 	req.Header.Set("User-Agent", "LiMDM security data import")
 	resp, err := feedClient.Do(req)
 	if err != nil {
+		// the error is stored and shown to every reader: never the URL,
+		// whose query or userinfo can carry a token
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			return nil, ue.Err
+		}
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%s: HTTP %d", req.URL.Redacted(), resp.StatusCode)
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 	return resp, nil
 }
 
-// redactURL hides the password of a feed URL.
+// redactURL hides the password, query and fragment of a feed URL, all of
+// which can carry a token.
 func redactURL(u string) string {
-	if p, err := url.Parse(u); err == nil {
-		return p.Redacted()
+	p, err := url.Parse(u)
+	if err != nil {
+		return ""
 	}
-	return u
+	p.RawQuery, p.ForceQuery, p.Fragment, p.RawFragment = "", false, "", ""
+	return p.Redacted()
 }
 
 // fetchFixes downloads and parses one feed, handing fixes to fn. It
@@ -472,7 +481,7 @@ func fetchFixes(ctx context.Context, distro, u string, releases []string, limit 
 			for _, repo := range []string{"main", "community"} {
 				resp, err := openFeed(ctx, u+"/"+branch+"/"+repo+".json")
 				if err != nil {
-					return total, err
+					return total, fmt.Errorf("%s/%s: %w", branch, repo, err)
 				}
 				cr := &countingReader{r: io.LimitReader(resp.Body, limit-total+1)}
 				err = parseAlpineSecdb(cr, branch, fn)
@@ -544,6 +553,11 @@ func (s *Server) importFeedTx(ctx context.Context, distro, u string, limit int64
 		return err
 	}
 	defer tx.Rollback(ctx)
+	// the transaction stays open, idle, during the download (the Ubuntu
+	// zip is stored first) and the bulk statements take long
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL idle_in_transaction_session_timeout = 0`); err != nil {
+		return err
+	}
 	if _, err := tx.Exec(ctx, `CREATE TEMP TABLE cve_import (release TEXT, package TEXT, cve TEXT, fixed TEXT, severity TEXT) ON COMMIT DROP`); err != nil {
 		return err
 	}
@@ -560,20 +574,12 @@ func (s *Server) importFeedTx(ctx context.Context, distro, u string, limit int64
 	}
 	var releases []string
 	if distro == "alpine" { // the branches the Alpine devices run
-		versions, err := collect(ctx, s.db, pgx.RowTo[string], `SELECT DISTINCT inventory->>'os_version' FROM devices
-			WHERE NOT retired AND inventory->>'os_id' = 'alpine' AND coalesce(inventory->>'os_version', '') <> ''`)
-		if err != nil {
+		if releases, err = s.alpineBranches(ctx); err != nil {
 			return err
-		}
-		for _, v := range versions {
-			if b := alpineBranch(v); alpineBranchRe.MatchString(b) && !slices.Contains(releases, b) {
-				releases = append(releases, b)
-			}
 		}
 		if len(releases) == 0 {
 			return errors.New("no Alpine device reports its release yet")
 		}
-		slices.Sort(releases)
 	}
 	n, err := fetchFixes(ctx, distro, u, releases, limit, func(f cveFix) error {
 		rows++
@@ -616,6 +622,23 @@ func (s *Server) importFeedTx(ctx context.Context, distro, u string, limit int64
 		return err
 	}
 	return tx.Commit(ctx)
+}
+
+// alpineBranches are the secdb branches the Alpine devices in service run.
+func (s *Server) alpineBranches(ctx context.Context) ([]string, error) {
+	versions, err := collect(ctx, s.db, pgx.RowTo[string], `SELECT DISTINCT inventory->>'os_version' FROM devices
+		WHERE NOT retired AND inventory->>'os_id' = 'alpine' AND coalesce(inventory->>'os_version', '') <> ''`)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, v := range versions {
+		if b := alpineBranch(v); alpineBranchRe.MatchString(b) {
+			out = append(out, b)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out), nil
 }
 
 // dedupeFixes keeps the highest fixed version of a CVE listed more than
@@ -665,7 +688,15 @@ func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
 		}
 	}
 	distro, release, via, tracked := cveRelease(osID, version, like, base)
+	// a release the feed holds no data for (not imported yet, or dropped
+	// at its end of life) says nothing: its findings stay as they are
+	hasData := false
 	if tracked {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM cve_fixes WHERE distro=$1 AND release=$2)`, distro, release).Scan(&hasData); err != nil {
+			return err
+		}
+	}
+	if hasData {
 		// the trackers list source packages and versions (Debian, Ubuntu,
 		// Alpine origin) or package names and pkgbase (Arch): the source
 		// when the agent sent it, else the package itself. A Debian binary
@@ -707,13 +738,13 @@ func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
 	// empty list after a failed package manager run says nothing, and one
 	// that left the list (50 CVEs per package) is never dropped.
 	gone := `c.device_id=$1 AND c.remediated_at IS NULL AND (c.cve, c.package) NOT IN (SELECT u.c, u.p FROM unnest($2::text[], $3::text[]) u(c, p))`
-	if tracked {
+	if hasData {
 		if _, err := tx.Exec(ctx, `DELETE FROM device_cves c WHERE `+gone+`
 			AND EXISTS (SELECT 1 FROM device_packages p WHERE p.device_id = c.device_id AND p.name = c.package AND p.version = c.installed)`, id, cves, pkgs); err != nil {
 			return err
 		}
 	}
-	if tracked || pendingErr == "" {
+	if hasData || !tracked && pendingErr == "" {
 		if _, err := tx.Exec(ctx, `UPDATE device_cves c SET remediated_at = now() WHERE `+gone, id, cves, pkgs); err != nil {
 			return err
 		}
@@ -819,9 +850,30 @@ func (s *Server) cveFeedsDue(ctx context.Context) ([]string, error) {
 	if len(on) == 0 {
 		return nil, nil
 	}
-	return collect(ctx, s.db, pgx.RowTo[string], `SELECT d FROM unnest($3::text[]) d LEFT JOIN cve_feeds f ON f.distro = d
+	due, err := collect(ctx, s.db, pgx.RowTo[string], `SELECT d FROM unnest($3::text[]) d LEFT JOIN cve_feeds f ON f.distro = d
 		WHERE coalesce(f.fetched_at, 'epoch') < now() - make_interval(secs => $1)
 			AND coalesce(f.error_at, 'epoch') < now() - make_interval(secs => $2) ORDER BY d`, cveFeedPeriod.Seconds(), cveRetryAfter.Seconds(), on)
+	if err != nil || !slices.Contains(on, "alpine") || slices.Contains(due, "alpine") {
+		return due, err
+	}
+	// an Alpine branch no import fetched yet (a device upgraded or
+	// enrolled): due at most hourly, a failure waits cveRetryAfter
+	branches, err := s.alpineBranches(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var missing bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM unnest($1::text[]) b WHERE NOT EXISTS (SELECT 1 FROM cve_fixes WHERE distro = 'alpine' AND release = b))
+		AND NOT EXISTS (SELECT 1 FROM cve_feeds WHERE distro = 'alpine'
+			AND (coalesce(fetched_at, 'epoch') > now() - interval '1 hour' OR coalesce(error_at, 'epoch') > now() - make_interval(secs => $2)))`,
+		branches, cveRetryAfter.Seconds()).Scan(&missing); err != nil {
+		return nil, err
+	}
+	if missing {
+		due = append(due, "alpine")
+		slices.Sort(due)
+	}
+	return due, nil
 }
 
 func (s *Server) cveLoop(ctx context.Context) {

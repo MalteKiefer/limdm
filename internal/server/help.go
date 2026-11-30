@@ -111,7 +111,7 @@ var glossary = []struct{ Term, Text, Doc string }{
 // auditActions names audit log actions; command.<type> uses the command name.
 var auditActions = map[string]string{ //nolint:gosec // action labels such as "Enrollment token created", no credentials
 	"agent.tamper": "Tamper attempt", "agent.update": "Agent updated", "agent.update_failed": "Agent update failed",
-	"agent_release.block": "Agent version blocked", "agent_update.request": "Agent update requested", "agent_updates.policy": "Agent update policy changed",
+	"agent_release.block": "Agent version blocked", "agent_release.fetch": "Agent version available", "agent_update.request": "Agent update requested", "agent_updates.policy": "Agent update policy changed",
 	"blueprint.delete": "Blueprint deleted", "blueprint.save": "Blueprint saved",
 	"catalog.delete": "Catalog app deleted", "catalog.import": "App added to the catalog", "catalog.save": "Catalog app saved", "catalog.settings": "Software settings changed",
 	"command.failed": "Command failed", "command.result": "Command result",

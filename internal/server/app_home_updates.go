@@ -18,6 +18,10 @@ import (
 
 const securityCheck = "updates.security"
 
+// securityCountSQL is the number of pending security updates in the detail
+// of the check row c; the KPI and the device filter updates:security share it.
+const securityCountSQL = `coalesce(substring(c->>'detail' from '^(\d{1,6}) security updates')::int, 0)`
+
 type statsUpdatesDay struct {
 	Day             string `json:"day"`
 	SecurityDevices *int   `json:"security_devices"` // nil before the day was recorded
@@ -54,8 +58,8 @@ func (s *Server) updateStats(ctx context.Context, sess session) (statsUpdates, e
 	var st statsUpdates
 	scope, args := scopeCond(sess, 1)
 	err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE x.n > 0)::int, least(coalesce(sum(x.n), 0), 2147483647)::int,
-			count(*) FILTER (WHERE x.n > 0 AND x.since < now() - interval '14 days')::int
-		FROM (SELECT coalesce(substring(c->>'detail' from '^(\d{1,6}) security updates')::int, 0) AS n,
+			count(*) FILTER (WHERE x.since < now() - interval '14 days')::int -- failing, also with an unknown status (n = 0)
+		FROM (SELECT `+securityCountSQL+` AS n,
 				CASE WHEN c->>'status' = 'fail' THEN (SELECT h.at FROM compliance_changes h WHERE h.device_id = d.id AND h.check_id = $1 ORDER BY h.id DESC LIMIT 1) END AS since
 			FROM devices d CROSS JOIN LATERAL jsonb_array_elements(d.checks) c
 			WHERE NOT d.retired AND c->>'id' = $1 AND `+scope+`) x`, append([]any{securityCheck}, args...)...).
@@ -144,7 +148,7 @@ func (s *Server) snapshotUpdates(ctx context.Context) error {
 }
 
 // annotatedActions are the audit actions the history charts mark.
-var annotatedActions = []string{"keys.rotate", "agent_release.approve", "blueprint.save", "blueprint.delete", "blueprint.rollback", "backup.failed"}
+var annotatedActions = []string{"keys.rotate", "agent_release.fetch", "blueprint.save", "blueprint.delete", "blueprint.rollback", "backup.failed"}
 
 type statsAnnotation struct {
 	Day    string `json:"day"`

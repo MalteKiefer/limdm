@@ -31,8 +31,8 @@ import (
 // checksum, keeps a copy of the running binary and writes a marker. The
 // package is installed in a transient unit outside the agent's cgroup (the
 // package scripts restart the agent). The new agent confirms the update with
-// its first start. If it does not, the watchdog script restores the copy
-// after 15 minutes and records the rollback (packaging/limdm-watchdog.sh).
+// its first successful check in. If it does not, the watchdog script restores
+// the copy after 15 minutes and records the rollback (packaging/limdm-watchdog.sh).
 
 const (
 	updateMarker = stateDir + "/update-pending.json"
@@ -55,8 +55,9 @@ type pendingUpdate struct {
 	At   time.Time `json:"at"`
 }
 
-// checkUpdateOutcome confirms an update with the running version, or picks up
-// a rollback the watchdog performed.
+// checkUpdateOutcome reports an update to the running version (confirmed
+// after the check in that carries it, confirmUpdate), or picks up a rollback
+// the watchdog performed.
 func (a *Agent) checkUpdateOutcome() {
 	if b, err := os.ReadFile(updateResult); err == nil {
 		var res api.UpdateResult
@@ -76,9 +77,9 @@ func (a *Agent) checkUpdateOutcome() {
 		return
 	}
 	if m.To == Version {
+		// the marker stays until a check in succeeds: a release that crashes
+		// or cannot check in is still rolled back by the watchdog
 		a.state.UpdateResult = &api.UpdateResult{From: m.From, To: m.To, OK: true}
-		os.Remove(updateMarker) // confirmed: the watchdog will not roll back
-		a.event("agent updated from %s to %s", m.From, m.To)
 		return
 	}
 	// still the old version an hour later: the detached package install failed
@@ -89,6 +90,16 @@ func (a *Agent) checkUpdateOutcome() {
 		os.Remove(updateMarker)
 		a.event("agent update to %s did not complete; it will be offered again", m.To)
 	}
+}
+
+// confirmUpdate ends the watchdog's watch once the check in that reported
+// the update succeeded.
+func (a *Agent) confirmUpdate(sent *api.UpdateResult) {
+	if sent == nil || !sent.OK || sent.To != Version || !exists(updateMarker) {
+		return
+	}
+	os.Remove(updateMarker)
+	a.event("agent updated from %s to %s", sent.From, sent.To)
 }
 
 func packageFormat(family string) string {
@@ -181,20 +192,24 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 // localInstall is the command that installs a local package file with the
 // family's package manager; dependencies come from the configured sources.
 // The callers checked the file's SHA-256 against signed data, so apk and
-// zypper may accept it unsigned.
+// zypper may accept it unsigned. The version may be registered already (the
+// watchdog's rollback restores only the binary): apt, zypper and dnf then
+// reinstall instead of doing nothing; pacman -U always does.
 func localInstall(family, pkg string) []string {
 	switch family {
 	case "debian":
 		// wait for unattended-upgrades instead of failing at once on the dpkg lock
-		return []string{"apt-get", "install", "-y", "-q", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades", pkg}
-	case "arch":
-		return []string{"pacman", "-U", "--noconfirm", pkg}
+		return []string{"apt-get", "install", "--reinstall", "-y", "-q", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades", pkg}
+	case "arch": // new dependencies from stale databases fail: sync with the full upgrade Arch requires, once
+		return []string{"sh", "-c", `pacman -U --noconfirm "$1" || { pacman -Syu --noconfirm && pacman -U --noconfirm "$1"; }`, "sh", pkg}
 	case "alpine":
 		return []string{"apk", "add", "--allow-untrusted", "--no-interactive", pkg}
 	case "suse": // zypper refuses unsigned local rpms otherwise
-		return []string{"zypper", "--non-interactive", "install", "--allow-unsigned-rpm", pkg}
+		return []string{"zypper", "--non-interactive", "install", "--force", "--allow-unsigned-rpm", pkg}
 	}
-	return []string{"dnf", "install", "-y", "-q", pkg}
+	// dnf reinstall refuses a version that is not installed, install one
+	// older than the installed (an artifact rolled back)
+	return []string{"sh", "-c", `dnf reinstall -y -q "$1" || dnf install -y -q "$1" || dnf downgrade -y -q "$1"`, "sh", pkg}
 }
 
 func (a *Agent) downloadPackage(ctx context.Context, version, file, dst, wantHex string) error {
@@ -208,7 +223,9 @@ func (a *Agent) downloadPackage(ctx context.Context, version, file, dst, wantHex
 
 // downloadVerified fetches path from the server over mTLS into dst and
 // keeps it only when its SHA-256 is wantHex. Large files take longer than
-// the API client's 2 minute timeout: the download has 30 minutes.
+// the API client's 2 minute timeout: the download has 30 minutes unless
+// ctx sets its own deadline. An interrupted download stays as dst.part and
+// the next call resumes it with a Range request.
 func (a *Agent) downloadVerified(ctx context.Context, path, dst, wantHex string, limit int64) error {
 	file := filepath.Base(dst)
 	if _, ok := ctx.Deadline(); !ok {
@@ -216,9 +233,17 @@ func (a *Agent) downloadVerified(ctx context.Context, path, dst, wantHex string,
 		ctx, cancel = context.WithTimeout(ctx, 30*time.Minute)
 		defer cancel()
 	}
+	part := dst + ".part"
+	var have int64
+	if st, err := os.Stat(part); err == nil && st.Size() < limit {
+		have = st.Size()
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.cfg.Server+path, nil)
 	if err != nil {
 		return err
+	}
+	if have > 0 {
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", have))
 	}
 	// not the client's 2 minute total timeout: a large package on a slow
 	// link takes longer; ctx bounds the download
@@ -227,29 +252,45 @@ func (a *Agent) downloadVerified(ctx context.Context, path, dst, wantHex string,
 		return err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case resp.StatusCode == http.StatusPartialContent && have > 0 && strings.HasPrefix(resp.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", have)):
+	case resp.StatusCode == http.StatusOK: // no range support (S3 store): from the start
+		have = 0
+	default:
+		if resp.StatusCode == http.StatusRequestedRangeNotSatisfiable || resp.StatusCode == http.StatusPartialContent {
+			_ = os.Remove(part) // start over next time
+		}
 		if err := busyOf("download "+file, resp); err != nil {
 			return err
 		}
 		return fmt.Errorf("download %s: %s", file, resp.Status)
 	}
-	tmp, err := os.CreateTemp(filepath.Dir(dst), ".dl-*")
+	f, err := os.OpenFile(part, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
 	}
-	defer os.Remove(tmp.Name())
 	h := sha256.New()
-	if _, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(resp.Body, limit)); err != nil {
-		tmp.Close()
+	// the part already there counts toward the checksum
+	if err := f.Truncate(have); err != nil {
+		f.Close()
 		return err
 	}
-	if err := tmp.Close(); err != nil {
+	if _, err := io.Copy(h, f); err != nil {
+		f.Close()
+		return err
+	}
+	if _, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(resp.Body, limit-have)); err != nil {
+		f.Close()
+		return err // the part stays for the next attempt
+	}
+	if err := f.Close(); err != nil {
 		return err
 	}
 	if got := hex.EncodeToString(h.Sum(nil)); got != wantHex {
+		_ = os.Remove(part)
 		return releaseError{fmt.Errorf("%s: checksum mismatch", file)}
 	}
-	return os.Rename(tmp.Name(), dst)
+	return os.Rename(part, dst)
 }
 
 func copyFile(src, dst string, mode os.FileMode) error {

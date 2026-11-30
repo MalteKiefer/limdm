@@ -4,7 +4,7 @@
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { CheckCheck, Layers, RefreshCw, Pause, PackageCheck, PackageSearch, Pencil, Play, Plus, ShieldCheck, Trash2, Waves } from 'lucide-react'
 import { useState } from 'react'
-import { useCan } from '../../api/me'
+import { useCan, useMe } from '../../api/me'
 import { BlueprintSelect } from '../../components/blueprintselect'
 import { Field } from '../../components/form'
 import { TabBar, TabPanel } from '../../components/layout'
@@ -15,7 +15,7 @@ import { Badge, Card, Modal, PageHeader, Switch } from '../../components/ui'
 import { useT } from '../../i18n'
 import { ago, bytes, dateTime, fmt } from '../../i18n/format'
 import { useCVEDevices, useFeeds, useFeedsRefresh, useFleet, useRingAction, useRingDelete, useRingSave, useRings, useVersions, useWaveStart, type Ring, type RingInput } from './api'
-import { approvable, severityTone, splitList } from './logic'
+import { approvable, firstRing, severityTone, splitList } from './logic'
 import { mono, SourceLabel, Table } from './parts'
 
 const tabs = ['rings', 'security', 'versions'] as const
@@ -56,6 +56,10 @@ const empty: RingInput = {
 function Rings() {
   const t = useT()
   const admin = useCan('admin')
+  const me = useMe()
+  // new rings and waves belong to one tenant (ringTenant): in the view of all tenants the server would pick the default tenant
+  const allTenants = me.multi_tenant && !me.tenant
+  const tenant = me.tenant?.id ?? 1
   const rings = useRings()
   const action = useRingAction()
   const wave = useWaveStart()
@@ -79,7 +83,10 @@ function Rings() {
         title={t('updates.rings.title')}
         sub={t('updates.rings.sub')}
         action={
-          admin && (
+          admin &&
+          (allTenants ? (
+            <span className="text-meta text-muted">{t('updates.wave.pickTenant')}</span>
+          ) : (
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
@@ -98,7 +105,7 @@ function Rings() {
                 <Plus size={14} aria-hidden /> {t('updates.ring.add')}
               </button>
             </div>
-          )
+          ))
         }
       >
         {list.length ? (
@@ -177,7 +184,8 @@ function Rings() {
             icon={Layers}
             title={t('updates.rings.none')}
             action={
-              admin && (
+              admin &&
+              !allTenants && (
                 <button type="button" className="btn btn-primary" onClick={() => setEdit({ v: { ...empty, name: 'pilot' } })}>
                   <Plus size={14} aria-hidden /> {t('updates.ring.add')}
                 </button>
@@ -206,7 +214,7 @@ function Rings() {
           {t('updates.rules.link')}
         </Link>
       </Card>
-      {edit && <RingForm init={edit} onClose={() => setEdit(null)} />}
+      {edit && <RingForm init={edit} rings={list} tenant={edit.id ? (list.find((x) => x.id === edit.id)?.tenant_id ?? tenant) : tenant} onClose={() => setEdit(null)} />}
       <Confirm
         open={!!drop}
         onClose={() => setDrop(null)}
@@ -248,7 +256,7 @@ const toInput = (r: Ring): RingInput => ({
   blueprints: r.blueprints ?? [],
 })
 
-function RingForm({ init, onClose }: { init: { id?: number; v: RingInput }; onClose: () => void }) {
+function RingForm({ init, rings, tenant, onClose }: { init: { id?: number; v: RingInput }; rings: Ring[]; tenant: number; onClose: () => void }) {
   const t = useT()
   const save = useRingSave()
   const [v, setV] = useState(init.v)
@@ -258,11 +266,20 @@ function RingForm({ init, onClose }: { init: { id?: number; v: RingInput }; onCl
   const set = (p: Partial<RingInput>) => setV({ ...v, ...p })
   const errFor = (f: string) => (err && (err.field === f || (!err.field && f === 'name')) ? err.text : undefined)
   const num = (s: string) => Math.max(0, Number.parseInt(s, 10) || 0)
+  // with approval, the first ring holds every new wave until it is approved (advanceRings)
+  const first = firstRing(rings, tenant, init.id, v.position ?? 1)
+  const blueprints = v.blueprints ?? []
+  const setBlueprint = (i: number, b: number) => {
+    const l = [...blueprints]
+    if (b) l[i] = b
+    else l.splice(i, 1)
+    set({ blueprints: [...new Set(l)] })
+  }
   const submit = () =>
     save.mutate(
       {
         id: init.id,
-        body: { ...v, tags: splitList(tags), groups: splitList(groups) },
+        body: { ...v, tags: splitList(tags), groups: splitList(groups), require_approval: !!v.require_approval },
       },
       {
         onSuccess: () => {
@@ -327,7 +344,22 @@ function RingForm({ init, onClose }: { init: { id?: number; v: RingInput }; onCl
           {({ id, describedBy, invalid }) => <input id={id} className="field" value={groups} aria-describedby={describedBy} aria-invalid={invalid || undefined} onChange={(e) => setGroups(e.target.value)} />}
         </Field>
         <Field label={t('updates.ring.blueprint')} help={t('updates.ring.blueprintHelp')} error={errFor('blueprints')}>
-          {({ id, describedBy }) => <BlueprintSelect id={id} describedBy={describedBy} value={v.blueprints?.[0] ?? 0} noneLabel={t('updates.ring.noBlueprint')} onChange={(b) => set({ blueprints: b ? [b] : [] })} />}
+          {({ id, describedBy }) => (
+            // every blueprint of the ring, plus an empty choice to add one
+            <div className="flex flex-col gap-2">
+              {[...blueprints, 0].map((b, i) => (
+                <BlueprintSelect
+                  key={`${i}-${b}`}
+                  id={i ? undefined : id}
+                  describedBy={i ? undefined : describedBy}
+                  label={i ? t('updates.ring.blueprint') : undefined}
+                  value={b}
+                  noneLabel={t('updates.ring.noBlueprint')}
+                  onChange={(n) => setBlueprint(i, n)}
+                />
+              ))}
+            </div>
+          )}
         </Field>
         <div className="flex flex-col gap-3 pt-6">
           <label className="flex items-center gap-2 text-body">
@@ -336,6 +368,7 @@ function RingForm({ init, onClose }: { init: { id?: number; v: RingInput }; onCl
           <label className="flex items-center gap-2 text-body">
             <Switch checked={!!v.require_approval} onChange={(x) => set({ require_approval: x })} label={t('updates.ring.requireApproval')} /> {t('updates.ring.requireApproval')}
           </label>
+          {first && v.require_approval && <p className="text-meta text-muted">{t('updates.ring.approvalFirst')}</p>}
         </div>
       </form>
     </Modal>
@@ -358,6 +391,8 @@ function Security({ cve, setCve }: { cve?: string; setCve: (c?: string) => void 
             ['updates.kpi.pending', f.pending_devices],
             ['updates.kpi.cves', f.cves?.length ?? 0],
             ['updates.kpi.reporting', f.reporting],
+            // devices whose pending update query failed report an empty list, not an up to date one
+            ...(f.pending_error_devices ? ([['updates.kpi.errors', f.pending_error_devices]] as const) : []),
           ] as const
         ).map(([k, n]) => (
           <Card key={k}>
@@ -480,7 +515,9 @@ function Versions({ pkg, setPkg }: { pkg?: string; setPkg: (p?: string) => void 
 /** State of the Debian and Ubuntu security data imports with "refresh now". */
 function Feeds() {
   const t = useT()
-  const admin = useCan('admin')
+  const me = useMe()
+  // refresh and the CVE settings are for accounts of the whole installation (globalOnly, section cve only-global)
+  const global = useCan('admin') && !(me.tenant && !me.super) && !me.scope_tags.length && !me.scope_groups.length
   const feeds = useFeeds()
   const refresh = useFeedsRefresh()
   if (feeds.error) return <ErrorState error={feeds.error} />
@@ -491,7 +528,7 @@ function Feeds() {
       title={t('updates.feeds.state')}
       sub={enabled ? t('updates.feeds.stateSub') : t('updates.feeds.off')}
       action={
-        admin && (
+        global && (
           <div className="flex flex-wrap gap-2">
             <Link to="/settings" search={{ s: 'cve' } as never} className="btn">
               {t('updates.feeds.settings')}

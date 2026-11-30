@@ -29,7 +29,7 @@ func TestExtraTypesValidate(t *testing.T) {
 	ca, _ := json.Marshal(caPEM(t, true))
 	leaf, _ := json.Marshal(caPEM(t, false))
 	good := map[string]string{
-		TypeRepositories:  `{"repositories":[{"name":"vendor","family":"debian","url":"https://r.example/apt","suites":"stable","components":"main","key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\nx"}]}`,
+		TypeRepositories:  `{"repositories":[{"name":"vendor","family":"debian","url":"https://r.example/apt","suites":"stable","components":"main","key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----"}]}`,
 		TypeCertificates:  `{"certificates":[{"name":"corp-root","pem":` + string(ca) + `}]}`,
 		TypeSysctl:        `{"settings":{"vm.swappiness":"10","net.ipv4.conf.all.rp_filter":"1"}}`,
 		TypeKernelModules: `{"block":["firewire_core"]}`,
@@ -51,6 +51,7 @@ func TestExtraTypesValidate(t *testing.T) {
 	}
 	bad := map[string]string{
 		"unsigned repository":   `{"repositories":[{"name":"vendor","family":"debian","url":"https://r/apt","suites":"stable","key":""}]}`,
+		"placeholder key":       `{"repositories":[{"name":"vendor","family":"debian","url":"https://r/apt","suites":"s","key":"-----BEGIN PGP PUBLIC KEY BLOCK----- paste the signing key, or set key_file"}]}`,
 		"http repository":       `{"repositories":[{"name":"vendor","family":"debian","url":"http://r/apt","suites":"s","key":"-----BEGIN PGP PUBLIC KEY BLOCK-----"}]}`,
 		"leaf certificate":      `{"certificates":[{"name":"leaf","pem":` + string(leaf) + `}]}`,
 		"sysctl injection":      `{"settings":{"vm.swappiness":"10\nkernel.modules_disabled = 1"}}`,
@@ -64,13 +65,42 @@ func TestExtraTypesValidate(t *testing.T) {
 		"no_proxy backtick":     `{"no_proxy":"localhost,` + "`id`" + `"}`,
 		"flatpak option":        `{"install":["--user"]}`,
 		"script interval":       `{"scripts":[{"name":"x","interval_hours":0,"body":"true"}]}`,
+		"flatpak both":          `{"install":["org.gnome.Maps"],"remove":["org.gnome.Maps"]}`,
+		"packages both":         `{"install":["nano"],"remove":["nano"]}`,
+		"empty window":          `{"mode":"security","window":"00:00-00:00"}`,
 	}
 	types := map[string]string{"unsigned repository": TypeRepositories, "http repository": TypeRepositories, "leaf certificate": TypeCertificates,
 		"sysctl injection": TypeSysctl, "weakening ssh option": TypeSSH, "ssh value injection": TypeSSH, "dns hostname": TypeDNS,
-		"proxy quote injection": TypeProxy, "proxy command subst": TypeProxy, "proxy credentials": TypeProxy, "sysctl core pattern": TypeSysctl, "no_proxy backtick": TypeProxy, "flatpak option": TypeFlatpak, "script interval": TypeScripts}
+		"proxy quote injection": TypeProxy, "proxy command subst": TypeProxy, "proxy credentials": TypeProxy, "sysctl core pattern": TypeSysctl, "no_proxy backtick": TypeProxy, "flatpak option": TypeFlatpak, "script interval": TypeScripts,
+		"flatpak both": TypeFlatpak, "packages both": TypePackages, "empty window": TypeUpdates}
 	for name, payload := range bad {
 		if (LibraryItem{Name: "x", Type: types[name], Payload: json.RawMessage(payload)}).Validate() == nil {
 			t.Errorf("%s accepted", name)
+		}
+	}
+}
+
+func TestRepositoryComponents(t *testing.T) {
+	k := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQ\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	ok := []Repository{
+		{Name: "v", Family: "debian", URL: "https://r/apt", Suites: "stable", Components: "main", Key: k},
+		{Name: "v", Family: "debian", URL: "https://r/apt", Suites: "./", Key: k},
+		{Name: "v", Family: "fedora", URL: "https://r/rpm", Key: k},
+	}
+	bad := []Repository{
+		{Name: "v", Family: "debian", URL: "https://r/apt", Suites: "stable", Key: k},
+		{Name: "v", Family: "debian", URL: "https://r/apt", Suites: "./", Components: "main", Key: k},
+		{Name: "v", Family: "debian", URL: "https://r/apt", Suites: "./ stable", Components: "main", Key: k},
+		{Name: "v", Family: "debian", URL: "https://r/a b", Suites: "stable", Components: "main", Key: k},
+	}
+	for _, r := range ok {
+		if err := r.Validate(); err != nil {
+			t.Errorf("%+v: %v", r, err)
+		}
+	}
+	for _, r := range bad {
+		if r.Validate() == nil {
+			t.Errorf("accepted %+v", r)
 		}
 	}
 }

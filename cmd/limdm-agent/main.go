@@ -26,6 +26,7 @@ const usage = `usage:
   limdm-agent recovery-key [--all] create and escrow LUKS recovery keys (asks for the passphrase)
   limdm-agent watchdog            used by limdm-watchdog.timer
   limdm-agent tamper-report MSG   queue a tamper event (package scripts)
+  limdm-agent release             undo source, hold and store changes (package removal)
   limdm-agent pam-auth            PAM helper for desktop OIDC login (called by pam_exec)
   limdm-agent version`
 
@@ -94,6 +95,8 @@ func main() {
 		err = agent.Report(os.Stdout, *level)
 	case "watchdog":
 		err = agent.Watchdog()
+	case "release":
+		err = agent.Release()
 	case "tamper-report":
 		err = agent.TamperReportWait(strings.Join(os.Args[2:], " "), 30*time.Second)
 	case "recovery-key":

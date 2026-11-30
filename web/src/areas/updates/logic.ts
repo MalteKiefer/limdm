@@ -8,10 +8,19 @@ export function previous(rings: Ring[], r: Ring): Ring | undefined {
   return i > 0 ? same[i - 1] : undefined
 }
 
-/** Whether approving r lets a newer wave through. */
+/** Whether a ring at this position (id: the ring edited, none for a new one) comes first in its tenant's order: approval then holds every new wave. */
+export function firstRing(rings: Ring[], tenant: number, id: number | undefined, position: number): boolean {
+  return !rings.some((x) => x.tenant_id === tenant && x.id !== id && ((x.position ?? 0) < position || (x.position === position && (id === undefined || (x.id ?? 0) < id))))
+}
+
+/**
+ * Whether approving r may let a newer wave through: after the previous
+ * ring's wave, or for the first ring the newest wave, which the list does not
+ * carry (the server approves up to it).
+ */
 export function approvable(rings: Ring[], r: Ring): boolean {
   const p = previous(rings, r)
-  return !!r.require_approval && !!p && (p.wave ?? 0) > (r.approved_wave ?? 0)
+  return !!r.require_approval && (!p || (p.wave ?? 0) > (r.approved_wave ?? 0))
 }
 
 /** Security updates first (highest severity first), then by name. */

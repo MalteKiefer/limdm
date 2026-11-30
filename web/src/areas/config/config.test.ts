@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { validate, type JSONSchema } from '../../components/schemaform'
 import { etagOf } from './api'
-import { fromForm } from './software'
+import { fromForm, toForm } from './software'
 import { isTree, move, newIf, treeItems, treeProblems } from './tree'
 
 const fields = { tag: ['has', 'not_has'], desktop: ['present', 'absent', 'contains'] }
@@ -34,13 +34,31 @@ describe('blueprint map', () => {
 })
 
 describe('catalog app form', () => {
-  const base = { id: 'code', name: 'Code', summary: '', category: '', mode: 'available' as const, enabled: true, flatpak: 'com.visualstudio.code', remote: 'flathub', debian: 'code', fedora: '', prefer: 'package' as const, detect: 'code-insiders  code-oss', scope: [], repoName: '', debUrl: 'https://packages.microsoft.com/repos/code', debSuite: 'stable', debComponents: 'main', debKey: 'KEY', rpmUrl: '', rpmKey: '', rpmSigned: false }
+  const base = { id: 'code', name: 'Code', summary: '', category: '', mode: 'available' as const, enabled: true, flatpak: 'com.visualstudio.code', remote: 'flathub', debian: 'code', fedora: '', prefer: 'package' as const, detect: 'code-insiders  code-oss', scope: [], repoName: '', debUrl: 'https://packages.microsoft.com/repos/code', debSuite: 'stable', debComponents: 'main', debKey: 'KEY', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [] }
   it('maps sources: packages first, vendor repo named after the app', () => {
     const app = fromForm(base)
     expect(app.sources.map((s) => s.kind)).toEqual(['package', 'flatpak'])
     expect(app.sources[0].repos?.[0]).toMatchObject({ name: 'code', family: 'debian', suites: 'stable' })
     expect(app.sources[1].remote).toBeUndefined()
     expect(app.detect).toEqual(['code-insiders', 'code-oss'])
+  })
+  it('keeps what the form does not edit: openSUSE repos, key_file, more sources', () => {
+    const suse = { name: 'acme-suse', family: 'suse', url: 'https://r/s', key: 'K2' }
+    const sources = [
+      { kind: 'package' as const, debian: 'tool', fedora: 'tool', repos: [
+        { name: 'acme', family: 'fedora', url: 'https://r/f', key_file: '/etc/pki/rpm-gpg/acme' },
+        suse,
+      ] },
+      { kind: 'flatpak' as const, flatpak: 'org.acme.Tool' },
+      { kind: 'flatpak' as const, flatpak: 'org.acme.Tool2', remote: 'acme' },
+    ]
+    const app = { id: 'tool', name: 'Tool', mode: 'available' as const, sources, enabled: true, scope: [], has_icon: false, updated_at: '', installs: 0 }
+    const out = fromForm({ ...toForm(app), category: 'Office' })
+    expect(out.sources).toEqual([
+      { kind: 'package', debian: 'tool', fedora: 'tool', repos: [{ name: 'acme', family: 'fedora', url: 'https://r/f', key_file: '/etc/pki/rpm-gpg/acme', signed_metadata: false }, suse] },
+      { kind: 'flatpak', flatpak: 'org.acme.Tool' },
+      sources[2],
+    ])
   })
 })
 

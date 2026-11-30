@@ -3,6 +3,7 @@ package agent
 import (
 	"encoding/xml"
 	"errors"
+	"fmt"
 	"io"
 	"os/exec"
 	"path"
@@ -37,8 +38,7 @@ func (h *host) pendingList() ([]api.PendingUpdate, error) {
 }
 
 // pendingUpdates counts the pending OS updates and the security updates
-// among them. Rolling releases have no separate security channel: every
-// pending update can carry security fixes.
+// among them (rolling releases: every one, see markRolling).
 func (h *host) pendingUpdates() (all, security int, err error) {
 	list, err := h.pendingList()
 	for _, p := range list {
@@ -53,10 +53,22 @@ func (h *host) pendingUpdates() (all, security int, err error) {
 			}
 		}
 	}
-	if h.family == "arch" || h.family == "alpine" || h.rolling() {
-		security = all
-	}
 	return all, security, err
+}
+
+// markRolling flags every pending OS update of a rolling release as a
+// security update: they have no separate security channel, every update
+// can carry security fixes. The flag drives the check, the console and the
+// fleet view alike.
+func (h *host) markRolling(list []api.PendingUpdate) {
+	if h.family != "arch" && h.family != "alpine" && !h.rolling() {
+		return
+	}
+	for i := range list {
+		if !list[i].Patch && list[i].Source != api.SourceFlatpak {
+			list[i].Security = true
+		}
+	}
 }
 
 func (h *host) fetchPending() ([]api.PendingUpdate, error) {
@@ -85,9 +97,12 @@ func (h *host) fetchPending() ([]api.PendingUpdate, error) {
 		}
 		list = parseApkVersion(out)
 	case "suse":
+		h.pkgMu.Lock() // zypper takes the zypp lock: not next to the agent's own installs
 		list, err = h.zypperPending()
+		h.pkgMu.Unlock()
 	case "debian":
 		h.pkgMu.Lock()
+		repairDpkg() // apt-get -s refuses to simulate after an interrupted dpkg
 		err = h.aptUpdate()
 		h.pkgMu.Unlock()
 		if err != nil {
@@ -119,6 +134,7 @@ func (h *host) fetchPending() ([]api.PendingUpdate, error) {
 			}
 		}
 	}
+	h.markRolling(list)
 	if err != nil {
 		return list, err
 	}
@@ -181,7 +197,9 @@ var oracleRepoRe = regexp.MustCompile(`^ol[0-9]+_`) // Oracle Linux: ol9_baseos_
 
 func (h *host) dnfPending() ([]api.PendingUpdate, error) {
 	// dnf check-update exits 100 when updates exist.
-	out, err := run(10*time.Minute, "dnf", "-q", "check-update", "--refresh")
+	// -y: imports the key of a repository with repo_gpgcheck (signed_metadata)
+	// instead of declining the prompt and failing the metadata check
+	out, err := run(10*time.Minute, "dnf", "-q", "-y", "check-update", "--refresh")
 	var ee *exec.ExitError
 	if err != nil && (!errors.As(err, &ee) || ee.ExitCode() != 100) {
 		return nil, err
@@ -191,7 +209,13 @@ func (h *host) dnfPending() ([]api.PendingUpdate, error) {
 	if err != nil {
 		return list, err
 	}
-	cves, _ := run(10*time.Minute, "dnf", "-q", "updateinfo", "list", "--security", "--with-cve") // optional
+	// a failed CVE listing is an error: an empty one would make the
+	// server remediate every finding of the device
+	cves, err := run(10*time.Minute, "dnf", "-q", "updateinfo", "list", "--security", "--with-cve")
+	if err != nil {
+		markDnfSecurity(list, sec, "")
+		return list, fmt.Errorf("dnf updateinfo --with-cve: %w", err)
+	}
 	markDnfSecurity(list, sec, cves)
 	return list, nil
 }

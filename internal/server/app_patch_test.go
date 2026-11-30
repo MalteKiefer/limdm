@@ -31,6 +31,15 @@ func TestAdvanceRings(t *testing.T) {
 	if advanceRings(rings, waves, now); rings[1].Wave != 1 {
 		t.Fatalf("approval ignored: %+v", rings)
 	}
+	// a ring that became first keeps its deferral and approval
+	rings = []updateRing{{Name: "prod", Wave: 1, DeferralDays: 7, RequireApproval: true, ApprovedWave: 2}}
+	if advanceRings(rings, waves, now); rings[0].Wave != 1 {
+		t.Fatalf("first ring skipped its gate: %+v", rings)
+	}
+	rings[0].DeferralDays = 2
+	if advanceRings(rings, waves, now); rings[0].Wave != 2 {
+		t.Fatalf("first ring approved: %+v", rings)
+	}
 	// the schedule of the first ring
 	first := updateRing{WaveDays: 7}
 	if !waveDue(first, waves[:1], now) || waveDue(first, waves, now) || waveDue(updateRing{}, nil, now) || !waveDue(first, nil, now) {
@@ -149,8 +158,17 @@ func TestAppPatch(t *testing.T) {
 		t.Fatalf("device updates: %d %s", code, body)
 	}
 	code, body = call(dashAuditor, "GET", "/api/v1/updates/fleet", ``)
-	if code != 200 || !strings.Contains(body, `"id":"CVE-2024-1234"`) || !strings.Contains(body, `"reporting":1,`) || !strings.Contains(body, `"security_devices":1`) || !strings.Contains(body, `"severity":"Important"`) {
+	if code != 200 || !strings.Contains(body, `"id":"CVE-2024-1234"`) || !strings.Contains(body, `"reporting":1,`) || !strings.Contains(body, `"security_devices":1`) || !strings.Contains(body, `"pending_error_devices":0`) || !strings.Contains(body, `"severity":"Important"`) {
 		t.Fatalf("fleet: %d %s", code, body)
+	}
+	// a failed pending list does not report; on Arch every update counts as security
+	if _, err := db.Exec(ctx, `UPDATE devices SET updates='{"pending":[],"pending_error":"exit status 100"}' WHERE id='d2';
+		UPDATE devices SET inventory = inventory || '{"os_id":"endeavouros","os_like":"arch"}', updates='{"pending":[{"name":"vim","source":"os_all"}]}' WHERE id='d3'`); err != nil {
+		t.Fatal(err)
+	}
+	code, body = call(dashAuditor, "GET", "/api/v1/updates/fleet", ``)
+	if code != 200 || !strings.Contains(body, `"reporting":2,`) || !strings.Contains(body, `"security_devices":2`) || !strings.Contains(body, `"name":"vim","source":"os_all","security":true`) {
+		t.Fatalf("fleet errors and rolling: %d %s", code, body)
 	}
 	if code, body := call(dashAuditor, "GET", "/api/v1/updates/fleet?cve=CVE-2024-1234", ``); code != 200 || !strings.Contains(body, `"hostname":"alpha"`) {
 		t.Fatalf("cve devices: %d %s", code, body)
@@ -173,6 +191,27 @@ func TestAppPatch(t *testing.T) {
 	}
 	if code, body := call(dashAdmin, "DELETE", "/api/v1/update-rings/"+itoa(pilot.ID), ``); code != 204 {
 		t.Fatalf("delete: %d %s", code, body)
+	}
+	// groups are stored trimmed; a blueprint pilot copy stays in the ring of its original
+	var orig, copyID int64
+	if err := db.QueryRow(ctx, `INSERT INTO blueprints(name) VALUES ('srv') RETURNING id`).Scan(&orig); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRow(ctx, `INSERT INTO blueprints(name) VALUES ('srv.pilot') RETURNING id`).Scan(&copyID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO blueprint_pilots(pilot_id, blueprint_id, device_id, created_by) VALUES ($1, $2, 'd2', 'x')`, copyID, orig); err != nil {
+		t.Fatal(err)
+	}
+	code, body = call(dashAdmin, "POST", "/api/v1/update-rings", `{"name":"servers","position":1,"groups":[" IT "],"blueprints":[`+itoa(orig)+`]}`)
+	if code != 200 || !strings.Contains(body, `"groups":["IT"]`) {
+		t.Fatalf("servers: %d %s", code, body)
+	}
+	tx, _ = db.Begin(ctx)
+	g, err := updateGate(ctx, tx, "d2", []blueprintRec{{ID: copyID}})
+	tx.Rollback(ctx)
+	if err != nil || g == nil || g.Ring != "servers" {
+		t.Fatalf("pilot gate %+v %v", g, err)
 	}
 	_ = s
 }

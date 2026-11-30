@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -100,6 +101,32 @@ func TestCVEArchAlpine(t *testing.T) {
 	if strings.Join(matched, ",") != "d3 CVE-2024-43802 vim,d3 CVE-2024-6119 openssl,d4 CVE-2024-6119 libcrypto3" {
 		t.Fatalf("%v", matched)
 	}
+	// d4 upgrades to a branch no import fetched: its finding stays open,
+	// and the Alpine feed is due again within the hour
+	if _, err := db.Exec(ctx, `UPDATE devices SET inventory='{"os_id":"alpine","os_version":"3.21.0"}' WHERE id='d4'`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.matchAllCVEs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	db.QueryRow(ctx, `SELECT count(*) FROM device_cves WHERE device_id='d4' AND remediated_at IS NULL`).Scan(&open)
+	if open != 1 {
+		t.Fatalf("a release without data remediated the findings: %d open", open)
+	}
+	off := s.rt.Load()
+	on := *off
+	on.set.CVEFeeds = CVEFeedSettings{Alpine: true}
+	s.rt.Store(&on)
+	db.Exec(ctx, `UPDATE cve_feeds SET fetched_at = now() - interval '2 hours', error_at = NULL WHERE distro = 'alpine'`)
+	if due, err := s.cveFeedsDue(ctx); err != nil || !slices.Equal(due, []string{"alpine"}) {
+		t.Fatalf("new branch not due: %v %v", due, err)
+	}
+	db.Exec(ctx, `UPDATE cve_feeds SET fetched_at = now() WHERE distro = 'alpine'`)
+	if due, err := s.cveFeedsDue(ctx); err != nil || len(due) > 0 {
+		t.Fatalf("due right after an import: %v %v", due, err)
+	}
+	s.rt.Store(off)
 	code, body := call(dashAuditor, "GET", "/api/v1/updates/cve-feeds", ``)
 	if code != 200 || !strings.Contains(body, `"distro":"arch","enabled":false`) || !strings.Contains(body, `"distro":"alpine"`) {
 		t.Fatalf("feeds: %d %s", code, body)

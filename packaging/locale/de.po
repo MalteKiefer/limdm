@@ -652,3 +652,14 @@ msgstr "das Passwort darf den Benutzernamen nicht enthalten"
 #. error text of the agent
 msgid "choose a password with at least 14 characters"
 msgstr "wählen Sie ein Passwort mit mindestens 14 Zeichen"
+
+msgid "Remove %s?"
+msgstr "%s entfernen?"
+
+msgid "Removing it also removes %d more package:"
+msgid_plural "Removing it also removes %d more packages:"
+msgstr[0] "Dabei wird %d weiteres Paket entfernt:"
+msgstr[1] "Dabei werden %d weitere Pakete entfernt:"
+
+msgid "Remove All"
+msgstr "Alle entfernen"

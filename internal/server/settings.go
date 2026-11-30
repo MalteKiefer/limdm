@@ -689,7 +689,7 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 		fmt.Sprintf(" enrollment=%+v", set.Enroll.withDefaults()) +
 		fmt.Sprintf(" log_level=%s access_log=%v audit_api_reads=%s update_downloads=%d max_checkins=%d agent_proxy_protocol=%q syslog=%q syslog_ca_bytes=%d",
 			set.Ops.LogLevel, set.Ops.AccessLog, set.Ops.AuditAPIReads, set.Ops.UpdateDownloads, set.Ops.MaxCheckins, set.Ops.AgentProxyFrom, set.Ops.Syslog, len(set.Ops.SyslogCA)) +
-		fmt.Sprintf(" cve_feeds=%+v", set.CVEFeeds) + fmt.Sprintf(" logs=%+v", set.Logs.withDefaults()) +
+		fmt.Sprintf(" cve_feeds=%+v", set.CVEFeeds.redacted()) + fmt.Sprintf(" logs=%+v", set.Logs.withDefaults()) +
 		fmt.Sprintf(" four_eyes_workloads=%v workloads_helpdesk=%v", set.FourEyesWorkloads, set.WorkloadsHelpdesk)
 	actor := sess.Email
 	if approved != nil {

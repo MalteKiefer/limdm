@@ -68,6 +68,28 @@ func TestSoftwareInstallByName(t *testing.T) {
 	}
 }
 
+// A removal taking more packages is confirmed with the list the agent sent.
+func TestRemoveDeps(t *testing.T) {
+	reqs := fakeAgent(t, func(r agent.DesktopRequest) agent.DesktopResponse {
+		switch {
+		case r.Op == "catalog":
+			return agent.DesktopResponse{OK: true, Apps: []agent.DesktopApp{{CatalogApp: api.CatalogApp{ID: "evince", Name: "Evince", Mode: "available"}}}}
+		case len(r.Also) == 0:
+			return agent.DesktopResponse{Error: "removing it also removes other packages", Also: []string{"gnome-core"}}
+		}
+		return agent.DesktopResponse{OK: true}
+	})
+	if err := run("software", []string{"remove", "evince"}); err == nil {
+		t.Fatal("removed without a confirmation")
+	}
+	if err := run("software", []string{"remove", "--with-dependents", "evince"}); err != nil {
+		t.Fatal(err)
+	}
+	if last := (*reqs)[len(*reqs)-1]; last.Op != "app-remove" || last.App != "evince" || strings.Join(last.Also, " ") != "gnome-core" {
+		t.Fatalf("sent %+v", last)
+	}
+}
+
 func TestChecksSortedAndStrict(t *testing.T) {
 	list := []agent.DesktopCheck{
 		{ID: "b", Level: 1, Status: "pass"},

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -25,11 +26,13 @@ import (
 // installed as a distribution package is never installed again as Flatpak.
 
 const (
-	flathubURL      = "https://dl.flathub.org/repo/flathub.flatpakrepo"
-	storeReadOnly   = "/etc/polkit-1/rules.d/60-limdm-store-readonly.rules"
-	catalogIconsDir = "/var/cache/limdm/catalog"
-	searchIconsDir  = "/var/cache/limdm/search"
-	appRetry        = time.Hour // a failed required or approved app is tried again after this
+	flathubURL    = "https://dl.flathub.org/repo/flathub.flatpakrepo"
+	storeReadOnly = "/etc/polkit-1/rules.d/60-limdm-store-readonly.rules"
+	// storeReadOnlyPkla is the lock for polkit 0.105, which has localauthority
+	storeReadOnlyPkla = "/etc/polkit-1/localauthority/50-local.d/60-limdm-store-readonly.pkla"
+	catalogIconsDir   = "/var/cache/limdm/catalog"
+	searchIconsDir    = "/var/cache/limdm/search"
+	appRetry          = time.Hour // a failed required or approved app is tried again after this
 )
 
 // appJob is a running or failed install or removal.
@@ -168,7 +171,7 @@ func (a *Agent) installApp(app api.CatalogApp) error {
 			if len(names) == 0 {
 				continue
 			}
-			if err := a.setAppRepos(src, false); err != nil {
+			if err := a.setAppRepos(src.Repos, false); err != nil {
 				errs = append(errs, fmt.Errorf("package source: %w", err))
 				continue
 			}
@@ -177,6 +180,11 @@ func (a *Agent) installApp(app api.CatalogApp) error {
 				continue
 			}
 			a.event("installed %s (packages %s)", app.Name, strings.Join(names, " "))
+			// a name resolved through provides is never seen as installed:
+			// without this, every cycle would install it again
+			if !a.appState(app, nil).Installed {
+				return fmt.Errorf("installed %s, but the app is not detected: add the installed package name to its detect names", strings.Join(names, " "))
+			}
 			return nil
 		}
 	}
@@ -186,39 +194,68 @@ func (a *Agent) installApp(app api.CatalogApp) error {
 	return errors.Join(errs...)
 }
 
-// removeApp removes what installed the app (system Flatpak or packages).
-func (a *Agent) removeApp(app api.CatalogApp, flatpaks map[string]string) error {
+// removalSource is the source a removal of app takes: the first one
+// installed, with its packages for a package source.
+func (a *Agent) removalSource(app api.CatalogApp, flatpaks map[string]string) (src api.AppSource, names []string, ok bool) {
 	for _, src := range app.Sources {
 		switch src.Kind {
 		case "flatpak":
-			inst, ok := flatpaks[src.Flatpak]
-			if !ok {
-				continue
+			if _, ok := flatpaks[src.Flatpak]; ok {
+				return src, nil, true
 			}
-			if inst != "system" {
-				return errors.New("installed by the user in their own Flatpak installation")
-			}
-			if _, err := flatpakCmd(nil, 30*time.Minute, "uninstall", "-y", "--noninteractive", src.Flatpak); err != nil {
-				return err
-			}
-			a.event("removed %s (Flatpak %s)", app.Name, src.Flatpak)
-			return nil
 		case "package":
-			names := familyPackages(src, a.host.family)
-			if len(names) == 0 || !a.host.isInstalled(names[0]) {
-				continue
+			if names := familyPackages(src, a.host.family); len(names) > 0 && a.host.isInstalled(names[0]) {
+				return src, names, true
 			}
-			if err := a.host.remove(names...); err != nil {
-				return err
-			}
-			if err := a.setAppRepos(src, true); err != nil {
-				a.event("removing the package source of %s: %v", app.Name, err)
-			}
-			a.event("removed %s (packages %s)", app.Name, strings.Join(names, " "))
-			return nil
 		}
 	}
-	return errors.New("installed outside the catalog sources; ask IT to remove it")
+	return api.AppSource{}, nil, false
+}
+
+// removeApp removes what installed the app (system Flatpak or packages);
+// also are the additional packages the user confirmed.
+func (a *Agent) removeApp(app api.CatalogApp, flatpaks map[string]string, also []string) error {
+	src, names, ok := a.removalSource(app, flatpaks)
+	if !ok {
+		return errors.New("installed outside the catalog sources; ask IT to remove it")
+	}
+	if src.Kind == "flatpak" {
+		if flatpaks[src.Flatpak] != "system" {
+			return errors.New("installed by the user in their own Flatpak installation")
+		}
+		if _, err := flatpakCmd(nil, 30*time.Minute, "uninstall", "-y", "--noninteractive", src.Flatpak); err != nil {
+			return err
+		}
+		a.event("removed %s (Flatpak %s)", app.Name, src.Flatpak)
+		return nil
+	}
+	more, err := a.host.removeConfirmed(also, names...)
+	if err != nil {
+		return err
+	}
+	// its package source goes with the next applyCatalog, unless
+	// another installed app still uses it
+	a.event("removed %s (packages %s)", app.Name, strings.Join(append(names, more...), " "))
+	return nil
+}
+
+// removalCheck simulates the removal a user asked for before it starts:
+// one that would take more packages than the app's and those confirmed
+// answers with the list (Also), so the desktop app and the CLI can ask.
+func (a *Agent) removalCheck(app api.CatalogApp, also []string) *DesktopResponse {
+	accts, _ := nssAccounts()
+	apps, _ := flatpakInventory(accts)
+	_, names, _ := a.removalSource(app, installedFlatpaks(apps))
+	if len(names) == 0 {
+		return nil
+	}
+	if _, err := a.host.removeGuard(names, also); err != nil {
+		if ar := (*alsoRemoves)(nil); errors.As(err, &ar) {
+			return &DesktopResponse{Error: "removing it also removes other packages", Also: ar.More}
+		}
+		return &DesktopResponse{Error: err.Error()}
+	}
+	return nil
 }
 
 // applyCatalog installs required apps and requests IT approved with
@@ -245,6 +282,10 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 			due = append(due, app)
 		}
 	}
+	// after start: the apps about to be installed keep their sources
+	if err := a.setAppRepos(a.appRepos(c, fl), true); err != nil {
+		a.event("%s", "catalog package sources: "+err.Error())
+	}
 	if len(due) > 0 {
 		company := a.company()
 		go func() { // large installs must not hold up the check in
@@ -257,11 +298,12 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 				if app.Mode == api.AppRequired {
 					continue
 				}
-				// the user who asked learns the result (the console from the check in)
+				// the user who asked learns the result (the console from the
+				// check in); the name may be one a user typed (notifyText)
 				if err != nil {
-					notifyAs(company, normal, "App installation failed", "%s could not be installed: %s", app.Name, truncateString(err.Error(), 200))
+					notifyAs(company, normal, "App installation failed", "%s could not be installed: %s", notifyText(app.Name), notifyText(truncate(err.Error(), 200)))
 				} else {
-					notifyAs(company, normal, "App installed", "%s is installed.", app.Name)
+					notifyAs(company, normal, "App installed", "%s is installed.", notifyText(app.Name))
 				}
 			}
 			a.kickCheckin()
@@ -304,15 +346,14 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 	if !hasCmd("flatpak") {
 		return
 	}
-	managed := map[string]api.CatalogRemote{}
-	for _, r := range c.Remotes {
-		managed[r.Name] = r
-	}
-	// server before 0.10.1: Flathub, catalog only. A server that signs its
-	// data always sends its remotes: none left means they were refused
-	// (verifyCatalog) or unmanaged, never "Flathub allowed".
-	if len(c.Remotes) == 0 && !a.state.SignedData {
-		managed["flathub"] = api.CatalogRemote{Name: "flathub", URL: flathubURL, State: "allowed", CatalogOnly: true}
+	managed := a.managedRemotes(c)
+	// remotes a com.limdm.flatpak declaration sets up (applyFlatpak) are
+	// managed too: OnlyManagedRemotes must not switch them off again
+	declared := map[string]bool{}
+	if f := a.pol.Extra.Flatpak; f != nil {
+		for _, r := range f.Remotes {
+			declared[r.InstallationScope()+"/"+r.Name] = true
+		}
 	}
 	accts, _ := nssAccounts()
 	installs := []*api.Account{nil}
@@ -320,6 +361,10 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		installs = append(installs, &u)
 	}
 	for _, inst := range installs {
+		scope := "system"
+		if inst != nil {
+			scope = "user"
+		}
 		out, _ := flatpakCmd(inst, time.Minute, "remotes", "--show-disabled", "--columns=name,url,title,options")
 		present := map[string]api.FlatpakRemoteInfo{}
 		for _, r := range parseFlatpakRemotes(out, "") {
@@ -328,7 +373,7 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		for name, r := range present {
 			m, ok := managed[name]
 			switch {
-			case ok && m.State == "blocked", !ok && c.OnlyManagedRemotes:
+			case ok && m.State == "blocked", !ok && c.OnlyManagedRemotes && !declared[scope+"/"+name]:
 				if !r.Disabled {
 					if _, err := flatpakCmd(inst, time.Minute, "remote-modify", "--disable", name); err == nil {
 						a.event("disabled Flatpak remote %s (%s)", name, installName(inst))
@@ -342,26 +387,25 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		}
 		if inst == nil { // allowed remotes are set up system wide
 			for name, m := range managed {
-				if _, ok := present[name]; !ok && m.State == "allowed" {
+				if m.State != "allowed" {
+					continue
+				}
+				cur, ok := present[name]
+				switch {
+				case !ok:
 					if _, err := flatpakCmd(nil, 5*time.Minute, "remote-add", "--if-not-exists", name, m.URL); err != nil {
 						a.event("adding Flatpak remote %s failed: %v", name, err)
 					} else {
 						a.event("added Flatpak remote %s", name)
 						present[name] = api.FlatpakRemoteInfo{Name: name}
 					}
+				case remoteURLChanged(cur.URL, m.URL): // IT moved the remote
+					_, _ = flatpakCmd(nil, time.Minute, "remote-modify", "--url="+m.URL, name)
 				}
 			}
 		}
 		for name := range present {
-			m := managed[name]
-			file := "/etc/flatpak/limdm-" + name + ".filter"
-			if c.RestrictFlathub && m.CatalogOnly && m.State == "allowed" {
-				if _, err := writeIfChanged(file, flathubFilterContent(c.Flatpaks(name)), 0o644); err == nil {
-					_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--filter="+file, name)
-				}
-			} else if exists(file) {
-				_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--no-filter", name)
-			}
+			setRemoteFilter(inst, c, name, managed[name], a.declaredFlatpaks())
 		}
 	}
 	// filter files of remotes that no longer need one
@@ -372,6 +416,44 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 			_ = os.Remove(f)
 		}
 	}
+}
+
+// managedRemotes are the catalog's Flatpak remotes by name.
+func (a *Agent) managedRemotes(c *api.Catalog) map[string]api.CatalogRemote {
+	managed := map[string]api.CatalogRemote{}
+	for _, r := range c.Remotes {
+		managed[r.Name] = r
+	}
+	// server before 0.10.1: Flathub, catalog only. A server that signs its
+	// data always sends its remotes: none left means they were refused
+	// (verifyCatalog) or unmanaged, never "Flathub allowed".
+	if len(c.Remotes) == 0 && !a.state.SignedData {
+		managed["flathub"] = api.CatalogRemote{Name: "flathub", URL: flathubURL, State: "allowed", CatalogOnly: true}
+	}
+	return managed
+}
+
+// setRemoteFilter limits a catalog only remote to the catalog's apps while
+// RestrictFlathub is on, and lifts the filter otherwise.
+func setRemoteFilter(inst *api.Account, c *api.Catalog, name string, m api.CatalogRemote, declared []string) {
+	file := "/etc/flatpak/limdm-" + name + ".filter"
+	if c.RestrictFlathub && m.CatalogOnly && m.State == "allowed" {
+		// declared installs (com.limdm.flatpak) pass the filter too
+		ids := slices.Concat(c.Flatpaks(name), declared)
+		if _, err := writeIfChanged(file, flathubFilterContent(ids), 0o644); err == nil {
+			_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--filter="+file, name)
+		}
+	} else if exists(file) {
+		_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--no-filter", name)
+	}
+}
+
+// declaredFlatpaks are the apps com.limdm.flatpak installs.
+func (a *Agent) declaredFlatpaks() []string {
+	if f := a.pol.Extra.Flatpak; f != nil {
+		return f.Install
+	}
+	return nil
 }
 
 func installName(inst *api.Account) string {
@@ -405,11 +487,15 @@ func (a *Agent) ensureRemote(name string) error {
 	if url == "" {
 		return fmt.Errorf("remote %s is not managed", name)
 	}
-	if _, err := flatpakCmd(nil, 5*time.Minute, "remote-add", "--if-not-exists", name, url); err != nil {
+	out, _ := flatpakCmd(nil, time.Minute, "remotes", "--show-disabled", "--columns=name,url,title,options")
+	if err := applyRemote(nil, api.FlatpakRemote{Name: name, URL: url}, parseFlatpakRemotes(out, "system")); err != nil {
 		return err
 	}
-	_, err := flatpakCmd(nil, time.Minute, "remote-modify", "--enable", name)
-	return err
+	// the catalog may have gained this app since the cycle wrote the filter
+	if c := a.state.Catalog; c != nil {
+		setRemoteFilter(nil, c, name, a.managedRemotes(c)[name], a.declaredFlatpaks())
+	}
+	return nil
 }
 
 const storeLockRule = `// Managed by LiMDM: software is installed through the LiMDM catalog only.
@@ -438,15 +524,39 @@ polkit.addRule(function(action, subject) {
 
 // applyStoreLock makes GNOME Software and KDE Discover read only.
 func (a *Agent) applyStoreLock(on bool) {
-	content := ""
+	content, pkla := "", ""
 	if on {
 		content = storeLockRule
+		// polkit 0.105 (Ubuntu 22.04, Mint 21, Debian before 12) reads only
+		// .pkla files and ignores the JavaScript rule
+		if exists(filepath.Dir(filepath.Dir(storeReadOnlyPkla))) {
+			pkla = storeLockPkla()
+		}
 	}
-	if changed, err := writeOrRemove(storeReadOnly, content, 0o644); err != nil {
-		a.event("store lock: %v", err)
+	if pkla != "" {
+		if err := mkdirReadable(filepath.Dir(storeReadOnlyPkla)); err != nil {
+			a.event("store lock: %v", err)
+		}
+	}
+	_, err := writeOrRemove(storeReadOnlyPkla, pkla, 0o644)
+	if changed, err2 := writeOrRemove(storeReadOnly, content, 0o644); err != nil || err2 != nil {
+		a.event("store lock: %v", errors.Join(err, err2))
 	} else if changed {
 		a.event("software stores read only: %v", on)
 	}
+}
+
+// storeLockPkla is storeLockRule for polkit 0.105. It cannot exempt root;
+// the agent runs package managers and flatpak as root directly, without
+// polkit.
+func storeLockPkla() string {
+	actions := regexp.MustCompile(`"(org\.freedesktop\.[A-Za-z.-]+)"`).FindAllStringSubmatch(storeLockRule, -1)
+	var ids []string
+	for _, m := range actions {
+		ids = append(ids, m[1])
+	}
+	return "# Managed by LiMDM: software is installed through the LiMDM catalog only.\n[LiMDM store read only]\nIdentity=unix-user:*\nAction=" +
+		strings.Join(ids, ";") + "\nResultAny=no\nResultInactive=no\nResultActive=no\n"
 }
 
 // cacheCatalogIcons fetches app icons for the desktop app (readable by users).
@@ -509,7 +619,8 @@ func (a *Agent) desktopCatalog(flatpaks []api.FlatpakApp) []DesktopApp {
 }
 
 // storeAction runs an install, removal or request a user asked for.
-func (a *Agent) storeAction(op, id, user, note string) DesktopResponse {
+// also are the additional packages a user confirmed for a removal.
+func (a *Agent) storeAction(op, id, user, note string, also []string) DesktopResponse {
 	app, ok := a.catalogApp(id)
 	if !ok {
 		return DesktopResponse{Error: "not in the catalog"}
@@ -521,7 +632,7 @@ func (a *Agent) storeAction(op, id, user, note string) DesktopResponse {
 		}
 		a.evMu.Lock()
 		if !slices.ContainsFunc(a.state.AppRequests, func(r api.AppRequest) bool { return r.App == id }) {
-			a.state.AppRequests = append(a.state.AppRequests, api.AppRequest{App: id, User: user, Note: truncateString(note, 500)})
+			a.state.AppRequests = append(a.state.AppRequests, api.AppRequest{App: id, User: user, Note: truncate(note, 500)})
 		}
 		a.evMu.Unlock()
 		a.requestSince.Store(time.Now().Unix())
@@ -535,19 +646,22 @@ func (a *Agent) storeAction(op, id, user, note string) DesktopResponse {
 		if app.Mode != api.AppAvailable {
 			return DesktopResponse{Error: "IT manages this app"}
 		}
+		if r := a.removalCheck(app, also); r != nil {
+			return *r
+		}
 	default:
 		return DesktopResponse{Error: "unknown operation"}
 	}
 	if !a.store.start(id, op) {
 		return DesktopResponse{Error: "already in progress"}
 	}
-	a.runStoreJob(app, op, user)
+	a.runStoreJob(app, op, user, also)
 	return DesktopResponse{OK: true}
 }
 
 // runStoreJob installs or removes an app in the background; the job
 // table keeps the state for the desktop app.
-func (a *Agent) runStoreJob(app api.CatalogApp, op, who string) {
+func (a *Agent) runStoreJob(app api.CatalogApp, op, who string, also []string) {
 	go func() {
 		accts, _ := nssAccounts()
 		apps, _ := flatpakInventory(accts)
@@ -555,7 +669,7 @@ func (a *Agent) runStoreJob(app api.CatalogApp, op, who string) {
 		if op == "install" {
 			err = a.installApp(app)
 		} else {
-			err = a.removeApp(app, installedFlatpaks(apps))
+			err = a.removeApp(app, installedFlatpaks(apps), also)
 		}
 		a.store.finish(app.ID, err)
 		if err != nil {
@@ -576,7 +690,7 @@ func (a *Agent) appCommand(op, id string) (string, error) {
 	if !a.store.start(id, op) {
 		return "", errors.New("already in progress")
 	}
-	a.runStoreJob(app, op, "IT")
+	a.runStoreJob(app, op, "IT", nil)
 	return op + " of " + app.Name + " started", nil
 }
 
@@ -585,13 +699,6 @@ func (a *Agent) kickCheckin() {
 	case a.kick <- struct{}{}:
 	default:
 	}
-}
-
-func truncateString(s string, n int) string {
-	if len(s) > n {
-		return s[:n]
-	}
-	return s
 }
 
 // flathubFilterContent allows runtimes and the catalog's apps of a remote, nothing else.
@@ -660,7 +767,7 @@ func (a *Agent) requestNewApp(r api.AppRequest) DesktopResponse {
 	if !api.ValidFlatpakID(r.Flatpak) || (r.Remote != "" && !api.ValidRemoteName(r.Remote)) {
 		return DesktopResponse{Error: "invalid app"}
 	}
-	r.Name, r.Note = truncateString(strings.TrimSpace(r.Name), 80), truncateString(r.Note, 500)
+	r.Name, r.Note = truncate(strings.TrimSpace(r.Name), 80), truncate(r.Note, 500)
 	a.evMu.Lock()
 	switch {
 	case slices.ContainsFunc(a.state.AppRequests, func(q api.AppRequest) bool { return q.Flatpak == r.Flatpak }):

@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 
@@ -184,6 +185,8 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 		return bad("Version: up to 64 characters without spaces.")
 	case !slices.Contains(api.ArtifactKinds, kind):
 		return bad("Choose the kind of the upload.")
+	case utf8.RuneCountInString(reason) > 500: // before anything is stored (requestApproval)
+		return false, &fieldError{"reason", "reason: up to 500 characters"}
 	}
 	tmp, err := os.CreateTemp("", "limdm-upload-*")
 	if err != nil {
@@ -263,6 +266,29 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 	return err == nil, err
 }
 
+// dropUnapprovedUpload deletes the upload of a rejected or expired
+// artifact.upload request (approval id, sha256 target): the row in tx, its
+// file by the returned func after the commit. Kept, it would use quota and
+// refuse the corrected upload as a duplicate.
+func (s *Server) dropUnapprovedUpload(ctx context.Context, tx pgx.Tx, id int64, sha string) (func(), error) {
+	var tenant int64
+	err := tx.QueryRow(ctx, `DELETE FROM artifacts WHERE sha256=$1 AND approved_by IS NULL
+		AND tenant_id=(SELECT (payload->>'tenant')::bigint FROM approvals WHERE id=$2) RETURNING tenant_id`, sha, id).Scan(&tenant)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return func() {}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return func() {
+		if st, _, err := s.packageStore(context.WithoutCancel(ctx)); err == nil {
+			if err := st.Delete(context.WithoutCancel(ctx), artifactObject(tenant, sha)); err != nil {
+				s.log.Error("delete package file", "sha256", sha, "err", err)
+			}
+		}
+	}, nil
+}
+
 // deletePackage removes an upload of the session's tenant that no library
 // item references, with its audit entry, then its file.
 func (s *Server) deletePackage(ctx context.Context, sess session, id int64) error {
@@ -275,15 +301,20 @@ func (s *Server) deletePackage(ctx context.Context, sess session, id int64) erro
 		}
 		return err
 	}
-	var users []string
-	if err := s.db.QueryRow(ctx, `SELECT coalesce(array_agg(name), '{}') FROM library_items WHERE type=$1 AND (tenant_id=$2 OR $2=1)
-		AND payload->'artifacts' @> jsonb_build_array(jsonb_build_object('sha256', $3::text))`, api.TypeArtifacts, tenant, sha).Scan(&users); err != nil {
-		return err
-	}
-	if len(users) > 0 {
-		return &userError{http.StatusConflict, "Still used by: " + strings.Join(users, ", ") + ". Remove it from these library items first."}
-	}
 	if err := s.auditAction(ctx, sess.Email, "artifact.delete", sha, name, func(tx pgx.Tx) error {
+		// locked first: an item save referencing it (checkArtifactRefs) waits,
+		// or this sees the item it committed
+		if _, err := tx.Exec(ctx, `SELECT 1 FROM artifacts WHERE id=$1 FOR UPDATE`, id); err != nil {
+			return err
+		}
+		var users []string
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(name), '{}') FROM library_items WHERE type=$1 AND (tenant_id=$2 OR $2=1)
+			AND payload->'artifacts' @> jsonb_build_array(jsonb_build_object('sha256', $3::text))`, api.TypeArtifacts, tenant, sha).Scan(&users); err != nil {
+			return err
+		}
+		if len(users) > 0 {
+			return &userError{http.StatusConflict, "Still used by: " + strings.Join(users, ", ") + ". Remove it from these library items first."}
+		}
 		_, err := tx.Exec(ctx, `DELETE FROM artifacts WHERE id=$1`, id)
 		return err
 	}); err != nil {
@@ -323,18 +354,24 @@ func (s *Server) savePackageConfig(ctx context.Context, actor string, cur, c Pac
 }
 
 // checkArtifactRefs: every upload a library item references exists in the
-// item's tenant, is approved and matches kind and size.
-func (s *Server) checkArtifactRefs(ctx context.Context, it *api.LibraryItem) error {
+// item's tenant, is approved and matches kind and size; a refusal is a
+// fieldError. writeItem runs it in the writing transaction, so approvals,
+// rollbacks and restores are checked too, and FOR SHARE holds off a
+// concurrent deletePackage until the commit.
+func checkArtifactRefs(ctx context.Context, q querier, it *api.LibraryItem) error {
 	if it.Type != api.TypeArtifacts {
 		return nil
 	}
 	var v api.Artifacts
 	if err := json.Unmarshal(it.Payload, &v); err != nil {
-		return err
+		return invalid("payload", err)
+	}
+	if len(v.Artifacts) > api.MaxItemArtifacts {
+		return fmt.Errorf("at most %d artifacts per item", api.MaxItemArtifacts)
 	}
 	tenant := ownerTenant(ctx)
 	if it.ID > 0 {
-		if err := s.db.QueryRow(ctx, `SELECT tenant_id FROM library_items WHERE id=$1`, it.ID).Scan(&tenant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		if err := q.QueryRow(ctx, `SELECT tenant_id FROM library_items WHERE id=$1`, it.ID).Scan(&tenant); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 	}
@@ -342,16 +379,16 @@ func (s *Server) checkArtifactRefs(ctx context.Context, it *api.LibraryItem) err
 		var kind string
 		var size int64
 		var approved bool
-		err := s.db.QueryRow(ctx, `SELECT kind, size, approved_by IS NOT NULL FROM artifacts WHERE tenant_id=$1 AND sha256=$2`, tenant, a.SHA256).Scan(&kind, &size, &approved)
+		err := q.QueryRow(ctx, `SELECT kind, size, approved_by IS NOT NULL FROM artifacts WHERE tenant_id=$1 AND sha256=$2 FOR SHARE`, tenant, a.SHA256).Scan(&kind, &size, &approved)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			return fmt.Errorf("artifact %q: no upload with this SHA-256 in this tenant (Software, Packages)", a.Name)
+			return invalid("payload", fmt.Errorf("artifact %q: no upload with this SHA-256 in this tenant (Software, Packages)", a.Name))
 		case err != nil:
 			return err
 		case !approved:
-			return fmt.Errorf("artifact %q: the upload waits for its four eyes approval", a.Name)
+			return invalid("payload", fmt.Errorf("artifact %q: the upload waits for its four eyes approval", a.Name))
 		case kind != a.Kind || size != a.Size:
-			return fmt.Errorf("artifact %q: kind and size must be %s and %d as uploaded", a.Name, kind, size)
+			return invalid("payload", fmt.Errorf("artifact %q: kind and size must be %s and %d as uploaded", a.Name, kind, size))
 		}
 	}
 	return nil

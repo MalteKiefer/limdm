@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -85,7 +84,11 @@ type cacheEntry struct {
 var (
 	flathubMu    sync.Mutex
 	flathubCache = map[string]cacheEntry{}
+	flathubBytes int // sum of len(val) in flathubCache
 )
+
+// flathubCacheMax bounds the cache by size: icons are up to maxLogo each.
+const flathubCacheMax = 32 << 20
 
 func cached(key string, fetch func() ([]byte, error)) ([]byte, error) {
 	flathubMu.Lock()
@@ -100,16 +103,18 @@ func cached(key string, fetch func() ([]byte, error)) ([]byte, error) {
 	}
 	flathubMu.Lock()
 	defer flathubMu.Unlock()
-	if len(flathubCache) > 2000 { // bounded: drop everything older than an hour, else all
+	if len(flathubCache) > 2000 || flathubBytes+len(b) > flathubCacheMax { // bounded: drop everything older than an hour, else all
 		for k, e := range flathubCache {
 			if time.Since(e.at) >= time.Hour {
+				flathubBytes -= len(e.val)
 				delete(flathubCache, k)
 			}
 		}
-		if len(flathubCache) > 2000 {
-			flathubCache = map[string]cacheEntry{}
+		if len(flathubCache) > 2000 || flathubBytes+len(b) > flathubCacheMax {
+			flathubCache, flathubBytes = map[string]cacheEntry{}, 0
 		}
 	}
+	flathubBytes += len(b) - len(flathubCache[key].val)
 	flathubCache[key] = cacheEntry{val: b, at: time.Now()}
 	return b, nil
 }
@@ -144,7 +149,7 @@ func flathubJSON(ctx context.Context, method, path string, body, out any) error 
 func (s *Server) flathubSearch(ctx context.Context, query string) ([]api.FlatpakHit, error) {
 	query = strings.TrimSpace(query)
 	if len(query) < 2 || len(query) > 80 {
-		return nil, errors.New("search: 2 to 80 characters")
+		return []api.FlatpakHit{}, nil // nothing to search
 	}
 	var res struct {
 		Hits []flathubHit `json:"hits"`
@@ -221,7 +226,7 @@ func (s *Server) flathubApp(ctx context.Context, id string) (api.CatalogApp, []b
 	}
 	var icon []byte
 	if u := flathubIconURL(a.Icon); u != "" {
-		if b, err := getBytes(ctx, u, maxLogo); err == nil && validLogo(b) == nil {
+		if b, err := getBytes(ctx, u, maxLogo+1); err == nil && validLogo(b) == nil {
 			icon = b
 		}
 	}
@@ -240,7 +245,7 @@ func (s *Server) flathubIcon(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	b, err := cached("icon:"+u, func() ([]byte, error) {
-		b, err := getBytes(ctx, u, maxLogo)
+		b, err := getBytes(ctx, u, maxLogo+1)
 		if err == nil {
 			err = validLogo(b)
 		}
@@ -260,7 +265,8 @@ func (s *Server) flathubSearchJSON(w http.ResponseWriter, r *http.Request) {
 	hits, err := s.flathubSearch(r.Context(), r.URL.Query().Get("q"))
 	if err != nil {
 		s.log.Warn("flathub search", "err", err)
-		hits = []api.FlatpakHit{}
+		problem(w, errFlathubDown.Status, errFlathubDown.Msg) // not "no apps found"
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(hits)

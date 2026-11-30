@@ -89,6 +89,14 @@ func TestUpdateOutcome(t *testing.T) {
 	if l := parseApkVersion("Installed:                                Available:\nmusl-1.2.5-r8                           < 1.2.5-r9\n"); len(l) != 1 || l[0].Name != "musl" || l[0].Current != "1.2.5-r8" {
 		t.Fatal(l)
 	}
+	// rolling releases: every OS update counts as a security update, flatpaks and other families do not
+	rolling := []api.PendingUpdate{{Name: "linux"}, {Name: "org.gnome.Maps", Source: api.SourceFlatpak}}
+	(&host{family: "arch"}).markRolling(rolling)
+	deb := []api.PendingUpdate{{Name: "openssl"}}
+	(&host{family: "debian"}).markRolling(deb)
+	if !rolling[0].Security || rolling[1].Security || deb[0].Security {
+		t.Fatal(rolling, deb)
+	}
 	for _, c := range [][3]string{{"libssl3", "openssl", "openssl"}, {"libc6", "glibc (2.36-9+deb12u7)", "glibc"}, {"bash", "bash", ""}, {"vim", "", ""}} {
 		if got := sourceName(c[0], c[1]); got != c[2] {
 			t.Errorf("%s %q: %q", c[0], c[1], got)

@@ -72,6 +72,7 @@ var deviceFilterKeys = []struct{ Key, Help string }{
 	{"flatpak", "installed Flatpak id"},
 	{"remote", "Flatpak remote name"},
 	{"seen", "last check in: >7d older than, <2h newer than (m, h, d)"},
+	{"updates", "security: devices with pending security updates"},
 }
 
 // deviceKeyAliases are German names of the filter keys, as the console
@@ -143,6 +144,12 @@ func parseDeviceFilter(s string, stale time.Duration) (sqlWhere, error) {
 			}
 		case "os":
 			w.add(`strpos(lower(d.os_name), $1) > 0`, strings.ToLower(t.Value))
+		case "updates":
+			if strings.ToLower(t.Value) != "security" {
+				return w, errors.New("updates: security")
+			}
+			// as the home page KPI counts them (updateStats), passing checks included
+			w.add(`EXISTS (SELECT 1 FROM jsonb_array_elements(d.checks) c WHERE c->>'id' = '` + securityCheck + `' AND ` + securityCountSQL + ` > 0)`)
 		case "pkg":
 			cond, args, err := pkgCond(t.Value)
 			if err != nil {

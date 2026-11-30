@@ -107,7 +107,7 @@
               "type": "string",
               "maxLength": 1000
             },
-            "description": "Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d). Example: status:non-compliant os:\"Ubuntu 24\" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error."
+            "description": "Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d), updates (security: pending security updates). Example: status:non-compliant os:\"Ubuntu 24\" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error."
           },
           {
             "name": "sort",
@@ -2328,7 +2328,7 @@
               "type": "string",
               "maxLength": 1000
             },
-            "description": "Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d). Example: status:non-compliant os:\"Ubuntu 24\" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error."
+            "description": "Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d), updates (security: pending security updates). Example: status:non-compliant os:\"Ubuntu 24\" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error."
           },
           {
             "name": "q",
@@ -4872,7 +4872,7 @@
       "post": {
         "operationId": "requestAgentUpdate",
         "summary": "Update the agent now",
-        "description": "Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Audited as agent_update.request. Role admin. 409 when the device was wiped.",
+        "description": "Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Agents never downgrade: 422 when version is not newer than the device's agent. Audited as agent_update.request. Role admin. 409 when the device was wiped.",
         "parameters": [
           {
             "name": "id",
@@ -6852,6 +6852,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "502": {
             "$ref": "#/components/responses/Problem"
           },
           "503": {
@@ -13509,7 +13512,7 @@
                 "boolean"
               ]
             },
-            "description": "The console form fields: minutes (reboot, shutdown), confirm and message (lost, wipe), title and text (message), payload (script), app (app_install, app_remove), username, full_name, password, admin, keep_home (user commands), kind, name, installation (software_remove), name and release (package_hold), name and version (package_downgrade), kind, id and action (workload_action: start, stop or restart of a workload of the last inventory), rule_id and confirm_risk (firewall_remove_rule: a foreign rule of the inventory; confirm_risk for a rule that may cut SSH or the server). true is sent as on; reason (wipe, lost, script, package_downgrade, firewall_remove_rule, workload_action stop and restart: the reason shown to the approving admin when four eyes approval is on)."
+            "description": "The console form fields: minutes (reboot, shutdown), confirm and message (lost, wipe), title and text (message), payload (script), app (app_install, app_remove), username, full_name, password, admin, keep_home (user commands), kind, name, installation and also (software_remove; also lists the additional packages confirmed after a refusal, space separated), name and release (package_hold), name and version (package_downgrade), kind, id and action (workload_action: start, stop or restart of a workload of the last inventory), rule_id and confirm_risk (firewall_remove_rule: a foreign rule of the inventory; confirm_risk for a rule that may cut SSH or the server). true is sent as on; reason (wipe, lost, script, package_downgrade, firewall_remove_rule, workload_action stop and restart: the reason shown to the approving admin when four eyes approval is on)."
           }
         }
       },
@@ -17480,6 +17483,9 @@
                 "key": {
                   "type": "string"
                 },
+                "key_file": {
+                  "type": "string"
+                },
                 "signed_metadata": {
                   "type": "boolean"
                 }
@@ -20544,6 +20550,10 @@
           },
           "pending_devices": {
             "type": "integer"
+          },
+          "pending_error_devices": {
+            "type": "integer",
+            "description": "devices whose pending update query failed (pending_error): their empty list says nothing"
           },
           "security_no_cve": {
             "type": "integer",

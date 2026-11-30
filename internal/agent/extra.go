@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -60,8 +61,12 @@ func (a *Agent) applyExtra() {
 			a.problem(typ, "%s: %v", strings.TrimPrefix(typ, "com.limdm."), err)
 		}
 	}
-	run(api.TypeRepositories, a.applyRepositories(x.Repositories))
-	run(api.TypeRepositories, a.applyRepoDisable(x.RepoDisable))
+	// an invalid declaration reads as none: keep the sources as they are
+	// instead of deleting every managed one and enabling disabled ones
+	if !slices.ContainsFunc(a.declStatus, func(s api.DeclarationStatus) bool { return s.Type == api.TypeRepositories && !s.Valid }) {
+		run(api.TypeRepositories, a.applyRepositories(x.Repositories))
+		run(api.TypeRepositories, a.applyRepoDisable(x.RepoDisable))
+	}
 	run(api.TypeCertificates, a.applyCertificates(x.Certificates))
 	run(api.TypeSysctl, applySysctlCustom(x.Sysctl))
 	run(api.TypeKernelModules, applyModulesCustom(x.KernelModules))
@@ -95,8 +100,12 @@ func (h *host) repoFiles(prefix string, r api.Repository) (keyName, key, srcName
 			keyName, key = prefix+r.Name+".asc", r.Key
 			keyPath = "/etc/apt/keyrings/" + keyName
 		}
+		comp := "" // a flat suite (ending in /) has none
+		if r.Components != "" {
+			comp = "\nComponents: " + r.Components
+		}
 		return keyName, key, prefix + r.Name + ".sources", managedHeader + "Types: deb\nURIs: " + r.URL + "\nSuites: " + r.Suites +
-			"\nComponents: " + r.Components + "\nSigned-By: " + keyPath + "\n"
+			comp + "\nSigned-By: " + keyPath + "\n"
 	}
 	keyPath := r.KeyFile
 	if keyPath == "" {
@@ -127,8 +136,14 @@ func (h *host) repoDirs() (keyDir, srcDir string) {
 
 func (a *Agent) applyRepositories(repos []api.Repository) error {
 	keys, sources := map[string]string{}, map[string]string{}
+	existing := a.host.repos()
+	var errs []error
 	for _, r := range repos {
 		if r.Family != a.host.family {
+			continue
+		}
+		if f := aptServedBy(a.host.family, existing, r, func(f string) bool { return strings.HasPrefix(filepath.Base(f), "limdm-") }); f != "" {
+			errs = append(errs, fmt.Errorf("repository %s: %s already has this source; remove it there to manage it with LiMDM", r.Name, f))
 			continue
 		}
 		kn, k, sn, src := a.host.repoFiles("limdm-", r)
@@ -140,28 +155,63 @@ func (a *Agent) applyRepositories(repos []api.Repository) error {
 	keyDir, srcDir := a.host.repoDirs()
 	// osquery's source and catalog app sources have their own owners
 	keyKeep, srcKeep := appRepoFiles(keyDir), appRepoFiles(srcDir)
-	var c1, c2 bool
-	var err1, err2 error
+	keyPrefix, keySuffix, srcSuffix := "RPM-GPG-KEY-limdm-", "", ".repo"
 	if a.host.family == "debian" {
-		c1, err1 = syncManaged(keyDir, "limdm-", ".asc", keys, append(keyKeep, "limdm-osquery.asc")...)
-		c2, err2 = syncManaged(srcDir, "limdm-", ".sources", sources, append(srcKeep, "limdm-osquery.sources")...)
-	} else {
-		c1, err1 = syncManaged(keyDir, "RPM-GPG-KEY-limdm-", "", keys, append(keyKeep, "RPM-GPG-KEY-limdm-osquery")...)
-		c2, err2 = syncManaged(srcDir, "limdm-", ".repo", sources, append(srcKeep, "limdm-osquery.repo")...)
+		keyPrefix, keySuffix, srcSuffix = "limdm-", ".asc", ".sources"
 	}
-	var err3 error
-	if c1 {
-		var paths []string
-		for kn := range keys {
-			paths = append(paths, filepath.Join(keyDir, kn))
-		}
-		err3 = a.host.trustKeys(paths...)
-	}
+	keyKeep = append(keyKeep, keyPrefix+"osquery"+keySuffix)
+	stale := staleFiles(keyDir, keyPrefix, keySuffix, keys, keyKeep)
+	c1, err1 := syncManaged(keyDir, keyPrefix, keySuffix, keys, keyKeep...)
+	c2, err2 := syncManaged(srcDir, "limdm-", srcSuffix, sources, append(srcKeep, "limdm-osquery"+srcSuffix)...)
+	// every cycle, not only on a changed file: a failed import is retried
+	errs = append(errs, err1, err2, a.host.trustKeys(keyPaths(keyDir, keys)...))
+	a.host.untrustKeys(stale)
 	if c1 || c2 {
 		a.host.aptStale.Store(true) // refresh package lists with the new sources
 		a.event("package sources updated")
 	}
-	return errors.Join(err1, err2, err3)
+	return errors.Join(errs...)
+}
+
+func keyPaths(dir string, keys map[string]string) []string {
+	var paths []string
+	for kn := range keys {
+		paths = append(paths, filepath.Join(dir, kn))
+	}
+	return paths
+}
+
+// staleFiles reads the files syncManaged is about to remove.
+func staleFiles(dir, prefix, suffix string, desired map[string]string, keep []string) []string {
+	var out []string
+	existing, _ := filepath.Glob(filepath.Join(dir, prefix+"*"+suffix))
+	for _, f := range existing {
+		if _, ok := desired[filepath.Base(f)]; !ok && !slices.Contains(keep, filepath.Base(f)) {
+			out = append(out, readFile(f))
+		}
+	}
+	return out
+}
+
+// aptServedBy names a file outside own with an enabled apt source for r's
+// URI and one of its suites: a second entry with another Signed-By makes
+// apt refuse every source list.
+func aptServedBy(family string, existing []api.Repo, r api.Repository, own func(file string) bool) string {
+	if family != "debian" {
+		return ""
+	}
+	norm := func(u string) string { return strings.TrimSuffix(u, "/") }
+	suites := strings.Fields(r.Suites)
+	for _, e := range existing {
+		if !e.Enabled || own(e.File) {
+			continue
+		}
+		if slices.ContainsFunc(strings.Fields(e.URL), func(u string) bool { return norm(u) == norm(r.URL) }) &&
+			slices.ContainsFunc(strings.Fields(e.Suites), func(s string) bool { return slices.Contains(suites, s) }) {
+			return e.File
+		}
+	}
+	return ""
 }
 
 // appRepoFiles lists the catalog apps' repository files in dir.
@@ -176,35 +226,84 @@ func appRepoFiles(dir string) []string {
 	return names
 }
 
-// setAppRepos adds (or with remove, deletes) the vendor repository of a
-// catalog app's package source for this host.
-func (a *Agent) setAppRepos(src api.AppSource, remove bool) error {
+// appRepoMu serializes the catalog apps' repository files: installs run in
+// the background next to the cycle's sync.
+var appRepoMu sync.Mutex
+
+// setAppRepos writes the vendor repositories of catalog apps for this host.
+// A file is named by repository name, URI and suites: apps sharing a
+// repository share one file, apps reusing a name do not overwrite each
+// other, and a repository apt already has from another file is left out.
+// With sync the files are exactly these repositories: those of apps no
+// longer installed, or written under older names, are removed.
+func (a *Agent) setAppRepos(repos []api.Repository, sync bool) error {
+	appRepoMu.Lock()
+	defer appRepoMu.Unlock()
 	keyDir, srcDir := a.host.repoDirs()
-	var errs []error
-	for _, r := range src.Repos {
+	keys, sources := map[string]string{}, map[string]string{}
+	existing := a.host.repos()
+	seen := map[string]bool{}
+	for _, r := range repos {
 		// the catalog has Debian and Fedora sources; an rpm-md repository works with zypper too
 		if r.Family != a.host.family && (r.Family != "fedora" || a.host.family != "suse") {
 			continue
 		}
-		kn, k, sn, s := a.host.repoFiles("limdm-app-", r)
-		if remove {
-			k, s = "", ""
+		id := strings.TrimSuffix(r.URL, "/") + " " + strings.Join(strings.Fields(r.Suites), " ")
+		if seen[id] || aptServedBy(a.host.family, existing, r, func(f string) bool { return strings.HasPrefix(filepath.Base(f), "limdm-app-") }) != "" {
+			continue
 		}
+		seen[id] = true
+		r.Name += "-" + contentSum([]byte(id))[:8]
+		kn, k, sn, s := a.host.repoFiles("limdm-app-", r)
 		if kn != "" {
-			c, err := writeOrRemove(filepath.Join(keyDir, kn), k, 0o644)
-			errs = append(errs, err)
-			if c && !remove {
-				errs = append(errs, a.host.trustKeys(filepath.Join(keyDir, kn)))
+			keys[kn] = k
+		}
+		sources[sn] = s
+	}
+	keyPrefix, keySuffix, srcSuffix := "RPM-GPG-KEY-limdm-app-", "", ".repo"
+	if a.host.family == "debian" {
+		keyPrefix, keySuffix, srcSuffix = "limdm-app-", ".asc", ".sources"
+	}
+	changed := false
+	var stale []string
+	var errs []error
+	if sync {
+		stale = staleFiles(keyDir, keyPrefix, keySuffix, keys, nil)
+		c1, err1 := syncManaged(keyDir, keyPrefix, keySuffix, keys)
+		c2, err2 := syncManaged(srcDir, "limdm-app-", srcSuffix, sources)
+		changed, errs = c1 || c2, append(errs, err1, err2)
+	} else {
+		for dir, files := range map[string]map[string]string{keyDir: keys, srcDir: sources} {
+			for n, content := range files {
+				c, err := writeIfChanged(filepath.Join(dir, n), content, 0o644)
+				changed, errs = changed || c, append(errs, err)
 			}
 		}
-		c, err := writeOrRemove(filepath.Join(srcDir, sn), s, 0o644)
-		errs = append(errs, err)
-		if c && !remove {
-			a.host.aptStale.Store(true)
-			a.event("added package source %s", r.Name)
-		}
+	}
+	errs = append(errs, a.host.trustKeys(keyPaths(keyDir, keys)...))
+	a.host.untrustKeys(stale)
+	if changed {
+		a.host.aptStale.Store(true)
+		a.event("package sources updated")
 	}
 	return errors.Join(errs...)
+}
+
+// appRepos are the repositories of the catalog apps installed from packages
+// or being installed: their sources stay, all others go (applyCatalog).
+func (a *Agent) appRepos(c *api.Catalog, fl map[string]string) []api.Repository {
+	var repos []api.Repository
+	for _, app := range c.Apps {
+		j := a.store.job(app.ID)
+		busy := j != nil && j.Err == "" && j.Action == "install"
+		if st := a.appState(app, fl); !busy && (!st.Installed || st.Via != "package") {
+			continue
+		}
+		for _, src := range app.Sources {
+			repos = append(repos, src.Repos...)
+		}
+	}
+	return repos
 }
 
 // caAnchors is where this family keeps local CA certificates and the

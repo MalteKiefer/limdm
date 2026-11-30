@@ -24,6 +24,9 @@ INSERT INTO devices(id, cert_serial, cert_not_after, hostname, inventory, last_s
 VALUES ('e2e-wiped', 's4', now() + interval '300 days', 'e2e-wiped', '{"os_name":"CachyOS","desktop":"KDE","wipe":{"method":"nvme-sanitize-crypto","forensic":true,"disk":"/dev/nvme0n1"}}',
   now() - interval '1 hour', '[{"id":"ssh.root","title":"SSH root login disabled","level":1,"status":"pass"}]', '0.17.0', now() - interval '5 days', now() - interval '1 hour');
 INSERT INTO commands(device_id, type, status, created_by, created_at, updated_at) VALUES ('e2e-wiped', 'wipe', 'ok', 'local:e2e', now() - interval '2 hours', now() - interval '1 hour');
+-- a removal the agent refused: the package manager would take two more packages
+INSERT INTO commands(device_id, type, payload, status, output, created_by, created_at, updated_at) VALUES ('e2e-srv1', 'software_remove', '{"kind":"package","name":"evince"}', 'failed',
+  E'not removed: removing evince would also remove 2 more packages: gnome-core, libgxps\nremoval requested: evince\nalso removes: gnome-core libgxps', 'local:e2e', now() - interval '3 hours', now() - interval '3 hours');
 -- the newest agent release: e2e-ws2 (0.16.0) is behind it, e2e-ws1 is not
 DELETE FROM agent_releases WHERE version LIKE '0.1_.%';
 INSERT INTO agent_releases(version, published_at, sums) VALUES ('0.17.0', now(), '');

@@ -135,23 +135,23 @@ type storedData struct {
 }
 
 // signedRows reads every catalog app, managed remote and device user list.
-func (s *Server) signedRows(ctx context.Context) ([]storedData, error) {
+func (s *Server) signedRows(ctx context.Context, q querier) ([]storedData, error) {
 	var out []storedData
-	apps, err := s.catalogApps(ctx, s.db, ``)
+	apps, err := s.catalogApps(ctx, q, ``)
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range apps {
 		out = append(out, storedData{"catalog_apps", "slug", a.ID, api.CatalogAppSigned(a.CatalogApp), a.Signature})
 	}
-	remotes, err := s.catalogRemotes(ctx, s.db)
+	remotes, err := s.catalogRemotes(ctx, q)
 	if err != nil {
 		return nil, err
 	}
 	for _, r := range remotes {
 		out = append(out, storedData{"catalog_remotes", "name", r.Name, api.CatalogRemoteSigned(r), r.Signature})
 	}
-	rows, err := s.db.Query(ctx, `SELECT id, users, users_sig, users_seq FROM devices WHERE NOT retired`)
+	rows, err := q.Query(ctx, `SELECT id, users, users_sig, users_seq FROM devices WHERE NOT retired`)
 	if err != nil {
 		return nil, err
 	}
@@ -174,8 +174,11 @@ func (s *Server) signedRows(ctx context.Context) ([]storedData, error) {
 
 // resignRows signs again the rows need selects, comparing the old
 // signature so a concurrent save is not overwritten.
-func (s *Server) resignRows(ctx context.Context, need func(storedData) bool) error {
-	list, err := s.signedRows(ctx)
+func (s *Server) resignRows(ctx context.Context, q interface {
+	querier
+	execer
+}, need func(storedData) bool) error {
+	list, err := s.signedRows(ctx, q)
 	if err != nil {
 		return err
 	}
@@ -191,47 +194,66 @@ func (s *Server) resignRows(ctx context.Context, need func(storedData) bool) err
 		if col == "" {
 			col = "signature"
 		}
-		if _, err := s.db.Exec(ctx, `UPDATE `+d.table+` SET `+col+`=$2 WHERE `+d.key+`=$1 AND `+col+`=$3`, d.id, sig, d.sig); err != nil {
+		if _, err := q.Exec(ctx, `UPDATE `+d.table+` SET `+col+`=$2 WHERE `+d.key+`=$1 AND `+col+`=$3`, d.id, sig, d.sig); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// signExistingData signs the unsigned rows once per installation, on the
-// upgrade that introduced these signatures and on a fresh installation
-// (seeded apps and remotes). The database records it (settings key
-// data-signed-v1), so an instance added or rebuilt later never signs rows
-// written into the database meanwhile; the caller holds lockStartup.
-// Migrations that seed such rows later must sign them themselves.
-// Deleting the settings row alone does not sign again: a file next to the
-// key records it too, and once any row carries a signature this is
-// neither the upgrade nor a fresh installation.
+// signExistingData signs the unsigned rows once per installation, on a
+// fresh installation (seeded apps and remotes). The database records it
+// (settings key data-signed-v1) and so does a file next to the key, which
+// a database writer cannot remove: an instance added or rebuilt later, or
+// a start after the settings row was deleted, never signs rows written
+// into the database meanwhile. Signing needs both records missing and a
+// demonstrably new database (no device, no signed row); missing
+// signatures alone are no reason. The signing and the settings row are one
+// transaction, so a failed first start signs everything on the next one.
+// The caller holds lockStartup. Migrations that seed such rows later must
+// sign them themselves.
 func (s *Server) signExistingData(ctx context.Context) error {
 	if itemKey == nil {
 		return nil
 	}
-	var done bool
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE key='data-signed-v1')`).Scan(&done); err != nil || done {
-		return err
-	}
 	marker := filepath.Join(s.cfg.CADir, "data-signed-v1")
-	var signed bool
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_apps WHERE signature <> '')
-		OR EXISTS(SELECT 1 FROM catalog_remotes WHERE signature <> '')
-		OR EXISTS(SELECT 1 FROM devices WHERE users_sig <> '')`).Scan(&signed); err != nil {
+	_, statErr := os.Stat(marker)
+	writeMarker := func() error {
+		if statErr == nil {
+			return nil
+		}
+		return os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600)
+	}
+	var done bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM settings WHERE key='data-signed-v1')`).Scan(&done); err != nil {
 		return err
 	}
-	if _, err := os.Stat(marker); err != nil && !signed {
-		if err := s.resignRows(ctx, func(d storedData) bool { return d.sig == "" }); err != nil {
-			return err
-		}
-		if err := os.WriteFile(marker, []byte(time.Now().UTC().Format(time.RFC3339)+"\n"), 0o600); err != nil {
+	if done { // releases before 0.28.2 never wrote the file here
+		return writeMarker()
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var fresh bool
+	if err := tx.QueryRow(ctx, `SELECT NOT (EXISTS(SELECT 1 FROM catalog_apps WHERE signature <> '')
+		OR EXISTS(SELECT 1 FROM catalog_remotes WHERE signature <> '')
+		OR EXISTS(SELECT 1 FROM devices))`).Scan(&fresh); err != nil {
+		return err
+	}
+	if statErr != nil && fresh {
+		if err := s.resignRows(ctx, tx, func(d storedData) bool { return d.sig == "" }); err != nil {
 			return err
 		}
 	}
-	_, err := s.db.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('data-signed-v1', to_jsonb(now())) ON CONFLICT (key) DO NOTHING`)
-	return err
+	if _, err := tx.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('data-signed-v1', to_jsonb(now())) ON CONFLICT (key) DO NOTHING`); err != nil {
+		return err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	return writeMarker()
 }
 
 // resignData signs again what carries a signature of the previous command
@@ -242,7 +264,7 @@ func (s *Server) resignData(ctx context.Context) error {
 	}
 	prev := s.kr.cmdPrev.Public().(ed25519.PublicKey)
 	cur := s.cmdKey.Public().(ed25519.PublicKey)
-	return s.resignRows(ctx, func(d storedData) bool {
+	return s.resignRows(ctx, s.db, func(d storedData) bool {
 		return !api.VerifySigned(cur, d.msg, d.sig) && api.VerifySigned(prev, d.msg, d.sig)
 	})
 }

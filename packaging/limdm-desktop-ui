@@ -662,16 +662,17 @@ class Window(Adw.ApplicationWindow):
 
         search.connect("search-changed", on_search)
         drop.connect("notify::selected", on_category)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, vexpand=True)
         if not apps:
-            box.append(Adw.StatusPage(icon_name="system-software-install-symbolic", title=_("No Apps Yet"),
-                                      description=_("IT has not published any apps for this device.")))
+            content.append(Adw.StatusPage(icon_name="system-software-install-symbolic", title=_("No Apps Yet"),
+                                          description=_("IT has not published any apps for this device.")))
         else:
-            content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             content.append(flow)
-            mine = self._my_requests(res.get("requests") or [])
-            if mine:
-                content.append(mine)
-            box.append(Gtk.ScrolledWindow(child=content, vexpand=True))
+        # a request for a new app shows here even while the catalog is empty
+        mine = self._my_requests(res.get("requests") or [])
+        if mine:
+            content.append(mine)
+        box.append(Gtk.ScrolledWindow(child=content, vexpand=True))
         if any(a.get("busy") for a in apps):
             GLib.timeout_add_seconds(3, lambda: (self._load_catalog(), False)[1])
         return False
@@ -737,16 +738,39 @@ class Window(Adw.ApplicationWindow):
         i.connect("clicked", lambda _b: self._app_op("app-install", app))
         return i
 
-    def _app_op(self, op, app, note=""):
+    def _app_op(self, op, app, note="", also=None):
         def done(res, err):
-            if err or not res.get("ok"):
+            if not err and op == "app-remove" and res.get("also") and not res.get("ok"):
+                self._confirm_dependents(app, res["also"])
+            elif err or not res.get("ok"):
                 self.toast(tr_data((res or {}).get("error")) or str(err))
             elif op == "app-request":
                 self.toast(_("Request sent to IT"))
             self._load_catalog()
             return False
 
-        in_background(lambda: agent({"op": op, "app": app.get("id"), "note": note}, timeout=20), done)
+        req = {"op": op, "app": app.get("id"), "note": note}
+        if also:
+            req["also"] = also  # the agent removes nothing beyond this list
+        # a removal is simulated first, which takes a while on Fedora
+        in_background(lambda: agent(req, timeout=120 if op == "app-remove" else 20), done)
+
+    def _confirm_dependents(self, app, also):
+        """The removal would take more packages: list them, Cancel is the default."""
+        n = len(also)
+        dlg = Adw.MessageDialog(transient_for=self, heading=_("Remove %s?") % app.get("name", ""),
+                                body=ngettext("Removing it also removes %d more package:",
+                                              "Removing it also removes %d more packages:", n) % n)
+        view = Gtk.TextView(editable=False, monospace=True, top_margin=8, bottom_margin=8, left_margin=8, right_margin=8)
+        view.get_buffer().set_text("\n".join(also))
+        dlg.set_extra_child(Gtk.ScrolledWindow(child=view, min_content_height=min(40 + 20 * n, 240), css_classes=["card"]))
+        dlg.add_response("cancel", _("Cancel"))
+        dlg.add_response("remove", _("Remove All"))
+        dlg.set_response_appearance("remove", Adw.ResponseAppearance.DESTRUCTIVE)
+        dlg.set_default_response("cancel")
+        dlg.set_close_response("cancel")
+        dlg.connect("response", lambda d, r: self._app_op("app-remove", app, also=also) if r == "remove" else None)
+        dlg.present()
 
     def _request_dialog(self, app):
         dlg = Adw.MessageDialog(transient_for=self, heading=_("Request %s") % app.get("name", ""),

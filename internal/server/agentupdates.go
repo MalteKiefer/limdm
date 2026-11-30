@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -76,8 +77,8 @@ type querier interface {
 // it, otherwise the newest available version once the device's offset in
 // the rollout window has passed (at once when an admin requested the
 // update). A version that already failed on this device is not offered
-// again unless an admin requests it. clearTarget reports a picked version
-// that is already running.
+// again unless an admin requests it. clearTarget reports a request that
+// is done: the picked version is running, or nothing newer exists.
 func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running string) (rel *agentRelease, clearTarget bool, err error) {
 	rels, err := s.rollout(ctx, q)
 	if err != nil {
@@ -96,7 +97,7 @@ func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running str
 			return nil, true, nil
 		}
 		var r agentRelease
-		err := q.QueryRow(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE version=$1 AND NOT blocked`, target).
+		err := q.QueryRow(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE version=$1 AND NOT blocked AND sums_sig <> ''`, target).
 			Scan(&r.Version, &r.PublishedAt, &r.FetchedAt, &r.Sums, &r.SumsSig, &r.Blocked, &r.BlockedReason)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -117,7 +118,9 @@ func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running str
 		}
 		return &r, clearTarget, nil
 	}
-	return nil, clearTarget, nil
+	// requested, but nothing newer: the request ends here instead of
+	// waiting for the next release, which would skip its rollout window
+	return nil, clearTarget || requested, nil
 }
 
 // rolloutCache is the unblocked releases, newest first, as the poll of
@@ -127,7 +130,8 @@ type rolloutCache struct {
 	rels []agentRelease
 }
 
-// rollout loads the unblocked releases, newest first.
+// rollout loads the unblocked releases with a signature, newest first:
+// agents and install.sh refuse a release without one.
 // Reads through the pool (the minute poll of every device) share a copy for
 // up to 30 seconds; changes on this instance drop it at once (forgetRollout),
 // those of other instances arrive within that time. Reads inside a
@@ -137,7 +141,7 @@ func (s *Server) rollout(ctx context.Context, q querier) ([]agentRelease, error)
 	if c := s.rolloutC.Load(); pooled && c != nil && time.Since(c.at) < 30*time.Second {
 		return c.rels, nil
 	}
-	rows, err := q.Query(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE NOT blocked`)
+	rows, err := q.Query(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE NOT blocked AND sums_sig <> ''`)
 	if err != nil {
 		return nil, err
 	}
@@ -195,6 +199,8 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 		state = "rolled_back"
 	case downloadFailure(res.Detail):
 		state = "download failed" // slow link, missing package: says nothing about the version
+	case installIncomplete(res.Detail):
+		state = "install incomplete" // package manager lock, a dependency missing here: retried, never counted
 	}
 	// only the version offered to this device counts; a report of another
 	// one changes nothing but the audit log
@@ -209,7 +215,7 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	if err := audit(ctx, tx, "device:"+deviceID, "agent.update", deviceID, fmt.Sprintf("%s -> %s: %s %s", truncate(res.From, 32), truncate(res.To, 32), state, truncate(res.Detail, 500))); err != nil {
 		return err
 	}
-	if !offered || strings.HasPrefix(state, "download") {
+	if !offered || state == "download failed" || state == "install incomplete" {
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `UPDATE devices SET update_state=$2, update_version=$3, update_at=now(), update_requested=false, update_target='' WHERE id=$1`,
@@ -245,6 +251,13 @@ func downloadFailure(detail string) bool {
 	return strings.HasPrefix(detail, "download ") || strings.HasPrefix(detail, `Get "`)
 }
 
+// installIncomplete reports a package install that never replaced the
+// binary (packaging/limdm-watchdog.sh, internal/agent/update.go): a local
+// fault of the device, not of the release.
+func installIncomplete(detail string) bool {
+	return detail == "package installation did not complete" || detail == "the package install did not complete"
+}
+
 // agentPackage serves a package of an unblocked release to devices (mTLS).
 // downloadWait is how long a package download waits for a free slot.
 var downloadWait = 20 * time.Second
@@ -271,6 +284,8 @@ func (s *Server) agentPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer release()
+	// a slow link outlasts the server's write timeout: as long as the agent waits
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Minute))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, filepath.Join(s.cfg.ReleaseDir, version, file))
 }
@@ -342,6 +357,7 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 		return 0, err
 	}
 	n := 0
+	var errs []error
 	for _, rel := range rels {
 		version := strings.TrimPrefix(rel.Tag, "v")
 		if rel.Draft || rel.Prerelease || !api.PackageRe.MatchString(api.PackageName(version, "amd64", "deb")) {
@@ -366,12 +382,14 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 			}
 			continue
 		}
+		// one broken release must not keep the older ones out
 		if err := s.fetchRelease(ctx, version, rel); err != nil {
-			return n, fmt.Errorf("%s: %w", version, err)
+			errs = append(errs, fmt.Errorf("%s: %w", version, err))
+			continue
 		}
 		n++
 	}
-	return n, nil
+	return n, errors.Join(errs...)
 }
 
 // addReleaseSignature stores the SHA256SUMS signature of a release that was
@@ -384,11 +402,28 @@ func (s *Server) addReleaseSignature(ctx context.Context, version string, rel gh
 			if err != nil {
 				return err
 			}
-			_, err = s.db.Exec(ctx, `UPDATE agent_releases SET sums_sig=$2 WHERE version=$1 AND sums_sig=''`, version, strings.TrimSpace(string(sig)))
+			var sums string
+			if err := s.db.QueryRow(ctx, `SELECT sums FROM agent_releases WHERE version=$1`, version).Scan(&sums); err != nil {
+				return err
+			}
+			_, err = s.db.Exec(ctx, `UPDATE agent_releases SET sums_sig=$2 WHERE version=$1 AND sums_sig=''`, version, s.releaseSig(sums, sig))
 			return err
 		}
 	}
 	return nil
+}
+
+// releaseSig is the signature of a release's sums when it verifies with the
+// server's release key, otherwise empty: such a release is not rolled out
+// and addReleaseSignature tries again at the next run. Without a configured
+// key the signature is kept as it is (the agents check it).
+func (s *Server) releaseSig(sums string, sig []byte) string {
+	v := strings.TrimSpace(string(sig))
+	pub, err := hex.DecodeString(s.cfg.ReleaseKey)
+	if err == nil && len(pub) == ed25519.PublicKeySize && api.VerifySums(ed25519.PublicKey(pub), sums, v) != nil {
+		return ""
+	}
+	return v
 }
 
 // releaseComplete marks a release directory with every package in place.
@@ -434,11 +469,40 @@ func (s *Server) fetchRelease(ctx context.Context, version string, rel ghRelease
 	if found == 0 {
 		return errors.New("release has no agent packages")
 	}
-	if _, err = s.db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, sums_sig) VALUES ($1,$2,$3,$4) ON CONFLICT (version) DO NOTHING`,
-		version, rel.PublishedAt, string(sums), strings.TrimSpace(string(sig))); err != nil {
+	// audited once per installation (another instance may have imported it): the history charts mark it
+	if err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
+		tag, err := tx.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, sums_sig) VALUES ($1,$2,$3,$4) ON CONFLICT (version) DO NOTHING`,
+			version, rel.PublishedAt, string(sums), s.releaseSig(string(sums), sig))
+		if err != nil || tag.RowsAffected() == 0 {
+			return "", "", "", "", err
+		}
+		return "system", "agent_release.fetch", version, "", nil
+	}); err != nil {
 		return err
 	}
+	// a package the sums list but whose upload is missing: fetched at the
+	// next run, the release stays incomplete until then
+	if missing := missingPackages(string(sums), version, assets); len(missing) > 0 {
+		return fmt.Errorf("packages not uploaded yet: %s", strings.Join(missing, ", "))
+	}
 	return os.WriteFile(filepath.Join(dir, releaseComplete), nil, 0o600)
+}
+
+// missingPackages lists the agent packages of version the sums name but
+// the release assets lack.
+func missingPackages(sums, version string, assets map[string]string) []string {
+	var missing []string
+	for _, line := range strings.Split(sums, "\n") {
+		f := strings.Fields(line)
+		if len(f) != 2 {
+			continue
+		}
+		name := strings.TrimPrefix(f[1], "*")
+		if m := api.PackageRe.FindStringSubmatch(name); m != nil && m[1] == version && assets[name] == "" {
+			missing = append(missing, name)
+		}
+	}
+	return missing
 }
 
 func githubRequest(ctx context.Context, u string) (*http.Response, error) {
@@ -617,13 +681,18 @@ func splitOlder(rels []releaseView, fleet []versionCount) (current, older []rele
 // it was wiped.
 func (s *Server) requestAgentUpdate(ctx context.Context, actor, id, target string) error {
 	var wiped bool
-	if err := s.db.QueryRow(ctx, `SELECT wiped_at IS NOT NULL FROM devices WHERE id=$1`, id).Scan(&wiped); err == nil && wiped {
+	var running string
+	if err := s.db.QueryRow(ctx, `SELECT wiped_at IS NOT NULL, agent_version FROM devices WHERE id=$1`, id).Scan(&wiped, &running); err == nil && wiped {
 		return errDeviceWiped
 	}
 	if target != "" {
 		var ok bool
 		if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM agent_releases WHERE version=$1 AND NOT blocked)`, target).Scan(&ok); err != nil || !ok {
 			return &userError{http.StatusBadRequest, "unknown or blocked version"}
+		}
+		// agents never downgrade: dueUpdate would drop the pick silently
+		if running != "" && !api.NewerVersion(target, running) {
+			return &userError{http.StatusBadRequest, "the device already runs this version or a newer one"}
 		}
 	}
 	return s.auditAction(ctx, actor, "agent_update.request", id, target, func(tx pgx.Tx) error {

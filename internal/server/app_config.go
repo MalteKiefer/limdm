@@ -57,6 +57,10 @@ func (s *Server) apiConfigItemTemplate(w http.ResponseWriter, r *http.Request, c
 		} else {
 			it, err = s.sourceTemplate(ctx, device, q.Get("file"), q.Get("mode"))
 		}
+		if code, msg := errStatus(err); code != 0 {
+			problem(w, code, msg)
+			return
+		}
 		if err != nil {
 			problem(w, http.StatusNotFound, "nothing to take over from this device")
 			return
@@ -376,8 +380,8 @@ func (s *Server) apiConfigItemPreview(w http.ResponseWriter, r *http.Request, c 
 		s.apiFail(w, invalid(itemField(it, err), err))
 		return
 	}
-	if err := s.checkArtifactRefs(ctx, &it); err != nil {
-		s.apiFail(w, invalid("payload", err))
+	if err := checkArtifactRefs(ctx, s.db, &it); err != nil {
+		s.apiFail(w, err)
 		return
 	}
 	p, err := s.itemPreview(ctx, it)

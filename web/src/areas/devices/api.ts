@@ -51,6 +51,16 @@ export function useTimeline(id: string, kind = '', limit = 50) {
   })
 }
 
+/** The timeline entry of a queued command, polled until it has a result. */
+export const useCommandEntry = (id: string, cmd?: number) =>
+  useQuery({
+    queryKey: [...keys.timeline(id, 'command'), 'entry', cmd],
+    enabled: cmd != null,
+    refetchInterval: (q) => (q.state.error || (q.state.data && !['pending', 'sent'].includes(q.state.data.status)) ? false : 5000),
+    queryFn: () =>
+      unwrap(api.GET('/api/v1/devices/{id}/timeline', { params: { path: { id }, query: { kind: 'command' as never, limit: 50 } } })).then((p) => p.items.find((e) => e.id === String(cmd)) ?? null),
+  })
+
 export const useShellSessions = (id: string) =>
   useQuery({ queryKey: keys.shells(id), queryFn: () => unwrap(api.GET('/api/v1/devices/{id}/shell-sessions', { params: { path: { id } } })).then((p) => p.items) })
 

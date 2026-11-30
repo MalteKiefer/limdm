@@ -402,8 +402,8 @@ func (d Declaration) apply(p *Policy) error {
 		default:
 			bad("mode must be off, security or all (or empty with rules)")
 		}
-		if (u.Mode == "security" || u.Mode == "all" || u.SnapRefresh == "window") && !windowRe.MatchString(u.Window) {
-			bad("window must be HH:MM-HH:MM")
+		if (u.Mode == "security" || u.Mode == "all" || u.SnapRefresh == "window") && !validWindow(u.Window) {
+			bad("window must be HH:MM-HH:MM with different start and end")
 		}
 		if err := validDays(u.Days); err != nil {
 			bad("%v", err)
@@ -412,7 +412,7 @@ func (d Declaration) apply(p *Policy) error {
 			if err := r.validate(sourcesOf(u.Rules[:i])); err != nil {
 				bad("%v", err)
 			}
-			if r.Mode != "off" && r.Window == "" && !windowRe.MatchString(u.Window) {
+			if r.Mode != "off" && r.Window == "" && !validWindow(u.Window) {
 				bad("rules: %s needs a window, its own or the declaration's", r.Source)
 			}
 		}
@@ -444,6 +444,9 @@ func (d Declaration) apply(p *Policy) error {
 			if !pkgRe.MatchString(n) {
 				bad("invalid package name %q", n)
 			}
+		}
+		if n, ok := inBoth(p.Packages.Install, p.Packages.Remove); ok {
+			bad("%q is in install and remove", n)
 		}
 	case TypeServices:
 		if err := strict(d.Payload, &p.Services); err != nil {
@@ -879,8 +882,12 @@ type Repo struct {
 	Components string `json:"components,omitempty"`
 	KeyFile    string `json:"key_file,omitempty"` // keyring the source is pinned to
 	Enabled    bool   `json:"enabled"`
-	Signed     bool   `json:"signed"`
-	File       string `json:"file"`
+	Signed     bool   `json:"signed"` // apt signed-by, rpm gpgcheck=1 (older agents only send this)
+	// Check is how packages are verified: pinned (apt signed-by), global
+	// (every trusted key; rpm always), metadata (repo_gpgcheck only) or
+	// none (apt trusted=yes, rpm without gpgcheck).
+	Check string `json:"check,omitempty"`
+	File  string `json:"file"`
 }
 
 type Disk struct {
@@ -1081,7 +1088,20 @@ type SoftwareRemove struct {
 	Kind         string `json:"kind"`                   // package | snap | flatpak | appimage
 	Name         string `json:"name"`                   // package, snap or Flatpak ID; for an AppImage its path
 	Installation string `json:"installation,omitempty"` // Flatpak: system or a user name
+	// Also are the additional packages (dependents) the admin confirmed
+	// after a refusal listed them: the agent removes them along when its
+	// new simulation takes no package outside this list. Older agents
+	// ignore it and refuse again.
+	Also []string `json:"also,omitempty"`
 }
+
+// The lines a software_remove result carries when the removal would take
+// more packages than requested: the requested package, then the others,
+// space separated. The console offers to remove all of them.
+const (
+	RemoveRequestedPrefix = "removal requested: "
+	AlsoRemovesPrefix     = "also removes: "
+)
 
 var (
 	pkgNameRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_:-]{0,127}$`)
@@ -1089,6 +1109,14 @@ var (
 )
 
 func (r SoftwareRemove) Validate() error {
+	if len(r.Also) > 0 && r.Kind != "package" || len(r.Also) > 500 {
+		return errors.New("additional packages only for a package, at most 500")
+	}
+	for _, p := range r.Also {
+		if !pkgNameRe.MatchString(p) {
+			return errors.New("invalid package name")
+		}
+	}
 	switch r.Kind {
 	case "package", "snap":
 		if !pkgNameRe.MatchString(r.Name) {
@@ -1216,16 +1244,24 @@ type CheckinResponse struct {
 func NewerVersion(a, b string) bool { return CompareVersions(a, b) > 0 }
 
 // CompareVersions compares dotted numeric versions; a leading "v" and any
-// suffix after "-", "+" or "~" are ignored.
+// suffix after "-", "+" or "~" are ignored, except a SemVer prerelease
+// ("-rc.1", "-beta"), which ranks below the plain version. Build metadata
+// ("+x") and git describe suffixes ("-3-gabc123", "-dirty") stay equal.
 func CompareVersions(a, b string) int {
-	norm := func(s string) []string {
+	norm := func(s string) ([]string, string) {
 		s = strings.TrimPrefix(s, "v")
+		pre := ""
 		if i := strings.IndexAny(s, "-+~"); i >= 0 {
+			if suffix, _, _ := strings.Cut(s[i:], "+"); len(suffix) > 1 && suffix[0] == '-' &&
+				(suffix[1] < '0' || suffix[1] > '9') && !strings.HasPrefix(suffix, "-dirty") {
+				pre = suffix[1:]
+			}
 			s = s[:i]
 		}
-		return strings.Split(s, ".")
+		return strings.Split(s, "."), pre
 	}
-	pa, pb := norm(a), norm(b)
+	pa, preA := norm(a)
+	pb, preB := norm(b)
 	for i := 0; i < max(len(pa), len(pb)); i++ {
 		var x, y int
 		if i < len(pa) {
@@ -1241,7 +1277,30 @@ func CompareVersions(a, b string) int {
 			return -1
 		}
 	}
-	return 0
+	switch {
+	case preA == preB:
+		return 0
+	case preA == "":
+		return 1
+	case preB == "":
+		return -1
+	}
+	return strings.Compare(preA, preB)
+}
+
+// validWindow: "HH:MM-HH:MM" with different ends; equal ends would be a
+// window that never opens.
+func validWindow(w string) bool { return windowRe.MatchString(w) && w[:5] != w[6:] }
+
+// inBoth returns a name listed in both a and b: the agent would install and
+// remove it in every cycle.
+func inBoth(a, b []string) (string, bool) {
+	for _, n := range a {
+		if slices.Contains(b, n) {
+			return n, true
+		}
+	}
+	return "", false
 }
 
 // shellUnits may not be enabled through a services declaration:

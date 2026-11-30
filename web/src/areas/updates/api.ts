@@ -15,6 +15,7 @@ export const keys = {
   cve: (id: string) => ['updates', 'fleet', 'cve', id] as const,
   versions: (name: string) => ['updates', 'versions', name] as const,
   device: (id: string) => ['devices', 'updates', id] as const,
+  feeds: ['updates', 'feeds'] as const,
 }
 
 export const useRings = () =>
@@ -107,10 +108,29 @@ export function useWaveStart() {
   })
 }
 
-/** State of the Debian and Ubuntu security data imports; polled while one runs. */
-export const useFeeds = () => useQuery({ queryKey: ['updates', 'feeds'], queryFn: () => unwrap(api.GET('/api/v1/updates/cve-feeds')), refetchInterval: (q) => (q.state.data?.running ? 5000 : false) })
+const fetchFeeds = () => unwrap(api.GET('/api/v1/updates/cve-feeds'))
+type Feeds = Awaited<ReturnType<typeof fetchFeeds>>
+
+/** State of the Debian and Ubuntu security data imports; polled while one runs. When an import ends the fleet view (KPIs, CVEs) is loaded again. */
+export function useFeeds() {
+  const qc = useQueryClient()
+  return useQuery({
+    queryKey: keys.feeds,
+    queryFn: async () => {
+      const was = qc.getQueryData<Feeds>(keys.feeds)?.running
+      const next = await fetchFeeds()
+      if (was && !next.running) void qc.invalidateQueries({ queryKey: keys.fleet })
+      return next
+    },
+    refetchInterval: (q) => (q.state.data?.running ? 5000 : false),
+  })
+}
 
 export function useFeedsRefresh() {
-  const done = useDone()
-  return useMutation({ mutationFn: () => unwrap(api.POST('/api/v1/updates/cve-feeds/refresh')), onSuccess: done })
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => unwrap(api.POST('/api/v1/updates/cve-feeds/refresh')),
+    // the import starts in the background: mark it running so useFeeds polls until it ends, then reloads the fleet view
+    onSuccess: () => qc.setQueryData<Feeds>(keys.feeds, (d) => d && { ...d, running: true }),
+  })
 }

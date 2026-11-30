@@ -110,6 +110,9 @@ type DesktopRequest struct {
 	UUID       string `json:"uuid,omitempty"`
 	Passphrase string `json:"passphrase,omitempty"`
 	Logs       bool   `json:"logs,omitempty"` // info: attach the journal lines (two journalctl runs, so only on request)
+	// Also (app-remove) are the additional packages the user confirmed
+	// after a refusal listed them.
+	Also []string `json:"also,omitempty"`
 
 	remote bool // set by the socket handler: the peer runs in a remote (SSH) session
 }
@@ -136,6 +139,9 @@ type DesktopResponse struct {
 	Hits     []DesktopHit       `json:"hits,omitempty"`      // search
 	SSO      *SSOStatus         `json:"sso,omitempty"`       // sso-status, sso-confirm
 	RebootAt string             `json:"reboot_at,omitempty"` // reboot-defer: the new restart time
+	// Also (app-remove) refuses a removal that would take these packages
+	// too; asking again with them in DesktopRequest.Also removes them.
+	Also []string `json:"also,omitempty"`
 }
 
 // SSOStatus tells the desktop app whether the user's company account needs a
@@ -443,7 +449,7 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		if u, err := user.LookupId(name); err == nil {
 			name = u.Username
 		}
-		return d.a.storeAction(strings.TrimPrefix(req.Op, "app-"), req.App, name, req.Note)
+		return d.a.storeAction(strings.TrimPrefix(req.Op, "app-"), req.App, name, req.Note, req.Also)
 	case "shell-end":
 		if !d.a.endShell("ended on the device by uid " + itoa(uid)) {
 			return DesktopResponse{Error: "no remote support session is running"}

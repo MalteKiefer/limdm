@@ -9,6 +9,7 @@ import { useMemo, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
 import { Field } from '../../components/form'
+import { Confirm } from '../../components/settingsform'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { toast } from '../../components/toast'
 import { Badge, Card, Modal, PageHeader, Segmented, Switch } from '../../components/ui'
@@ -317,6 +318,7 @@ function RemotesView() {
   const rs = useRemotes()
   const sw = useSoftware()
   const [edit, setEdit] = useState<Remote>()
+  const [unmanage, setUnmanage] = useState<string>()
   if (rs.error) return <ErrorState error={rs.error} onRetry={() => void rs.refetch()} />
   if (!rs.data) return <LoadingState rows={5} />
   const op = (name: string, o: 'allow' | 'block' | 'filter' | 'unmanage') => sw.remoteOp.mutate({ name, op: o }, { onSuccess: () => toast(t('config.remoteSaved', { name })), onError: (e) => toast(errorText(e), 'error') })
@@ -354,7 +356,7 @@ function RemotesView() {
                   <button type="button" className="btn" onClick={() => setEdit(r)}>
                     {t('config.edit')}
                   </button>
-                  <button type="button" className="btn btn-ghost text-bad" aria-label={t('config.unmanage', { name: r.name })} onClick={() => op(r.name, 'unmanage')}>
+                  <button type="button" className="btn btn-ghost text-bad" aria-label={t('config.unmanage', { name: r.name })} onClick={() => setUnmanage(r.name)}>
                     <Trash2 size={14} aria-hidden />
                   </button>
                 </span>
@@ -363,6 +365,19 @@ function RemotesView() {
           ))}
         </ul>
       </Card>
+      <Confirm
+        open={!!unmanage}
+        onClose={() => setUnmanage(undefined)}
+        title={t('config.unmanage', { name: unmanage ?? '' })}
+        body={t('config.unmanageBody')}
+        confirm={t('config.unmanage', { name: unmanage ?? '' })}
+        danger
+        busy={sw.remoteOp.isPending}
+        onConfirm={() => {
+          op(unmanage!, 'unmanage')
+          setUnmanage(undefined)
+        }}
+      />
       {found.length > 0 && (
         <Card title={t('config.foundRemotes')} sub={t('config.foundRemotesSub')} bodyClass="!px-0 !pb-1">
           <ul className="divide-y divide-line">
@@ -498,7 +513,7 @@ function SettingsView() {
 
 // ---- app editor ----
 
-type Form = {
+export type Form = {
   id: string
   name: string
   summary: string
@@ -520,26 +535,54 @@ type Form = {
   rpmUrl: string
   rpmKey: string
   rpmSigned: boolean
+  // what the form does not edit goes back unchanged: the repositories it
+  // shows (name, key_file), other repositories (openSUSE, more of a family)
+  // and further sources
+  debBase?: Repo
+  rpmBase?: Repo
+  extraRepos: Repo[]
+  extraSources: Source[]
 }
 
-function toForm(a?: CatalogApp): Form {
-  const f: Form = { id: a?.id ?? '', name: a?.name ?? '', summary: a?.summary ?? '', category: a?.category ?? '', mode: (a?.mode as Mode) ?? 'available', enabled: a?.enabled ?? true, flatpak: '', remote: 'flathub', debian: '', fedora: '', prefer: 'flatpak', detect: (a?.detect ?? []).join(' '), scope: a?.scope ?? [], repoName: '', debUrl: '', debSuite: '', debComponents: '', debKey: '', rpmUrl: '', rpmKey: '', rpmSigned: false }
+type Source = CatalogApp['sources'][number]
+type Repo = NonNullable<Source['repos']>[number]
+
+export function toForm(a?: CatalogApp): Form {
+  const f: Form = { id: a?.id ?? '', name: a?.name ?? '', summary: a?.summary ?? '', category: a?.category ?? '', mode: (a?.mode as Mode) ?? 'available', enabled: a?.enabled ?? true, flatpak: '', remote: 'flathub', debian: '', fedora: '', prefer: 'flatpak', detect: (a?.detect ?? []).join(' '), scope: a?.scope ?? [], repoName: '', debUrl: '', debSuite: '', debComponents: '', debKey: '', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [] }
+  let flatpak = false
+  let pkg = false
   ;(a?.sources ?? []).forEach((s, i) => {
-    if (s.kind === 'flatpak') {
+    if (s.kind === 'flatpak' && !flatpak) {
+      flatpak = true
       f.flatpak = s.flatpak ?? ''
       f.remote = s.remote || 'flathub'
-    } else {
+    } else if (s.kind === 'package' && !pkg) {
+      pkg = true
       f.debian = s.debian ?? ''
       f.fedora = s.fedora ?? ''
       if (i === 0) f.prefer = 'package'
       for (const r of s.repos ?? []) {
-        f.repoName = r.name ?? ''
-        if (r.family === 'debian') Object.assign(f, { debUrl: r.url ?? '', debSuite: r.suites ?? '', debComponents: r.components ?? '', debKey: (r.key ?? '').trim() })
-        else Object.assign(f, { rpmUrl: r.url ?? '', rpmKey: (r.key ?? '').trim(), rpmSigned: !!r.signed_metadata })
+        if (r.family === 'debian' && !f.debBase) {
+          f.debBase = r
+          f.repoName ||= r.name ?? ''
+          Object.assign(f, { debUrl: r.url ?? '', debSuite: r.suites ?? '', debComponents: r.components ?? '', debKey: (r.key ?? '').trim() })
+        } else if (r.family === 'fedora' && !f.rpmBase) {
+          f.rpmBase = r
+          f.repoName ||= r.name ?? ''
+          Object.assign(f, { rpmUrl: r.url ?? '', rpmKey: (r.key ?? '').trim(), rpmSigned: !!r.signed_metadata })
+        } else f.extraRepos.push(r)
       }
-    }
+    } else f.extraSources.push(s)
   })
   return f
+}
+
+/** A repository the form shows: the stored one with the edited fields; a key_file stays until a key is pasted. */
+function formRepo(base: Repo | undefined, name: string, edited: Repo): Repo {
+  const r: Repo = { ...base, name: base?.name || name, ...edited }
+  if (r.key) delete r.key_file
+  else delete r.key
+  return r
 }
 
 /** The catalog app as the API takes it; packages first, vendor repository named after the app. */
@@ -547,10 +590,11 @@ export function fromForm(f: Form, icon?: string, removeIcon?: boolean): CatalogA
   const words = (s: string) => s.split(/\s+/).filter(Boolean)
   const srcs: CatalogAppInput['sources'] = []
   if (f.flatpak.trim()) srcs.push({ kind: 'flatpak', flatpak: f.flatpak.trim(), ...(f.remote && f.remote !== 'flathub' ? { remote: f.remote } : {}) })
-  const repos = []
+  const repos: Repo[] = []
   const repoName = f.repoName || f.id
-  if (f.debUrl.trim()) repos.push({ name: repoName, family: 'debian', url: f.debUrl.trim(), suites: f.debSuite.trim(), components: f.debComponents.trim(), key: f.debKey.trim() })
-  if (f.rpmUrl.trim()) repos.push({ name: repoName, family: 'fedora', url: f.rpmUrl.trim(), key: f.rpmKey.trim(), signed_metadata: f.rpmSigned })
+  if (f.debUrl.trim()) repos.push(formRepo(f.debBase, repoName, { family: 'debian', url: f.debUrl.trim(), suites: f.debSuite.trim(), components: f.debComponents.trim(), key: f.debKey.trim() }))
+  if (f.rpmUrl.trim()) repos.push(formRepo(f.rpmBase, repoName, { family: 'fedora', url: f.rpmUrl.trim(), key: f.rpmKey.trim(), signed_metadata: f.rpmSigned }))
+  repos.push(...f.extraRepos)
   const deb = words(f.debian).join(' ')
   const rpm = words(f.fedora).join(' ')
   if (deb || rpm) {
@@ -558,6 +602,7 @@ export function fromForm(f: Form, icon?: string, removeIcon?: boolean): CatalogA
     if (f.prefer === 'package') srcs.unshift(pkg)
     else srcs.push(pkg)
   }
+  srcs.push(...f.extraSources)
   return { id: f.id.trim(), name: f.name.trim(), summary: f.summary.trim(), category: f.category.trim(), mode: f.mode, enabled: f.enabled, sources: srcs, detect: words(f.detect), scope: f.scope, ...(icon ? { icon } : {}), remove_icon: !!removeIcon }
 }
 
@@ -584,6 +629,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
   const [f, setF] = useState(initial)
   const [icon, setIcon] = useState<string>()
   const [removeIcon, setRemoveIcon] = useState(false)
+  const [iconInput, setIconInput] = useState(0) // a new key empties the file input
   const [err, setErr] = useState<string>()
   const [confirm, setConfirm] = useState(false)
   const isNew = !app
@@ -731,6 +777,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
             <label className="btn w-fit cursor-pointer">
               {t('config.uploadIcon')}
               <input
+                key={iconInput}
                 type="file"
                 accept="image/png"
                 className="sr-only"
@@ -774,11 +821,20 @@ function AppEditor({ app }: { app?: CatalogApp }) {
         <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 backdrop-blur lg:left-[var(--sb,244px)]">
           <div className="mx-auto flex max-w-[1600px] items-center justify-end gap-2 px-4 py-2.5 lg:px-6">
             <span className="mr-auto text-body text-muted">{t('config.appSaveHint')}</span>
-            <button type="button" className="btn" onClick={() => setF(initial)}>
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setF(initial)
+                setIcon(undefined)
+                setRemoveIcon(false)
+                setIconInput((n) => n + 1)
+              }}
+            >
               {t('form.discard')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={!valid || sw.saveApp.isPending}>
-              {t(f.mode === 'required' && me.four_eyes ? 'config.submitApproval' : 'common.save')}
+              {t((f.mode === 'required' || f.debUrl.trim() || f.rpmUrl.trim() || f.extraRepos.length > 0 || f.extraSources.some((x) => (x.repos ?? []).length > 0)) && me.four_eyes ? 'config.submitApproval' : 'common.save')}
             </button>
           </div>
         </div>

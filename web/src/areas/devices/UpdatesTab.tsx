@@ -2,7 +2,7 @@
 // run per source, pending updates with versions, and the rollback actions
 // (hold a package, downgrade it: Debian family and dnf, four eyes).
 import { Link } from '@tanstack/react-router'
-import { Lock, LockOpen, PackageCheck, Undo2 } from 'lucide-react'
+import { Lock, LockOpen, PackageCheck, TriangleAlert, Undo2 } from 'lucide-react'
 import { useState } from 'react'
 import { useCan } from '../../api/me'
 import { Field } from '../../components/form'
@@ -19,7 +19,8 @@ import type { DeviceDetail } from './api'
 
 export function UpdatesTab({ d }: { d: DeviceDetail }) {
   const t = useT()
-  const admin = useCan('admin')
+  // retired and wiped devices take no commands (the server answers 409)
+  const admin = useCan('admin') && !d.retired && !d.wiped_at
   const u = useDeviceUpdates(d.id)
   const run = useRun({ id: d.id, hostname: d.hostname, detail: d })
   const [act, setAct] = useState<{
@@ -136,6 +137,11 @@ export function UpdatesTab({ d }: { d: DeviceDetail }) {
             }))}
             empty=""
           />
+        ) : status?.pending_error ? (
+          // the query failed: an empty list says nothing about the device being current
+          <EmptyState icon={TriangleAlert} title={t('updates.dev.failed')}>
+            <span className="font-mono text-meta break-all text-bad">{status.pending_error}</span>
+          </EmptyState>
         ) : (
           <EmptyState icon={PackageCheck} title={t('updates.dev.none')}>
             {reports ? t('updates.dev.noneBody') : t('updates.dev.noReport')}

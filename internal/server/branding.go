@@ -34,6 +34,9 @@ func validLogo(b []byte) error {
 	if cfg.Width > 1024 || cfg.Height > 1024 || cfg.Width < 16 || cfg.Height < 16 {
 		return errors.New("logo: 16 to 1024 pixels per side")
 	}
+	if _, err := png.Decode(bytes.NewReader(b)); err != nil { // the whole file: a truncated one shows broken
+		return errors.New("logo: PNG file required")
+	}
 	return nil
 }
 

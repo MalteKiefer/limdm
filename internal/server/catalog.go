@@ -256,10 +256,12 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 	if err != nil {
 		return nil, err
 	}
-	// app -> Status and Install. Install holds only until the agent reported
+	// app -> Status and Install, also from approved Flatpak requests that
+	// created or linked the app (no age limit, unlike the Requests list
+	// below). Install holds only until the agent reported
 	// the app installed: the install runs once, a removal by the user is final.
 	reqs := map[string]api.RequestState{}
-	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (app) app, status, install AND status='approved' AND install_state <> 'installed' FROM catalog_requests WHERE device_id=$1 AND app IS NOT NULL AND flatpak=''
+	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (app) app, status, install AND status='approved' AND install_state <> 'installed' FROM catalog_requests WHERE device_id=$1 AND app IS NOT NULL AND (flatpak='' OR status='approved')
 		ORDER BY app, created_at DESC`, deviceID)
 	if err != nil {
 		return nil, err
@@ -289,8 +291,23 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 			reqs[r.App] = r
 		}
 	}
+	// a pilot copy stands for its original blueprint, whose scoped apps its
+	// devices keep (app_config_pilot.go)
+	inChain := make([]int64, 0, len(chain))
+	for _, b := range chain {
+		inChain = append(inChain, b.ID)
+	}
+	rows, err = tx.Query(ctx, `SELECT DISTINCT blueprint_id FROM blueprint_pilots WHERE pilot_id = ANY($1)`, inChain)
+	if err != nil {
+		return nil, err
+	}
+	orig, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		return nil, err
+	}
+	inChain = append(inChain, orig...)
 	for _, a := range apps {
-		if len(a.Scope) > 0 && !slices.ContainsFunc(chain, func(b blueprintRec) bool { return slices.Contains(a.Scope, b.ID) }) {
+		if len(a.Scope) > 0 && !slices.ContainsFunc(inChain, func(id int64) bool { return slices.Contains(a.Scope, id) }) {
 			continue
 		}
 		app := a.CatalogApp
@@ -399,7 +416,7 @@ func (s *Server) fetchIcons(ctx context.Context) {
 			meta, icon, err := s.flathubApp(ctx, src.Flatpak)
 			if err != nil { // not on Flathub with metadata; the icon may still be in the repository
 				meta = api.CatalogApp{}
-				if png, err := getBytes(ctx, "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/"+src.Flatpak+".png", maxLogo); err == nil && validLogo(png) == nil {
+				if png, err := getBytes(ctx, "https://dl.flathub.org/repo/appstream/x86_64/icons/128x128/"+src.Flatpak+".png", maxLogo+1); err == nil && validLogo(png) == nil {
 					icon = png
 				}
 			}

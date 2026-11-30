@@ -269,6 +269,7 @@ export default {
   'config.allow': 'Autoriser',
   'config.block': 'Bloquer',
   'config.unmanage': 'Ne plus gérer {name}',
+  'config.unmanageBody': 'Les appareils retirent le filtre de catalogue de ce remote, les apps du catalogue qui en viennent ne s’installent plus et, avec les seuls remotes gérés, il est désactivé sur tous les appareils.',
   'config.foundRemotes': 'Trouvés sur les appareils',
   'config.foundRemotesSub': 'Remotes que l’IT ne gère pas encore.',
   'config.manageAllowed': 'Gérer comme autorisé',

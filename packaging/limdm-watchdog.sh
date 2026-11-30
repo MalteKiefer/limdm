@@ -3,15 +3,21 @@
 # even when a freshly installed agent binary does not start.
 #
 # Rollback: if an agent update is still unconfirmed 15 minutes after it was
-# started, the previous binary from /var/lib/limdm/rollback is restored and
-# the outcome is left for the agent to report. Then the agent's own watchdog
+# started and its package install ended, the previous binary from
+# /var/lib/limdm/rollback is restored and the outcome is left for the agent
+# to report. Then the agent's own watchdog
 # checks (service enabled and running, watchdog timer) run.
 set -u
 state=/var/lib/limdm
 marker=$state/update-pending.json
 saved=$state/rollback/limdm-agent
 
-if [ -f "$marker" ] && [ $(( $(date +%s) - $(stat -c %Y "$marker") )) -gt 900 ]; then
+# the package install may still wait for the package manager lock: judge it
+# once its transient unit ended, after an hour regardless
+installing() { systemctl list-units --no-legend --state=active,activating 'limdm-agent-update-*' 2>/dev/null | grep -q .; }
+age=0
+[ -f "$marker" ] && age=$(( $(date +%s) - $(stat -c %Y "$marker") ))
+if [ -f "$marker" ] && [ "$age" -gt 900 ] && { [ "$age" -gt 3600 ] || ! installing; }; then
     from=$(sed -n 's/.*"from":"\([^"]*\)".*/\1/p' "$marker")
     to=$(sed -n 's/.*"to":"\([^"]*\)".*/\1/p' "$marker")
     running=$(timeout 10 /usr/bin/limdm-agent version 2>/dev/null || true)

@@ -269,6 +269,7 @@ export default {
   'config.allow': 'Consentire',
   'config.block': 'Bloccare',
   'config.unmanage': 'Non gestire più {name}',
+  'config.unmanageBody': 'I dispositivi tolgono il filtro del catalogo da questo remote, le app del catalogo che ne provengono non si installano più e, con solo remote gestiti, viene disattivato su tutti i dispositivi.',
   'config.foundRemotes': 'Trovati sui dispositivi',
   'config.foundRemotesSub': 'Remote che l’IT non gestisce ancora.',
   'config.manageAllowed': 'Gestire come consentito',

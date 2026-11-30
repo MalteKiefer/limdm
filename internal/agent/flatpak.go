@@ -102,6 +102,13 @@ func parseFlatpakRemotes(out, installation string) []api.FlatpakRemoteInfo {
 	return res
 }
 
+// remoteURLChanged: a remote's repository URL differs from the wanted one.
+// ponytail: a .flatpakrepo URL is not compared, the remote keeps the URL
+// from the file it was added with; compare the file's Url= when it matters.
+func remoteURLChanged(cur, want string) bool {
+	return !strings.HasSuffix(want, ".flatpakrepo") && strings.TrimSuffix(cur, "/") != strings.TrimSuffix(want, "/")
+}
+
 // applyRemote adds or updates a remote in one installation.
 func applyRemote(user *api.Account, r api.FlatpakRemote, existing []api.FlatpakRemoteInfo) error {
 	var cur *api.FlatpakRemoteInfo
@@ -114,7 +121,7 @@ func applyRemote(user *api.Account, r api.FlatpakRemote, existing []api.FlatpakR
 		if _, err := flatpakCmd(user, 5*time.Minute, "remote-add", "--if-not-exists", r.Name, r.URL); err != nil {
 			return err
 		}
-	} else if !strings.HasSuffix(r.URL, ".flatpakrepo") && strings.TrimSuffix(cur.URL, "/") != strings.TrimSuffix(r.URL, "/") {
+	} else if remoteURLChanged(cur.URL, r.URL) {
 		if _, err := flatpakCmd(user, time.Minute, "remote-modify", "--url="+r.URL, r.Name); err != nil {
 			return err
 		}

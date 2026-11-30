@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { enrollConf, installCommand } from './enrolltext'
-import { accountActionable, badParamLine, clipUtf8, utf8Len, connectionState, filterByName, filterRules, firewallHealth, formatAttrs, mayCommand, orderNotices, parseAttrs, parseTags, pkgValue, runningGuests, statusTone, suggestUsername, updatesHealth, usedPct, userError } from './logic'
+import { accountActionable, badParamLine, clipUtf8, utf8Len, connectionState, filterByName, filterRules, firewallHealth, formatAttrs, mayCommand, newerVersion, orderNotices, parseAlsoRemoves, parseAttrs, parseTags, pkgValue, runningGuests, statusTone, suggestUsername, updatesHealth, usedPct, userError } from './logic'
 
 describe('Proxmox VE guests', () => {
   it('counts running and paused VMs and containers, not other workloads', () => {
@@ -105,5 +105,23 @@ describe('devices logic', () => {
     expect(filterRules(rules, 'WEB')).toEqual([rules[0]])
     expect(filterRules(rules, 'public')).toEqual([rules[1]])
     expect(filterRules(rules, 'nope')).toEqual([])
+  })
+})
+
+describe('agent versions', () => {
+  it('compares dotted numbers and ignores suffixes', () => {
+    expect(newerVersion('0.28.1', '0.27.0')).toBe(true)
+    expect(newerVersion('0.10.0', '0.9.9')).toBe(true)
+    expect(newerVersion('0.27.0', '0.27.0-dirty')).toBe(false)
+    expect(newerVersion('0.26.2', '0.27.0')).toBe(false)
+  })
+})
+
+describe('software removal', () => {
+  it('reads the additional packages of a refused removal', () => {
+    const out = 'not removed: removing evince would also remove 2 more packages: gnome-core, libgxps\nremoval requested: evince\nalso removes: gnome-core libgxps'
+    expect(parseAlsoRemoves(out)).toEqual({ requested: 'evince', also: ['gnome-core', 'libgxps'] })
+    expect(parseAlsoRemoves('evince is needed by LiMDM or the system and is not removed')).toBeUndefined()
+    expect(parseAlsoRemoves('removal requested: evince\nalso removes: ')).toBeUndefined()
   })
 })

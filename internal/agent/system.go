@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,8 +39,10 @@ type host struct {
 	cacheMu  sync.Mutex   // guards pkgs
 	aptStale atomic.Bool  // new sources: the next install refreshes the lists (set without pkgMu)
 	aptWarn  atomic.Value // string: apt-get update failed for one repository only (aptEnterpriseOnly)
+	trusted  sync.Map     // key file path -> SHA-256 of the content rpm imported (trustKeys)
 
 	aptUpdated time.Time
+	archSynced time.Time // last pacman -Syu (installLocked, upgrade)
 	pending    pendingCache
 	pkgs       pkgCache
 }
@@ -135,23 +139,77 @@ func hasCmd(name string) bool {
 	return err == nil
 }
 
-// run executes a command with a timeout and returns combined output.
+// killGrace is how long a command that ran out of time has after SIGTERM:
+// package managers finish or roll back their transaction and drop their
+// locks instead of dying mid-way.
+var killGrace = 2 * time.Minute
+
+// pacmanLock is pacman's database lock, left behind when pacman is killed.
+const pacmanLock = "/var/lib/pacman/db.lck"
+
+// run executes a command with a timeout and returns combined output. On
+// timeout the command's process group gets SIGTERM, SIGKILL only after
+// killGrace.
 func run(timeout time.Duration, name string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C")
+	cmd := exec.CommandContext(context.Background(), name, args...) // the timeout is the timer below: SIGTERM first
+	// libzypp waits for its lock like apt's DPkg::Lock::Timeout instead of failing at once
+	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "ZYPP_LOCK_TIMEOUT=300")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // the timeout reaches dpkg and other children too
 	// a background child (a script starting a daemon) keeps the output pipe
-	// open; without a bound, CombinedOutput would wait for it forever
+	// open; without a bound, Wait would wait for it forever
 	cmd.WaitDelay = 5 * time.Second
-	out, err := cmd.CombinedOutput()
+	var buf bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &buf, &buf
+	var err error
+	timedOut := false
+	if err = cmd.Start(); err == nil {
+		done, stopped := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(stopped)
+			t := time.NewTimer(timeout)
+			defer t.Stop()
+			select {
+			case <-done:
+				return
+			case <-t.C:
+			}
+			timedOut = true
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			t.Reset(killGrace)
+			select {
+			case <-done:
+			case <-t.C:
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			}
+		}()
+		err = cmd.Wait()
+		close(done)
+		<-stopped
+	}
+	out := buf.String()
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil // exited fine; a background child it started keeps the output open
 	}
-	if err != nil {
-		return string(out), fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, lastLines(string(out), 5))
+	if timedOut {
+		if name == "pacman" {
+			_ = os.Remove(pacmanLock) // the pacman holding it is gone
+		}
+		err = fmt.Errorf("timed out after %v: %w", timeout, err)
 	}
-	return string(out), nil
+	if err != nil {
+		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, lastLines(out, 5))
+	}
+	return out, nil
+}
+
+// repairDpkg finishes a dpkg run that was interrupted (killed, power
+// loss), which apt refuses to work after ("dpkg was interrupted"). dpkg
+// keeps the journal of a running transaction in /var/lib/dpkg/updates;
+// while another dpkg runs, its lock makes this fail harmlessly.
+func repairDpkg() {
+	if e, _ := os.ReadDir("/var/lib/dpkg/updates"); len(e) > 0 {
+		_, _ = run(30*time.Minute, "dpkg", "--force-confdef", "--force-confold", "--configure", "-a")
+	}
 }
 
 func sh(name string, args ...string) (string, error) { return run(2*time.Minute, name, args...) }
@@ -237,13 +295,24 @@ func (h *host) installedPackages() ([]api.Package, string, error) {
 	}
 	sort.Slice(pkgs, func(i, j int) bool { return pkgs[i].Name < pkgs[j].Name })
 	sum := sha256.New()
-	names := make(map[string]bool, len(pkgs))
 	for _, p := range pkgs {
 		fmt.Fprintf(sum, "%s=%s=%s=%s=%s\n", p.Name, p.Version, p.Arch, p.Source, p.SourceVersion)
-		names[p.Name] = true
 	}
-	h.pkgs = pkgCache{stamp: stamp, list: pkgs, hash: hex.EncodeToString(sum.Sum(nil)), names: names}
+	h.pkgs = pkgCache{stamp: stamp, list: pkgs, hash: hex.EncodeToString(sum.Sum(nil)), names: pkgNames(pkgs)}
 	return pkgs, h.pkgs.hash, nil
+}
+
+// pkgNames is the lookup of isInstalled: every name bare and with its
+// architecture as dpkg (foo:i386) and rpm (glibc.i686) accept it.
+func pkgNames(pkgs []api.Package) map[string]bool {
+	names := make(map[string]bool, 2*len(pkgs))
+	for _, p := range pkgs {
+		names[p.Name] = true
+		if p.Arch != "" {
+			names[p.Name+":"+p.Arch], names[p.Name+"."+p.Arch] = true, true
+		}
+	}
+	return names
 }
 
 func (h *host) nativePackages() ([]api.Package, error) {
@@ -298,15 +367,18 @@ func (h *host) isInstalled(name string) bool {
 	if stamp := h.pkgDBStamp(); stamp != "" && stamp == h.pkgs.stamp {
 		ok := h.pkgs.names[name]
 		h.cacheMu.Unlock()
-		return ok
+		if ok || h.family != "arch" { // pacman -T also knows provided names (cron by cronie)
+			return ok
+		}
+	} else {
+		h.cacheMu.Unlock()
 	}
-	h.cacheMu.Unlock()
 	switch h.family {
 	case "debian":
 		out, err := run(30*time.Second, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}", name)
 		return err == nil && dpkgInstalled(out)
-	case "arch":
-		_, err := run(30*time.Second, "pacman", "-Q", "--", name)
+	case "arch": // a package or a name one provides
+		_, err := run(30*time.Second, "pacman", "-T", "--", name)
 		return err == nil
 	case "alpine":
 		_, err := run(30*time.Second, "apk", "info", "-e", "--", name)
@@ -385,8 +457,16 @@ func (h *host) installLocked(pkgs ...string) error {
 	}
 	var err error
 	switch h.family {
-	case "arch": // -Syu: Arch does not support partial upgrades
-		_, err = run(30*time.Minute, "pacman", append([]string{"-Syu", "--noconfirm", "--needed", "--"}, pkgs...)...)
+	case "arch":
+		// from the databases of the last update run: no full upgrade outside
+		// the update rules. Only when they are too old for these packages (a
+		// mirror dropped the versions they list, a new name), at most daily,
+		// the full upgrade Arch requires with every database sync
+		_, err = run(30*time.Minute, "pacman", append([]string{"-S", "--noconfirm", "--needed", "--"}, pkgs...)...)
+		if err != nil && time.Since(h.archSynced) > 24*time.Hour {
+			h.archSynced = time.Now()
+			_, err = run(2*time.Hour, "pacman", append([]string{"-Syu", "--noconfirm", "--needed", "--"}, pkgs...)...)
+		}
 	case "alpine":
 		_, err = run(30*time.Minute, "apk", append([]string{"add", "--no-interactive", "--"}, pkgs...)...)
 	case "suse":
@@ -398,27 +478,161 @@ func (h *host) installLocked(pkgs ...string) error {
 }
 
 func (h *host) remove(pkgs ...string) error {
+	_, err := h.removeConfirmed(nil, pkgs...)
+	return err
+}
+
+// removeConfirmed removes pkgs and, when the simulation shows the package
+// manager would take more, those packages too, but only when every one of
+// them is in confirmed (what an admin or the user saw and accepted). It
+// returns those additional packages.
+func (h *host) removeConfirmed(confirmed []string, pkgs ...string) ([]string, error) {
 	if len(pkgs) == 0 {
-		return nil
+		return nil, nil
 	}
 	h.pkgMu.Lock()
 	defer h.pkgMu.Unlock()
-	if h.family == "debian" {
-		_, err := aptGet(30*time.Minute, append([]string{"remove", "-y", "-q", "-o", "DPkg::Lock::Timeout=300", "--"}, pkgs...)...)
-		return err
+	more, err := h.removeGuard(pkgs, confirmed)
+	if err != nil {
+		return nil, err
 	}
-	var err error
+	// the simulated set named explicitly: nothing else goes
+	all := append(slices.Clone(pkgs), more...)
 	switch h.family {
+	case "debian":
+		_, err = aptGet(30*time.Minute, append([]string{"remove", "-y", "-q", "-o", "DPkg::Lock::Timeout=300", "--"}, all...)...)
 	case "arch":
-		_, err = run(30*time.Minute, "pacman", append([]string{"-R", "--noconfirm", "--"}, pkgs...)...)
-	case "alpine":
-		_, err = run(30*time.Minute, "apk", append([]string{"del", "--no-interactive", "--"}, pkgs...)...)
+		_, err = run(30*time.Minute, "pacman", append([]string{"-R", "--noconfirm", "--"}, all...)...)
+	case "alpine": // as simulated; apk also purges the dependencies nothing needs any more
+		_, err = run(30*time.Minute, "apk", append([]string{"del", "--no-interactive", "-r", "--"}, pkgs...)...)
 	case "suse":
-		_, err = zypper(30*time.Minute, append([]string{"remove", "--"}, pkgs...)...)
+		_, err = zypper(30*time.Minute, append([]string{"remove", "--"}, all...)...)
 	default:
-		_, err = run(30*time.Minute, "dnf", append([]string{"remove", "-y", "-q", "--"}, pkgs...)...)
+		_, err = run(30*time.Minute, "dnf", append([]string{"remove", "-y", "-q", "--"}, all...)...)
 	}
-	return err
+	return more, err
+}
+
+// alsoRemoves refuses a removal that would take more packages than
+// requested (dependents, on Fedora and Alpine also dependencies nothing
+// needs any more). The console, the desktop app and the CLI show More and
+// offer to remove them after a confirmation.
+type alsoRemoves struct{ Pkgs, More []string }
+
+func (e *alsoRemoves) Error() string {
+	return fmt.Sprintf("not removed: removing %s would also remove %d more packages: %s",
+		strings.Join(e.Pkgs, ", "), len(e.More), strings.Join(e.More, ", "))
+}
+
+// removeSim simulates removing pkgs with the family's package manager;
+// replaced in tests.
+var removeSim = func(family string, pkgs []string) (string, error) {
+	switch family {
+	case "debian":
+		return aptSim(append([]string{"remove", "--"}, pkgs...)...)
+	case "arch": // -c: with everything depending on them, as a list of names
+		return run(5*time.Minute, "pacman", append([]string{"-Rc", "--print", "--print-format", "%n", "--"}, pkgs...)...)
+	case "alpine":
+		return run(5*time.Minute, "apk", append([]string{"del", "-r", "--simulate", "--"}, pkgs...)...)
+	case "suse":
+		return zypper(5*time.Minute, append([]string{"remove", "--dry-run", "--"}, pkgs...)...)
+	}
+	// --assumeno shows the transaction and exits 1
+	return run(5*time.Minute, "dnf", append([]string{"remove", "--assumeno", "--disablerepo=*", "--"}, pkgs...)...)
+}
+
+// simRemovals lists the packages a removeSim output removes.
+func simRemovals(family, out string) []string {
+	var names []string
+	lines := strings.Split(out, "\n")
+	switch family {
+	case "debian":
+		names = aptRemovals(out)
+	case "arch":
+		for _, l := range lines {
+			if f := strings.Fields(l); len(f) == 1 {
+				names = append(names, f[0])
+			}
+		}
+	case "alpine": // "(1/2) Purging name (1.0-r0)"
+		for _, l := range lines {
+			if _, rest, ok := strings.Cut(l, " Purging "); ok {
+				if f := strings.Fields(rest); len(f) > 0 {
+					names = append(names, f[0])
+				}
+			}
+		}
+	case "suse": // "The following 2 packages are going to be REMOVED:", then indented names
+		in := false
+		for _, l := range lines {
+			switch {
+			case strings.Contains(l, "going to be REMOVED:"):
+				in = true
+			case !in:
+			case strings.HasPrefix(l, " ") && strings.TrimSpace(l) != "":
+				names = append(names, strings.Fields(l)...)
+			default:
+				in = false
+			}
+		}
+	default: // dnf 4 and 5: indented rows under "Removing:", "Removing dependent packages:", ...
+		in, wrapped := false, false
+		for _, l := range lines {
+			t := strings.TrimSpace(l)
+			switch {
+			case strings.HasPrefix(t, "Removing") && strings.HasSuffix(t, ":"):
+				in = true
+				continue
+			case t == "" || !strings.HasPrefix(l, " "):
+				in = false
+				continue
+			case !in:
+				continue
+			case wrapped: // the rest of a row whose long name dnf 4 put on its own line
+				wrapped = false
+				continue
+			}
+			f := strings.Fields(t)
+			wrapped = len(f) == 1
+			names = append(names, f[0])
+		}
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
+// removeGuard refuses a removal of protected packages. It simulates the
+// removal: apt-get, dnf and zypper take dependent packages along silently
+// (the agent itself, a desktop meta package), pacman -Rc and apk del -r
+// list them. A protected package among them refuses, others not in
+// confirmed refuse with alsoRemoves; else it returns them.
+func (h *host) removeGuard(pkgs, confirmed []string) ([]string, error) {
+	for _, p := range pkgs {
+		if protectedPackage(p) {
+			return nil, fmt.Errorf("%s is needed by LiMDM or the system and is not removed", p)
+		}
+	}
+	out, err := removeSim(h.family, pkgs)
+	took := simRemovals(h.family, out)
+	if err != nil && (len(took) == 0 || slices.Contains([]string{"debian", "arch", "alpine", "suse"}, h.family)) {
+		return nil, fmt.Errorf("not removed: the simulation failed: %w %s", err, lastLines(out, 3))
+	}
+	var more []string
+	for _, p := range took {
+		if slices.Contains(pkgs, p) {
+			continue
+		}
+		if protectedPackage(p) {
+			return nil, fmt.Errorf("not removed: it would also remove %s, which LiMDM or the system needs", p)
+		}
+		more = append(more, p)
+	}
+	for _, p := range more {
+		if !slices.Contains(confirmed, p) {
+			return nil, &alsoRemoves{Pkgs: pkgs, More: more}
+		}
+	}
+	return more, nil
 }
 
 // upgrade installs OS updates. securityOnly uses unattended-upgrades on
@@ -431,6 +645,7 @@ func (h *host) upgrade(securityOnly bool) (string, error) {
 	h.pending = pendingCache{}
 	switch h.family { // rolling releases have no separate security channel: always everything
 	case "arch":
+		h.archSynced = time.Now()
 		return run(2*time.Hour, "pacman", "-Syu", "--noconfirm")
 	case "alpine":
 		return run(2*time.Hour, "apk", "upgrade", "--update-cache", "--no-interactive")
@@ -471,8 +686,8 @@ func flatpakUpgrade() (string, error) {
 
 func (h *host) rebootRequired() bool {
 	switch h.family {
-	case "debian":
-		return exists("/run/reboot-required")
+	case "debian": // Debian writes the flag only with unattended-upgrades installed
+		return exists("/run/reboot-required") || kernelLinkStale(readTrim("/proc/sys/kernel/osrelease"), "/vmlinuz", "/boot/vmlinuz")
 	case "arch", "alpine":
 		return kernelReplaced()
 	case "suse":
@@ -481,10 +696,14 @@ func (h *host) rebootRequired() bool {
 	if !hasCmd("dnf") {
 		return false
 	}
-	// exit 1 means a reboot is required; any other failure is treated as unknown (false).
-	_, err := run(5*time.Minute, "dnf", "-q", "needs-restarting", "-r")
-	var ee *exec.ExitError
-	return errors.As(err, &ee) && ee.ExitCode() == 1
+	return dnfRebootRequired(run(5*time.Minute, "dnf", "needs-restarting", "-r"))
+}
+
+// dnfRebootRequired reads dnf needs-restarting -r: exit 1 and its message.
+// dnf4 exits 1 on every error too, "No such command" without dnf-plugins-core
+// included; that is unknown (false), not a reboot every night.
+func dnfRebootRequired(out string, err error) bool {
+	return exitCode(err) == 1 && strings.Contains(out, "Reboot is required")
 }
 
 func (h *host) adminGroup() string {
@@ -623,6 +842,18 @@ func commandWithStdin(in string) func(name string, args ...string) (string, erro
 func kernelReplaced() bool {
 	rel := readTrim("/proc/sys/kernel/osrelease")
 	return rel != "" && !exists("/lib/modules/"+rel) && !exists("/usr/lib/modules/"+rel)
+}
+
+// kernelLinkStale: the vmlinuz symlink (linux-update-symlinks points it to
+// the newest installed kernel) names another kernel than the running one.
+// Without the link (do_symlinks = no) nothing is known.
+func kernelLinkStale(running string, links ...string) bool {
+	for _, l := range links {
+		if t, err := os.Readlink(l); err == nil {
+			return running != "" && filepath.Base(t) != "vmlinuz-"+running
+		}
+	}
+	return false
 }
 
 // parsePacmanQ reads "name version" lines of pacman -Q.

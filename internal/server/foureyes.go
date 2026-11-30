@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -113,7 +115,7 @@ func applyItemApproval(ctx context.Context, tx pgx.Tx, a approval, approver stri
 	note := c.Note + fmt.Sprintf(" (approval #%d by %s)", a.ID, approver)
 	if err := writeItem(ictx, tx, a.RequestedBy, note, &c.Item, c.Restore); err != nil {
 		var ue *userError
-		if errors.As(err, &ue) || isUnique(err) {
+		if errors.As(err, &ue) || isUnique(err) || errors.As(err, new(*fieldError)) {
 			return errApproval(firstNonEmpty(errMessage(err), "the item cannot be saved"))
 		}
 		return err
@@ -130,8 +132,10 @@ func errMessage(err error) string {
 // catalogApproval is the payload of a catalog app request (without an
 // uploaded icon; Flathub icons are fetched again after the approval).
 type catalogApproval struct {
-	App catalogRow `json:"app"`
-	New bool       `json:"new"`
+	App        catalogRow `json:"app"`
+	New        bool       `json:"new"`
+	Icon       []byte     `json:"icon,omitempty"` // an uploaded PNG, validated
+	RemoveIcon bool       `json:"remove_icon,omitempty"`
 }
 
 // appNeedsApproval: required apps and apps with a vendor repository install
@@ -151,8 +155,52 @@ func (s *Server) appNeedsApproval(a api.CatalogApp) bool {
 	return false
 }
 
+var errRepoNameTaken = &userError{http.StatusConflict, "A vendor repository with this name but other settings exists already; agents name its files by the name. Use another name."}
+
+// repoNameClash reports two vendor repositories that agents would write to
+// the same files (limdm-app-<name>): one name, both Debian or both rpm
+// (Fedora repositories apply on openSUSE too), and other settings.
+func repoNameClash(a, b api.Repository) bool {
+	if a.Name != b.Name || (a.Family == "debian") != (b.Family == "debian") {
+		return false
+	}
+	a.Family, b.Family = "", ""
+	return a != b
+}
+
+// checkRepoNames refuses vendor repositories of app whose files would
+// overwrite each other's or another catalog app's on devices.
+func checkRepoNames(ctx context.Context, tx pgx.Tx, app catalogRow) error {
+	var own []api.Repository
+	for _, src := range app.Sources {
+		own = append(own, src.Repos...)
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, `SELECT r FROM catalog_apps a, jsonb_array_elements(a.sources) src, jsonb_array_elements(coalesce(src->'repos', '[]'::jsonb)) r
+		WHERE a.slug <> $1`, app.ID)
+	if err != nil {
+		return err
+	}
+	others, err := pgx.CollectRows(rows, pgx.RowTo[api.Repository])
+	if err != nil {
+		return err
+	}
+	for i, r := range own {
+		if slices.ContainsFunc(own[i+1:], func(o api.Repository) bool { return o.Name == r.Name && r.Family != "debian" && o.Family != "debian" }) ||
+			slices.ContainsFunc(others, func(o api.Repository) bool { return repoNameClash(r, o) }) {
+			return errRepoNameTaken
+		}
+	}
+	return nil
+}
+
 // writeCatalogApp inserts or updates an app and signs it.
 func (s *Server) writeCatalogApp(ctx context.Context, tx pgx.Tx, app catalogRow, isNew bool) error {
+	if err := checkRepoNames(ctx, tx, app); err != nil {
+		return err
+	}
 	src, _ := json.Marshal(app.Sources)
 	detect := append([]string{}, app.Detect...)
 	scope := append([]int64{}, app.Scope...)
@@ -187,6 +235,9 @@ func (s *Server) applyCatalogApproval(ctx context.Context, tx pgx.Tx, a approval
 	if err := s.writeCatalogApp(ctx, tx, c.App, c.New); errors.Is(err, errAppExists) {
 		return errApproval("the app exists already or was deleted meanwhile")
 	} else if err != nil {
+		return err
+	}
+	if err := setCatalogIcon(ctx, tx, c.App.ID, c.Icon, c.RemoveIcon); err != nil {
 		return err
 	}
 	src, _ := json.Marshal(c.App.Sources)

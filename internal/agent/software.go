@@ -105,11 +105,19 @@ func (a *Agent) removeSoftware(payload string) (string, error) {
 		if !a.host.isInstalled(r.Name) {
 			return "", fmt.Errorf("package %s is not installed", r.Name)
 		}
-		if protectedPackage(r.Name) {
-			return "", fmt.Errorf("%s is needed by LiMDM or the system and is not removed", r.Name)
-		}
-		if err := a.host.remove(r.Name); err != nil {
+		// refuses protected packages, and more packages than r.Also confirms
+		more, err := a.host.removeConfirmed(r.Also, r.Name)
+		if err != nil {
+			var ar *alsoRemoves
+			if errors.As(err, &ar) { // machine readable lines for the console's confirmation
+				return "", fmt.Errorf("%w\n%s%s\n%s%s", err, api.RemoveRequestedPrefix, r.Name, api.AlsoRemovesPrefix, strings.Join(ar.More, " "))
+			}
 			return "", err
+		}
+		if len(more) > 0 {
+			all := r.Name + " " + strings.Join(more, " ")
+			a.event("removed %s %s on IT's request", "packages", all)
+			return "removed packages " + all, nil
 		}
 	case "snap":
 		if _, err := run(30*time.Minute, "snap", "remove", "--purge", r.Name); err != nil {
@@ -145,6 +153,9 @@ var archKernel = regexp.MustCompile(`^linux(\d{2,3}|-lts|-zen|-hardened|-rt|-cac
 func protectedPackage(name string) bool {
 	switch name {
 	case "limdm-agent", "systemd", "dpkg", "apt", "rpm", "dnf", "pacman", "bash", "coreutils", "sudo", "openssh-server", "openssh", "linux-image-generic", "kernel", "kernel-core", "glibc", "libc6", "osquery", "cryptsetup",
+		// the agent package's dependencies (.goreleaser.yml): removing one removes the agent
+		"util-linux", "cryptsetup-bin", "iproute2", "procps", "procps-ng", "kmod", "gpg", "gnupg", "openssl", "openssl-3",
+		"nftables", "auditd", "audit", "nvme-cli", "hdparm", "shadow", "pacman-contrib", "openrc", "findmnt", "lsblk", "runuser",
 		// Proxmox VE: the stack, its cluster, storage and guests
 		"proxmox-ve", "pve-manager", "pve-cluster", "pve-qemu-kvm", "lxc-pve", "zfsutils-linux", "corosync":
 		return true

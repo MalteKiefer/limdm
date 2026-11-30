@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { Download, FileCode2, KeyRound, MoreHorizontal, Network as NetworkIcon, Package, Plus, ScrollText, ShieldCheck, Terminal, Activity as ActivityIcon, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { api, unwrap } from '../../api/client'
-import { useCan } from '../../api/me'
+import { useCan, useMe } from '../../api/me'
 import { DataGrid, type GridColumn } from '../../components/datagrid'
 import { ScrollHint } from '../../components/layout'
 import { Field } from '../../components/form'
@@ -16,9 +16,15 @@ import { useT, type MessageKey } from '../../i18n'
 import { ago, dateTime, fmt } from '../../i18n/format'
 import { useQueryClient } from '@tanstack/react-query'
 import { useRun, type Dialog } from './actions'
-import { usePackages, useTimeline, type DeviceDetail, type Params, type TimelineEntry } from './api'
+import { useCommandEntry, usePackages, useTimeline, type DeviceDetail, type Params, type TimelineEntry } from './api'
 import { addToken } from '../../lib/query'
-import { accountActionable, checkTone, filterByName, pkgValue, statusTone, usedPct } from './logic'
+import { accountActionable, checkTone, filterByName, parseAlsoRemoves, pkgValue, statusTone, usedPct } from './logic'
+
+/** The software catalog is managed by global accounts without device scope (softwareAPI on the server). */
+function useCatalogAdmin() {
+  const me = useMe()
+  return useCan('admin') && (me.super || !me.tenant) && !me.scope_tags.length && !me.scope_groups.length
+}
 
 type Col = { label: ReactNode; className?: string }
 
@@ -101,8 +107,9 @@ export function SoftwareTab({ d, sub, setSub, open }: { d: DeviceDetail; sub?: s
   )
 }
 
-/** A removal command asked for in the app's dialog first; render dialog once. */
-function useRemove(d: DeviceDetail) {
+/** A removal command asked for in the app's dialog first; render dialog
+ *  once. queued gets the id of the command (none while it awaits approval). */
+function useRemove(d: DeviceDetail, queued?: (id: number) => void) {
   const { run } = useRun({ id: d.id, hostname: d.hostname, detail: d })
   const t = useT()
   const [ask, setAsk] = useState<{ text: string; type: string; params: Params }>()
@@ -118,7 +125,7 @@ function useRemove(d: DeviceDetail) {
         confirm={t('devices.sw.remove')}
         danger
         onConfirm={() => {
-          if (ask) run(ask.type, ask.params)
+          if (ask) run(ask.type, ask.params, (r) => r.id != null && queued?.(r.id))
           setAsk(undefined)
         }}
       />
@@ -131,7 +138,9 @@ function Packages({ d }: { d: DeviceDetail }) {
   const admin = useCan('admin')
   const pk = usePackages(d.id)
   const [q, setQ] = useState('')
-  const { remove, dialog } = useRemove(d)
+  const [last, setLast] = useState<number>() // the removal queued last: its result may list more packages
+  const outcome = useCommandEntry(d.id, last).data
+  const { remove, dialog } = useRemove(d, setLast)
   const rows = useMemo(() => filterByName(pk.data ?? [], q), [pk.data, q])
   const exact = pk.data?.find((p) => p.name === q.trim())
   const columns = useMemo<GridColumn<{ name: string; version: string; arch: string }>[]>(
@@ -171,8 +180,58 @@ function Packages({ d }: { d: DeviceDetail }) {
           </Link>
         )}
       </div>
+      {outcome?.status === 'failed' && <AlsoRemoves d={d} detail={outcome.detail} queued={setLast} />}
       {pk.isPending ? <LoadingState /> : <DataGrid label={t('devices.sw.packages')} data={rows} columns={columns} getRowId={(r) => `${r.name}:${r.arch}:${r.version}`} maxHeight="60dvh" empty={t('devices.sw.noPackages')} />}
       {dialog}
+    </div>
+  )
+}
+
+/** A software_remove the agent refused because the package manager would
+ *  take more packages: the list, and the removal of all of them after a
+ *  confirmation. The agent simulates again and removes nothing beyond the
+ *  confirmed list; protected packages it never removes. */
+function AlsoRemoves({ d, detail, queued }: { d: DeviceDetail; detail: string; queued?: (id: number) => void }) {
+  const t = useT()
+  const admin = useCan('admin')
+  const { run, pending } = useRun({ id: d.id, hostname: d.hostname, detail: d })
+  const [ask, setAsk] = useState(false)
+  const r = parseAlsoRemoves(detail)
+  if (!r) return null
+  const all = [r.requested, ...r.also]
+  const chips = (names: string[]) => (
+    <ul className="mt-1 flex flex-wrap gap-1" aria-label={t('devices.sw.alsoRemovesList')}>
+      {names.map((p) => (
+        <li key={p} className="rounded bg-surface-2 px-1.5 font-mono text-meta">
+          {p}
+        </li>
+      ))}
+    </ul>
+  )
+  return (
+    <div className="mt-1 rounded-md border border-line p-2" data-testid="also-removes">
+      <p className="text-body">{t('devices.sw.alsoRemoves', { name: r.requested, count: r.also.length })}</p>
+      {chips(r.also)}
+      {admin && !d.retired && (
+        <button type="button" className="btn btn-danger mt-2 !h-7 text-meta" disabled={pending} onClick={() => setAsk(true)}>
+          {t('devices.sw.removeAll', { count: all.length })}
+        </button>
+      )}
+      <Confirm
+        open={ask}
+        onClose={() => setAsk(false)}
+        title={t('devices.sw.removeAllConfirm', { name: r.requested, count: r.also.length })}
+        body={d.hostname}
+        confirm={t('devices.sw.removeAll', { count: all.length })}
+        danger
+        onConfirm={() => {
+          run('software_remove', { kind: 'package', name: r.requested, also: r.also.join(' ') }, (c) => c.id != null && queued?.(c.id))
+          setAsk(false)
+        }}
+      >
+        <p className="text-body text-muted">{t('devices.sw.removeAllBody', { name: r.requested })}</p>
+        <div className="max-h-60 overflow-auto">{chips(all)}</div>
+      </Confirm>
     </div>
   )
 }
@@ -181,14 +240,25 @@ function Sources({ d }: { d: DeviceDetail }) {
   const t = useT()
   const admin = useCan('admin')
   const repos = d.inventory.repos ?? []
+  // how a source's packages are verified
+  const check = (c: string) =>
+    c === 'pinned' ? (
+      <Badge tone="ok">{t('devices.sw.pinned')}</Badge>
+    ) : c === 'metadata' ? (
+      <Badge tone="warn">{t('devices.sw.metadataOnly')}</Badge>
+    ) : c === 'none' ? (
+      <Badge tone="bad">{t('devices.sw.unsigned')}</Badge>
+    ) : (
+      <Badge tone="warn">{t('devices.sw.globalKey')}</Badge>
+    )
   return (
     <Card title={t('devices.sw.sources')} sub={t('devices.sw.sourcesSub', { count: repos.length })} id="dv-src">
       <Table
         caption={t('devices.sw.sources')}
         empty={t('devices.sw.noSources')}
         cols={[{ label: t('devices.sw.source') }, { label: 'URL' }, { label: t('devices.sw.suites') }, { label: t('devices.sw.state') }, { label: t('devices.sw.signature') }, ...(admin ? [{ label: '' }] : [])]}
-        rows={repos.map((r) => ({
-          key: r.file + r.name,
+        rows={repos.map((r, i) => ({
+          key: `${i}:${r.file}:${r.url}:${r.suites}`, // apt names every line of a file alike
           cells: [
             <>
               {r.name}
@@ -199,7 +269,7 @@ function Sources({ d }: { d: DeviceDetail }) {
               {r.suites} <span className="text-muted">{r.components}</span>
             </>,
             <Badge tone={r.enabled ? 'ok' : 'off'}>{t(r.enabled ? 'devices.sw.enabled' : 'devices.sw.disabled')}</Badge>,
-            <Badge tone={r.signed ? 'ok' : 'warn'}>{t(r.signed ? 'devices.sw.pinned' : 'devices.sw.globalKey')}</Badge>,
+            check(r.check ?? (r.signed ? 'pinned' : 'global')), // older agents only send signed
             ...(admin
               ? [
                   r.name.startsWith('limdm-') ? (
@@ -226,6 +296,7 @@ function Sources({ d }: { d: DeviceDetail }) {
 function Apps({ d }: { d: DeviceDetail }) {
   const t = useT()
   const admin = useCan('admin') && !d.retired
+  const catalogAdmin = useCatalogAdmin() && !d.retired
   const qc = useQueryClient()
   const inv = d.inventory
   const { remove, dialog } = useRemove(d)
@@ -295,7 +366,7 @@ function Apps({ d }: { d: DeviceDetail }) {
                 <Link to="/config/software/$id" params={{ id: d.catalog_flatpaks[f.id] }}>
                   {t('devices.sw.inCatalog')}
                 </Link>
-              ) : admin ? (
+              ) : catalogAdmin ? (
                 <button type="button" className="btn btn-ghost !h-7 text-meta" onClick={() => void addToCatalog(f.id)}>
                   <Plus size={13} aria-hidden /> {t('devices.sw.addToCatalog')}
                 </button>
@@ -389,7 +460,7 @@ function Catalog({ d }: { d: DeviceDetail }) {
 
 function Requests({ d }: { d: DeviceDetail }) {
   const t = useT()
-  const admin = useCan('admin')
+  const admin = useCatalogAdmin()
   const qc = useQueryClient()
   const decide = (id: number, op: 'approve' | 'deny', install = false) =>
     unwrap(api.POST('/api/v1/software/requests/{id}/{op}', { params: { path: { id, op } }, body: install ? { install } : undefined }))
@@ -908,6 +979,7 @@ function Entry({ e, d }: { e: TimelineEntry; d: DeviceDetail }) {
         <div>
           <span className="font-medium">{t(`devices.type.${e.title}` as MessageKey)}</span> <Badge tone={statusTone(e.status)}>{t(`devices.cstatus.${e.status}` as MessageKey)}</Badge> <span className="text-meta text-muted">#{e.id}</span>
           <Out text={e.detail} label={t('devices.act.output')} />
+          {e.title === 'software_remove' && e.status === 'failed' && <AlsoRemoves d={d} detail={e.detail} />}
         </div>
       )
     case 'script':

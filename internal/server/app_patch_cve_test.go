@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -68,6 +69,16 @@ func TestParseCVEFeeds(t *testing.T) {
 	fx := rec.fixes()
 	if len(fx) != 1 || fx[0].CVE != "CVE-2024-6387" || fx[0].Release != "24.04" || fx[0].Package != "openssh" || fx[0].Severity != "high" {
 		t.Fatalf("%+v", fx)
+	}
+	rec.ID = "USN-7000-1" // a notice: several CVEs, several packages
+	if fx := rec.fixes(); fx != nil {
+		t.Fatalf("notice: %+v", fx)
+	}
+	if got := redactURL("https://svc:tok@mirror.example/t.json?access_token=abc#x"); got != "https://svc:xxxxx@mirror.example/t.json" {
+		t.Errorf("redactURL: %s", got)
+	}
+	if got := fmt.Sprintf("%+v", CVEFeedSettings{KEVURL: "https://m.example/k?token=abc"}.redacted()); strings.Contains(got, "abc") {
+		t.Errorf("redacted: %s", got)
 	}
 	for _, c := range []struct {
 		os, ver, like, base, distro, rel, via string

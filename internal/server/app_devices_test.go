@@ -43,7 +43,10 @@ func TestDeviceFilterAliases(t *testing.T) {
 	if w, err := parseDeviceFilter("status:gesperrt", time.Hour); err != nil || !strings.Contains(w.conds[0], "auto_locked") {
 		t.Fatalf("locked: %v %v", w.conds, err)
 	}
-	for _, bad := range []string{"art:toaster", "status:kaputt"} {
+	if w, err := parseDeviceFilter("updates:security", time.Hour); err != nil || !strings.Contains(w.conds[0], "security updates") {
+		t.Fatalf("updates:security: %v %v", w.conds, err)
+	}
+	for _, bad := range []string{"art:toaster", "status:kaputt", "updates:all"} {
 		if _, err := parseDeviceFilter(bad, time.Hour); err == nil {
 			t.Errorf("%q passed", bad)
 		}

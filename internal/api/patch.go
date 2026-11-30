@@ -48,8 +48,8 @@ func (r UpdateRule) validate(seen []string) error {
 	default:
 		return errors.New("rules: mode must be off, notify or install")
 	}
-	if r.Window != "" && !windowRe.MatchString(r.Window) {
-		return errors.New("rules: window must be HH:MM-HH:MM")
+	if r.Window != "" && !validWindow(r.Window) {
+		return errors.New("rules: window must be HH:MM-HH:MM with different start and end")
 	}
 	if err := validDays(r.Days); err != nil {
 		return fmt.Errorf("rules: %w", err)
