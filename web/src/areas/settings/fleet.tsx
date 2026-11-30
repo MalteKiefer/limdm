@@ -1,7 +1,7 @@
 // Fleet sections: directory (Google Workspace, SCIM, groups to
 // blueprints), network certificates (network CA, CRL token) and agent
-// updates (policy, releases, spread in the fleet).
-import { Ban, Check, Download, FolderTree, RefreshCw, Search, Wifi } from 'lucide-react'
+// updates (releases, spread in the fleet, outdated devices).
+import { Download, FolderTree, RefreshCw, Search, Wifi } from 'lucide-react'
 import { useDeferredValue, useState } from 'react'
 import { z } from '../../lib/zod'
 import { api, unwrap, type Schemas } from '../../api/client'
@@ -14,7 +14,7 @@ import { Badge } from '../../components/ui'
 import { ago, dateTime, fmt } from '../../i18n/format'
 import { useT, type MessageKey } from '../../i18n'
 import { useAction, useAgents, useBlueprintNames, useDirectory, useDirectoryUsers, useNetwork, useSaveSection, useSettings } from './api'
-import { Confirm, Facts, ListField, OnceSecret, SectionHead, SettingsForm, TextField, Toggle } from '../../components/settingsform'
+import { Confirm, Facts, ListField, OnceSecret, SectionHead, SettingsForm, TextField } from '../../components/settingsform'
 
 // ---- directory ----
 
@@ -298,16 +298,16 @@ export function Network() {
 
 // ---- agents ----
 
+// Read only: every release that is not blocked reaches the devices on its
+// own (spread over 6 hours); the only control is the update per device,
+// one at a time or as a bulk action in the device list.
 export function Agents() {
   const t = useT()
   const admin = useCan('admin')
   const q = useAgents()
   const [older, setOlder] = useState(false)
-  const [block, setBlock] = useState('')
   const key = ['settings', 'agents']
-  const policy = useAction(key, (body: Schemas['UpdatePolicy']) => unwrap(api.PUT('/api/v1/agents/policy', { body })))
   const fetchR = useAction(key, () => unwrap(api.POST('/api/v1/agents/fetch')), t('settings.agents.checked'))
-  const release = useAction(key, (v: { version: string; op: 'approve' | 'block' }) => unwrap(api.POST('/api/v1/agents/releases/{version}/{op}', { params: { path: v } })), t('settings.saved'))
   if (q.isPending) return <LoadingState rows={6} />
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   const a = q.data
@@ -323,36 +323,10 @@ export function Agents() {
       cell: (c) => {
         const r = c.row.original
         if (r.blocked) return <span className="flex flex-col"><Badge tone="bad">{t('settings.agents.blocked')}</Badge><span className="text-meta text-muted">{r.blocked_reason}</span></span>
-        if (r.approved_at) return <span className="flex flex-col"><Badge tone="ok">{t('settings.agents.approved')}</Badge><span className="text-meta text-muted">{r.approved_by} · {ago(r.approved_at)}</span></span>
-        return <Badge tone="warn">{t('settings.agents.waiting')}</Badge>
+        return <span className="flex flex-col"><Badge tone="ok">{t('settings.agents.available')}</Badge><span className="text-meta text-muted">{ago(r.fetched_at)}</span></span>
       },
     },
     { id: 'dev', header: t('settings.agents.devices'), cell: (c) => <span className="flex flex-col"><span className="num">{fmt(c.row.original.devices)}</span>{c.row.original.failed > 0 && <span className="text-meta text-bad">{t('settings.agents.failed', { n: c.row.original.failed })}</span>}</span> },
-    ...(admin
-      ? [
-          {
-            id: 'act',
-            header: '',
-            cell: (c: { row: { original: R } }) => {
-              const r = c.row.original
-              return (
-                <span className="flex gap-1">
-                  {(!r.approved_at || r.blocked) && (
-                    <button type="button" className="btn" onClick={() => void release.mutate({ version: r.version, op: 'approve' })}>
-                      <Check size={14} aria-hidden /> {t('settings.agents.approve')}
-                    </button>
-                  )}
-                  {!r.blocked && (
-                    <button type="button" className="btn btn-ghost" onClick={() => setBlock(r.version)}>
-                      <Ban size={14} aria-hidden /> {t('settings.agents.block')}
-                    </button>
-                  )}
-                </span>
-              )
-            },
-          } as GridColumn<R>,
-        ]
-      : []),
   ]
   const palette = ['var(--c-s1)', 'var(--c-s2)', 'var(--c-s3)', 'var(--c-s4)', 'var(--c-s5)']
   return (
@@ -368,37 +342,22 @@ export function Agents() {
           )
         }
       />
-      <SettingsForm
-        readOnly={!admin}
-        schema={z.object({
-          auto: z.boolean(),
-          delay_days: z.number({ message: t('settings.err.number') }).int().min(0, t('settings.agents.delayRange')).max(90, t('settings.agents.delayRange')),
-          spread_hours: z.number({ message: t('settings.err.number') }).int().min(0, t('settings.agents.spreadRange')).max(720, t('settings.agents.spreadRange')),
-          pilot_tag: z.string().trim().max(32).regex(/^([a-zA-Z0-9][a-zA-Z0-9_.-]*)?$/, t('settings.agents.pilotBad')),
-        })}
-        values={a.policy}
-        onSave={(v) => policy.mutateAsync({ ...v, pilot_tag: v.pilot_tag.trim().toLowerCase() })}
-      >
-        {(f) => (
-          <FormSection title={t('settings.agents.policy')} description={t('settings.agents.policyHelp')}>
-            <Toggle form={f} name="auto" label={t('settings.agents.auto')} help={t('settings.agents.autoHelp')} />
-            <TextField form={f} name="pilot_tag" label={t('settings.agents.pilot')} help={t('settings.agents.pilotHelp')} placeholder="pilot" mono />
-            <TextField form={f} name="delay_days" type="number" label={t('settings.agents.delay')} help={t('settings.agents.delayHelp')} />
-            <TextField form={f} name="spread_hours" type="number" label={t('settings.agents.spread')} help={t('settings.agents.spreadHelp')} />
-          </FormSection>
-        )}
-      </SettingsForm>
       {total > 0 && (
         <FormSection title={t('settings.agents.fleet')} description={a.outdated.length ? t('settings.agents.outdated', { n: a.outdated.length, v: a.latest }) : t('settings.agents.current')}>
           <StackBar label={t('settings.agents.fleet')} parts={a.fleet.map((x, i) => ({ label: x.version || t('settings.agents.unknown'), value: x.devices, color: palette[i % palette.length], note: fmt(x.devices) }))} />
           {a.outdated.length > 0 && (
-            <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto text-body">
-              {a.outdated.slice(0, 50).map((d) => (
-                <li key={d.id}>
-                  <a className="font-mono text-accent underline-offset-2 hover:underline" href={`/app/devices?sel=${encodeURIComponent(d.id)}`}>{d.hostname}</a> <span className="text-muted">{d.version || '?'}</span>
-                </li>
-              ))}
-            </ul>
+            <>
+              <a className="btn self-start" href={`/app/devices?q=${encodeURIComponent(`agent:<${a.latest}`)}`}>
+                <Search size={14} aria-hidden /> {t('settings.agents.showOutdated')}
+              </a>
+              <ul className="flex max-h-40 flex-col gap-0.5 overflow-y-auto text-body">
+                {a.outdated.slice(0, 50).map((d) => (
+                  <li key={d.id}>
+                    <a className="font-mono text-accent underline-offset-2 hover:underline" href={`/app/devices?sel=${encodeURIComponent(d.id)}`}>{d.hostname}</a> <span className="text-muted">{d.version || '?'}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
         </FormSection>
       )}
@@ -413,16 +372,6 @@ export function Agents() {
         </div>
         <DataGrid label={t('settings.agents.releases')} data={rels} columns={columns} getRowId={(r) => r.version} maxHeight="520px" empty={<EmptyState title={t('settings.agents.none')}>{t('settings.agents.noneBody')}</EmptyState>} card={(r) => <span className="font-mono">{r.version}</span>} />
       </section>
-      <Confirm
-        open={!!block}
-        onClose={() => setBlock('')}
-        title={t('settings.agents.block')}
-        body={t('settings.agents.blockBody', { v: block })}
-        confirm={t('settings.agents.block')}
-        danger
-        busy={release.isPending}
-        onConfirm={() => void release.mutateAsync({ version: block, op: 'block' }).finally(() => setBlock(''))}
-      />
     </>
   )
 }

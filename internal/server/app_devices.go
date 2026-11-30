@@ -163,6 +163,7 @@ type apiDeviceDetailDoc struct {
 	Place             string                  `json:"place"`
 	RecoveryKeys      []apiRecoveryKey        `json:"recovery_keys"`
 	AgentVersions     []string                `json:"agent_versions"`
+	AgentUpdate       string                  `json:"agent_update"` // newest available version when newer than the running agent, else ""
 	NetworkCerts      []apiNetCert            `json:"network_certs"`
 	AppNames          map[string]string       `json:"app_names"`
 	AppBusy           map[string]string       `json:"app_busy"`
@@ -309,6 +310,9 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 	if rows, err := s.db.Query(ctx, `SELECT version FROM agent_releases WHERE NOT blocked`); err == nil {
 		d.AgentVersions, _ = pgx.CollectRows(rows, pgx.RowTo[string])
 		slices.SortFunc(d.AgentVersions, func(a, b string) int { return api.CompareVersions(b, a) })
+	}
+	if len(d.AgentVersions) > 0 && api.NewerVersion(d.AgentVersions[0], d.AgentVersion) {
+		d.AgentUpdate = d.AgentVersions[0]
 	}
 	certs, err := s.networkCerts(ctx, id)
 	if err != nil {

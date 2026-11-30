@@ -278,14 +278,15 @@ CREATE TABLE IF NOT EXISTS audit_checkpoint (
     verified_at TIMESTAMPTZ NOT NULL
 );
 
--- Agent releases fetched from GitHub; devices get approved, unblocked ones.
+-- Agent releases fetched from GitHub; devices get the newest unblocked one,
+-- spread over a window from fetched_at (agentupdates.go).
 CREATE TABLE IF NOT EXISTS agent_releases (
     version        TEXT PRIMARY KEY,
     published_at   TIMESTAMPTZ NOT NULL,
     fetched_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
     sums           TEXT NOT NULL,
     sums_sig       TEXT NOT NULL DEFAULT '',
-    approved_at    TIMESTAMPTZ,
+    approved_at    TIMESTAMPTZ, -- unused since 0.28 (no approval step), kept so 0.27 still runs
     approved_by    TEXT,
     blocked        BOOLEAN NOT NULL DEFAULT false,
     blocked_reason TEXT NOT NULL DEFAULT ''

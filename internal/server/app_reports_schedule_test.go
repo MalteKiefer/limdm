@@ -152,7 +152,7 @@ func TestAppHomeUpdates(t *testing.T) {
 		UPDATE devices SET checks = checks || '[{"id":"updates.security","status":"pass","detail":"0 security updates, 2 updates in total pending"}]'::jsonb WHERE id='d2';
 		INSERT INTO compliance_changes(device_id, at, check_id, status) VALUES ('d1', now() - interval '20 days', 'updates.security', 'fail');
 		UPDATE devices SET agent_version = CASE id WHEN 'd1' THEN '0.17.1' WHEN 'd2' THEN '0.17.0' ELSE '0.16.0' END;
-		INSERT INTO agent_releases(version, published_at, sums, approved_at) VALUES ('0.17.0', now(), '', now()), ('0.18.0', now(), '', NULL);
+		INSERT INTO agent_releases(version, published_at, sums, blocked) VALUES ('0.17.0', now(), '', false), ('0.18.0', now(), '', true);
 		INSERT INTO fleet_history(day, compliant, noncompliant, in_grace, stale, pending) VALUES (current_date, 1, 1, 0, 1, 0)`); err != nil {
 		t.Fatal(err)
 	}
@@ -162,7 +162,7 @@ func TestAppHomeUpdates(t *testing.T) {
 	var st statsUpdates
 	code, body := call(dashAdmin, "GET", "/api/v1/stats/updates", "")
 	if json.Unmarshal([]byte(body), &st); code != 200 || st.SecurityDevices != 1 || st.SecurityUpdates != 4 || st.SecurityOld != 1 ||
-		st.AgentNewest != "0.17.0" || !st.AgentApproved || st.AgentCurrent != 2 || st.AgentTotal != 3 || len(st.History) != 1 || *st.History[0].SecurityDevices != 1 {
+		st.AgentNewest != "0.17.0" || !st.AgentReleased || st.AgentCurrent != 2 || st.AgentTotal != 3 || len(st.History) != 1 || *st.History[0].SecurityDevices != 1 {
 		t.Fatalf("updates: %d %s", code, body)
 	}
 	for _, a := range []string{"keys.rotate", "blueprint.save", "blueprint.save", "login"} {

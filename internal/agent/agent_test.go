@@ -595,6 +595,12 @@ func TestMissingPackages(t *testing.T) {
 	if !slices.Contains(kde, "kdialog") || slices.Contains(kde, "zenity") || !slices.Contains(kde, "libnotify") || !slices.Contains(kde, "iproute") {
 		t.Fatalf("fedora kde: %v", kde)
 	}
+	// the wipe's firmware erase tools on every family
+	for _, fam := range []string{"debian", "fedora", "suse", "arch", "alpine"} {
+		if p := missingPackages(fam, false, false, none); !slices.Contains(p, "nvme-cli") || !slices.Contains(p, "hdparm") {
+			t.Fatalf("%s: %v", fam, p)
+		}
+	}
 }
 
 func TestPowerDelay(t *testing.T) {

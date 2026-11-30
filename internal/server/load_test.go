@@ -260,8 +260,8 @@ func TestRolloutOffset(t *testing.T) {
 	}
 }
 
-// An approved release reaches the fleet spread over the rollout window,
-// pilot devices at once; package downloads beyond the limit get 503 with
+// A new release reaches the fleet spread over the rollout window; package
+// downloads beyond the limit get 503 with
 // Retry-After instead of saturating the server.
 func TestStaggeredRollout(t *testing.T) {
 	db := loadTestDB(t, 8)
@@ -275,12 +275,11 @@ func TestStaggeredRollout(t *testing.T) {
 	if err := os.WriteFile(s.cfg.ReleaseDir+"/9.0.0/"+file, []byte("pkg"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname, tags)
-			SELECT 'd'||i, 's', now(), 'pc'||i, CASE WHEN i = 1 THEN ARRAY['pilot'] ELSE '{}' END FROM generate_series(1, 200) i;
-		INSERT INTO settings(key, value) VALUES ('agent_updates', '{"auto": true, "delay_days": 0, "pilot_tag": "pilot", "spread_hours": 24}')`); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname)
+			SELECT 'd'||i, 's', now(), 'pc'||i FROM generate_series(1, 200) i`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, approved_at) VALUES ('9.0.0', now(), $1, now() - interval '6 hours')`,
+	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums) VALUES ('9.0.0', now(), now() - interval '90 minutes', $1)`,
 		strings.Repeat("a", 64)+"  "+file+"\n"); err != nil {
 		t.Fatal(err)
 	}
@@ -292,12 +291,10 @@ func TestStaggeredRollout(t *testing.T) {
 		}
 		if rel != nil {
 			due++
-		} else if i == 1 {
-			t.Fatal("pilot device waits")
 		}
 	}
-	if due < 25 || due > 80 { // about a quarter after 6 of 24 hours
-		t.Fatalf("%d of 200 devices due 6 hours into a 24 hour window", due)
+	if due < 25 || due > 80 { // about a quarter after 90 minutes of the 6 hour window
+		t.Fatalf("%d of 200 devices due 90 minutes into the rollout window", due)
 	}
 
 	s.downloads = newSlots(1)

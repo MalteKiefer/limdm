@@ -281,13 +281,14 @@ func TestAppSettingsAPI(t *testing.T) {
 	want(code, body, 200, "directory")
 	code, body = call(admin, "POST", "/api/v1/directory/scim-token", ``)
 	want(code, body, 201, "scim token")
-	code, body = call(admin, "PUT", "/api/v1/agents/policy", `{"auto":true,"delay_days":200}`)
-	want(code, body, 422, "policy delay")
-	code, body = call(admin, "PUT", "/api/v1/agents/policy", `{"auto":true,"delay_days":3,"pilot_tag":"Pilot","spread_hours":24}`)
-	want(code, body, 204, "policy")
+	// agent updates are automatic: no policy, no approval or manual block
+	code, body = call(admin, "PUT", "/api/v1/agents/policy", `{"auto":true}`)
+	want(code, body, 404, "policy removed")
+	code, body = call(admin, "POST", "/api/v1/agents/releases/1.0.0/approve", ``)
+	want(code, body, 404, "approve removed")
 	code, body = call(auditor, "GET", "/api/v1/agents", "")
 	want(code, body, 200, "agents")
-	if !strings.Contains(body, `"pilot_tag":"pilot"`) {
+	if strings.Contains(body, `"policy"`) || !strings.Contains(body, `"latest":`) {
 		t.Fatalf("agents: %s", body)
 	}
 	code, body = call(admin, "POST", "/api/v1/profile/password", `{"current":"x","new":"y","repeat":"y"}`)

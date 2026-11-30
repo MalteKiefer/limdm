@@ -8,14 +8,15 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// The auto block counts install failures of the offered version since the
-// last approval only, and a blocked pick falls back to the policy.
+// The auto block counts install failures of the offered version only, and a
+// blocked pick falls back to the newest release.
 func TestAgentUpdateBlock(t *testing.T) {
 	dsn := os.Getenv("LIMDM_TEST_DATABASE_URL")
 	if dsn == "" {
@@ -40,9 +41,8 @@ func TestAgentUpdateBlock(t *testing.T) {
 		}
 	}
 	sums := strings.Repeat("a", 64) + "  " + api.PackageName("1.1.0", "amd64", "deb") + "\n"
-	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, approved_at) VALUES ('1.1.0', now(), $1, now() - interval '30 days'),
-		('1.2.0', now(), $1, now() - interval '30 days')`, sums)
-	db.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('agent_updates', '{"auto":true,"delay_days":0,"spread_hours":0}')`)
+	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums) VALUES ('1.1.0', now(), now() - interval '30 days', $1),
+		('1.2.0', now(), now() - interval '30 days', $1)`, sums)
 	tx := func(f func(tx *auditTx) error) {
 		t.Helper()
 		x := &auditTx{Tx: mustBegin(t, db)}
@@ -77,17 +77,7 @@ func TestAgentUpdateBlock(t *testing.T) {
 	if !blocked() {
 		t.Fatal("not blocked after three install failures")
 	}
-	// approving again starts the count over
-	if err := s.releaseOp(ctx, session{Email: "admin@x"}, "1.1.0", "approve"); err != nil {
-		t.Fatal(err)
-	}
-	db.Exec(ctx, `UPDATE devices SET update_state='offered', update_version='1.1.0', update_at=now() WHERE id='d2'`)
-	report("d2", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "disk full"})
-	if blocked() {
-		t.Fatal("old failures counted after a new approval")
-	}
-	// a picked version blocked meanwhile: the pick is dropped, the policy offers the newest
-	db.Exec(ctx, `UPDATE agent_releases SET blocked=true WHERE version='1.1.0'`)
+	// a picked version blocked meanwhile: the pick is dropped, the newest release is offered
 	db.Exec(ctx, `UPDATE devices SET update_requested=true, update_target='1.1.0', update_state='' WHERE id='d3'`)
 	var u *api.AgentUpdate
 	tx(func(x *auditTx) (err error) { u, err = s.offerUpdate(ctx, x, "d3", "1.0.0"); return err })
@@ -96,7 +86,7 @@ func TestAgentUpdateBlock(t *testing.T) {
 	if u == nil || u.Version != "1.2.0" || target != "" {
 		t.Fatalf("blocked pick: %+v target=%q", u, target)
 	}
-	// install.sh installs the newest approved version, without the GitHub API
+	// install.sh installs the newest unblocked version, without the GitHub API
 	ca, err := loadOrCreateCA(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -126,5 +116,84 @@ func TestAgentUpdateBlock(t *testing.T) {
 	db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE status='pending'), count(*) FILTER (WHERE payload LIKE '%s3cret%') FROM commands`).Scan(&open, &secrets)
 	if open != 1 || secrets != 1 {
 		t.Fatalf("open=%d secrets=%d, want only the fresh command of d3", open, secrets)
+	}
+}
+
+// Every fetched release is available without approval: a device gets the
+// newest one once its offset in the rollout window has passed, at once when
+// an admin requests the update; a blocked release is skipped and a device on
+// the newest version gets nothing.
+func TestAgentUpdateAutomatic(t *testing.T) {
+	dsn := os.Getenv("LIMDM_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("LIMDM_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	db, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname) VALUES ('d1', 'd1', now(), 'd1')`); err != nil {
+		t.Fatal(err)
+	}
+	sums := strings.Repeat("a", 64) + "  " + api.PackageName("2.0.0", "amd64", "deb") + "\n"
+	// fetched just now: d1's offset in the window has not passed yet
+	off := rolloutOffset("d1", "2.0.0", rolloutWindow)
+	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums) VALUES ('2.0.0', now(), now() - make_interval(secs => $2), $1)`,
+		sums, (off - time.Minute).Seconds()); err != nil {
+		t.Fatal(err)
+	}
+	due := func(running string) string {
+		t.Helper()
+		s.forgetRollout() // the test changes releases in the database directly
+		r, _, err := s.dueUpdate(ctx, db, "d1", running)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r == nil {
+			return ""
+		}
+		return r.Version
+	}
+	if off > time.Minute && due("1.0.0") != "" {
+		t.Fatal("offered before the device's offset")
+	}
+	if err := s.requestAgentUpdate(ctx, "admin@x", "d1", ""); err != nil {
+		t.Fatal(err)
+	}
+	if v := due("1.0.0"); v != "2.0.0" {
+		t.Fatalf("requested update: %q, want 2.0.0 at once", v)
+	}
+	db.Exec(ctx, `UPDATE devices SET update_requested=false`)
+	db.Exec(ctx, `UPDATE agent_releases SET fetched_at = now() - make_interval(secs => $1)`, (off + time.Minute).Seconds())
+	if v := due("1.0.0"); v != "2.0.0" {
+		t.Fatalf("after the offset: %q, want the unapproved 2.0.0", v)
+	}
+	if v := due("2.0.0"); v != "" {
+		t.Fatalf("device on the newest version got %q", v)
+	}
+	db.Exec(ctx, `UPDATE agent_releases SET blocked=true`)
+	if v := due("1.0.0"); v != "" {
+		t.Fatalf("blocked release offered: %q", v)
+	}
+	// the console links to the outdated devices with agent:<newest
+	db.Exec(ctx, `UPDATE devices SET agent_version='1.0.0-dirty'`)
+	for f, want := range map[string]int{"agent:<2.0.0": 1, "agent:<1.0.0": 0, "agent:1.0.0-dirty": 1} {
+		w, err := parseDeviceFilter(f, time.Hour)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var n int
+		if err := db.QueryRow(ctx, `SELECT count(*) FROM devices d WHERE `+w.sql(), w.args...).Scan(&n); err != nil || n != want {
+			t.Fatalf("%s: %d devices, want %d (%v)", f, n, want, err)
+		}
 	}
 }

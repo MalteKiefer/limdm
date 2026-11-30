@@ -104,8 +104,8 @@ export default {
   'home.kpi.securityTotal': { one: '{count} actualización en total', other: '{count} actualizaciones en total' },
   'home.kpi.securitySpark': 'Dispositivos con actualizaciones de seguridad pendientes por día',
   'home.kpi.agent': 'Agente actualizado',
-  'home.kpi.agentOn': 'en {version}, la versión aprobada más reciente',
-  'home.kpi.agentNewest': 'en {version}; aún no hay ninguna versión aprobada',
+  'home.kpi.agentOn': 'en {version}, la versión más reciente',
+  'home.kpi.agentNewest': 'en {version}; aún no se ha descargado ninguna versión',
   'home.kpi.agentNone': 'aún no se ha informado ningún agente',
   'home.kpi.agentSpark': 'Proporción de agentes actualizados por día',
 } satisfies Record<keyof typeof de, Msg>

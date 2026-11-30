@@ -25,7 +25,7 @@ import (
 
 // Agent updates with rollback.
 //
-// The server offers an approved version with the release's SHA256SUMS. The
+// The server offers the newest release with the release's SHA256SUMS. The
 // agent checks the signature when it was built with a release key, downloads
 // the package for its distribution and architecture over mTLS, verifies the
 // checksum, keeps a copy of the running binary and writes a marker. The

@@ -72,6 +72,7 @@ var statusHelp = map[string]string{
 // glossary lists the terms the console uses, with a documentation page.
 var glossary = []struct{ Term, Text, Doc string }{
 	{"Agent", "The service on each device. It enforces the configuration, runs the checks and reports back.", "installation/agent/"},
+	{"Agent update", "New agent versions install automatically: every device gets the newest release within 6 hours after the server fetched it. Update agent on a device installs it at once. A version that fails on several devices is blocked.", "operations/releases/"},
 	{"API token", "Bearer token for the admin REST API and the metrics endpoint, with a role, an expiry and optional device scope tags.", "api/authentication/#tokens"},
 	{"Audit log", "Append only record of every change and every sensitive view, protected by a hash chain.", "concepts/audit-log/"},
 	{"Blueprint", "Rule tree that decides which library items a device gets. Every device has exactly one blueprint; a blueprint can inherit from a parent.", "concepts/blueprints/"},
@@ -97,7 +98,6 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"Network certificate", "EAP-TLS device certificate for WLAN and wired 802.1X from the separate network CA, revoked on retire and wipe.", "security/network/#device-certificates-for-eap-tls"},
 	{"NSS", "Name Service Switch: how Linux finds users and groups, in local files or in directory services such as sssd, LDAP or winbind.", ""},
 	{"OIDC", "OpenID Connect: sign in through an identity provider such as Google, Entra ID or Keycloak.", "security/sso/"},
-	{"Pilot tag", "Devices with this tag get a newly approved agent version at once; the others follow after the delay.", "operations/releases/"},
 	{"Recovery key", "LUKS key that opens an encrypted disk without the user's passphrase. Every view is recorded in the audit log.", "security/disk-encryption/"},
 	{"Remediation", "The agent fixes a failing check automatically when the compliance item has remediate on.", "compliance/checks/"},
 	{"Remote", "A Flatpak repository, for example Flathub, that apps are installed from.", "console/software/policy/#flatpak-remotes"},

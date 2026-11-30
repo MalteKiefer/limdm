@@ -192,10 +192,10 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "release signing key not configured (LIMDM_RELEASE_PUBLIC_KEY)", http.StatusNotFound)
 		return
 	}
-	// the newest approved, unblocked version, as the rollout hands it out
+	// the newest unblocked version, as the rollout hands it out
 	version := ""
 	if s.db != nil { // tests serve the script without a database
-		_, rels, err := s.rollout(r.Context(), s.db)
+		rels, err := s.rollout(r.Context(), s.db)
 		if err != nil {
 			s.fail(w, err)
 			return

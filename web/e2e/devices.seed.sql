@@ -19,6 +19,9 @@ VALUES
   ('e2e-srv1', 's3', now() + interval '300 days', 'e2e-srv1',
    '{"os_name":"Debian GNU/Linux 12 (bookworm)","os_id":"debian","os_version":"12","os_product":"Proxmox VE 8.4","proxmox":{"version":"8.4.1","node":"e2e-srv1","cluster":"lab"},"memory_mb":32768}',
    '{}', now() - interval '9 days', '[]', 0, '0.17.0', now() - interval '60 days');
+-- the newest agent release: e2e-ws2 (0.16.0) is behind it, e2e-ws1 is not
+DELETE FROM agent_releases WHERE version LIKE '0.1_.%';
+INSERT INTO agent_releases(version, published_at, sums) VALUES ('0.17.0', now(), '');
 INSERT INTO device_events(device_id, at, detail) VALUES ('e2e-ws1', now() - interval '5 minutes', 'checked in from the e2e seed');
 INSERT INTO compliance_changes(device_id, at, check_id, status) VALUES ('e2e-ws1', now() - interval '4 minutes', 'ssh.root', 'pass');
 -- an ended fish session (escape sequences, autosuggestion, missing newline marker)

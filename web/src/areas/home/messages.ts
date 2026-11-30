@@ -103,8 +103,8 @@ export const de = {
   'home.kpi.securityTotal': { one: '{count} Update insgesamt', other: '{count} Updates insgesamt' },
   'home.kpi.securitySpark': 'Geräte mit offenen Sicherheitsupdates je Tag',
   'home.kpi.agent': 'Agent aktuell',
-  'home.kpi.agentOn': 'auf {version}, der neuesten freigegebenen Version',
-  'home.kpi.agentNewest': 'auf {version}; noch keine Version freigegeben',
+  'home.kpi.agentOn': 'auf {version}, der neuesten Version',
+  'home.kpi.agentNewest': 'auf {version}; noch kein Release geladen',
   'home.kpi.agentNone': 'noch kein Agent gemeldet',
   'home.kpi.agentSpark': 'Anteil aktueller Agents je Tag',
 } satisfies Catalog
@@ -211,8 +211,8 @@ export const en: Record<keyof typeof de, Msg> = {
   'home.kpi.securityTotal': { one: '{count} update in total', other: '{count} updates in total' },
   'home.kpi.securitySpark': 'Devices with open security updates per day',
   'home.kpi.agent': 'Agent current',
-  'home.kpi.agentOn': 'on {version}, the newest approved release',
-  'home.kpi.agentNewest': 'on {version}; no release approved yet',
+  'home.kpi.agentOn': 'on {version}, the newest release',
+  'home.kpi.agentNewest': 'on {version}; no release fetched yet',
   'home.kpi.agentNone': 'no agent reported yet',
   'home.kpi.agentSpark': 'Share of current agents per day',
 }

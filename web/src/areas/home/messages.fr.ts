@@ -104,8 +104,8 @@ export default {
   'home.kpi.securityTotal': { one: '{count} mise à jour au total', other: '{count} mises à jour au total' },
   'home.kpi.securitySpark': 'Appareils avec des mises à jour de sécurité en attente, par jour',
   'home.kpi.agent': 'Agent à jour',
-  'home.kpi.agentOn': 'en {version}, la dernière version approuvée',
-  'home.kpi.agentNewest': 'en {version} ; aucune version approuvée pour l’instant',
+  'home.kpi.agentOn': 'en {version}, la dernière version',
+  'home.kpi.agentNewest': 'en {version} ; aucune version récupérée pour l’instant',
   'home.kpi.agentNone': 'aucun agent signalé pour l’instant',
   'home.kpi.agentSpark': 'Part des agents à jour par jour',
 } satisfies Record<keyof typeof de, Msg>

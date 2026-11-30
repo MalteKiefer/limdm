@@ -65,7 +65,7 @@ var deviceFilterKeys = []struct{ Key, Help string }{
 	{"kind", "desktop or server"},
 	{"tag", "device tag"},
 	{"blueprint", "effective blueprint name"},
-	{"agent", "agent version"},
+	{"agent", "agent version, or older ones: <0.28.0"},
 	{"check", "id of a failing compliance check"},
 	{"pkg", "installed package, optionally with a version: openssl<3.0.13"},
 	{"app", "installed catalog app id"},
@@ -162,6 +162,11 @@ func parseDeviceFilter(s string, stale time.Duration) (sqlWhere, error) {
 				w.add(`d.last_seen >= now() - make_interval(secs => $1)`, secs)
 			}
 		default:
+			if v, ok := strings.CutPrefix(t.Value, "<"); ok && t.Key == "agent" {
+				// a suffix (0.27.0-3-gabc, -dirty) belongs to that version
+				w.add(`d.agent_version <> '' AND limdm_version_key(split_part(d.agent_version, '-', 1)) < limdm_version_key($1)`, strings.TrimSpace(v))
+				continue
+			}
 			key := t.Key
 			if key == "check" {
 				key = "failing"

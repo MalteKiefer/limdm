@@ -190,6 +190,7 @@ func (a *Agent) foundMode() (string, error) {
 }
 
 func (a *Agent) wipe() (string, error) {
+	a.wipeTools()
 	info, plan := planWipe()
 	if info.Method != wipeLUKS { // the root disk itself is erased (wipe.go)
 		out := a.startWipe(info, plan)

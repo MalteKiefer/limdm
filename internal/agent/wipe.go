@@ -332,14 +332,19 @@ var wipeRemote = []string{"iscsi", "fc", "tcp", "rdma", "nbd"}
 
 var nvmeNS = regexp.MustCompile(`^(/dev/nvme\d+)n\d+$`)
 
-// nvmeErase picks the NVMe erase from nvme id-ctrl -o json.
+// nvmeErase picks the NVMe erase from nvme id-ctrl -o json. nvme-cli 3
+// prints a deprecation warning before the JSON and names the command
+// "id ctrl"; the JSON is read from its first brace.
 func nvmeErase(disk string) (diskErase, string) {
 	out, err := wipeProbe("nvme", "id-ctrl", "-o", "json", disk)
 	if err != nil {
-		return diskErase{}, disk + ": nvme id-ctrl failed (nvme-cli installed?)"
+		if out, err = wipeProbe("nvme", "id", "ctrl", "-o", "json", disk); err != nil {
+			return diskErase{}, disk + ": nvme id-ctrl failed (nvme-cli installed?)"
+		}
 	}
 	var c struct{ OACS, FNA, SANICAP int }
-	if err := json.Unmarshal([]byte(out), &c); err != nil {
+	i := strings.IndexByte(out, '{')
+	if i < 0 || json.NewDecoder(strings.NewReader(out[i:])).Decode(&c) != nil {
 		return diskErase{}, disk + ": nvme id-ctrl output unreadable"
 	}
 	d := diskErase{Disk: disk}
@@ -492,16 +497,38 @@ var wipeCache struct {
 }
 
 // wipeInventory is the wipe method for the inventory, probed at most every
-// six hours (hdparm -I may wake a disk from standby). A wipe probes again.
+// six hours (hdparm -I may wake a disk from standby), best effort every 15
+// minutes (nvme-cli or hdparm installed meanwhile). A wipe probes again.
 func wipeInventory() *api.WipeInfo {
 	wipeCache.Lock()
 	defer wipeCache.Unlock()
-	if age := time.Since(wipeCache.at); wipeCache.at.IsZero() || age > 6*time.Hour || age < 0 { // < 0: the clock was set back
+	maxAge := 6 * time.Hour
+	if wipeCache.info.Method == wipeBestEffort {
+		maxAge = 15 * time.Minute
+	}
+	if age := time.Since(wipeCache.at); wipeCache.at.IsZero() || age > maxAge || age < 0 { // < 0: the clock was set back
 		wipeCache.info, _ = planWipe()
 		wipeCache.at = time.Now().Round(0) // wall clock: suspend counts
 	}
 	info := wipeCache.info
 	return &info
+}
+
+// forgetWipePlan makes the next inventory probe the wipe method again.
+func forgetWipePlan() {
+	wipeCache.Lock()
+	wipeCache.at = time.Time{}
+	wipeCache.Unlock()
+}
+
+// wipeTools installs nvme-cli and hdparm when missing: without them a disk
+// that supports a firmware erase only gets best effort.
+func (a *Agent) wipeTools() {
+	for _, c := range []string{"nvme", "hdparm"} {
+		if err := a.installFor(c); err != nil {
+			a.event("installing missing tools %v failed: %v", []string{c}, err)
+		}
+	}
 }
 
 // eraseArgs are the commands of one firmware erase and how long each may take.
