@@ -83,6 +83,7 @@ type Config struct {
 	// parallel agent package downloads per instance; more wait, then get 503 (LIMDM_UPDATE_DOWNLOADS)
 	UpdateDownloads int
 	MaxCheckins     int    // check ins decoded and processed at once per instance (LIMDM_MAX_CHECKINS)
+	SessionRate     int    // console API requests per minute and session (LIMDM_SESSION_RATE)
 	SyslogCA        string // PEM of the CA for tcp+tls syslog targets; empty: system roots
 	AccessLog       bool   // a log line per request (LIMDM_ACCESS_LOG)
 	AuditAPIReads   string // off, sensitive or all: API reads written to the audit log (LIMDM_AUDIT_API_READS)
@@ -170,6 +171,9 @@ func ConfigFromEnv() (Config, error) {
 		return c, err
 	}
 	if c.MaxCheckins, err = envInt("LIMDM_MAX_CHECKINS", 64, 1, 10000); err != nil {
+		return c, err
+	}
+	if c.SessionRate, err = envInt("LIMDM_SESSION_RATE", 600, 60, 100000); err != nil {
 		return c, err
 	}
 	if !slices.Contains([]string{"off", "sensitive", "all"}, c.AuditAPIReads) {
@@ -984,12 +988,11 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var commands bool
 	var running, state, version string
-	var at *time.Time
 	// an app request decided since the last check in counts too: the
 	// user learns the answer within a poll, not at the next check in
 	if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM commands WHERE device_id=$1 AND status='pending')
 		OR EXISTS (SELECT 1 FROM catalog_requests q WHERE q.device_id=$1 AND q.decided_at > devices.last_seen),
-		agent_version, update_state, update_version, update_at FROM devices WHERE id=$1`, id).Scan(&commands, &running, &state, &version, &at); err != nil {
+		agent_version, update_state, update_version FROM devices WHERE id=$1`, id).Scan(&commands, &running, &state, &version); err != nil {
 		s.failAPI(w, err)
 		return
 	}
@@ -1010,13 +1013,15 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 	}
 	if !pending {
 		// agent updates can be security fixes: a due version triggers a check in
-		// at once, unless it was just handed out and is being installed
+		// at once, unless it was handed out already: the agent installs it, or
+		// retries a failed attempt at its next check in (a stuck install
+		// must not make it check in at every poll)
 		rel, clearTarget, err := s.dueUpdate(ctx, s.db, id, running)
 		if err != nil {
 			s.failAPI(w, err)
 			return
 		}
-		installing := rel != nil && state == "offered" && version == rel.Version && at != nil && time.Since(*at) < 20*time.Minute
+		installing := rel != nil && state == "offered" && version == rel.Version
 		pending = clearTarget || (rel != nil && !installing)
 	}
 	w.Header().Set("Content-Type", "application/json")

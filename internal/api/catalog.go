@@ -155,6 +155,8 @@ var (
 	appIDRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,47}$`)
 	flatpakIDRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_-]*(\.[A-Za-z0-9_-]+){2,}$`)
 	pkgListRe   = regexp.MustCompile(`^[a-z0-9][a-z0-9+._-]*( [a-z0-9][a-z0-9+._-]*)*$`)
+	// rpm names may have capitals (NetworkManager-openconnect, perl-DBI)
+	rpmListRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._-]*( [A-Za-z0-9][A-Za-z0-9+._-]*)*$`)
 )
 
 // Validate checks an app before it is stored or installed.
@@ -182,10 +184,8 @@ func (a CatalogApp) Validate() error {
 			if s.Debian == "" && s.Fedora == "" {
 				return fmt.Errorf("app %s: a package source needs a Debian or Fedora package", a.ID)
 			}
-			for _, p := range []string{s.Debian, s.Fedora} {
-				if p != "" && !pkgListRe.MatchString(p) {
-					return fmt.Errorf("app %s: invalid package list %q", a.ID, p)
-				}
+			if s.Debian != "" && !pkgListRe.MatchString(s.Debian) || s.Fedora != "" && !rpmListRe.MatchString(s.Fedora) {
+				return fmt.Errorf("app %s: invalid package list %q %q", a.ID, s.Debian, s.Fedora)
 			}
 			fams := map[string]bool{}
 			for _, r := range s.Repos {
@@ -202,7 +202,7 @@ func (a CatalogApp) Validate() error {
 		}
 	}
 	for _, d := range a.Detect {
-		if !pkgListRe.MatchString(d) || len(d) > 64 {
+		if !rpmListRe.MatchString(d) || len(d) > 64 {
 			return fmt.Errorf("app %s: invalid detect name %q", a.ID, d)
 		}
 	}

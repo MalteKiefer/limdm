@@ -37,6 +37,7 @@ if ! [ -d /run/systemd/system ] && command -v rc-service >/dev/null 2>&1; then
     # OpenRC (Alpine)
     rc-service limdm-agent stop >/dev/null 2>&1 || true
     rc-update del limdm-agent default >/dev/null 2>&1 || true
+    limdm-agent release || true
     restore_pam
     rm -f /var/lib/limdm/pam.installed
     exit 0
@@ -50,6 +51,10 @@ systemctl daemon-reload >/dev/null 2>&1 || true
 systemctl disable --now limdm-watchdog.timer >/dev/null 2>&1 || true
 systemctl disable --now limdm-agent.service >/dev/null 2>&1 || true
 systemctl --global disable limdm-desktop.service >/dev/null 2>&1 || true
+# with the agent stopped: restore disabled sources, drop managed sources,
+# keys, holds, the store lock and Flatpak filters (a deb purge then deletes
+# the source backups in /var/lib/limdm)
+limdm-agent release || true
 # PAM integration must not outlive the helper binary (the profile file
 # itself belongs to the package and is removed by dpkg)
 if [ -f /usr/share/pam-configs/limdm ]; then

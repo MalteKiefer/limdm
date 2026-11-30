@@ -23,8 +23,8 @@ import (
 // CVEs.
 //
 // The ring model: rings are ordered per tenant. An admin (or the schedule
-// of the first ring, wave_days) starts a wave; the first ring has it at
-// once. Ring N gets the newest wave that is at least its deferral_days old
+// of the first ring, wave_days) starts a wave; the first ring gets the
+// newest wave that is at least its deferral_days old. Ring N gets the newest wave that is at least its deferral_days old
 // and that ring N-1 already has, unless ring N-1 or ring N is paused, and,
 // with require_approval, only once an admin approved it. A device in a
 // ring installs the sources whose rule follows rings once per wave that
@@ -116,24 +116,28 @@ func advanceRings(rings []updateRing, waves []updateWave, now time.Time) []int {
 	var changed []int
 	for i := range rings {
 		r := &rings[i]
-		target := 0
+		// the first ring follows the newest wave, the others the ring before;
+		// deferral and approval hold for every ring, so a ring that becomes
+		// first (its predecessor deleted or moved) keeps its gate
+		limit := 0
 		if i == 0 {
 			if len(waves) > 0 {
-				target = waves[len(waves)-1].Wave
+				limit = waves[len(waves)-1].Wave
 			}
 		} else {
-			prev := rings[i-1]
-			if prev.Paused {
+			if rings[i-1].Paused {
 				continue
 			}
-			for _, w := range waves {
-				if w.Wave <= prev.Wave && !w.StartedAt.After(now.Add(-time.Duration(r.DeferralDays)*24*time.Hour)) {
-					target = w.Wave
-				}
+			limit = rings[i-1].Wave
+		}
+		target := 0
+		for _, w := range waves {
+			if w.Wave <= limit && !w.StartedAt.After(now.Add(-time.Duration(r.DeferralDays)*24*time.Hour)) {
+				target = w.Wave
 			}
-			if r.RequireApproval {
-				target = min(target, r.ApprovedWave)
-			}
+		}
+		if r.RequireApproval {
+			target = min(target, r.ApprovedWave)
 		}
 		if r.Paused || target <= r.Wave {
 			continue
@@ -270,6 +274,13 @@ func updateGate(ctx context.Context, tx pgx.Tx, id string, chain []blueprintRec)
 	for i, b := range chain {
 		bps[i] = b.ID
 	}
+	if len(bps) > 0 { // a pilot copy stays in the ring of the blueprint it pilots
+		var orig []int64
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(DISTINCT blueprint_id), '{}') FROM blueprint_pilots WHERE pilot_id = ANY($1)`, bps).Scan(&orig); err != nil {
+			return nil, err
+		}
+		bps = append(bps, orig...)
+	}
 	r := ringOf(rings, tags, groups, bps)
 	var rid *int64
 	if r != nil {
@@ -320,6 +331,14 @@ func storeUpdateStatus(ctx context.Context, tx pgx.Tx, id string, st *api.Update
 }
 
 var cveRe = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,7}$`)
+
+// pendingSecuritySQL is true for a pending update p of device d that counts
+// as security: flagged so, or any distribution update on a rolling release
+// (Arch, Alpine, Tumbleweed), which has no separate security channel and
+// whose agent counts every update as security (pendingUpdates).
+const pendingSecuritySQL = `(coalesce((p->>'security')::bool, false) OR coalesce(p->>'source', '') <> 'flatpak' AND (
+	coalesce(d.inventory->>'os_id', '') IN ('opensuse-tumbleweed', 'opensuse-slowroll')
+	OR ' ' || coalesce(d.inventory->>'os_id', '') || ' ' || coalesce(d.inventory->>'os_like', '') || ' ' ~ ' (arch|manjaro|alpine) '))`
 
 // ---- endpoints ----
 
@@ -385,10 +404,11 @@ func (in *ringInput) validate() (string, string) {
 		}
 		in.Tags[i] = t
 	}
-	for _, g := range in.Groups {
+	for i, g := range in.Groups {
 		if g = strings.TrimSpace(g); g == "" || len(g) > 200 {
 			return "groups", "groups: directory group names"
 		}
+		in.Groups[i] = g
 	}
 	in.Tags, in.Groups, in.Blueprints = nonNilSlice(in.Tags), nonNilSlice(in.Groups), nonNilSlice(in.Blueprints)
 	return "", ""
@@ -498,7 +518,7 @@ func (s *Server) apiUpdateRingDelete(w http.ResponseWriter, r *http.Request, c a
 }
 
 // apiUpdateRingAction pauses, resumes or approves a ring (approve: the
-// wave the ring before it has may reach it).
+// wave the ring before it has may reach it, the newest wave for the first ring).
 func (s *Server) apiUpdateRingAction(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	action := r.PathValue("action")
 	if !slices.Contains([]string{"pause", "resume", "approve"}, action) {
@@ -517,7 +537,8 @@ func (s *Server) apiUpdateRingAction(w http.ResponseWriter, r *http.Request, c a
 		case "approve":
 			var wave int
 			err = tx.QueryRow(ctx, `UPDATE update_rings r SET approved_wave = coalesce((SELECT p.wave FROM update_rings p
-					WHERE p.tenant_id = r.tenant_id AND (p.position, p.id) < (r.position, r.id) ORDER BY p.position DESC, p.id DESC LIMIT 1), r.approved_wave)
+					WHERE p.tenant_id = r.tenant_id AND (p.position, p.id) < (r.position, r.id) ORDER BY p.position DESC, p.id DESC LIMIT 1),
+					(SELECT max(w.wave) FROM update_waves w WHERE w.tenant_id = r.tenant_id), r.approved_wave)
 				WHERE r.id=$1 RETURNING r.name, r.approved_wave`, id).Scan(&name, &wave)
 			return c.actor(), "update_ring.approve", name, fmt.Sprintf("up to wave %d", wave), err
 		default:
@@ -715,18 +736,20 @@ func (s *Server) apiUpdatesFleet(w http.ResponseWriter, r *http.Request, c apiCa
 		return
 	}
 	var st struct {
-		Reporting int            `json:"reporting"`         // devices that send an update status
-		Security  int            `json:"security_devices"`  // with pending security updates
-		Pending   int            `json:"pending_devices"`   // with any pending update
-		CVEs      []fleetCVE     `json:"cves"`              // open CVEs with a fix available, most devices first
-		Packages  []fleetPackage `json:"packages"`          // pending updates, security first
-		NoCVEData int            `json:"security_no_cve"`   // security updates without CVE IDs (apt)
-		Sources   map[string]int `json:"devices_by_source"` // devices with pending updates per source
+		Reporting int            `json:"reporting"`             // devices that send an update status with a pending list (not pending_error)
+		Security  int            `json:"security_devices"`      // with pending security updates
+		Pending   int            `json:"pending_devices"`       // with any pending update
+		Errors    int            `json:"pending_error_devices"` // whose pending update query failed: their list is empty, not current
+		CVEs      []fleetCVE     `json:"cves"`                  // open CVEs with a fix available, most devices first
+		Packages  []fleetPackage `json:"packages"`              // pending updates, security first
+		NoCVEData int            `json:"security_no_cve"`       // security updates without CVE IDs (apt)
+		Sources   map[string]int `json:"devices_by_source"`     // devices with pending updates per source
 	}
-	err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE jsonb_typeof(d.updates) = 'object')::int,
-			count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.updates->'pending') = 'array' THEN d.updates->'pending' ELSE '[]' END) p WHERE (p->>'security')::bool))::int,
-			count(*) FILTER (WHERE jsonb_array_length(CASE WHEN jsonb_typeof(d.updates->'pending') = 'array' THEN d.updates->'pending' ELSE '[]' END) > 0)::int
-		FROM devices d WHERE NOT d.retired AND `+scope, args...).Scan(&st.Reporting, &st.Security, &st.Pending)
+	err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE jsonb_typeof(d.updates) = 'object' AND coalesce(d.updates->>'pending_error', '') = '')::int,
+			count(*) FILTER (WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(CASE WHEN jsonb_typeof(d.updates->'pending') = 'array' THEN d.updates->'pending' ELSE '[]' END) p WHERE `+pendingSecuritySQL+`))::int,
+			count(*) FILTER (WHERE jsonb_array_length(CASE WHEN jsonb_typeof(d.updates->'pending') = 'array' THEN d.updates->'pending' ELSE '[]' END) > 0)::int,
+			count(*) FILTER (WHERE coalesce(d.updates->>'pending_error', '') <> '')::int
+		FROM devices d WHERE NOT d.retired AND `+scope, args...).Scan(&st.Reporting, &st.Security, &st.Pending, &st.Errors)
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -751,7 +774,7 @@ func (s *Server) apiUpdatesFleet(w http.ResponseWriter, r *http.Request, c apiCa
 		s.apiFail(w, err)
 		return
 	}
-	rows, err = s.db.Query(ctx, `SELECT p->>'name', min(coalesce(p->>'source', '')), coalesce(bool_or((p->>'security')::bool), false),
+	rows, err = s.db.Query(ctx, `SELECT p->>'name', min(coalesce(p->>'source', '')), bool_or(`+pendingSecuritySQL+`),
 			array_agg(DISTINCT coalesce(p->>'severity', '')), count(DISTINCT d.id)::int `+pending+`
 		GROUP BY 1 ORDER BY 3 DESC, 5 DESC, 1 LIMIT 300`, args...)
 	if err != nil {
@@ -781,7 +804,7 @@ func (s *Server) apiUpdatesFleet(w http.ResponseWriter, r *http.Request, c apiCa
 	for _, sc := range counts {
 		st.Sources[sc.Source] = sc.N
 	}
-	if err := s.db.QueryRow(ctx, `SELECT count(*)::int `+pending+` AND (p->>'security')::bool AND jsonb_array_length(coalesce(p->'cves', '[]')) = 0
+	if err := s.db.QueryRow(ctx, `SELECT count(*)::int `+pending+` AND `+pendingSecuritySQL+` AND jsonb_array_length(coalesce(p->'cves', '[]')) = 0
 		AND NOT EXISTS (SELECT 1 FROM device_cves c WHERE c.device_id = d.id AND c.package = p->>'name' AND c.remediated_at IS NULL)`, args...).Scan(&st.NoCVEData); err != nil {
 		s.apiFail(w, err)
 		return

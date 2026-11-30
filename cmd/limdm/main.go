@@ -48,7 +48,9 @@ func usage() string {
 
   software list                 the company catalog and what is installed
   software install APP          install an app of the catalog
-  software remove APP           remove an app of the catalog
+  software remove APP [--with-dependents]
+                                remove an app of the catalog; --with-dependents
+                                also removes the packages that depend on it
   software request APP [--note TEXT]
                                 ask IT for an app that needs approval
   software search QUERY         search apps outside the catalog (Flathub)
@@ -424,6 +426,7 @@ func software(sub string, args []string) error {
 	note := fs.String("note", "", tr("a note for IT"))
 	remote := fs.String("remote", "", tr("Flatpak remote of the app (request-new)"))
 	name := fs.String("name", "", tr("display name (request-new)"))
+	withDeps := fs.Bool("with-dependents", false, tr("also remove the packages the removal takes along (remove)"))
 	pos, flags := splitArgs(rest)
 	if err := fs.Parse(flags); err != nil {
 		return err
@@ -446,7 +449,16 @@ func software(sub string, args []string) error {
 		if err != nil {
 			return err
 		}
-		if _, err := call(agent.DesktopRequest{Op: "app-" + sub, App: id, Note: *note}); err != nil {
+		req := agent.DesktopRequest{Op: "app-" + sub, App: id, Note: *note}
+		resp, err := call(req)
+		if err != nil && sub == "remove" && len(resp.Also) > 0 {
+			if !confirmDependents(id, resp.Also, *withDeps) {
+				return errors.New(tr("not removed; to remove them too: limdm software remove %s --with-dependents", id))
+			}
+			req.Also = resp.Also // the agent removes nothing beyond this list
+			_, err = call(req)
+		}
+		if err != nil {
 			return err
 		}
 		switch sub {
@@ -511,6 +523,26 @@ func software(sub string, args []string) error {
 	return errors.New(tr("unknown software command %q (limdm help)", sub))
 }
 
+// confirmDependents lists the packages a removal also takes and asks,
+// unless --with-dependents accepted them; without a terminal it does not.
+func confirmDependents(id string, also []string, accepted bool) bool {
+	fmt.Println(tr("removing %s also removes these packages:", id))
+	for _, p := range also {
+		fmt.Println("  " + p)
+	}
+	if accepted {
+		return true
+	}
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return false
+	}
+	fmt.Print(trn(len(also), "Remove the app and this %d package? [y/N] ", "Remove the app and these %d packages? [y/N] "))
+	ans, _ := bufio.NewReader(os.Stdin).ReadString('\n')
+	ans = strings.ToLower(strings.TrimSpace(ans))
+	// yes in the languages of the catalog: y(es), j(a), o(ui), s(í, ì), д(а)
+	return ans != "" && strings.ContainsRune("yjosд", []rune(ans)[0])
+}
+
 // splitArgs separates positional arguments from flags, so flags may follow
 // the app name (limdm software request vlc --note "for a course").
 func splitArgs(args []string) (pos, flags []string) {
@@ -518,7 +550,7 @@ func splitArgs(args []string) (pos, flags []string) {
 		a := args[i]
 		if strings.HasPrefix(a, "-") {
 			flags = append(flags, a)
-			if !strings.Contains(a, "=") && i+1 < len(args) {
+			if !strings.Contains(a, "=") && strings.TrimLeft(a, "-") != "with-dependents" && i+1 < len(args) {
 				flags = append(flags, args[i+1])
 				i++
 			}

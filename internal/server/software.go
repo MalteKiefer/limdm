@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -22,30 +23,53 @@ type foundRemote struct {
 }
 
 // saveCatalogApp validates and stores a catalog app with its audit entry,
-// or files it for four eyes approval (pending; an uploaded icon is then not
-// kept). The console and the admin API both save through here.
+// or files it for four eyes approval (pending; an uploaded or removed icon
+// goes with the request). The console and the admin API both save through here.
 func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRow, isNew bool, icon []byte, removeIcon bool) (bool, error) {
 	if err := app.Validate(); err != nil {
 		return false, invalid("app", err)
 	}
 	if s.appNeedsApproval(app.CatalogApp) { // four eyes (foureyes.go)
-		_, err := s.requestApproval(ctx, sess, "catalog.save", app.ID, catalogApproval{App: app, New: isNew}, "")
+		_, err := s.requestApproval(ctx, sess, "catalog.save", app.ID, catalogApproval{App: app, New: isNew, Icon: icon, RemoveIcon: removeIcon}, "")
 		return err == nil, err
 	}
 	src, _ := json.Marshal(app.Sources)
 	return false, s.auditAction(ctx, sess.Email, "catalog.save", app.ID, string(src), func(tx pgx.Tx) error {
 		err := s.writeCatalogApp(ctx, tx, app, isNew)
-		if err == nil && icon != nil {
-			_, err = tx.Exec(ctx, `UPDATE catalog_apps SET icon=$2 WHERE slug=$1`, app.ID, icon)
-		}
-		if err == nil && removeIcon && icon == nil {
-			_, err = tx.Exec(ctx, `UPDATE catalog_apps SET icon=NULL, icon_tried=now() WHERE slug=$1`, app.ID)
+		if err == nil {
+			err = setCatalogIcon(ctx, tx, app.ID, icon, removeIcon)
 		}
 		return err
 	})
 }
 
+// setCatalogIcon stores an uploaded icon of an app, or removes its icon.
+func setCatalogIcon(ctx context.Context, tx pgx.Tx, id string, icon []byte, remove bool) error {
+	var err error
+	if icon != nil {
+		_, err = tx.Exec(ctx, `UPDATE catalog_apps SET icon=$2 WHERE slug=$1`, id, icon)
+	} else if remove {
+		_, err = tx.Exec(ctx, `UPDATE catalog_apps SET icon=NULL, icon_tried=now() WHERE slug=$1`, id)
+	}
+	return err
+}
+
 var errAppExists = errors.New("app exists or is unknown")
+
+var (
+	errRequestOtherRemote   = &userError{http.StatusConflict, "The catalog has this Flatpak from another remote; change the catalog app or deny the request."}
+	errRequestNeedsApproval = &userError{http.StatusConflict, "This app needs four eyes approval to open up; change it in the catalog editor."}
+	errRequestNotDelivered  = &userError{http.StatusConflict, "The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first."}
+)
+
+// remoteOrFlathub names the remote of a Flatpak source or request, flathub
+// when none is given.
+func remoteOrFlathub(r string) string {
+	if r == "" {
+		return "flathub"
+	}
+	return r
+}
 
 // deleteCatalogApp removes an app from the catalog; installed copies stay.
 func (s *Server) deleteCatalogApp(ctx context.Context, actor, id string) error {
@@ -82,7 +106,8 @@ func (s *Server) decideAppRequest(ctx context.Context, actor string, id int64, o
 		if op == "approve-all" {
 			mode = api.AppAvailable
 		}
-		if err := tx.QueryRow(ctx, `SELECT a.slug FROM catalog_apps a, jsonb_array_elements(a.sources) src WHERE src->>'flatpak'=$1 LIMIT 1`, flatpak).Scan(&app); errors.Is(err, pgx.ErrNoRows) {
+		var appRemote string
+		if err := tx.QueryRow(ctx, `SELECT a.slug, coalesce(src->>'remote', '') FROM catalog_apps a, jsonb_array_elements(a.sources) src WHERE src->>'flatpak'=$1 LIMIT 1`, flatpak).Scan(&app, &appRemote); errors.Is(err, pgx.ErrNoRows) {
 			if app, err = s.slugFor(ctx, tx, name); err != nil {
 				return "", "", "", "", err
 			}
@@ -99,18 +124,44 @@ func (s *Server) decideAppRequest(ctx context.Context, actor string, id int64, o
 			}
 		} else if err != nil {
 			return "", "", "", "", err
-		} else if op == "approve-all" {
-			// "on request" opens up; a required app stays required, and a
-			// paused required app stays paused (enabling it would force-install it)
-			if err := s.catalogAppIntact(ctx, tx, app); err != nil {
+		} else {
+			if remoteOrFlathub(appRemote) != remoteOrFlathub(remote) {
+				return "", "", "", "", errRequestOtherRemote
+			}
+			if op == "approve-all" {
+				// "on request" opens up; a required app stays required, and a
+				// paused required app stays paused (enabling it would force-install it)
+				if err := s.catalogAppIntact(ctx, tx, app); err != nil {
+					return "", "", "", "", err
+				}
+				cur, err := s.catalogApps(ctx, tx, `WHERE slug=$1`, app)
+				if err != nil || len(cur) == 0 {
+					return "", "", "", "", errors.Join(err, pgx.ErrNoRows)
+				}
+				opened := cur[0].Mode == api.AppOnRequest || !cur[0].Enabled && cur[0].Mode != api.AppRequired
+				if opened && s.appNeedsApproval(cur[0].CatalogApp) { // as saveCatalogApp would (foureyes.go)
+					return "", "", "", "", errRequestNeedsApproval
+				}
+				if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET mode=CASE WHEN mode='request' THEN 'available' ELSE mode END,
+					enabled = enabled OR mode<>'required', updated_at=now() WHERE slug=$1`, app); err != nil {
+					return "", "", "", "", err
+				}
+				if err := s.signCatalogApp(ctx, tx, app); err != nil {
+					return "", "", "", "", err
+				}
+			}
+			// the device must get the app: paused, out of its scope or not
+			// delivered otherwise, the approval would be one it cannot use
+			res, err := resolveDevice(ctx, tx, device)
+			if err != nil {
 				return "", "", "", "", err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET mode=CASE WHEN mode='request' THEN 'available' ELSE mode END,
-				enabled = enabled OR mode<>'required', updated_at=now() WHERE slug=$1`, app); err != nil {
+			c, err := s.deviceCatalog(ctx, tx, device, res.Chain, nil)
+			if err != nil {
 				return "", "", "", "", err
 			}
-			if err := s.signCatalogApp(ctx, tx, app); err != nil {
-				return "", "", "", "", err
+			if !slices.ContainsFunc(c.Apps, func(a api.CatalogApp) bool { return a.ID == app }) {
+				return "", "", "", "", errRequestNotDelivered
 			}
 		}
 		_, err = tx.Exec(ctx, `UPDATE catalog_requests SET app=$2 WHERE id=$1`, id, app)
@@ -133,9 +184,12 @@ type fleetFlatpak struct {
 	Devices          int
 }
 
-// fleetFlatpaks lists installed Flatpak apps that no catalog app covers yet.
+// fleetFlatpaks lists installed Flatpak apps that no catalog app covers
+// yet, with the name and origin most devices report (one device does not
+// decide them; importFleetFlatpaks skips an app whose origin differs).
 func (s *Server) fleetFlatpaks(ctx context.Context) ([]fleetFlatpak, error) {
-	rows, err := s.db.Query(ctx, `SELECT f->>'id', max(coalesce(nullif(f->>'name', ''), f->>'id')), max(coalesce(f->>'origin', '')), count(DISTINCT d.id)
+	rows, err := s.db.Query(ctx, `SELECT f->>'id', mode() WITHIN GROUP (ORDER BY coalesce(nullif(f->>'name', ''), f->>'id')),
+		mode() WITHIN GROUP (ORDER BY coalesce(f->>'origin', '')), count(DISTINCT d.id)
 		FROM devices d, jsonb_array_elements(coalesce(d.inventory->'flatpaks', '[]'::jsonb)) f
 		WHERE NOT d.retired AND f->>'id' IS NOT NULL
 		  AND NOT EXISTS (SELECT 1 FROM catalog_apps a, jsonb_array_elements(a.sources) src WHERE src->>'flatpak' = f->>'id')
@@ -183,10 +237,25 @@ func (s *Server) importFleetFlatpaks(ctx context.Context, actor string, ids []st
 	}
 	var added []string
 	err = s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
+		// one import or app write at a time: the checks below see what a
+		// concurrent one added
+		if _, err := tx.Exec(ctx, `LOCK TABLE catalog_apps IN SHARE ROW EXCLUSIVE MODE`); err != nil {
+			return "", "", "", "", err
+		}
 		for _, id := range ids {
 			name, ok := names[id]
 			if !ok {
-				continue // unknown, or already in the catalog
+				continue // unknown, already in the catalog or repeated
+			}
+			delete(names, id)
+			var skip bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_apps a, jsonb_array_elements(a.sources) src WHERE src->>'flatpak'=$1)
+				OR (SELECT count(DISTINCT coalesce(f->>'origin', '')) FROM devices d, jsonb_array_elements(coalesce(d.inventory->'flatpaks', '[]'::jsonb)) f
+					WHERE NOT d.retired AND f->>'id'=$1) > 1`, id).Scan(&skip); err != nil {
+				return "", "", "", "", err
+			}
+			if skip { // added meanwhile, or devices disagree where it comes from
+				continue
 			}
 			src := api.AppSource{Kind: "flatpak", Flatpak: id}
 			if o := origins[id]; o != "" && o != "flathub" {

@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -54,7 +55,7 @@ func (s *Server) needsApproval(typ, payload string) bool {
 
 // requestApproval stores a request, audits and announces it, and returns its ID.
 func (s *Server) requestApproval(ctx context.Context, sess session, action, target string, payload any, reason string) (int64, error) {
-	if len(reason) > 500 {
+	if utf8.RuneCountInString(reason) > 500 { // characters, as the console counts
 		return 0, &fieldError{"reason", "reason: up to 500 characters"}
 	}
 	b, err := json.Marshal(payload)
@@ -108,12 +109,26 @@ func (s *Server) expireApprovals(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	var drops []func()
 	for _, a := range list {
 		if err := audit(ctx, tx, "system", "approval.expire", a.Target, fmt.Sprintf("#%d %s requested by %s", a.ID, a.Action, a.Req)); err != nil {
 			return err
 		}
+		if a.Action == "artifact.upload" {
+			drop, err := s.dropUnapprovedUpload(ctx, tx, a.ID, a.Target)
+			if err != nil {
+				return err
+			}
+			drops = append(drops, drop)
+		}
 	}
-	return tx.Commit(ctx)
+	if err := tx.Commit(ctx); err != nil {
+		return err
+	}
+	for _, d := range drops {
+		d()
+	}
+	return nil
 }
 
 // sameActor reports whether a request was made by the deciding admin:
@@ -175,7 +190,7 @@ func globalRequest(a approval) bool {
 // local credentials (shown once to the approver) and notifications to send
 // after the commit.
 func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op, reason string) (creds string, notices []func(), err error) {
-	if len(reason) > 500 {
+	if utf8.RuneCountInString(reason) > 500 {
 		return "", nil, errApproval("reason: up to 500 characters")
 	}
 	err = func() error {
@@ -205,6 +220,13 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			return errApproval("a global request is decided in the global view")
 		}
 		status, expires := "rejected", a.ExpiresAt
+		if op != "approve" && a.Action == "artifact.upload" {
+			drop, err := s.dropUnapprovedUpload(ctx, tx, a.ID, a.Target)
+			if err != nil {
+				return err
+			}
+			notices = append(notices, drop)
+		}
 		if op == "approve" {
 			status = "approved"
 			switch a.Action {

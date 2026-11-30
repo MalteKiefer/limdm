@@ -57,7 +57,8 @@ func TestVersions(t *testing.T) {
 	for _, c := range []struct {
 		a, b string
 		want int
-	}{{"24.04", "22.04", 1}, {"12", "12.0", 0}, {"v1.10.0", "1.9.9", 1}, {"41", "42", -1}, {"1.2.0-rc1", "1.2.0", 0}} {
+	}{{"24.04", "22.04", 1}, {"12", "12.0", 0}, {"v1.10.0", "1.9.9", 1}, {"41", "42", -1}, {"1.2.0-rc1", "1.2.0", -1}, {"1.2.0", "1.2.0-rc.1", 1},
+		{"1.2.0-rc.1", "1.2.0-rc.2", -1}, {"1.2.0-3-gabc123", "1.2.0", 0}, {"1.2.0-dirty", "1.2.0", 0}, {"1.2.0+build", "1.2.0", 0}, {"1.2.1-rc1", "1.2.0", 1}} {
 		if got := CompareVersions(c.a, c.b); got != c.want {
 			t.Errorf("%s vs %s = %d", c.a, c.b, got)
 		}
@@ -159,6 +160,12 @@ func TestCatalogRemotes(t *testing.T) {
 			t.Errorf("%+v: valid=%v", r, !ok)
 		}
 	}
+	for fedora, ok := range map[string]bool{"NetworkManager-openconnect-gnome perl-DBI": true, "a;b": false} {
+		app := CatalogApp{ID: "vpn", Name: "VPN", Mode: AppAvailable, Sources: []AppSource{{Kind: "package", Debian: "vpn", Fedora: fedora}}, Detect: []string{"python3-PyYAML"}}
+		if (app.Validate() == nil) != ok {
+			t.Errorf("%s: valid=%v", fedora, !ok)
+		}
+	}
 	c := Catalog{Apps: []CatalogApp{
 		{Sources: []AppSource{{Kind: "flatpak", Flatpak: "org.mozilla.firefox"}}},
 		{Sources: []AppSource{{Kind: "flatpak", Flatpak: "org.fedoraproject.Thing", Remote: "fedora"}}},
@@ -186,13 +193,15 @@ func TestUserAndSoftwareCommands(t *testing.T) {
 		t.Fatal("admin change needs no password")
 	}
 	for _, r := range []SoftwareRemove{{Kind: "package", Name: "vlc"}, {Kind: "snap", Name: "firefox"}, {Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "system"},
-		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "anna"}, {Kind: "appimage", Name: "/home/anna/Applications/Obsidian.AppImage"}} {
+		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "anna"}, {Kind: "appimage", Name: "/home/anna/Applications/Obsidian.AppImage"},
+		{Kind: "package", Name: "evince", Also: []string{"gnome-core", "libevince4"}}} {
 		if err := r.Validate(); err != nil {
 			t.Errorf("%+v: %v", r, err)
 		}
 	}
 	for _, r := range []SoftwareRemove{{Kind: "package", Name: "-rf /"}, {Kind: "appimage", Name: "/etc/passwd"}, {Kind: "appimage", Name: "/home/anna/../../etc/x.AppImage"},
-		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "../root"}, {Kind: "rpm", Name: "vlc"}} {
+		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "../root"}, {Kind: "rpm", Name: "vlc"},
+		{Kind: "package", Name: "evince", Also: []string{"-y"}}, {Kind: "snap", Name: "firefox", Also: []string{"x"}}} {
 		if r.Validate() == nil {
 			t.Errorf("accepted %+v", r)
 		}

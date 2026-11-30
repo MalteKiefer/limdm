@@ -47,7 +47,7 @@ import {
   type DeviceDetail,
   type Params,
 } from './api'
-import { badParamLine, clipUtf8, formatAttrs, mayCommand, parseAttrs, parseTags, runningGuests, suggestUsername, userError, utf8Len, type DesktopUser } from './logic'
+import { badParamLine, clipUtf8, formatAttrs, mayCommand, newerVersion, parseAttrs, parseTags, runningGuests, suggestUsername, userError, utf8Len, type DesktopUser } from './logic'
 import { useDeviceWorkloads } from '../workloads/api'
 
 export type Dialog =
@@ -421,12 +421,14 @@ function AgentDialog({ target, onClose }: { target: Target; onClose: () => void 
           {({ id }) => (
             <select id={id} className="field" value={version} onChange={(e) => setVersion(e.target.value)}>
               <option value="">{t('devices.agent.newest')}</option>
-              {(d?.agent_versions ?? []).map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                  {v === d?.agent_version ? ` (${t('devices.agent.installed')})` : ''}
-                </option>
-              ))}
+              {/* agents never downgrade: the server refuses the installed and older versions */}
+              {(d?.agent_versions ?? [])
+                .filter((v) => !d?.agent_version || newerVersion(v, d.agent_version))
+                .map((v) => (
+                  <option key={v} value={v}>
+                    {v}
+                  </option>
+                ))}
             </select>
           )}
         </Field>

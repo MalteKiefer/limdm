@@ -1189,7 +1189,7 @@ export interface paths {
         put?: never;
         /**
          * Update the agent now
-         * @description Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Audited as agent_update.request. Role admin. 409 when the device was wiped.
+         * @description Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Agents never downgrade: 422 when version is not newer than the device's agent. Audited as agent_update.request. Role admin. 409 when the device was wiped.
          */
         post: operations["requestAgentUpdate"];
         delete?: never;
@@ -3380,7 +3380,7 @@ export interface components {
         CommandRequest: {
             /** @description A command type of the console, for example sync, update, reboot, shutdown, lock, unlock, message, lost, found, wipe, script, app_install, user_create, package_hold, package_downgrade, workload_action, firewall_remove_rule */
             type: string;
-            /** @description The console form fields: minutes (reboot, shutdown), confirm and message (lost, wipe), title and text (message), payload (script), app (app_install, app_remove), username, full_name, password, admin, keep_home (user commands), kind, name, installation (software_remove), name and release (package_hold), name and version (package_downgrade), kind, id and action (workload_action: start, stop or restart of a workload of the last inventory), rule_id and confirm_risk (firewall_remove_rule: a foreign rule of the inventory; confirm_risk for a rule that may cut SSH or the server). true is sent as on; reason (wipe, lost, script, package_downgrade, firewall_remove_rule, workload_action stop and restart: the reason shown to the approving admin when four eyes approval is on). */
+            /** @description The console form fields: minutes (reboot, shutdown), confirm and message (lost, wipe), title and text (message), payload (script), app (app_install, app_remove), username, full_name, password, admin, keep_home (user commands), kind, name, installation and also (software_remove; also lists the additional packages confirmed after a refusal, space separated), name and release (package_hold), name and version (package_downgrade), kind, id and action (workload_action: start, stop or restart of a workload of the last inventory), rule_id and confirm_risk (firewall_remove_rule: a foreign rule of the inventory; confirm_risk for a rule that may cut SSH or the server). true is sent as on; reason (wipe, lost, script, package_downgrade, firewall_remove_rule, workload_action stop and restart: the reason shown to the approving admin when four eyes approval is on). */
             params?: {
                 [key: string]: string | number | boolean;
             };
@@ -4446,6 +4446,7 @@ export interface components {
                 suites?: string;
                 components?: string;
                 key?: string;
+                key_file?: string;
                 signed_metadata?: boolean;
             }[];
         };
@@ -5302,6 +5303,8 @@ export interface components {
             reporting?: number;
             security_devices?: number;
             pending_devices?: number;
+            /** @description devices whose pending update query failed (pending_error): their empty list says nothing */
+            pending_error_devices?: number;
             /** @description pending security updates without CVE IDs (apt) */
             security_no_cve?: number;
             devices_by_source?: {
@@ -5755,7 +5758,7 @@ export interface operations {
     listDevices: {
         parameters: {
             query?: {
-                /** @description Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d). Example: status:non-compliant os:"Ubuntu 24" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error. */
+                /** @description Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d), updates (security: pending security updates). Example: status:non-compliant os:"Ubuntu 24" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error. */
                 filter?: string;
                 /** @description Sort field, - for descending; default hostname. The cursor belongs to the sort it came with. */
                 sort?: "hostname" | "-hostname" | "os" | "-os" | "agent" | "-agent" | "failing" | "-failing" | "last_seen" | "-last_seen";
@@ -6871,7 +6874,7 @@ export interface operations {
     deviceFacets: {
         parameters: {
             query?: {
-                /** @description Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d). Example: status:non-compliant os:"Ubuntu 24" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error. */
+                /** @description Query language: free words match host name, OS, id, blueprint or tags; keys status (compliant, in-grace, non-compliant, stale, pending, retired, locked), os, kind (desktop, server), tag, blueprint, agent, check (failing check id), pkg (name with optional version comparison), app, flatpak, remote, seen (>7d older, <2h newer; m, h, d), updates (security: pending security updates). Example: status:non-compliant os:"Ubuntu 24" tag:prod. German names work too: zustand, system, schlagwort, pruefung, paket, zuletzt, offline (offline:7d), art; status konform, nicht-konform, in-karenz, veraltet, offline, ausstehend, ausgemustert, gesperrt; art arbeitsplatz, laptop, server. Unknown keys are an error. */
                 filter?: string;
                 /** @description Substring of host name, OS, id, blueprint or tag, case insensitive */
                 q?: string;
@@ -8991,6 +8994,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
+            502: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

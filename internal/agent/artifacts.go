@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -41,6 +42,27 @@ func artifactFits(kind, family string) bool {
 
 func artifactKey(a api.Artifact) string { return a.SHA256 + ":" + a.Path }
 
+// artifactID names what an artifact installs, across uploads: the file
+// path, else kind and name (vendor-vpn 1.0 and 2.0).
+func artifactID(a api.Artifact) string {
+	if a.Kind == "file" {
+		return "file:" + a.Path
+	}
+	return a.Kind + ":" + a.Name
+}
+
+// artifactInstalled: installed once with this hash and still the upload
+// applied under its ID, so a rollback to an earlier upload installs that
+// one again. ids counts the declared artifacts per ID: two declared under
+// one ID would replace each other every cycle, so each runs once.
+func artifactInstalled(art api.Artifact, done map[string]time.Time, applied map[string]string, ids map[string]int) bool {
+	if _, ok := done[artifactKey(art)]; !ok {
+		return false
+	}
+	cur, ok := applied[artifactID(art)]
+	return !ok || ids[artifactID(art)] > 1 || cur == art.SHA256
+}
+
 func (a *Agent) applyArtifacts(list []api.Artifact) error {
 	if len(list) == 0 {
 		return nil
@@ -56,31 +78,95 @@ func (a *Agent) applyArtifacts(list []api.Artifact) error {
 		}
 	}
 	var errs []error
+	fails := map[string]artifactFail{} // only those still declared
+	ids := map[string]int{}
+	shas := map[string]bool{}
 	for _, art := range list {
-		if _, ok := done[artifactKey(art)]; ok {
+		ids[artifactID(art)]++
+		shas[art.SHA256] = true
+	}
+	// partial downloads of artifacts no longer declared
+	parts, _ := filepath.Glob(filepath.Join(artifactDir, "*.part"))
+	for _, p := range parts {
+		if sha, _, _ := strings.Cut(filepath.Base(p), "."); !shas[sha] {
+			_ = os.Remove(p)
+		}
+	}
+	if a.state.ArtifactApplied == nil {
+		a.state.ArtifactApplied = map[string]string{}
+	}
+	for _, art := range list {
+		key := artifactKey(art)
+		if artifactInstalled(art, done, a.state.ArtifactApplied, ids) {
 			continue
 		}
 		if !artifactFits(art.Kind, a.host.family) {
 			continue // a deb on an rpm system: the blueprint usually holds both
 		}
-		if err := a.installArtifact(art); err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", art.Name, err))
+		f := a.state.ArtifactFails[key]
+		if f.N > 0 {
+			fails[key] = f
+		}
+		if wait, final := f.retry(art.Kind); final || time.Now().Before(wait) {
+			errs = append(errs, fmt.Errorf("%s: failed %d times, next attempt %s: %s", art.Name, f.N, f.nextText(final, wait), f.Err))
 			continue
 		}
+		if err := a.installArtifact(art); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", art.Name, err))
+			fails[key] = artifactFail{N: f.N + 1, At: time.Now().UTC(), Err: truncate(err.Error(), 300)}
+			continue
+		}
+		delete(fails, key)
+		a.state.ArtifactApplied[artifactID(art)] = art.SHA256
 		done[artifactKey(art)] = time.Now().UTC()
 		b, _ := json.Marshal(done)
 		_, err := writeIfChanged(artifactDone, string(b), 0o600) // atomic: a crash leaves the old or the new list
 		errs = append(errs, err)
 		a.event("installed uploaded %s %s (%s)", art.Kind, art.Name, art.SHA256[:12])
 	}
+	a.state.ArtifactFails = fails
 	return errors.Join(errs...)
+}
+
+// artifactFail counts the failed attempts of one artifact: each downloads
+// and runs it again, so they back off, and a script (whose side effects
+// repeat) stops after artifactScriptTries.
+type artifactFail struct {
+	N   int       `json:"n"`
+	At  time.Time `json:"at"`
+	Err string    `json:"err,omitempty"`
+}
+
+const artifactScriptTries = 3
+
+// retry tells when the next attempt is due; final: none for a script that
+// failed too often (a new upload, with a new hash, starts over).
+func (f artifactFail) retry(kind string) (time.Time, bool) {
+	if f.N == 0 {
+		return time.Time{}, false
+	}
+	if kind == "script" && f.N >= artifactScriptTries {
+		return time.Time{}, true
+	}
+	wait := min(15*time.Minute<<min(f.N-1, 10), 24*time.Hour) // 15 min, 30 min, ... a day
+	return f.At.Add(wait), false
+}
+
+func (f artifactFail) nextText(final bool, at time.Time) string {
+	if final {
+		return "only after a new upload"
+	}
+	return at.Local().Format(time.DateTime)
 }
 
 func (a *Agent) installArtifact(art api.Artifact) error {
 	if err := art.Validate(); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	// ponytail: one bounded attempt per cycle, the download resumes on the
+	// next (applyArtifacts backs off); a background download if the cycle
+	// must not wait at all
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
 		return err
@@ -105,12 +191,27 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 	var err error
 	switch art.Kind {
 	case "deb", "rpm", "apk", "pacman":
+		// one package manager call at a time (catalog installs run in the
+		// background); apt through aptGet: no removals, the Proxmox VE guard
 		cmd := localInstall(a.host.family, file)
-		_, err = run(30*time.Minute, cmd[0], cmd[1:]...)
+		a.host.pkgMu.Lock()
+		if cmd[0] == "apt-get" {
+			_, err = aptGet(30*time.Minute, cmd[1:]...)
+		} else {
+			_, err = run(30*time.Minute, cmd[0], cmd[1:]...)
+		}
+		a.host.pkgMu.Unlock()
 	case "flatpak":
 		_, err = run(30*time.Minute, "flatpak", "install", "--system", "--noninteractive", "--bundle", file)
-	case "script":
-		_, err = run(30*time.Minute, "/bin/sh", file)
+	case "script": // the interpreter its shebang names, like script commands
+		head := make([]byte, 4096)
+		var f *os.File
+		if f, err = os.Open(file); err == nil {
+			n, _ := f.Read(head)
+			f.Close()
+			argv := append(scriptInterpreter(string(head[:n])), file)
+			_, err = run(30*time.Minute, argv[0], argv[1:]...)
+		}
 	case "file":
 		// like managed files: no symlink in the path (a user writable
 		// directory could redirect the write), the declared mode despite the

@@ -269,6 +269,7 @@ export default {
   'config.allow': 'Permitir',
   'config.block': 'Bloquear',
   'config.unmanage': 'Dejar de gestionar {name}',
+  'config.unmanageBody': 'Los dispositivos quitan el filtro de catálogo de este remoto, las apps del catálogo que vienen de él ya no se instalan y, con solo remotos gestionados, se desactiva en todos los dispositivos.',
   'config.foundRemotes': 'Encontrados en dispositivos',
   'config.foundRemotesSub': 'Remotes que TI aún no gestiona.',
   'config.manageAllowed': 'Gestionar como permitido',

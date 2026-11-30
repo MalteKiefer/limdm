@@ -4,6 +4,186 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.29.0 (2026-11-30)
+
+This release fixes the findings of an audit of the software side of 0.28.1 (patches, software deployment and queries, uninstalls, system packages, repositories and sources, agent self update): every finding was confirmed by two independent reviews before it was fixed.
+
+### Security
+- On installations upgraded from before 0.27.0 the signing marker in the CA directory was never written, so deleting the `data-signed-v1` settings row made the next start sign every catalog app, remote and user list, rows planted in the database included. The marker is now written whenever the settings row exists, existing data is signed only on a new database without devices, and the first signing commits as a whole, so a failed start leaves no rows partly signed.
+- **Approve for everyone** on a software request could unpause an app or open a request only app with a vendor repository without four eyes. While four eyes is on, this is refused with 409 for apps that need approval (required apps and apps with a vendor repository).
+- Every settings save wrote the CVE feed URLs, credentials included, into the audit log. The audit entry now holds redacted URLs.
+- CVE feed errors carried the feed URL with its query tokens and were shown to tenant and helpdesk readers. Errors now give only the HTTP status or the network error (for Alpine with branch and repository), and redacted URLs also drop query and fragment.
+- `GET /api/v1/packages` sent the global S3 package store configuration to tenant accounts. They now see only the store kind and the limits.
+- The repository key of the source edit template was a placeholder that passed validation. The template leaves the key empty when there is no key file, and a repository key must be a complete armored block (see Changed).
+- A space in a repository URL made apt read a second, plain http source. URLs with whitespace or control characters are refused, and so are commas, since dnf reads `baseurl` as a list.
+- On Fedora and SUSE the rpm keys of removed LiMDM repositories stayed in the rpm database, trusted for every repository. When the agent deletes a managed key file, it removes the matching `gpg-pubkey` entries unless another key file on the device carries the same key.
+- The software store lock used only a JavaScript polkit rule, which polkit 0.105 on Ubuntu 22.04 ignores, so users could still install from the store. Where `/etc/polkit-1/localauthority` exists the agent also writes a `.pkla` file for the same actions.
+- The **App installed** and **App installation failed** desktop notifications passed the app name and the error text to the notification daemon unescaped. Both are escaped now.
+- `install.sh` run again on an enrolled device wrote the enrollment token to `/etc/limdm/enroll.conf` and left it there. A device with `/etc/limdm/device.pem` neither checks the token nor writes the file now.
+- The Flathub cache was limited only by its number of entries, so icons could hold about 512 MiB of server memory. It is also limited to 32 MiB now.
+- Oversized Flathub icons were cut off instead of refused, and empty or truncated PNG icons were accepted. Icons are decoded in full, oversized ones are refused, and saving a catalog app with an empty icon is refused.
+
+### Added
+- Removing a package no longer silently takes dependent packages along: the agent simulates the removal on every distribution, refuses when more packages would go and names them, and protected system and agent packages are never removed. The console (Software and Activity tabs), the desktop app and `limdm software remove --with-dependents` show that list and remove all of them only after an explicit confirmation, and the agent checks again that nothing beyond the confirmed packages goes.
+- `LIMDM_SESSION_RATE` sets the console API requests a session may send per minute (default 600, as before). The 429 answer no longer names a fixed number.
+- `limdm-agent release`, which the agent package removal runs after the services stop. It restores the original package sources, removes LiMDM's sources and keys, releases package holds, removes the store lock and lifts the Flatpak filters (system wide and per user). apt and zypper holds are released by a short lived `limdm-release-holds` unit once the removal transaction has ended.
+- The device filter `updates:security` finds devices with pending security updates by the same rule as the Home security count.
+- Updates, Security shows devices whose pending update query failed as a fifth count when there are any (`pending_error_devices` in the fleet update API).
+
+### Fixed
+
+**Patches and updates**
+- Update sources that had never run took over the run time of a source that ran earlier in the same maintenance pass, so on a new device only the first source ever ran. A source without a run of its own is now due.
+- `os_all` picked a full upgrade from a stale pending list and so also installed third party updates that a rule kept to notify or to another window. A full upgrade now runs only with an unrestricted `third_party` install rule in the same window (see Changed).
+- A failed pending list was cached and failed the day's update run without a retry. Every update run fetches a fresh list.
+- Declared package holds were ignored on SUSE. They are set as zypper locks now (see Changed).
+- On Fedora any dnf error with exit code 1 was read as "reboot required". The agent now needs exit 1 together with "Reboot is required" in the output, and a missing needs restarting plugin reads as unknown.
+- On Debian the need for a reboot came only from `/run/reboot-required`, which Debian's own kernel packages do not write. The agent also compares the `/vmlinuz` link with the running kernel (see Changed).
+- A command killed at its timeout left dpkg interrupted or the pacman lock file behind, so later runs failed. Commands now get SIGTERM and two minutes before SIGKILL, a stale pacman lock is removed, `dpkg --configure -a` runs before apt when dpkg was interrupted, and full upgrades on Arch may take two hours.
+- `updates.security` measured its tolerance from the declaration's weekdays and counted failed runs as update runs. It now follows the weekdays and rings of the OS install rules and counts only successful runs (see Changed).
+- Packages declared with an architecture (`name:arch`, `name.arch`) were never seen as installed, so they were installed every cycle and never removed.
+- On SUSE one broken repository blocked every update: zypper exit codes 106 and 107 counted as failures and a failed refresh stopped the run. Both now continue (the output notes the failed refresh), zypper waits up to 5 minutes for the zypp lock, and the pending query runs under the agent's package lock.
+- On Debian and Ubuntu the distribution's unattended-upgrades installed updates outside LiMDM's windows, rings and notify mode (see Changed).
+- On Fedora a repository with signed metadata broke the pending update query until its key was imported (see Changed).
+- Flatpak update runs always reported no updates, since the agent expected the output of an interactive run.
+- Syncing holds into `pacman.conf` overwrote every `IgnorePkg` line with the list of the first one. All lines are read and written back as one.
+- A package or Flatpak listed under both install and remove was installed and removed every cycle. Saving such a declaration is refused, and the agent lets remove win.
+- On Arch and Alpine the agent tried to install osquery every hour and flagged the agent declaration. It no longer tries there.
+- Update windows whose start equals their end never opened, and a window shorter than the check in interval could pass without an update run. Such windows are refused, and the agent starts a cycle as soon as the window of an installing rule opens.
+- The console said that empty weekdays of an update rule meant every day, while the agent used the weekdays of the declaration. The hint now says that empty uses the weekdays above.
+- The first update ring ignored `deferral_days` and `require_approval`, so a ring that became first (after the ring before it was removed) lost its gate. Both apply to every ring now; approving the first ring approves up to the tenant's newest wave.
+- Devices on a blueprint pilot lost their update ring and the catalog apps scoped to their blueprint. The original blueprint of a pilot copy now counts for both.
+- After a new enrollment the wave numbers of the previous enrollment blocked ring gated installs. A new enrollment clears them, so every source is due in the next window.
+- Ring groups were checked after trimming spaces but stored untrimmed, so they never matched.
+- Devices whose pending update query failed counted as reporting and up to date in the fleet counts, and their Updates tab said up to date. They are left out of the counts, and the tab shows "Pending updates unknown" with the error.
+- The Home count of devices failing `updates.security` for more than 14 days left out devices whose update status was unknown.
+- Arch, Alpine, Tumbleweed and Slowroll devices showed 0 security updates but failed `updates.security`. The agent flags every pending OS update on these distributions as security, and the fleet counts do the same for older agents.
+
+**Software deployment and removal**
+- Removing a package or catalog app also removed whatever apt or dnf took with it (removing one app could take `gnome-core`), and the packages the agent depends on since 0.28.0 were not protected. Every removal now refuses protected packages, the agent's dependencies included, and any removal that would take more than the requested packages (see Changed).
+- `apt-get install` for downgrades, selected upgrades, catalog and artifact installs could remove other packages without a guard. It runs with `--no-remove` now (see Changed).
+- Removing the agent left its package sources, holds, store lock and Flatpak filters in place, and a deb purge deleted the saved original sources. The removal now restores them (see Added).
+- On Arch every package install ran `pacman -Syu`, a full upgrade outside any update rule, and repeated it for names `pacman -Q` did not list (see Changed).
+- Uploaded packages were installed outside the agent's package lock and passed the Proxmox VE apt guard. They now take the lock and, on Debian, the same apt path as every other install.
+- Uploaded scripts ignored their shebang and always ran under `/bin/sh` (see Changed).
+- Artifact downloads stopped after 30 minutes, started from zero at every attempt and held up the check in. An interrupted download now resumes where it stopped, and each attempt takes at most 10 minutes.
+- Failed artifacts were downloaded and run again at every check in. Retries back off from 15 minutes up to 24 hours, and a script stops after 3 failures until a new upload.
+- An artifact installed once was never installed again, so rolling back an artifacts item had no effect. A different upload under the same path or package installs again, also as a downgrade.
+- When two items declared the same artifact path or package, both entries were kept and the later item did not win. The later item now replaces the earlier entry.
+- More than 100 artifacts merged from several items made the whole artifacts declaration invalid. The limit of 100 applies per item now.
+- A rejected or expired artifact upload stayed as awaiting approval: the file stayed stored, used quota, and uploading it again was refused (see Changed).
+- The reason of an upload was checked only after the file and its row were stored, and approval reasons were limited in bytes while the console counts characters. The reason is checked first, and the limit of 500 counts characters.
+- Artifact references of an item were not checked again on approval, rollback and restore, and an artifact could be deleted while an item using it was saved. Both are checked in the same transaction now.
+- A catalog package install counted as success even when the app was not detected afterwards, so it was installed again every cycle. It now fails with "not detected", which asks for a detect name, and is retried after one hour.
+- Long text sent by the agent could be cut in the middle of a UTF-8 character, and the server then dropped the software request.
+- A Flatpak newly added to the catalog could not be installed until the next full cycle, since the catalog filter of its remote was not updated yet.
+- The catalog only Flathub filter blocked Flatpaks declared for install in `com.limdm.flatpak`. Declared install IDs pass the filter now.
+- `only_managed_remotes` disabled remotes declared in `com.limdm.flatpak` every cycle.
+- Approving a Flatpak request by linking it to an existing catalog app could link to an app the device never receives (paused, out of scope, unsigned or from another remote). This is refused with 409 now.
+- Approved Flatpak requests expired after 90 days, and the app then blocked new requests. Approvals no longer expire; the 90 days apply only to the Requests list.
+- Fleet import and the found remotes took origin and URL from a single device. They use the value most devices report, and the import skips Flatpaks whose devices disagree on the origin.
+- A fleet import with repeated IDs created duplicate catalog apps.
+- Catalog package lists refused Fedora package names with capitals, such as `NetworkManager-openconnect-gnome`.
+- The desktop app hid **My Requests** while the catalog had no apps.
+
+**Repositories and sources**
+- Debian repositories without components, or with components on a flat suite, were accepted and broke apt for every package. Validation now requires components unless the suite is flat (ends in `/`), refuses them on a flat suite and refuses mixing both (see Changed).
+- Two apt sources for one repository with different `Signed-By` broke apt. Catalog repositories with the same URI and suite share one file, an app repository already served by another file is skipped, and a declared repository already served by a file outside LiMDM is skipped and reported as a repositories problem.
+- Catalog app repository files were named by repository name only, so apps overwrote each other's repositories, and removing one app deleted a repository another app still used. Files are named by name and content now (see Changed) and follow the installed apps every cycle; saving an app whose repository name another app uses with other settings is refused with 409.
+- Vendor repositories of installed catalog apps were never updated after a change of key, URL or suite. They are written again every cycle.
+- An invalid repositories declaration deleted every LiMDM source and turned sources an admin had disabled back on. While the declaration is invalid the agent keeps the current sources.
+- On SUSE a failed `rpm --import` was retried only when the key file changed. Failed imports are retried every cycle.
+- A changed URL of a managed Flatpak remote never reached devices that already had the remote. The agent updates the URL now.
+- The source edit template turned metalink and mirrorlist URLs into `baseurl` and enabled disabled entries. It skips disabled entries and refuses metalink and mirrorlist sources with 422.
+- The signature column of a device's repositories was wrong for rpm sources and for `trusted=yes`. It now shows whether a source is pinned to its key, checked against any trusted key, has only signed metadata or is not checked; older agents show the previous column.
+- `install.sh` added a second osquery apt source on hosts that already had one, which broke apt. It adds its own only when osquery is missing and no other source names the osquery repository.
+
+**Agent updates**
+- The agent confirmed an update at its first start, so a release that crashed later or could not check in was never rolled back. An update is confirmed only after the first successful check in.
+- The watchdog judged an update after 15 minutes even while the package install still ran. It waits while the install runs, for up to one hour.
+- Agent package downloads were cut off by the server's 5 minute write timeout. They may take 30 minutes now, the agent's own limit.
+- Installs that did not complete on one device counted toward the fleet wide block of a release, which could not be lifted. They are only written to the audit log and retried at the next check in.
+- Releases without a signature, or with one that does not verify against `LIMDM_RELEASE_PUBLIC_KEY`, were rolled out, refused by the agents and then blocked. They are no longer offered or handed to `install.sh`, and the signature is fetched again on the next run.
+- An update offered more than 20 minutes earlier and still not installed made the poll answer pending every time, so the device checked in every 10 seconds. An offered version is no longer reported as pending; it is retried at the normal check in.
+- A release was marked complete although packages listed in its `SHA256SUMS` were missing. It is fetched again on the next hourly run.
+- One broken release stopped the import of all older releases.
+- After a rollback the same version could never be installed again. The agent reinstalls a version the package manager already has.
+- An update request on a device that was already current stayed set and skipped the next rollout. It is cleared at the next check in.
+- Prerelease versions such as `1.2.0-rc1` compared equal to the final version, so an agent on a release candidate never got the final release. They now count as older.
+- On Arch the agent update and uploaded pacman packages resolved new dependencies from sync databases that were never refreshed. When `pacman -U` fails, the agent refreshes with `pacman -Syu` and tries again. The agent update download also resumes after an interruption.
+- The agent update dialog offered versions older than the installed one, which the server dropped silently. It lists only newer versions, and the API answers 422 for a version that is not newer.
+- The history charts still looked for the release approval removed in 0.28.0. A new audit entry `agent_release.fetch` ("Agent version available") is written once per new release and marks the charts.
+
+**CVE matching**
+- The CVE import held a transaction open during the download and failed on the database timeouts. The import transaction is exempt from them now.
+- A release the feed had no data for counted as patched, so all findings of its devices were deleted. Findings stay until data for the release arrives, and the Alpine feed is fetched again (at most hourly) while a device runs a branch without data.
+- On Fedora a failed `dnf updateinfo --with-cve` listing was ignored and the server remediated the device's findings. It is reported as the device's pending error now, and the findings stay.
+- OSV records without a CVE ID gave all their fixes to their first CVE. Only `UBUNTU-CVE` records are imported; Ubuntu USN records are skipped.
+
+**Console**
+- Saving a catalog app rewrote its openSUSE repositories, dropped `key_file` and lost extra repositories and sources. The editor keeps them unchanged, and `key_file` stays until a key is pasted.
+- **Stop managing** a Flatpak remote acted at once without confirmation. It asks first now.
+- **Approval before every wave** on the tenant's first ring was accepted but ignored. It now holds every new wave until it is approved: the form says so, and the ring shows "approved up to wave" and **Approve** like the rings after it.
+- The ring form edited only the first blueprint of a ring and dropped the others on save.
+- In the all tenants view **Start a new wave** and **Add ring** worked only on the default tenant. They are hidden there with a hint to pick a tenant.
+- Icon changes of required apps and apps with a vendor repository were lost under four eyes. The approval carries the icon now.
+- The device page offered **Add to catalog** and request decisions to tenant and scoped admins, whom the server refuses.
+- **Refresh now** and the settings link of the CVE feeds were shown to tenant admins, whom the server refuses.
+- Hold, release and downgrade were offered on retired and wiped devices.
+- The Home security count counted more devices than the list it linked to. It links to `updates:security` now, which uses the same rule.
+- Flathub search errors were shown as no apps found. The search answers 502 on errors.
+- The CVE list stayed stale after a feed import finished.
+- Several apt sources from one file could be shown wrongly in a device's source list.
+- Discard in the app editor kept a chosen or removed icon.
+
+### Changed
+- **Breaking**: a Debian repository needs components unless its suite is flat (ends in `/`), a flat suite must have none, and URLs with whitespace or commas are refused, on save and on the agent. A stored declaration that breaks this turns invalid; the agent then keeps the current source files until it is fixed.
+- **Breaking**: a repository signing key must be a complete armored block (BEGIN line, body, END line). Items with a truncated key fail validation the next time they are saved.
+- **Breaking**: on Debian and Ubuntu the agent turns off the distribution's unattended-upgrades (`/etc/apt/apt.conf.d/99-limdm-no-auto-upgrade`) while an OS update rule is not off, and removes the file otherwise.
+- **Breaking**: removals that would take more packages than requested are refused (checked with `apt-get -s` on Debian and Ubuntu, `rpm -e --test` on Fedora and SUSE), and so are removals of packages the agent depends on. This applies to the packages declaration, catalog removals and `software_remove`.
+- **Breaking**: every `apt-get install` runs with `--no-remove`. Installs, downgrades, selected upgrades, catalog and artifact installs that would remove a package now fail with apt's error.
+- **Breaking**: without an unrestricted `third_party` install rule (same window and weekdays, no repositories, no rings) `os_all` installs the distribution packages of a fresh pending list instead of running `apt-get upgrade`, `dnf upgrade` or `zypper update`. On Fedora `os_security` installs distribution security updates by name instead of running `dnf upgrade --security`. Mode `all` without rules behaves as before.
+- **Breaking**: on SUSE declared holds become zypper locks; the agent manages only the locks it set itself.
+- **Breaking**: on Arch package installs no longer run a full upgrade every time. They use `pacman -S --needed` and fall back to `pacman -Syu` at most once a day when that fails; a name another package provides counts as installed.
+- **Breaking**: on Debian `updates.reboot` also fails when the `/vmlinuz` or `/boot/vmlinuz` link names another kernel than the running one, so devices that passed before can fail.
+- **Breaking**: uploaded scripts run under the interpreter of their shebang instead of `/bin/sh`.
+- **Breaking**: the Fedora pending query runs `dnf check-update` with `-y`, which imports repository keys automatically.
+- **Breaking**: catalog repository files are renamed to `limdm-app-<name>-<hash>`. The first full cycle after the update removes the old `limdm-app-<name>` files and writes the new ones.
+- **Breaking**: "Last update run" in the desktop app and the CLI (`LastUpdateRun`) now means the last successful OS update. Flatpak and third party runs and failed runs no longer set it.
+- **Breaking**: rejected or expired artifact uploads are deleted, row and stored file.
+- **Breaking**: update windows with the same start and end (such as `00:00-00:00`) and package or Flatpak items that list a name under both install and remove fail validation.
+- **Breaking**: existing data is signed at start only on a new database. A direct upgrade from before 0.17 leaves catalog apps, remotes and user lists unsigned until they are saved again; upgrade through 0.28.1 first.
+- An agent update is confirmed only after its first successful check in. If the first cycle and check in take longer than the 15 minute watchdog grace, the new version is rolled back.
+- Agent releases without a valid signature are no longer rolled out; the console lists still show them.
+- An agent on a prerelease (`-rc1`, `-SNAPSHOT`) counts as older than the final version in the outdated list and for offers.
+- An admin **Update agent** on a device already offered the same version waits for its next check in instead of forcing fast polling.
+- `POST /api/v1/devices/{id}/agent-update` answers 422 for an explicit version that is not newer than the installed one. Bulk agent updates are unaffected.
+- `deferral_days` and `require_approval` apply to the first ring too: a first ring with a deferral waits, and approving the first ring approves up to the tenant's newest wave.
+- Fleet counts of reporting devices leave out devices whose pending update query failed, and fleet security counts include every OS update on Arch, Manjaro, Alpine, Tumbleweed and Slowroll, also from older agents.
+- On Arch, Alpine, Tumbleweed and Slowroll the agent flags every pending OS update as security; on Tumbleweed the security count now adds the needed patches instead of replacing them.
+- The Home security count links to `updates:security`.
+- In the all tenants view of a multi tenant install, Rings hides wave start and ring creation.
+- CVE feed errors no longer contain the URL (for example "HTTP 503" or "v3.21/main: HTTP 404"), and redacted feed URLs in the feed status and the audit log have no query or fragment.
+- A device on a release the feed has no data for keeps its findings until data arrives. The Alpine feed may be fetched hourly while a device runs a branch without data.
+- A failed `dnf updateinfo --with-cve` listing shows as the device's pending error. Ubuntu USN records are no longer imported, only `UBUNTU-CVE` records.
+- New 409 and 422 refusals: approve or approve for everyone of a Flatpak request matching a paused, out of scope or other remote catalog app; approve for everyone of a request only or paused app with a vendor repository under four eyes; a vendor repository name used by another app with other settings; a source edit template for a metalink or mirrorlist rpm source.
+- Approval reasons are limited to 500 characters instead of 500 bytes.
+- The fleet import skips Flatpaks whose devices disagree on the origin.
+- Tenant accounts no longer receive `config.s3` from `GET /api/v1/packages`.
+- `GET /api/v1/software/flathub/search` answers 502 when Flathub cannot be reached.
+- The catalog `AppSource` repositories carry `key_file` in the API.
+- Device repositories carry a `check` field (`pinned`, `global`, `metadata` or `none`); `signed` keeps its meaning for older consumers.
+- Artifacts are limited to 100 per saved item; a merged declaration may hold up to 1000. The artifact merge replaces by path or package name, so a child blueprint's file or newer package wins over the base.
+- The catalog only Flathub filter also allows Flatpaks declared for install; a newly declared app installs one cycle after the filter is written.
+- Artifact downloads take at most 10 minutes per attempt and resume from the part already on disk. Failed artifacts report "failed N times, next attempt ...", and scripts stop after 3 failures until a new upload.
+- An artifact rolled back to an earlier upload installs again, scripts included.
+- Catalog installs from packages fail with "not detected" when the agent cannot see the app afterwards.
+- On Fedora and SUSE the `gpg-pubkey` entries of removed LiMDM keys are erased from the rpm database; dnf imports a key again from a repository's `gpgkey` when it needs it.
+- A declared apt repository whose URI and suite another file outside LiMDM already serves is not written and is reported as a repositories problem.
+- Commands that time out get SIGTERM to their process group and SIGKILL two minutes later; errors read "timed out after ...". Every command gets `ZYPP_LOCK_TIMEOUT=300`, and Arch full upgrades may take two hours.
+- A new enrollment forgets the update runs and ring waves of the previous one, so every source is due in the next window.
+- `install.sh` and `scripts/install-agent.sh` check `/etc/limdm/device.pem` before the token and writes the osquery apt source only when osquery is missing and no other source names its repository.
+
 ## 0.28.1 (2026-11-30)
 
 ### Fixed

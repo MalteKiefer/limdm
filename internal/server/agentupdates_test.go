@@ -2,6 +2,10 @@ package server
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http/httptest"
@@ -41,8 +45,8 @@ func TestAgentUpdateBlock(t *testing.T) {
 		}
 	}
 	sums := strings.Repeat("a", 64) + "  " + api.PackageName("1.1.0", "amd64", "deb") + "\n"
-	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums) VALUES ('1.1.0', now(), now() - interval '30 days', $1),
-		('1.2.0', now(), now() - interval '30 days', $1)`, sums)
+	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums, sums_sig) VALUES ('1.1.0', now(), now() - interval '30 days', $1, 'sig'),
+		('1.2.0', now(), now() - interval '30 days', $1, 'sig')`, sums)
 	tx := func(f func(tx *auditTx) error) {
 		t.Helper()
 		x := &auditTx{Tx: mustBegin(t, db)}
@@ -70,8 +74,10 @@ func TestAgentUpdateBlock(t *testing.T) {
 	report("d3", api.UpdateResult{From: "1.0.0", To: "9.9.9", RolledBack: true})
 	report("d4", api.UpdateResult{From: "1.0.0", To: "1.1.0", RolledBack: true})
 	report("d5", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "dpkg failed"})
+	// an install that never ran (package manager lock, missing dependency) is retried, not counted
+	report("d2", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "package installation did not complete"})
 	if blocked() {
-		t.Fatal("blocked by download failures or a version not offered")
+		t.Fatal("blocked by download or install failures or a version not offered")
 	}
 	report("d1", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "dpkg failed"})
 	if !blocked() {
@@ -147,7 +153,7 @@ func TestAgentUpdateAutomatic(t *testing.T) {
 	sums := strings.Repeat("a", 64) + "  " + api.PackageName("2.0.0", "amd64", "deb") + "\n"
 	// fetched just now: d1's offset in the window has not passed yet
 	off := rolloutOffset("d1", "2.0.0", rolloutWindow)
-	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums) VALUES ('2.0.0', now(), now() - make_interval(secs => $2), $1)`,
+	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, fetched_at, sums, sums_sig) VALUES ('2.0.0', now(), now() - make_interval(secs => $2), $1, 'sig')`,
 		sums, (off - time.Minute).Seconds()); err != nil {
 		t.Fatal(err)
 	}
@@ -166,6 +172,13 @@ func TestAgentUpdateAutomatic(t *testing.T) {
 	if off > time.Minute && due("1.0.0") != "" {
 		t.Fatal("offered before the device's offset")
 	}
+	// agents never downgrade: a pick that is not newer is refused, not dropped silently
+	db.Exec(ctx, `UPDATE devices SET agent_version='2.0.0'`)
+	var ue *userError
+	if err := s.requestAgentUpdate(ctx, "admin@x", "d1", "2.0.0"); !errors.As(err, &ue) {
+		t.Fatalf("pick of the running version: %v", err)
+	}
+	db.Exec(ctx, `UPDATE devices SET agent_version='1.0.0'`)
 	if err := s.requestAgentUpdate(ctx, "admin@x", "d1", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -180,6 +193,18 @@ func TestAgentUpdateAutomatic(t *testing.T) {
 	if v := due("2.0.0"); v != "" {
 		t.Fatalf("device on the newest version got %q", v)
 	}
+	// a request on a current device ends at once, not with the next release
+	db.Exec(ctx, `UPDATE devices SET update_requested=true`)
+	if _, clear, err := s.dueUpdate(ctx, db, "d1", "2.0.0"); err != nil || !clear {
+		t.Fatalf("request on a current device kept: %v", err)
+	}
+	db.Exec(ctx, `UPDATE devices SET update_requested=false`)
+	// not rolled out before its signature is in place
+	db.Exec(ctx, `UPDATE agent_releases SET sums_sig=''`)
+	if v := due("1.0.0"); v != "" {
+		t.Fatalf("unsigned release offered: %q", v)
+	}
+	db.Exec(ctx, `UPDATE agent_releases SET sums_sig='sig'`)
 	db.Exec(ctx, `UPDATE agent_releases SET blocked=true`)
 	if v := due("1.0.0"); v != "" {
 		t.Fatalf("blocked release offered: %q", v)
@@ -195,5 +220,24 @@ func TestAgentUpdateAutomatic(t *testing.T) {
 		if err := db.QueryRow(ctx, `SELECT count(*) FROM devices d WHERE `+w.sql(), w.args...).Scan(&n); err != nil || n != want {
 			t.Fatalf("%s: %d devices, want %d (%v)", f, n, want, err)
 		}
+	}
+}
+
+// A release whose signature does not verify is stored without one, and a
+// package the sums list but the release lacks keeps it incomplete.
+func TestReleaseImportChecks(t *testing.T) {
+	pub, priv, _ := ed25519.GenerateKey(rand.Reader)
+	s := &Server{cfg: Config{ReleaseKey: hex.EncodeToString(pub)}}
+	sums := strings.Repeat("a", 64) + "  " + api.PackageName("1.0.0", "amd64", "deb") + "\n" +
+		strings.Repeat("b", 64) + "  " + api.PackageName("1.0.0", "arm64", "apk") + "\n"
+	if sig := api.SignSums(priv, sums); s.releaseSig(sums, []byte(sig+"\n")) != sig {
+		t.Fatal("valid signature dropped")
+	}
+	if s.releaseSig(sums+"x", []byte(api.SignSums(priv, sums))) != "" {
+		t.Fatal("invalid signature kept")
+	}
+	got := missingPackages(sums, "1.0.0", map[string]string{api.PackageName("1.0.0", "amd64", "deb"): "https://x"})
+	if len(got) != 1 || got[0] != api.PackageName("1.0.0", "arm64", "apk") {
+		t.Fatalf("missing: %v", got)
 	}
 }

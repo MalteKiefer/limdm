@@ -20,7 +20,8 @@ func TestResetEnrollmentMatchesKeys(t *testing.T) {
 	now := time.Now().UTC()
 	st := State{CommandKey: "k", CommandKeyPrev: "p", CommandKeyPrevUntil: now, DoneCommands: map[int64]time.Time{1: now},
 		Escrowed: map[string]time.Time{"uuid": now}, EscrowNotified: now, SignedSeq: map[string]int64{"users": 9},
-		Users: []api.User{{Username: "alice", Admin: true}}, Catalog: &api.Catalog{Hash: "h"}, SignedData: true}
+		Users: []api.User{{Username: "alice", Admin: true}}, Catalog: &api.Catalog{Hash: "h"}, SignedData: true,
+		UpdateRuns: map[string]api.UpdateRun{api.SourceOSAll: {Wave: 25}}, UpdateGate: &api.UpdateGate{Wave: 25}}
 	st.resetEnrollment()
 	var got, zero map[string]json.RawMessage
 	b, _ := json.Marshal(st)

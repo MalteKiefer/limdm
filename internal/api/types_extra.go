@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 // Additional library types. Each payload is validated strictly here, on the
@@ -73,11 +74,42 @@ func (r Repository) Validate() error {
 	if !suiteRe.MatchString(r.Suites) || !suiteRe.MatchString(r.Components) || (r.Family == "debian" && r.Suites == "") {
 		return fmt.Errorf("repository %q: invalid suites or components", r.Name)
 	}
-	armored := strings.Contains(r.Key, "BEGIN PGP PUBLIC KEY BLOCK") && len(r.Key) <= 64<<10
+	// apt refuses the whole source list for a stanza without components
+	// (a normal suite) or with them (a flat suite ending in /)
+	if flat := strings.HasSuffix(strings.TrimSpace(r.Suites), "/"); r.Family == "debian" && flat == (strings.TrimSpace(r.Components) != "") {
+		return fmt.Errorf("repository %q: components are required for a suite and not allowed for a flat suite ending in /", r.Name)
+	}
+	if strings.ContainsAny(r.URL, ",") { // dnf reads baseurl as a list
+		return fmt.Errorf("repository %q: one URL only", r.Name)
+	}
+	armored := armoredKey(r.Key) && len(r.Key) <= 64<<10
 	if armored == (r.KeyFile != "") || (r.KeyFile != "" && !keyFileRe.MatchString(r.KeyFile)) {
 		return fmt.Errorf("repository %q: either an armored signing key or a key_file in /usr/share/keyrings, /etc/apt/keyrings, /etc/pki/rpm-gpg or /usr/lib/rpm/gnupg/keys is required; unsigned repositories are not allowed", r.Name)
 	}
+	if r.Family == "debian" {
+		// apt: a flat suite ("./", ending in /) has no components, every
+		// other suite needs them; mixing both is not a valid stanza
+		suites := strings.Fields(r.Suites)
+		flat := 0
+		for _, s := range suites {
+			if strings.HasSuffix(s, "/") {
+				flat++
+			}
+		}
+		comps := strings.TrimSpace(r.Components) != ""
+		if (flat > 0 && (flat < len(suites) || comps)) || (flat == 0 && !comps) {
+			return fmt.Errorf("repository %q: components (for example main) are required, except for a flat suite ending in / which has none", r.Name)
+		}
+	}
 	return nil
+}
+
+// armoredKey reports a complete ASCII armored public key block: both
+// armor lines with a body between them, not a placeholder naming one.
+func armoredKey(k string) bool {
+	_, rest, ok := strings.Cut(k, "-----BEGIN PGP PUBLIC KEY BLOCK-----")
+	body, _, end := strings.Cut(rest, "-----END PGP PUBLIC KEY BLOCK-----")
+	return ok && end && strings.TrimSpace(body) != ""
 }
 
 type Certificate struct {
@@ -318,9 +350,14 @@ func sshPathOK(k, val string) bool {
 	return true
 }
 
+// httpsURL accepts one https URL: a space would end it in a list field
+// (apt URIs, dnf baseurl) and add a second, plain http one.
 func httpsURL(s string) bool {
+	if strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return false
+	}
 	u, err := url.Parse(s)
-	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil
+	return err == nil && u.Scheme == "https" && u.Host != "" && u.User == nil && !strings.ContainsAny(s, " \t")
 }
 
 func hostOrIP(s string) bool { return net.ParseIP(s) != nil || hostRe.MatchString(s) }
@@ -498,6 +535,9 @@ func (d Declaration) applyExtra(p *Policy) (bool, error) {
 			if !flatpakRef.MatchString(ref) {
 				bad("invalid flatpak application ID %q", ref)
 			}
+		}
+		if ref, ok := inBoth(v.Install, v.Remove); ok {
+			bad("%q is in install and remove", ref)
 		}
 		p.Extra.Flatpak = &v
 	case TypeScripts:

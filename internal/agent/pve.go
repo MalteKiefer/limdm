@@ -125,8 +125,14 @@ func aptGuard(args ...string) error {
 	return nil
 }
 
-// aptGet runs apt-get after aptGuard.
+// aptGet runs apt-get after repairDpkg and aptGuard. An install never
+// removes packages: apt-get -y would drop a conflicting package or one
+// needing the version being downgraded without telling anyone.
 func aptGet(timeout time.Duration, args ...string) (string, error) {
+	if len(args) > 0 && args[0] == "install" {
+		args = append([]string{"install", "--no-remove"}, args[1:]...)
+	}
+	repairDpkg()
 	if err := aptGuard(args...); err != nil {
 		return "", err
 	}

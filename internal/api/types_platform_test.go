@@ -72,3 +72,26 @@ func TestSUSERepository(t *testing.T) {
 		t.Fatal("unknown family accepted")
 	}
 }
+
+// apt refuses every source list over one malformed stanza, and a second
+// URL in a list field would be fetched over plain http.
+func TestRepositoryAptShape(t *testing.T) {
+	key := "-----BEGIN PGP PUBLIC KEY BLOCK-----\nmQ\n-----END PGP PUBLIC KEY BLOCK-----\n"
+	for _, c := range []struct {
+		suites, comps, url string
+		ok                 bool
+	}{
+		{"stable", "main", "https://r.example/apt", true},
+		{"./", "", "https://r.example/apt", true},
+		{"stable", "", "https://r.example/apt", false},
+		{"stable main", "", "https://r.example/apt", false},
+		{"./", "main", "https://r.example/apt", false},
+		{"stable", "main", "https://r.example/apt http://m.example/apt", false},
+		{"stable", "main", "https://r.example/apt,http://m.example/apt", false},
+	} {
+		r := Repository{Name: "vendor", Family: "debian", URL: c.url, Suites: c.suites, Components: c.comps, Key: key}
+		if err := r.Validate(); (err == nil) != c.ok {
+			t.Errorf("%+v: %v", c, err)
+		}
+	}
+}

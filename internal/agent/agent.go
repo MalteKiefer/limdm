@@ -122,6 +122,8 @@ type State struct {
 	UpdateRuns          map[string]api.UpdateRun  `json:"update_runs,omitempty"`       // last run per update source
 	UpdateGate          *api.UpdateGate           `json:"update_gate,omitempty"`       // the device's update ring as the server last sent it
 	SecuritySince       time.Time                 `json:"security_since,omitzero"`     // security updates pending since
+	ArtifactFails       map[string]artifactFail   `json:"artifact_fails,omitempty"`    // failed uploaded packages, scripts and files (applyArtifacts)
+	ArtifactApplied     map[string]string         `json:"artifact_applied,omitempty"`  // artifactID -> SHA-256 installed last
 }
 
 type Agent struct {
@@ -477,9 +479,10 @@ func postEnroll(c *http.Client, server string, er api.EnrollRequest) (api.Enroll
 // pinned key of another server would refuse every command, the escrowed
 // recovery keys belong to the old device record, and the old user list and
 // sequence numbers would keep the previous users (sudo included) and refuse
-// the new record's data signed at lower sequence numbers.
+// the new record's data signed at lower sequence numbers. Update ring waves
+// count per tenant: an old wave number would block the new ring's waves.
 var enrollmentKeys = []string{"command_key", "command_key_prev", "command_key_prev_until", "done_commands",
-	"escrowed", "escrow_notified", "signed_seq", "users", "catalog", "signed_data"}
+	"escrowed", "escrow_notified", "signed_seq", "users", "catalog", "signed_data", "update_runs", "update_gate"}
 
 // resetEnrollment is forgetServerState for the state in memory; unsent
 // results go too.
@@ -487,6 +490,7 @@ func (s *State) resetEnrollment() {
 	s.CommandKey, s.CommandKeyPrev, s.CommandKeyPrevUntil, s.DoneCommands, s.Results = "", "", time.Time{}, nil, nil
 	s.Escrowed, s.EscrowNotified, s.SignedSeq, s.Users = nil, time.Time{}, nil, nil
 	s.Catalog, s.SignedData = nil, false
+	s.UpdateRuns, s.UpdateGate = nil, nil
 }
 
 // forgetServerState drops what belonged to the previous enrollment (enrollmentKeys).
@@ -896,6 +900,7 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	}
 	if req.UpdateResult != nil {
 		a.state.UpdateResult = nil // reported
+		a.confirmUpdate(req.UpdateResult)
 	}
 	// pinned first: what follows is checked against it
 	a.pinCommandKey(resp.CommandKey, resp.CommandKeyRollover)
@@ -975,7 +980,9 @@ func (a *Agent) enforce() {
 	p := a.pol
 	var missing []string
 	for _, n := range p.Packages.Install {
-		if !a.host.isInstalled(n) {
+		// a name in both lists is removed, as when blueprints merge: else it
+		// would be installed and removed again every cycle
+		if !slices.Contains(p.Packages.Remove, n) && !a.host.isInstalled(n) {
 			missing = append(missing, n)
 		}
 	}
@@ -1042,9 +1049,13 @@ func (a *Agent) enforce() {
 	if err := a.applySnapRefresh(p.Updates); err != nil {
 		a.problem(api.TypeUpdates, "snap refresh: %v", err)
 	}
+	if err := a.applyDistroAutoUpgrade(p.Updates); err != nil {
+		a.problem(api.TypeUpdates, "unattended upgrades: %v", err)
+	}
 	a.applyExtra()
-	// osquery is mandatory as inventory source; retry hourly, not every cycle
-	if !hasOsquery() && time.Since(a.osqueryTried) > time.Hour {
+	// osquery is mandatory as inventory source; retry hourly, not every cycle.
+	// Arch and Alpine have no osquery package: the native inventory is used.
+	if a.host.family != "arch" && a.host.family != "alpine" && !hasOsquery() && time.Since(a.osqueryTried) > time.Hour {
 		a.osqueryTried = time.Now()
 		if err := a.host.ensureOsquery(); err != nil {
 			a.problem(api.TypeAgent, "osquery install: %v", err)
@@ -1093,7 +1104,9 @@ func (a *Agent) execute(c api.Command) api.CommandResult {
 			out += "\n" + lastLines(fo, 10)
 		}
 		out = cleanUpgradeOutput(out)
-		a.state.LastUpdateRun = time.Now().Round(0)
+		if err == nil {
+			a.state.LastUpdateRun = time.Now().Round(0)
+		}
 	case "package_hold":
 		out, err = a.packageHold(c.Payload)
 	case "package_downgrade":
@@ -1299,20 +1312,39 @@ func requestPolling(since int64, now time.Time) bool {
 var pollJitter = func() time.Duration { return time.Duration(mrand.Int64N(int64(10 * time.Second))) } //nolint:gosec // jitter, not a secret
 
 // maintainLoop keeps desktop helpers, idle locks and a device lock in place
-// every minute, independent of the server.
+// every minute, independent of the server, and wakes a full cycle when an
+// update window opens: a window shorter than the check in interval would
+// otherwise fall between two cycles (maintenance runs in the cycle).
 func (a *Agent) maintainLoop(ctx context.Context) {
 	t := time.NewTicker(time.Minute)
 	defer t.Stop()
+	prev := time.Now()
 	for {
+		var now time.Time
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
+		case now = <-t.C:
 		}
 		a.ensureHelpers()     // within a minute of a desktop login
 		a.ensureIdleLocks()   // compositors without a locker of their own
 		a.enforceDeviceLock() // a locked device stays locked
+		if p := a.polView.Load(); p != nil && windowOpened(p.Updates, prev, now) {
+			a.kickCheckin()
+		}
+		prev = now
 	}
+}
+
+// windowOpened reports whether the window of an installing update rule
+// opened after prev, up to now.
+func windowOpened(u api.Updates, prev, now time.Time) bool {
+	for _, r := range u.EffectiveRules() {
+		if r.Mode == "install" && inWindow(now, r.Window) && !inWindow(prev, r.Window) {
+			return true
+		}
+	}
+	return false
 }
 
 // renewIdentity rotates key and certificate 30 days before expiry. Key and

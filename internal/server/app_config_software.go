@@ -182,6 +182,10 @@ func (s *Server) apiCatalogAppSave(w http.ResponseWriter, r *http.Request, c api
 		in.ID = r.PathValue("id")
 	}
 	if in.Icon != nil {
+		if len(in.Icon) == 0 { // validLogo lets empty pass (no logo); an icon is a PNG
+			s.apiFail(w, invalid("icon", errors.New("icon: PNG file required")))
+			return
+		}
 		if err := validLogo(in.Icon); err != nil {
 			s.apiFail(w, invalid("icon", errors.New(strings.Replace(err.Error(), "logo", "icon", 1))))
 			return
@@ -365,7 +369,7 @@ func (s *Server) apiRemotes(w http.ResponseWriter, r *http.Request, c apiCaller)
 	for _, m := range managed {
 		out = append(out, apiRemote{m.Name, m.URL, m.Title, m.State, m.CatalogOnly, counts[m.Name], true})
 	}
-	rows, err = s.db.Query(ctx, `SELECT r->>'name', max(r->>'url'), max(coalesce(r->>'title', '')), count(DISTINCT d.id)::int
+	rows, err = s.db.Query(ctx, `SELECT r->>'name', mode() WITHIN GROUP (ORDER BY r->>'url'), mode() WITHIN GROUP (ORDER BY coalesce(r->>'title', '')), count(DISTINCT d.id)::int
 		FROM devices d, jsonb_array_elements(coalesce(d.inventory->'flatpak_remotes', '[]'::jsonb)) r
 		WHERE NOT d.retired AND NOT EXISTS (SELECT 1 FROM catalog_remotes c WHERE c.name = r->>'name')
 		GROUP BY 1 ORDER BY 4 DESC, 1`)
@@ -506,6 +510,8 @@ func (s *Server) apiPackages(w http.ResponseWriter, r *http.Request, c apiCaller
 	conf := apiPackageConfig{MaxUploadMB: cfg.MaxUploadMB, QuotaMB: cfg.QuotaMB, QuotaCount: cfg.QuotaCount, Store: "local"}
 	if cfg.S3 != nil {
 		conf.Store = "s3"
+	}
+	if cfg.S3 != nil && !sess.TenantOnly() { // the store is installation wide: global admins manage it
 		conf.S3 = &apiPackageS3{Endpoint: cfg.S3.Endpoint, Region: cfg.S3.Region, Bucket: cfg.S3.Bucket, Prefix: cfg.S3.Prefix, AccessKey: cfg.S3.AccessKey, PathStyle: cfg.S3.PathStyle}
 	}
 	writeJSON(w, map[string]any{"items": out, "config": conf, "used_bytes": used, "used_count": count, "kinds": api.ArtifactKinds,

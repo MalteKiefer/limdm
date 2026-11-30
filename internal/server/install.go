@@ -127,9 +127,11 @@ shell=false
 [ "${LIMDM_ALLOW_REMOTE_SHELL:-}" = true ] && shell=true
 # no installation with a token the server refuses: the agent would never come
 # online. An enrolled device only updates the agent and needs no token.
-if [ -n "${LIMDM_TOKEN:-}" ]; then
+if [ -f /etc/limdm/device.pem ]; then
+    : # enrolled: the package updates the agent; a token is not needed and not kept on disk
+elif [ -n "${LIMDM_TOKEN:-}" ]; then
     case "$LIMDM_TOKEN" in *[!A-Za-z0-9_-]*) echo "invalid token" >&2; exit 1 ;; esac
-    [ -f /etc/limdm/device.pem ] || check_token "$SERVER" "$FINGERPRINT" "$LIMDM_TOKEN"
+    check_token "$SERVER" "$FINGERPRINT" "$LIMDM_TOKEN"
     install -d -m 0700 /etc/limdm
     umask 077
     cat > /etc/limdm/enroll.conf <<CONF
@@ -139,8 +141,6 @@ token = "$LIMDM_TOKEN"
 allow_scripts = $allow
 allow_remote_shell = $shell
 CONF
-elif [ -f /etc/limdm/device.pem ]; then
-    : # enrolled: the package updates the agent
 elif [ -f /etc/limdm/enroll.conf ]; then
     check_conf
 else
@@ -173,10 +173,13 @@ elif [ "$ext" = apk ]; then
     # apk does not know the release key; the SHA-256 was checked against the release sums above
     apk add --allow-untrusted --no-interactive "$tmp/$pkg"
 elif [ "$ext" = deb ]; then
-    install -d -m 0755 /etc/apt/keyrings
-    printf '%s\n' "$key" > /etc/apt/keyrings/limdm-osquery.asc
-    chmod 0644 /etc/apt/keyrings/limdm-osquery.asc
-    cat > /etc/apt/sources.list.d/limdm-osquery.sources <<'SRC'
+    # osquery or its repository set up already (Fleet, osquery's own docs): a
+    # second entry for the same URI with another Signed-By breaks every apt run
+    if ! command -v osqueryi >/dev/null 2>&1 && ! grep -rqs --exclude=limdm-osquery.sources pkg.osquerypackages.com /etc/apt/sources.list /etc/apt/sources.list.d; then
+        install -d -m 0755 /etc/apt/keyrings
+        printf '%s\n' "$key" > /etc/apt/keyrings/limdm-osquery.asc
+        chmod 0644 /etc/apt/keyrings/limdm-osquery.asc
+        cat > /etc/apt/sources.list.d/limdm-osquery.sources <<'SRC'
 # Managed by LiMDM. Local changes are overwritten.
 Types: deb
 URIs: https://pkg.osquerypackages.com/deb
@@ -185,6 +188,7 @@ Components: main
 Architectures: amd64 arm64
 Signed-By: /etc/apt/keyrings/limdm-osquery.asc
 SRC
+    fi
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold osquery "$tmp/$pkg"
 elif command -v zypper >/dev/null 2>&1 && ! command -v dnf >/dev/null 2>&1; then

@@ -27,9 +27,11 @@ func (h *host) repos() []api.Repo {
 	}
 	_, dir := h.repoDirs()
 	files, _ := filepath.Glob(dir + "/*.repo")
+	// gpgcheck when a repo does not set it: zypper checks, dnf as dnf.conf says (off by default)
+	def := h.family == "suse" || truthy(iniKey(readFile("/etc/dnf/dnf.conf"), "gpgcheck"))
 	var out []api.Repo
 	for _, f := range files {
-		out = append(out, parseYumRepo(readFile(f), f)...)
+		out = append(out, parseYumRepo(readFile(f), f, def)...)
 	}
 	return out
 }
@@ -46,13 +48,14 @@ func parseAptList(content, file string) []api.Repo {
 			continue // comments, deb-src
 		}
 		rest := strings.TrimSpace(strings.TrimPrefix(line, "deb"))
-		signed, keyFile := false, ""
+		signed, trusted, keyFile := false, false, ""
 		if strings.HasPrefix(rest, "[") {
 			end := strings.Index(rest, "]")
 			if end < 0 {
 				continue
 			}
 			signed = strings.Contains(rest[:end], "signed-by=")
+			trusted = strings.Contains(rest[:end], "trusted=yes")
 			for _, o := range strings.Fields(rest[1:end]) {
 				if v, ok := strings.CutPrefix(o, "signed-by="); ok && strings.HasPrefix(v, "/") {
 					keyFile = v
@@ -65,7 +68,7 @@ func parseAptList(content, file string) []api.Repo {
 			continue
 		}
 		out = append(out, api.Repo{Type: "deb", Name: filepath.Base(file), URL: f[0], Suites: f[1], Components: strings.Join(f[2:], " "),
-			Enabled: enabled, Signed: signed, KeyFile: keyFile, File: file})
+			Enabled: enabled, Signed: signed, Check: aptCheck(signed, trusted), KeyFile: keyFile, File: file})
 	}
 	return out
 }
@@ -88,18 +91,29 @@ func parseDeb822(content, file string) []api.Repo {
 		}
 		out = append(out, api.Repo{Type: "deb", Name: filepath.Base(file), URL: kv["uris"],
 			Suites: kv["suites"], Components: kv["components"], Enabled: !strings.EqualFold(kv["enabled"], "no"),
-			Signed: kv["signed-by"] != "", KeyFile: keyPath(kv["signed-by"]), File: file})
+			Signed: kv["signed-by"] != "", Check: aptCheck(kv["signed-by"] != "", truthy(kv["trusted"])), KeyFile: keyPath(kv["signed-by"]), File: file})
 	}
 	return out
 }
 
-func parseYumRepo(content, file string) []api.Repo {
+// parseYumRepo reads a .repo file; def is gpgcheck when a repo leaves it out.
+func parseYumRepo(content, file string, def bool) []api.Repo {
 	var out []api.Repo
 	var cur *api.Repo
+	var gpg, repoGpg string
 	flush := func() {
 		if cur != nil {
+			switch {
+			case gpg == "" && def || truthy(gpg):
+				cur.Check = "global" // rpm keys are always global
+			case truthy(repoGpg):
+				cur.Check = "metadata"
+			default:
+				cur.Check = "none"
+			}
 			out = append(out, *cur)
 		}
+		gpg, repoGpg = "", ""
 	}
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
@@ -126,11 +140,34 @@ func parseYumRepo(content, file string) []api.Repo {
 				}
 			}
 		case "gpgcheck":
+			gpg = v
 			cur.Signed = strings.TrimSpace(v) == "1"
+		case "repo_gpgcheck":
+			repoGpg = v
 		}
 	}
 	flush()
 	return out
+}
+
+func aptCheck(signedBy, trusted bool) string {
+	switch {
+	case trusted:
+		return "none"
+	case signedBy:
+		return "pinned"
+	}
+	return "global"
+}
+
+// iniKey is the value of key in a simple INI file (first occurrence).
+func iniKey(content, key string) string {
+	for _, line := range strings.Split(content, "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == key {
+			return v
+		}
+	}
+	return ""
 }
 
 // keyPath returns a Signed-By value when it names a file (it may also be an inline key).

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
@@ -25,22 +26,32 @@ func (a *Agent) maintenance(now time.Time) {
 		a.state.UpdateRuns = map[string]api.UpdateRun{}
 	}
 	installed, inWin := false, false
-	for _, r := range u.EffectiveRules() {
+	// the run before rules existed counts only while no source has run yet:
+	// LastUpdateRun changes with the runs below and would make every later
+	// source that never ran look done for today
+	var legacy time.Time
+	if len(a.state.UpdateRuns) == 0 {
+		legacy = a.state.LastUpdateRun
+	}
+	rules := u.EffectiveRules()
+	for _, r := range rules {
 		if r.Mode != "install" || !inWindow(now, r.Window) || !updateDay(now, r.Window, r.Days) {
 			continue
 		}
 		inWin = true
 		last := a.state.UpdateRuns[r.Source]
 		if last.At.IsZero() {
-			last.At = a.state.LastUpdateRun // the run before rules existed
+			last.At = legacy
 		}
 		due, wave := runDue(r, last, a.state.UpdateGate, now)
 		if !due {
 			continue
 		}
-		run := a.runSource(r, now, wave)
+		run := a.runSource(r, now, wave, thirdPartyFree(rules, r))
 		a.state.UpdateRuns[r.Source] = run
-		a.state.LastUpdateRun = run.At
+		if osSuccess(run) {
+			a.state.LastUpdateRun = run.At // the last OS update run that worked (updates.security)
+		}
 		installed = installed || run.Result == "installed"
 	}
 	if installed && u.Autoremove {
@@ -73,10 +84,10 @@ func runDue(r api.UpdateRule, last api.UpdateRun, g *api.UpdateGate, now time.Ti
 // runSource installs one source and tells honestly what happened: the
 // package versions before and after decide between installed and no
 // updates, not the exit code.
-func (a *Agent) runSource(r api.UpdateRule, now time.Time, wave int) api.UpdateRun {
+func (a *Agent) runSource(r api.UpdateRule, now time.Time, wave int, allThird bool) api.UpdateRun {
 	run := api.UpdateRun{Source: r.Source, At: now.Round(0), Wave: wave} // wall clock: the monotonic one stops during suspend
 	before := a.host.pkgVersions()
-	out, err := a.host.installSource(r)
+	out, err := a.host.installSource(r, allThird)
 	out = cleanUpgradeOutput(out)
 	switch {
 	case errors.Is(err, errUnsupported):
@@ -105,8 +116,27 @@ func (a *Agent) runSource(r api.UpdateRule, now time.Time, wave int) api.UpdateR
 	return run
 }
 
-// flatpakDoneRe matches the numbered lines of flatpak update ("1. [✓] org.x …").
-var flatpakDoneRe = regexp.MustCompile(`(?m)^\s*[0-9]+\.\s+\[`)
+// flatpakDoneRe matches the refs flatpak update changed: the numbered lines
+// of the interactive table ("1. [✓] org.x …") and the lines of
+// --noninteractive ("Updating app/org.x/x86_64/stable").
+var flatpakDoneRe = regexp.MustCompile(`(?m)^\s*(?:[0-9]+\.\s+\[|(?:Updating|Installing) (?:app|runtime)/)`)
+
+// osSuccess: an OS update run that worked.
+func osSuccess(r api.UpdateRun) bool {
+	return (r.Source == api.SourceOSSecurity || r.Source == api.SourceOSAll) && (r.Result == "installed" || r.Result == "no_updates")
+}
+
+// thirdPartyFree reports whether third party updates may install whenever
+// r runs: an install rule without repository filter or ring, with r's
+// window and days. Only then may an OS run upgrade every repository.
+func thirdPartyFree(rules []api.UpdateRule, r api.UpdateRule) bool {
+	for _, t := range rules {
+		if t.Source == api.SourceThirdParty {
+			return t.Mode == "install" && len(t.Repos) == 0 && !t.Rings && t.Window == r.Window && slices.Equal(t.Days, r.Days)
+		}
+	}
+	return false
+}
 
 // mailNoiseRe: unattended-upgrade complains when it cannot mail its report.
 var mailNoiseRe = regexp.MustCompile(`(?i)(send mail|sendmail|mailx|/usr/bin/mail)`)
@@ -117,9 +147,14 @@ func cleanUpgradeOutput(out string) string {
 	return strings.Join(slices.DeleteFunc(lines, mailNoiseRe.MatchString), "\n")
 }
 
+// truncate cuts s to at most n bytes at a UTF-8 character boundary: a split
+// character would come back from JSON as U+FFFD, longer than n.
 func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
+	}
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
 	}
 	return s[:n]
 }
@@ -152,40 +187,48 @@ func changedPackages(before, after map[string]string) int {
 }
 
 // installSource installs the updates of one source. OS updates use the
-// plain full upgrade unless third party updates are pending; then only the
-// distribution's packages (apt: name=version, dnf: name-version, zypper: names).
-// Arch, Alpine and rolling openSUSE have no third party source the agent
-// can separate.
-func (h *host) installSource(r api.UpdateRule) (string, error) {
-	switch r.Source {
-	case api.SourceOSSecurity:
-		return h.upgrade(true)
-	case api.SourceFlatpak:
+// plain full upgrade only when third party updates may install at the same
+// time (allThird): a full upgrade refreshes the metadata itself and would
+// take third party updates no pending list showed yet. Else only the
+// distribution's packages of a fresh pending list go (apt: name=version,
+// dnf: name-version, zypper: names). dnf's security filter covers every
+// repository, so Fedora selects the distribution's security updates the
+// same way. Arch, Alpine and rolling openSUSE have no third party source
+// the agent can separate.
+func (h *host) installSource(r api.UpdateRule, allThird bool) (string, error) {
+	switch {
+	case r.Source == api.SourceFlatpak:
 		return flatpakUpgrade() // without flatpak: nothing to update
-	}
-	if h.family == "arch" || h.family == "alpine" || h.rolling() {
+	case r.Source == api.SourceOSSecurity && (h.family != "fedora" || allThird):
+		return h.upgrade(true)
+	case h.family == "arch" || h.family == "alpine" || h.rolling():
 		if r.Source == api.SourceThirdParty {
 			return "", errUnsupported
 		}
 		return h.upgrade(false)
+	case r.Source == api.SourceOSAll && allThird:
+		return h.upgrade(false)
 	}
+	h.pending = pendingCache{} // the cached list, or a cached error, may be an hour old
 	pending, err := h.pendingList()
 	if err != nil {
 		return "", err
 	}
-	var third bool
 	var sel []api.PendingUpdate
 	for _, p := range pending {
 		if p.Patch || p.Source == api.SourceFlatpak {
 			continue
 		}
-		third = third || p.Source == api.SourceThirdParty
-		if p.Source == r.Source && (r.Source != api.SourceThirdParty || matchRepo(r.Repos, p.Origin)) {
+		ok := p.Source == r.Source
+		switch r.Source {
+		case api.SourceOSSecurity:
+			ok = p.Security && p.Source == api.SourceOSAll
+		case api.SourceThirdParty:
+			ok = ok && matchRepo(r.Repos, p.Origin)
+		}
+		if ok {
 			sel = append(sel, p)
 		}
-	}
-	if r.Source == api.SourceOSAll && !third {
-		return h.upgrade(false) // nothing third party pending: the plain full upgrade
 	}
 	if len(sel) == 0 {
 		return "", nil
@@ -419,10 +462,14 @@ func updateDay(now time.Time, window string, days []string) bool {
 }
 
 // updateGap is how long pending security updates are tolerated after the
-// last run: until the next window, which is a week away at most with days.
+// last OS update run that worked: until the next run of the rules that
+// install OS updates, which is a week away at most with days.
+// ponytail: a ring is taken as weekly waves; a slower cadence fails the check between waves.
 func updateGap(u api.Updates) time.Duration {
-	if len(u.Days) > 0 {
-		return 8 * 24 * time.Hour
+	for _, r := range u.EffectiveRules() {
+		if r.Mode == "install" && (r.Source == api.SourceOSSecurity || r.Source == api.SourceOSAll) && (len(r.Days) > 0 || r.Rings) {
+			return 8 * 24 * time.Hour
+		}
 	}
 	return 48 * time.Hour
 }
@@ -433,15 +480,14 @@ func updateGap(u api.Updates) time.Duration {
 func (a *Agent) applyHolds(hold []string) error {
 	hold = slices.Sorted(slices.Values(hold))
 	switch a.host.family {
-	case "debian":
+	case "debian", "suse":
 		if len(hold) == 0 && len(a.state.Held) == 0 {
 			return nil
 		}
-		out, err := sh("apt-mark", "showhold")
+		cur, err := a.host.holds()
 		if err != nil {
 			return err
 		}
-		cur := strings.Fields(out)
 		var add, drop []string
 		for _, n := range hold {
 			if !slices.Contains(cur, n) && a.host.isInstalled(n) {
@@ -455,14 +501,14 @@ func (a *Agent) applyHolds(hold []string) error {
 		}
 		var errs []error
 		if len(add) > 0 {
-			_, err := sh("apt-mark", append([]string{"hold", "--"}, add...)...)
+			err := a.host.setHolds(true, add)
 			errs = append(errs, err)
 			if err == nil {
 				a.event("packages held: %v", add)
 			}
 		}
 		if len(drop) > 0 {
-			_, err := sh("apt-mark", append([]string{"unhold", "--"}, drop...)...)
+			err := a.host.setHolds(false, drop)
 			errs = append(errs, err)
 			if err == nil {
 				a.event("packages released: %v", drop)
@@ -510,10 +556,54 @@ func (a *Agent) applyHolds(hold []string) error {
 	return nil
 }
 
+// holds lists the held packages: apt-mark holds, zypper package locks.
+func (h *host) holds() ([]string, error) {
+	if h.family != "suse" {
+		out, err := sh("apt-mark", "showhold")
+		return strings.Fields(out), err
+	}
+	out, err := zypper(time.Minute, "locks")
+	if err != nil {
+		return nil, err
+	}
+	return parseZypperLocks(out), nil
+}
+
+// setHolds holds or releases packages (apt-mark, zypper locks).
+func (h *host) setHolds(on bool, names []string) error {
+	var err error
+	if h.family == "suse" {
+		_, err = zypper(time.Minute, append([]string{map[bool]string{true: "addlock", false: "removelock"}[on], "--"}, names...)...)
+	} else {
+		_, err = sh("apt-mark", append([]string{map[bool]string{true: "hold", false: "unhold"}[on], "--"}, names...)...)
+	}
+	return err
+}
+
+// parseZypperLocks reads the names of "zypper locks": "# | Name | Type | Repository"
+// rows (some versions add a Matches column); locks of patterns, patches
+// and products are left out.
+func parseZypperLocks(out string) []string {
+	var names []string
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(line, "|")
+		for i := range f {
+			f[i] = strings.TrimSpace(f[i])
+		}
+		if len(f) < 3 || f[0] == "" || strings.Trim(f[0], "0123456789") != "" {
+			continue // header, separator or message
+		}
+		if !slices.ContainsFunc(f[2:], func(t string) bool { return t == "pattern" || t == "patch" || t == "product" }) {
+			names = append(names, f[1])
+		}
+	}
+	return names
+}
+
 // syncINIList merges the names want into the list key of an INI style file
-// (excludepkgs, IgnorePkg) and keeps the names set there by hand. owned are
-// the names LiMDM added before (joined with sep); it returns the new ones.
-// The key goes only when nothing is left in it.
+// (excludepkgs, IgnorePkg) and keeps the names set there by hand, on every
+// line of the key. owned are the names LiMDM added before (joined with
+// sep); it returns the new ones. The key goes only when nothing is left in it.
 func syncINIList(path, section, key, sep string, want []string, owned string) (string, error) {
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -523,7 +613,7 @@ func syncINIList(path, section, key, sep string, want []string, owned string) (s
 		return strings.FieldsFunc(v, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' })
 	}
 	s, mine := string(b), split(owned)
-	cur := split(iniValue(s, section, key))
+	cur := split(iniValues(s, section, key))
 	var list, added []string
 	for _, n := range cur {
 		if !slices.Contains(mine, n) || slices.Contains(want, n) {
@@ -543,13 +633,53 @@ func syncINIList(path, section, key, sep string, want []string, owned string) (s
 		return strings.Join(added, sep), nil
 	case len(list) == 0:
 		s = removeINIKey(s, section, key)
-	default:
-		s = setINIValue(s, section, key, strings.Join(list, sep))
+	default: // one line with every name: setINIValue would copy it onto each line of the key
+		s = setINIValue(removeINIKey(s, section, key), section, key, strings.Join(list, sep))
 	}
 	if _, err := writeIfChanged(path, s, 0o644); err != nil {
 		return owned, err
 	}
 	return strings.Join(added, sep), nil
+}
+
+// iniValues joins the values of every line of key in section (pacman
+// allows IgnorePkg on several lines).
+func iniValues(s, section, key string) string {
+	var vals []string
+	cur := ""
+	for _, l := range strings.Split(s, "\n") {
+		t := strings.TrimSpace(l)
+		if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+			cur = t[1 : len(t)-1]
+		} else if k, v, ok := strings.Cut(t, "="); ok && cur == section && strings.TrimSpace(k) == key {
+			vals = append(vals, strings.TrimSpace(v))
+		}
+	}
+	return strings.Join(vals, " ")
+}
+
+// aptNoAutoUpgrade turns off the distribution's daily unattended-upgrades
+// run (apt-daily-upgrade.timer, on by default on Ubuntu and wherever the
+// unattended-upgrades package set it up) while LiMDM manages OS updates:
+// it would install outside the windows, in paused rings and under notify
+// rules. LiMDM's own runs call unattended-upgrade directly, which does not
+// read this setting. 99 sorts after 20auto-upgrades and wins.
+const aptNoAutoUpgrade = "/etc/apt/apt.conf.d/99-limdm-no-auto-upgrade"
+
+// applyDistroAutoUpgrade writes or removes aptNoAutoUpgrade. dnf-automatic
+// and zypper have no automatic installs unless an admin enables them.
+func (a *Agent) applyDistroAutoUpgrade(u api.Updates) error {
+	if a.host.family != "debian" {
+		return nil
+	}
+	content := ""
+	for _, r := range u.EffectiveRules() {
+		if (r.Source == api.SourceOSSecurity || r.Source == api.SourceOSAll) && r.Mode != "off" {
+			content = managedHeader + "APT::Periodic::Unattended-Upgrade \"0\";\n"
+		}
+	}
+	_, err := writeOrRemove(aptNoAutoUpgrade, content, 0o644)
+	return err
 }
 
 // autoremove removes packages nothing depends on any more, old kernels

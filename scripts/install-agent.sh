@@ -109,10 +109,13 @@ KEY
 )
 
 if command -v apt-get >/dev/null 2>&1; then
-    install -d -m 0755 /etc/apt/keyrings
-    printf '%s\n' "$key" > /etc/apt/keyrings/limdm-osquery.asc
-    chmod 0644 /etc/apt/keyrings/limdm-osquery.asc
-    cat > /etc/apt/sources.list.d/limdm-osquery.sources <<'SRC'
+    # osquery or its repository set up already (Fleet, osquery's own docs): a
+    # second entry for the same URI with another Signed-By breaks every apt run
+    if ! command -v osqueryi >/dev/null 2>&1 && ! grep -rqs --exclude=limdm-osquery.sources pkg.osquerypackages.com /etc/apt/sources.list /etc/apt/sources.list.d; then
+        install -d -m 0755 /etc/apt/keyrings
+        printf '%s\n' "$key" > /etc/apt/keyrings/limdm-osquery.asc
+        chmod 0644 /etc/apt/keyrings/limdm-osquery.asc
+        cat > /etc/apt/sources.list.d/limdm-osquery.sources <<'SRC'
 # Managed by LiMDM. Local changes are overwritten.
 Types: deb
 URIs: https://pkg.osquerypackages.com/deb
@@ -121,6 +124,7 @@ Components: main
 Architectures: amd64 arm64
 Signed-By: /etc/apt/keyrings/limdm-osquery.asc
 SRC
+    fi
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q osquery "$(readlink -f "$pkg")"
 elif command -v dnf >/dev/null 2>&1; then

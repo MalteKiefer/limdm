@@ -161,6 +161,7 @@ var deCatalog = map[string]string{
 	// directory
 	"Groups": "Gruppen", "groups": "Gruppen", "Group": "Gruppe",
 	"Google sync failed: ":                                               "Google Synchronisierung fehlgeschlagen: ",
+	"the device already runs this version or a newer one":                "Das Gerät hat diese oder eine neuere Version",
 	"paste the service account JSON key file":                            "JSON Schlüsseldatei des Dienstkontos einfügen",
 	"service account key and an admin email for delegation are required": "Dienstkontoschlüssel und Admin Mailadresse für die Delegation sind erforderlich",
 	// enrollment
@@ -476,6 +477,7 @@ var deCatalog = map[string]string{
 	"Agent update policy changed": "Agent Update Richtlinie geändert",
 	"Agent update requested":      "Agent Update angefordert",
 	"Agent updated":               "Agent aktualisiert",
+	"Agent version available":     "Agent Version verfügbar",
 	"Agent version blocked":       "Agent Version gesperrt",
 	"App added to the catalog":    "App in den Katalog aufgenommen",
 	"Append only record of every change and every sensitive view, protected by a hash chain.":                                         "Nur erweiterbares Protokoll jeder Änderung und jeder sensiblen Ansicht, geschützt durch eine Hash Kette.",
@@ -1085,6 +1087,7 @@ var deCatalog = map[string]string{
 	"query: invalid regular expression":                                   "query: ungültiger regulärer Ausdruck",
 	"rate limit: 120 searches per minute":                                 "Ratenlimit: 120 Suchen pro Minute",
 	"rate limit: 600 requests per minute":                                 "Ratenlimit: 600 Anfragen pro Minute",
+	"rate limit: too many requests this minute":                           "Ratenlimit: zu viele Anfragen in dieser Minute",
 	"rate limit: 600 requests per minute and token":                       "Ratenlimit: 600 Anfragen pro Minute und Token",
 	"reason: 1 to 1000 characters":                                        "reason: 1 bis 1000 Zeichen",
 	"reason: say why the request is rejected":                             "reason: Grund für die Ablehnung angeben",
@@ -1209,4 +1212,9 @@ var deCatalog = map[string]string{
 	"wipe finished: %s":                       "Löschung abgeschlossen: %s",
 	"wipe power off failed: %s: %v":           "Ausschalten nach Löschung fehlgeschlagen: %s: %v",
 	"wipe resumed after an agent restart: %s": "Löschung nach Neustart des Agents fortgesetzt: %s",
+	"The catalog has this Flatpak from another remote; change the catalog app or deny the request.":                                                  "Der Katalog hat dieses Flatpak aus einem anderen Remote; die Katalog App ändern oder die Anfrage ablehnen.",
+	"A vendor repository with this name but other settings exists already; agents name its files by the name. Use another name.":                     "Ein Herstellerrepository mit diesem Namen, aber anderen Einstellungen gibt es schon; Agents benennen seine Dateien nach dem Namen. Einen anderen Namen wählen.",
+	"This app needs four eyes approval to open up; change it in the catalog editor.":                                                                 "Diese App braucht eine Vier Augen Freigabe, um sie zu öffnen; im Katalog Editor ändern.",
+	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "Die Katalog App mit diesem Flatpak ist pausiert oder außerhalb des Bereichs des Geräts; zuerst im Katalog ändern.",
+	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Diese Quelle nutzt einen Metalink oder eine Mirrorlist; verwaltete Quellen brauchen eine baseurl. Stattdessen ein Paketquellen Element mit der baseurl des Repositorys anlegen.",
 }

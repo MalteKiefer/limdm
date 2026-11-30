@@ -18,6 +18,9 @@ import (
 
 const TypeArtifacts = "com.limdm.artifacts"
 
+// MaxItemArtifacts is the limit per library item.
+const MaxItemArtifacts = 100
+
 // ArtifactKinds are the kinds an upload can have.
 var ArtifactKinds = []string{"deb", "rpm", "apk", "pacman", "flatpak", "script", "file"}
 
@@ -101,8 +104,10 @@ func (d Declaration) applyArtifacts(p *Policy) (bool, error) {
 	if err := strict(d.Payload, &v); err != nil {
 		return true, err
 	}
-	if len(v.Artifacts) > 100 {
-		return true, errors.New("at most 100 artifacts")
+	// the merged declaration of several items: the server limits each item
+	// to MaxItemArtifacts
+	if len(v.Artifacts) > 10*MaxItemArtifacts {
+		return true, fmt.Errorf("at most %d artifacts", 10*MaxItemArtifacts)
 	}
 	var errs []error
 	for _, a := range v.Artifacts {
@@ -112,7 +117,16 @@ func (d Declaration) applyArtifacts(p *Policy) (bool, error) {
 	return true, errors.Join(errs...)
 }
 
-// mergeArtifacts combines lists by hash and path; a later item wins.
+// sameArtifact: one file per path; a package by name and kind or by hash.
+func sameArtifact(e, n Artifact) bool {
+	if e.Kind == "file" || n.Kind == "file" {
+		return e.Kind == n.Kind && e.Path == n.Path
+	}
+	return e.Kind == n.Kind && e.Name == n.Name || e.SHA256 == n.SHA256
+}
+
+// mergeArtifacts combines lists by path (files) or name and kind
+// (packages); a later item wins.
 func mergeArtifacts(typ string, a, b json.RawMessage) (json.RawMessage, bool, error) {
 	if typ != TypeArtifacts {
 		return nil, false, nil
@@ -123,7 +137,7 @@ func mergeArtifacts(typ string, a, b json.RawMessage) (json.RawMessage, bool, er
 	}
 	out := slices.Clone(x.Artifacts)
 	for _, n := range y.Artifacts {
-		if i := slices.IndexFunc(out, func(e Artifact) bool { return e.SHA256 == n.SHA256 && e.Path == n.Path }); i >= 0 {
+		if i := slices.IndexFunc(out, func(e Artifact) bool { return sameArtifact(e, n) }); i >= 0 {
 			out[i] = n
 		} else {
 			out = append(out, n)

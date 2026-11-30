@@ -3,6 +3,8 @@ package server
 import (
 	"context"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"testing"
 
@@ -43,6 +45,28 @@ func TestSignedCatalogAndUsers(t *testing.T) {
 	}
 	if db.QueryRow(ctx, `SELECT signature FROM catalog_apps WHERE slug='firefox'`).Scan(&sig); sig != "" {
 		t.Fatalf("signed again after the marker row was deleted: %q", sig)
+	}
+	// an upgraded installation (settings row, no file): the file is written,
+	// and blanking every signature after deleting the row signs nothing
+	s.cfg.CADir = t.TempDir()
+	if err := s.signExistingData(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.CADir, "data-signed-v1")); err != nil {
+		t.Fatalf("marker file not written for an upgraded installation: %v", err)
+	}
+	db.Exec(ctx, `DELETE FROM settings WHERE key='data-signed-v1'`)
+	db.Exec(ctx, `UPDATE catalog_apps SET signature=''`)
+	db.Exec(ctx, `UPDATE catalog_remotes SET signature=''`)
+	if err := s.signExistingData(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var nsigned int
+	if db.QueryRow(ctx, `SELECT count(*) FROM catalog_apps WHERE signature <> ''`).Scan(&nsigned); nsigned != 0 {
+		t.Fatalf("%d planted rows signed after the settings row was deleted", nsigned)
+	}
+	if err := s.resignRows(ctx, s.db, func(d storedData) bool { return d.table != "devices" }); err != nil {
+		t.Fatal(err)
 	}
 	db.Exec(ctx, `UPDATE catalog_apps SET signature=$1 WHERE slug='firefox'`, firefoxSig)
 	if code, _ := ui("POST", "/api/v1/software/apps", `{"id":"tool","name":"Tool","mode":"available","enabled":true,

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -51,10 +52,18 @@ func (s *Server) sourceTemplate(ctx context.Context, deviceID, file, mode string
 		Description: "Switches off " + file + " on devices with this item."}
 	if mode == "edit" {
 		stem := strings.ToLower(nonName.ReplaceAllString(strings.TrimSuffix(base, filepath.Ext(base)), "-"))
-		for i, r := range entries {
+		i := 0
+		for _, r := range entries {
+			if !r.Enabled { // managed copies are always on; what was off stays off
+				continue
+			}
+			if r.Type == "rpm" && metalinkRe.MatchString(r.URL) {
+				return api.LibraryItem{}, errSourceMirrorlist
+			}
+			i++
 			name := stem
-			if i > 0 {
-				name = stem + "-" + strconv.Itoa(i+1)
+			if i > 1 {
+				name = stem + "-" + strconv.Itoa(i)
 			}
 			fam := "debian"
 			if r.Type == "rpm" {
@@ -65,13 +74,11 @@ func (s *Server) sourceTemplate(ctx context.Context, deviceID, file, mode string
 			}
 			t := repoT{Name: strings.Trim(name, "-._"), Family: fam, URL: strings.Replace(r.URL, "http://", "https://", 1),
 				Suites: r.Suites, Components: r.Components, KeyFile: r.KeyFile}
-			if t.KeyFile == "" {
-				t.Key = "-----BEGIN PGP PUBLIC KEY BLOCK----- paste the signing key, or set key_file"
-			}
+			// no key_file: key stays empty, so saving needs the signing key
 			payload.Repositories = append(payload.Repositories, t)
 		}
 		it.Name = "Source " + stem
-		it.Description = "Managed copy of " + file + " (the original is switched off). Check the URL: https is required."
+		it.Description = "Managed copy of " + file + " (the original is switched off). Check the URL: https is required. Paste the signing key where key_file is missing."
 	}
 	b, err := json.Marshal(payload)
 	it.Payload = b
@@ -79,6 +86,13 @@ func (s *Server) sourceTemplate(ctx context.Context, deviceID, file, mode string
 }
 
 var nonName = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// metalinkRe matches a metalink or mirrorlist URL, which the inventory
+// reports like a baseurl (agent accounts.go); a managed source written
+// with it as baseurl cannot load its metadata.
+var metalinkRe = regexp.MustCompile(`(?i)metalink|mirrorlist`)
+
+var errSourceMirrorlist = &userError{http.StatusUnprocessableEntity, "This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead."}
 
 // flatpakTemplate prefills a Flatpak library item from a remote a device
 // reported: edit keeps it as it is (change the URL or scope), disable and

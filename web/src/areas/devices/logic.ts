@@ -116,6 +116,20 @@ export function filterByName<T extends { name: string }>(list: T[], q: string) {
 }
 
 /** Tone of a command or session status. */
+/** The packages a refused software_remove would also take: the agent's
+ *  lines "removal requested: NAME" and "also removes: A B C" (internal/api). */
+export function parseAlsoRemoves(out: string): { requested: string; also: string[] } | undefined {
+  const line = (prefix: string) =>
+    out
+      .split('\n')
+      .find((l) => l.startsWith(prefix))
+      ?.slice(prefix.length)
+      .trim()
+  const requested = line('removal requested: ')
+  const also = line('also removes: ')?.split(/\s+/).filter(Boolean)
+  return requested && also?.length ? { requested, also } : undefined
+}
+
 export function statusTone(status: string): 'ok' | 'bad' | 'warn' | 'off' {
   if (status === 'ok' || status === 'ended' || status === '0') return 'ok'
   if (status === 'failed' || status === 'expired' || status === 'interrupted') return 'bad'
@@ -156,4 +170,21 @@ export function clipUtf8(s: string, max: number) {
     out += ch
   }
   return out
+}
+
+/** Whether version a is newer than b: dotted numbers, a leading v and a suffix after -, + or ~ ignored (api.NewerVersion). */
+export function newerVersion(a: string, b: string): boolean {
+  const norm = (s: string) =>
+    s
+      .replace(/^v/, '')
+      .split(/[-+~]/)[0]
+      .split('.')
+      .map((x) => Number.parseInt(x, 10) || 0)
+  const pa = norm(a)
+  const pb = norm(b)
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] ?? 0) - (pb[i] ?? 0)
+    if (d) return d > 0
+  }
+  return false
 }

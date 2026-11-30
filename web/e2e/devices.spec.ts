@@ -239,6 +239,18 @@ async function newItemOnDefault(dialog: Locator, name: string) {
   await dialog.getByLabel('Ich will die Regel auf allen Geräten dieses Blueprints verwalten.').check()
 }
 
+test('activity: a removal that would take more packages lists them and removes all after a confirmation', async ({ page }) => {
+  await page.goto('/app/devices/e2e-srv1?tab=activity')
+  const card = page.getByTestId('also-removes')
+  await expect(card.getByText('evince wurde nicht entfernt: Der Paketmanager würde 2 weitere Pakete mit entfernen.')).toBeVisible()
+  await expect(card.getByText('gnome-core')).toBeVisible()
+  await card.getByRole('button', { name: 'Alle 3 Pakete entfernen' }).click()
+  const dialog = page.getByRole('dialog', { name: 'evince und diese 2 Pakete entfernen?' })
+  await expect(dialog.getByText('libgxps')).toBeVisible()
+  await dialog.getByRole('button', { name: 'Alle 3 Pakete entfernen' }).click()
+  await expect(page.getByText('An e2e-srv1 gesendet', { exact: false })).toBeVisible()
+})
+
 test('firewall tab: groups, system rules locked, discard asks twice for a risky rule, adopt', async ({ page }) => {
   await page.goto('/app/devices/e2e-ws1?tab=firewall')
   await expect(page.getByRole('heading', { name: 'Host Firewall' })).toBeVisible()

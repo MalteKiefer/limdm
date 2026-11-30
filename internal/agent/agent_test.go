@@ -78,6 +78,18 @@ func TestInWindow(t *testing.T) {
 	}
 }
 
+// A window shorter than the check in interval wakes a cycle when it opens.
+func TestWindowOpened(t *testing.T) {
+	at := func(h, m int) time.Time { return time.Date(2026, 1, 1, h, m, 0, 0, time.Local) }
+	u := api.Updates{Mode: "security", Window: "02:00-02:30"}
+	if !windowOpened(u, at(1, 59), at(2, 0)) || windowOpened(u, at(2, 0), at(2, 1)) || windowOpened(u, at(1, 58), at(1, 59)) {
+		t.Fatal("wakes only when the window opens")
+	}
+	if windowOpened(api.Updates{Mode: "off", Window: "02:00-02:30"}, at(1, 59), at(2, 0)) {
+		t.Fatal("no wake without an installing rule")
+	}
+}
+
 func TestAptPending(t *testing.T) {
 	out := "Inst libssl3 [3.0.1] (3.0.2 Debian-Security:12/stable-security [amd64])\nInst vim [9.0] (9.1 Debian:12.6/stable [amd64])\nConf vim\n" +
 		"Inst docker-ce [5:27.0] (5:27.1-1~debian.12~bookworm Docker:bookworm [amd64])\nInst linux-image-6.1.0-30-amd64 (6.1.124-1 Debian:12.9/stable, Debian-Security:12/stable-security [amd64])\n"
@@ -292,9 +304,30 @@ func TestRepoParsers(t *testing.T) {
 		t.Fatalf("deb822: %+v", r)
 	}
 	yum := "[fedora]\nname=Fedora\nmetalink=https://mirrors/x\nenabled=1\ngpgcheck=1\n[beta]\nbaseurl=https://b/\nenabled=0\ngpgcheck=0\n"
-	r = parseYumRepo(yum, "/etc/yum.repos.d/fedora.repo")
+	r = parseYumRepo(yum, "/etc/yum.repos.d/fedora.repo", false)
 	if len(r) != 2 || !r[0].Signed || !r[0].Enabled || r[1].Enabled || r[1].Signed || r[1].URL != "https://b/" {
 		t.Fatalf("yum: %+v", r)
+	}
+	// what the signature column shows
+	checks := func(r []api.Repo) (c []string) {
+		for _, x := range r {
+			c = append(c, x.Check)
+		}
+		return c
+	}
+	r = parseYumRepo(yum+"[nb]\ngpgcheck=0\nrepo_gpgcheck=1\n[def]\nbaseurl=https://d/\n", "f.repo", true)
+	if c := checks(r); !slices.Equal(c, []string{"global", "none", "metadata", "global"}) {
+		t.Fatalf("rpm checks: %v", c)
+	}
+	if c := checks(parseYumRepo("[def]\nbaseurl=https://d/\n", "f.repo", false)); !slices.Equal(c, []string{"none"}) {
+		t.Fatalf("dnf default: %v", c)
+	}
+	r = parseAptList(list+"deb [trusted=yes] https://t/ x main\n", "l")
+	if c := checks(r); !slices.Equal(c, []string{"pinned", "global", "none"}) {
+		t.Fatalf("apt checks: %v", c)
+	}
+	if c := checks(parseDeb822(d822+"\nTypes: deb\nURIs: https://t/\nSuites: x\nTrusted: yes\n", "d")); !slices.Equal(c, []string{"pinned", "global", "none"}) {
+		t.Fatalf("deb822 checks: %v", c)
 	}
 }
 
@@ -374,7 +407,7 @@ func TestDisableRepoContent(t *testing.T) {
 		t.Fatalf("deb822: %q %+v", src, r)
 	}
 	repo := disableRepoContent("f.repo", "[a]\nname=a\nbaseurl=https://a/\nenabled=1\n[b]\nbaseurl=https://b/\n")
-	if r := parseYumRepo(repo, "f.repo"); len(r) != 2 || r[0].Enabled || r[1].Enabled {
+	if r := parseYumRepo(repo, "f.repo", false); len(r) != 2 || r[0].Enabled || r[1].Enabled {
 		t.Fatalf("repo: %q %+v", repo, r)
 	}
 }

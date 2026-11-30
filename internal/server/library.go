@@ -595,8 +595,8 @@ func (s *Server) saveLibraryItem(ctx context.Context, actor string, it *api.Libr
 		}
 		it.Payload = p
 	}
-	if err := s.checkArtifactRefs(ctx, it); err != nil { // packages.go
-		return invalid("payload", err)
+	if err := checkArtifactRefs(ctx, s.db, it); err != nil { // packages.go; again in writeItem
+		return err
 	}
 	return s.storeItem(ctx, actor, "library.save", "save", it, false)
 }
@@ -663,6 +663,9 @@ func itemDetail(it api.LibraryItem, note string) string {
 // writeItem signs and writes a validated, compact item with its version in
 // tx and sets it.ID.
 func writeItem(ctx context.Context, tx pgx.Tx, actor, note string, it *api.LibraryItem, restore bool) error {
+	if err := checkArtifactRefs(ctx, tx, it); err != nil { // uploads deleted meanwhile (packages.go)
+		return err
+	}
 	sig := signItem(it.Name, it.Type, it.Payload)
 	id := it.ID
 	if id > 0 {

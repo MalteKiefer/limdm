@@ -572,7 +572,8 @@ func (s *Server) commandPayload(r *http.Request, sess session, id, typ string) (
 		}
 		payload = string(b)
 	case typ == "software_remove":
-		sr := api.SoftwareRemove{Kind: r.FormValue("kind"), Name: r.FormValue("name"), Installation: r.FormValue("installation")}
+		sr := api.SoftwareRemove{Kind: r.FormValue("kind"), Name: r.FormValue("name"), Installation: r.FormValue("installation"),
+			Also: strings.Fields(r.FormValue("also"))} // the additional packages confirmed, space separated
 		if err := sr.Validate(); err != nil {
 			return "", http.StatusBadRequest, err.Error()
 		}

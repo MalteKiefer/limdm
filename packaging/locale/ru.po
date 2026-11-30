@@ -654,3 +654,15 @@ msgstr "пароль не должен содержать имя пользов�
 #. error text of the agent
 msgid "choose a password with at least 14 characters"
 msgstr "выберите пароль длиной не менее 14 символов"
+
+msgid "Remove %s?"
+msgstr "Удалить %s?"
+
+msgid "Removing it also removes %d more package:"
+msgid_plural "Removing it also removes %d more packages:"
+msgstr[0] "Будет удалён ещё %d пакет:"
+msgstr[1] "Будут удалены ещё %d пакета:"
+msgstr[2] "Будут удалены ещё %d пакетов:"
+
+msgid "Remove All"
+msgstr "Удалить все"
