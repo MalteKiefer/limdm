@@ -16,7 +16,7 @@ import { EmptyState, ErrorState, LoadingState, errorText } from '../../component
 import { toast } from '../../components/toast'
 import { ActionMenu, Badge, Modal, PageHeader, StatusPill, type DeviceStatus } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
-import { ago, bytes, fmt } from '../../i18n/format'
+import { ago, bytes, dateTime, fmt } from '../../i18n/format'
 import { addToken } from '../../lib/query'
 import { ScriptFields, scriptParams, scriptValid, DeviceDialog, useDeviceMenu, type Dialog } from './actions'
 import { useBulk, useCatalogApps, useDetail, useDeviceList, useFacets, usePatch, useTimeline, type Device, type Params } from './api'
@@ -226,13 +226,18 @@ function DeviceSheet({ d, onClose, onPrev, onNext }: { d: Device; onClose: () =>
   const detail = useDetail(d.id)
   const cmds = useTimeline(d.id, 'command', 5)
   const [dialog, setDialog] = useState<Dialog | null>(null)
-  const target = { id: d.id, hostname: d.hostname, retired: d.retired, detail: detail.data }
+  const target = { id: d.id, hostname: d.hostname, retired: d.retired, wiped: !!d.wiped_at, detail: detail.data }
   const menu = useDeviceMenu(target, setDialog)
   const failing = (detail.data?.check_results ?? []).filter((c) => c.status === 'fail') as { id: string; title: string; detail?: string }[]
   return (
     <SideSheet
       title={d.hostname}
-      sub={<StatusPill status={d.status as DeviceStatus} />}
+      sub={
+        <span className="flex flex-wrap items-center gap-2">
+          <StatusPill status={d.status as DeviceStatus} />
+          {d.wiped_at && <Badge tone="bad">{t('devices.wiped', { at: dateTime(d.wiped_at) })}</Badge>}
+        </span>
+      }
       onClose={onClose}
       onPrev={onPrev}
       onNext={onNext}
@@ -316,8 +321,9 @@ function BulkBar({ ids, onClear }: { ids: string[]; onClear: () => void }) {
       { ids, action, params },
       {
         onSuccess: (r) => {
-          const res = r as { status: string; approvals?: number }
-          toast(res.status === 'approval' ? t('devices.bulk.approvals', { count: res.approvals ?? 0 }) : t('devices.bulk.queued', { count: ids.length }))
+          const res = r as { status: string; approvals?: number; devices?: number; skipped?: number }
+          toast(res.status === 'approval' ? t('devices.bulk.approvals', { count: res.approvals ?? 0 }) : t('devices.bulk.queued', { count: res.devices ?? ids.length }))
+          if (res.skipped) toast(t('devices.bulk.skippedWiped', { count: res.skipped }))
           setDialog(null)
           onClear()
         },

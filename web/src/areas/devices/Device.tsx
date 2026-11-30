@@ -33,7 +33,7 @@ export function DevicePage() {
   const detail = useDetail(id)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const d = detail.data
-  const target: Target = { id, hostname: d?.hostname ?? id, retired: d?.retired, detail: d }
+  const target: Target = { id, hostname: d?.hostname ?? id, retired: d?.retired, wiped: !!d?.wiped_at, detail: d }
   const menu = useDeviceMenu(target, setDialog)
   const tab = (tabs as readonly string[]).includes(search.tab ?? '') ? (search.tab as Tab) : 'overview'
   const setSub = useCallback((sub: string) => void nav({ to: '/devices/$id', params: { id }, search: { tab, sub }, replace: true }), [nav, id, tab])
@@ -97,17 +97,18 @@ function Header({ d, target, menu, open }: { d: DeviceDetail; target: Target; me
           <h1 className="truncate font-mono text-heading font-semibold">{d.hostname}</h1>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-muted">
             <StatusPill status={d.status as DeviceStatus} />
+            {d.wiped_at && <Badge tone="bad">{inv.wipe?.method ? t('devices.wipedVia', { at: dateTime(d.wiped_at), method: inv.wipe.method }) : t('devices.wiped', { at: dateTime(d.wiped_at) })}</Badge>}
             <span>{inv.os_product ? `${inv.os_product} (${inv.os_name || d.os})` : inv.os_name || d.os}</span>
             <span>{t('devices.seen', { ago: d.last_seen ? ago(d.last_seen) : t('devices.never') })}</span>
           </div>
         </div>
         <div className="flex flex-wrap gap-2">
-          {!d.retired && commands && (
+          {!d.retired && !d.wiped_at && commands && (
             <button type="button" className="btn" disabled={pending} onClick={() => run('sync')}>
               <RefreshCw size={14} aria-hidden /> {t('devices.cmd.sync')}
             </button>
           )}
-          {!d.retired && d.shell.enabled && d.shell.allowed && (
+          {!d.retired && !d.wiped_at && d.shell.enabled && d.shell.allowed && (
             <button type="button" className="btn" onClick={() => open({ kind: 'shell' })}>
               <Terminal size={14} aria-hidden /> {t('devices.cmd.shell')}
             </button>
@@ -211,6 +212,16 @@ function Notices({ d }: { d: DeviceDetail }) {
         </div>
       ),
     })
+  // first: it says why the actions are gone
+  if (d.wiped_at && !d.retired)
+    box(
+      'bad',
+      'wiped',
+      <>
+        <Trash2 size={15} aria-hidden />
+        <span>{t('devices.notice.wiped')}</span>
+      </>,
+    )
   for (const p of d.protective)
     box(
       protectiveAlarm(p.type) ? 'bad' : 'ok',

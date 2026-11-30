@@ -343,6 +343,26 @@ test('agent update: offered only while the agent is behind, settings read only w
   await expect(grid.getByRole('link', { name: 'e2e-ws1' })).toHaveCount(0)
 })
 
+test('wiped device: status shown, actions reduced to retire and details', async ({ page }) => {
+  await page.goto('/app/devices/e2e-wiped')
+  await expect(page.getByText(/Gelöscht .*\(nvme-sanitize-crypto\)/)).toBeVisible()
+  await expect(page.getByText('Dieses Gerät wurde gelöscht und nimmt keine Befehle mehr an.', { exact: false })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Jetzt synchronisieren' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: 'Remote Shell' })).toHaveCount(0)
+  await page.getByRole('button', { name: 'Aktionen für e2e-wiped' }).click()
+  const items = page.getByRole('menuitem')
+  await expect(items).toHaveCount(2)
+  await expect(page.getByRole('menuitem', { name: 'Gerät ausmustern' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: 'Gerätedetails bearbeiten' })).toBeVisible()
+  await page.keyboard.press('Escape')
+  // the server refuses commands, also those sent past the console
+  const status = await page.evaluate(async () => {
+    const csrf = (await (await fetch('/api/v1/me')).json()).csrf_token as string
+    return (await fetch('/api/v1/devices/e2e-wiped/commands', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }, body: '{"type":"sync"}' })).status
+  })
+  expect(status).toBe(409)
+})
+
 test('retire and delete a device', async ({ page }) => {
   await page.goto('/app/devices/e2e-srv1')
   await page.getByRole('button', { name: 'Aktionen für e2e-srv1' }).click()

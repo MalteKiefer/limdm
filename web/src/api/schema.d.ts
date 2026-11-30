@@ -73,7 +73,7 @@ export interface paths {
         put?: never;
         /**
          * Queue a command
-         * @description Warning: queues a command on a real device; wipe, lost mode, reboot, shutdown and scripts act on the machine and wipe cannot be undone. A wipe erases the LUKS headers when the root file system is on LUKS; otherwise an agent 0.26 or later erases the root disk by firmware (NVMe sanitize or format, ATA secure erase) or, as a best effort that is not forensic, deletes homes, network secrets and keys, then powers off. The method the agent reports is inventory.wipe of the device detail and is written to the audit entry. Same commands and rules as the console: scripts, lost mode, wipe, allow_uninstall, user, software and app commands need the admin role; lost and wipe need confirm set to the host name. Audited as command.<type>. Roles admin and helpdesk, not read only. With four eyes approval on (wipe, lost mode, scripts) nothing is queued: the answer is 202 with the approval_id of a pending request that another admin decides in the console or through /api/v1/approvals/{id}. sync is accepted once per device and 30 seconds (429 with Retry-After otherwise); workload_action is refused with 409 while another action for the same workload or 5 actions in all wait for the device.
+         * @description Warning: queues a command on a real device; wipe, lost mode, reboot, shutdown and scripts act on the machine and wipe cannot be undone. A wipe erases the LUKS headers when the root file system is on LUKS; otherwise an agent 0.26 or later erases the root disk by firmware (NVMe sanitize or format, ATA secure erase) or, as a best effort that is not forensic, deletes homes, network secrets and keys, then powers off. The method the agent reports is inventory.wipe of the device detail and is written to the audit entry. Same commands and rules as the console: scripts, lost mode, wipe, allow_uninstall, user, software and app commands need the admin role; lost and wipe need confirm set to the host name. Audited as command.<type>. Roles admin and helpdesk, not read only. With four eyes approval on (wipe, lost mode, scripts) nothing is queued: the answer is 202 with the approval_id of a pending request that another admin decides in the console or through /api/v1/approvals/{id}. sync is accepted once per device and 30 seconds (429 with Retry-After otherwise); workload_action is refused with 409 while another action for the same workload or 5 actions in all wait for the device. 409 when the device was wiped.
          */
         post: operations["enqueueCommand"];
         delete?: never;
@@ -1189,7 +1189,7 @@ export interface paths {
         put?: never;
         /**
          * Update the agent now
-         * @description Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Audited as agent_update.request. Role admin.
+         * @description Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Audited as agent_update.request. Role admin. 409 when the device was wiped.
          */
         post: operations["requestAgentUpdate"];
         delete?: never;
@@ -1229,7 +1229,7 @@ export interface paths {
         put?: never;
         /**
          * Start a remote shell session
-         * @description Warning: opens a root shell on a real device; the session is recorded. Console sessions only; the terminal connects to /shell/{session}/ws with the CSRF token. 202 when the session waits for four eyes approval. Audited as shell.start.
+         * @description Warning: opens a root shell on a real device; the session is recorded. Console sessions only; the terminal connects to /shell/{session}/ws with the CSRF token. 202 when the session waits for four eyes approval. Audited as shell.start. 409 when the device was wiped.
          */
         post: operations["startShell"];
         delete?: never;
@@ -1326,7 +1326,7 @@ export interface paths {
         put?: never;
         /**
          * Run one action on many devices
-         * @description Warning: acts on many devices at once. action: command:<type> (not lost or wipe), agent-update, tag-add, tag-remove. params are the fields of the command (as createCommand) or tag. Commands under four eyes become one approval per device. Roles admin and helpdesk (helpdesk: its commands only).
+         * @description Warning: acts on many devices at once. action: command:<type> (not lost or wipe), agent-update, tag-add, tag-remove. params are the fields of the command (as createCommand) or tag. Commands under four eyes become one approval per device. Roles admin and helpdesk (helpdesk: its commands only). Commands and agent updates skip wiped devices (skipped); 409 when every selected device was wiped.
          */
         post: operations["bulkDevices"];
         delete?: never;
@@ -3332,6 +3332,11 @@ export interface components {
             /** Format: date-time */
             last_seen: string | null;
             retired: boolean;
+            /**
+             * Format: date-time
+             * @description When a wipe command reported ok. The device erased itself: commands, agent updates and remote shells are refused with 409, only retire, delete and its details remain.
+             */
+            wiped_at: string | null;
             /** @description Explicitly assigned blueprint (single device only) */
             blueprint_id?: number | null;
             /**
@@ -8154,6 +8159,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
@@ -8291,8 +8297,11 @@ export interface operations {
                     "application/json": {
                         /** @enum {string} */
                         status: "queued" | "approval";
+                        /** @description Devices the commands were queued for */
                         devices?: number;
                         approvals?: number;
+                        /** @description Wiped devices skipped by a command or agent update */
+                        skipped?: number;
                     };
                 };
             };
@@ -8300,6 +8309,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];

@@ -557,6 +557,7 @@ type apiDevice struct {
 	Checks       int             `json:"checks"`
 	LastSeen     *time.Time      `json:"last_seen"`
 	Retired      bool            `json:"retired"`
+	WipedAt      *time.Time      `json:"wiped_at"`
 	Desktop      string          `json:"desktop"`
 	MemoryMB     uint64          `json:"memory_mb"`
 	Locked       bool            `json:"auto_locked"`
@@ -573,7 +574,7 @@ func toAPIDevice(d deviceRow) apiDevice {
 		d.Tags = []string{}
 	}
 	return apiDevice{ID: d.ID, Hostname: d.Hostname, OS: d.OS, AgentVersion: d.AgentVersion, Blueprint: d.Blueprints, Tags: d.Tags,
-		Status: d.Status, Failing: d.Failing, Checks: d.Checks, LastSeen: d.LastSeen, Retired: d.Retired,
+		Status: d.Status, Failing: d.Failing, Checks: d.Checks, LastSeen: d.LastSeen, Retired: d.Retired, WipedAt: d.WipedAt,
 		Desktop: d.Desktop, MemoryMB: d.MemoryMB, Locked: d.AutoLocked}
 }
 
@@ -805,8 +806,8 @@ func (s *Server) apiCommandCreate(w http.ResponseWriter, r *http.Request, c apiC
 			return
 		}
 	}
-	var retired bool
-	err := s.db.QueryRow(ctx, `SELECT retired FROM devices WHERE id=$1`, id).Scan(&retired)
+	var retired, wiped bool
+	err := s.db.QueryRow(ctx, `SELECT retired, wiped_at IS NOT NULL FROM devices WHERE id=$1`, id).Scan(&retired, &wiped)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !s.inScope(ctx, c.sess(), id) {
 		problem(w, http.StatusNotFound, "device not found")
 		return
@@ -817,6 +818,10 @@ func (s *Server) apiCommandCreate(w http.ResponseWriter, r *http.Request, c apiC
 	}
 	if retired {
 		problem(w, http.StatusConflict, "the device is retired")
+		return
+	}
+	if wiped { // before an approval request: no second admin decides on a command that cannot run
+		problem(w, http.StatusConflict, errDeviceWiped.Msg)
 		return
 	}
 	if body.Type == "sync" { // one sync per device and cooldown (app_workloads.go)

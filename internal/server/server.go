@@ -1125,6 +1125,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	}
 	var notices []notice // sent after the commit
 	var refused []api.CommandResult
+	var wiped bool
 	// each result is an UPDATE and an audit entry under the global audit
 	// lock: a device has never more than a few commands open
 	req.Results = req.Results[:min(len(req.Results), 500)]
@@ -1147,6 +1148,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		if typ == "shell" && !res.OK {
 			refused = append(refused, res) // after the commit: it needs its own connection
 		}
+		wiped = wiped || typ == "wipe" && res.OK
 		if !res.OK && slices.Contains([]string{"lock", "unlock", "lost", "found", "wipe", "script"}, typ) {
 			notices = append(notices, notice{Type: "command.failed", Severity: "critical", Title: "Command failed: " + typ,
 				Text: truncate(strings.TrimSpace(res.Output), 500)})
@@ -1160,6 +1162,15 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			detail += ": " + truncate(lastLine(out), 200)
 		}
 		if err := audit(ctx, tx, "device:"+id, "command.result", id, detail); err != nil {
+			s.failAPI(w, err)
+			return
+		}
+	}
+	// the agent reports a wipe before it erases the disk and powers off:
+	// nothing queued for the device can run any more (expired below, at
+	// delivery; insertCommand refuses new ones)
+	if wiped {
+		if _, err := tx.Exec(ctx, `UPDATE devices SET wiped_at=now() WHERE id=$1 AND wiped_at IS NULL`, id); err != nil {
 			s.failAPI(w, err)
 			return
 		}
@@ -1698,14 +1709,14 @@ func (s *Server) notifyDevice(id string, notices []notice) {
 var secretCommands = []string{"user_create", "user_password"}
 
 // expireCommands ends the open commands of a device ("" every device) after
-// 7 days, or at once for a retired one, and clears the secrets in them. It
+// 7 days, or at once for a retired or wiped one, and clears the secrets in them. It
 // runs at check in, on retire and in the hourly prune: a device that never
 // checks in again must not keep a password in the database and its backups.
 func expireCommands(ctx context.Context, q execer, deviceID string) error {
 	_, err := q.Exec(ctx, `UPDATE commands SET status='expired', updated_at=now(),
 		payload=CASE WHEN type = ANY($2) THEN '' ELSE payload END
 		WHERE ($1 = '' OR device_id=$1) AND status IN ('pending','sent')
-		AND (created_at < now() - interval '7 days' OR device_id IN (SELECT id FROM devices WHERE retired))`, deviceID, secretCommands)
+		AND (created_at < now() - interval '7 days' OR device_id IN (SELECT id FROM devices WHERE retired OR wiped_at IS NOT NULL))`, deviceID, secretCommands)
 	return err
 }
 

@@ -221,6 +221,9 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 					return errApproval("the device is retired or deleted")
 				}
 				cmdID, err := s.insertCommand(ctx, tx, a.Target, c.Type, c.Payload, a.RequestedBy)
+				if errors.Is(err, errDeviceWiped) {
+					return errApproval(errDeviceWiped.Msg)
+				}
 				if err != nil {
 					return err
 				}

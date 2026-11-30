@@ -16,6 +16,11 @@ type userError struct {
 
 func (e *userError) Error() string { return e.Msg }
 
+// errDeviceWiped refuses a command to a device whose wipe reported ok
+// (devices.wiped_at): it erased itself, only retire, delete and its
+// details remain.
+var errDeviceWiped = &userError{http.StatusConflict, "the device was wiped; retire or delete it"}
+
 // fieldError is a validation error (422) of one field of the request; the
 // admin API names it in the problem details (errors: [{field, message}]).
 type fieldError struct {

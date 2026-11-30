@@ -1154,6 +1154,7 @@ var deCatalog = map[string]string{
 	"tenant not found": "Mandant nicht gefunden",
 	"the default blueprint cannot be deleted":                                 "der Standard Blueprint kann nicht gelöscht werden",
 	"the device is retired":                                                   "das Gerät ist ausgemustert",
+	"the device was wiped; retire or delete it":                               "das Gerät wurde gelöscht; mustern Sie es aus oder löschen Sie es",
 	"the file is larger than the upload limit":                                "die Datei ist größer als das Upload Limit",
 	"the name is already in use":                                              "der Name ist bereits vergeben",
 	"the package store is managed by global administrators":                   "der Paketspeicher wird von globalen Administratoren verwaltet",

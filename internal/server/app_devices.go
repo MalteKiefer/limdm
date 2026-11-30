@@ -311,7 +311,7 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 		d.AgentVersions, _ = pgx.CollectRows(rows, pgx.RowTo[string])
 		slices.SortFunc(d.AgentVersions, func(a, b string) int { return api.CompareVersions(b, a) })
 	}
-	if len(d.AgentVersions) > 0 && api.NewerVersion(d.AgentVersions[0], d.AgentVersion) {
+	if len(d.AgentVersions) > 0 && api.NewerVersion(d.AgentVersions[0], d.AgentVersion) && d.WipedAt == nil {
 		d.AgentUpdate = d.AgentVersions[0]
 	}
 	certs, err := s.networkCerts(ctx, id)
@@ -625,6 +625,10 @@ func (s *Server) apiDeviceAgentUpdate(w http.ResponseWriter, r *http.Request, c 
 	}
 	if err := s.requestAgentUpdate(r.Context(), c.actor(), id, strings.TrimSpace(body.Version)); err != nil {
 		var ue *userError
+		if errors.Is(err, errDeviceWiped) {
+			problem(w, http.StatusConflict, errDeviceWiped.Msg)
+			return
+		}
 		if errors.As(err, &ue) {
 			problemField(w, http.StatusUnprocessableEntity, "version", ue.Msg)
 			return
@@ -867,19 +871,21 @@ func (s *Server) apiDevicesBulk(w http.ResponseWriter, r *http.Request, c apiCal
 	}
 	fr := r.Clone(r.Context())
 	fr.Form, fr.PostForm = form, form
-	n, err := s.bulkAction(fr, c.sess(), body.IDs, body.Action)
+	n, skipped, err := s.bulkAction(fr, c.sess(), body.IDs, body.Action)
 	var ue *userError
 	switch {
 	case errors.As(err, &ue) && ue.Status == http.StatusForbidden:
 		s.deny(w, r, c, ue.Msg)
+	case errors.Is(err, errDeviceWiped):
+		problem(w, http.StatusConflict, errDeviceWiped.Msg)
 	case errors.As(err, &ue):
 		problemField(w, http.StatusUnprocessableEntity, "params", ue.Msg)
 	case err != nil:
 		s.apiFail(w, err)
 	case n > 0:
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "approval", "approvals": n})
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "approval", "approvals": n, "skipped": skipped})
 	default:
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "queued", "devices": len(body.IDs)})
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "queued", "devices": len(body.IDs) - skipped, "skipped": skipped})
 	}
 }
 

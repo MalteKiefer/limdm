@@ -202,6 +202,7 @@ type deviceRow struct {
 	Checks                                     int
 	LastSeen                                   *time.Time
 	Retired                                    bool
+	WipedAt                                    *time.Time
 	Status, Class                              string
 }
 
@@ -236,14 +237,14 @@ func (s *Server) listDevicesWhere(ctx context.Context, where string, args ...any
 func (s *Server) listDevicesQuery(ctx context.Context, where, tail string, args ...any) ([]deviceRow, error) {
 	rows, err := s.db.Query(ctx, `SELECT d.id, d.hostname, d.os_name, d.agent_version,
 		coalesce(b.name, 'default'), coalesce(b.id, 0), d.tags,
-		d.desktop, d.memory_mb, d.failing, d.checks_count, d.last_seen, d.retired, d.grace_until, d.auto_locked`+
+		d.desktop, d.memory_mb, d.failing, d.checks_count, d.last_seen, d.retired, d.grace_until, d.auto_locked, d.wiped_at`+
 		deviceFrom+` WHERE `+where+tail, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deviceRow, error) {
 		var d deviceRow
-		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.BlueprintID, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked)
+		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.BlueprintID, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked, &d.WipedAt)
 		s.status(&d)
 		return d, err
 	})
@@ -266,20 +267,37 @@ var deviceFilters = []struct{ Key, Label, Where string }{
 // "tag-remove") on 1 to 1000 devices of the caller's scope, with the form
 // fields of r as parameters (tag, payload, reason, ...). Commands that need
 // four eyes become one approval request per device; their count is
-// returned. Refusals are userErrors. The console list and the admin API
-// share it.
-func (s *Server) bulkAction(r *http.Request, sess session, ids []string, action string) (int, error) {
+// returned. Commands and agent updates skip wiped devices, the second
+// count; when every device is wiped the action is refused. Refusals are
+// userErrors. The console list and the admin API share it.
+func (s *Server) bulkAction(r *http.Request, sess session, ids []string, action string) (approvals, skipped int, err error) {
 	ctx := r.Context()
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 	if len(ids) == 0 || len(ids) > 1000 {
-		return 0, &userError{http.StatusBadRequest, "select 1 to 1000 devices"}
+		return 0, 0, &userError{http.StatusBadRequest, "select 1 to 1000 devices"}
 	}
 	var known int
+	var wiped []string
 	cond, sargs := scopeCond(sess, 1)
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM devices d WHERE d.id = ANY($1) AND NOT d.retired AND `+cond, append([]any{ids}, sargs...)...).Scan(&known); err != nil || known != len(ids) {
-		return 0, &userError{http.StatusBadRequest, "unknown or retired device selected"}
+	if err := s.db.QueryRow(ctx, `SELECT count(*), coalesce(array_agg(d.id) FILTER (WHERE d.wiped_at IS NOT NULL), '{}') FROM devices d WHERE d.id = ANY($1) AND NOT d.retired AND `+cond,
+		append([]any{ids}, sargs...)...).Scan(&known, &wiped); err != nil || known != len(ids) {
+		return 0, 0, &userError{http.StatusBadRequest, "unknown or retired device selected"}
 	}
 	op, typ, _ := strings.Cut(action, ":")
+	if op == "command" || op == "agent-update" { // tags stay editable
+		ids = slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(wiped, id) })
+		if len(ids) == 0 {
+			return 0, 0, errDeviceWiped
+		}
+		skipped = len(wiped)
+	}
+	n, err := s.bulkRun(r, sess, ids, op, typ)
+	return n, skipped, err
+}
+
+// bulkRun runs the action of bulkAction on the checked devices.
+func (s *Server) bulkRun(r *http.Request, sess session, ids []string, op, typ string) (int, error) {
+	ctx := r.Context()
 	switch op {
 	case "tag-add", "tag-remove":
 		if sess.Role != "admin" {

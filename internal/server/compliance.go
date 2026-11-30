@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -112,7 +113,9 @@ func (s *Server) enforceCompliance(ctx context.Context, tx pgx.Tx, deviceID stri
 }
 
 func (s *Server) queuePolicyCommand(ctx context.Context, tx pgx.Tx, deviceID, typ string, locked bool) error {
-	if _, err := s.insertCommand(ctx, tx, deviceID, typ, "", "policy"); err != nil {
+	if _, err := s.insertCommand(ctx, tx, deviceID, typ, "", "policy"); errors.Is(err, errDeviceWiped) {
+		return nil // nothing left to lock
+	} else if err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE devices SET auto_locked=$2 WHERE id=$1`, deviceID, locked)
@@ -172,9 +175,17 @@ var webhookClient = notifyClient
 // insertCommand stores a command with its signature: the ID and creation
 // time come from the insert, the signature covers them with the payload.
 // Every path (console, admin API, four eyes approval) queues through here,
-// so a wipe revokes the device's network certificates on all of them.
+// so a wipe revokes the device's network certificates on all of them, and
+// a wiped device gets nothing more (errDeviceWiped).
 func (s *Server) insertCommand(ctx context.Context, tx pgx.Tx, deviceID, typ, payload, by string) (int64, error) {
 	c := api.Command{Type: typ, Payload: payload}
+	var wiped bool
+	if err := tx.QueryRow(ctx, `SELECT wiped_at IS NOT NULL FROM devices WHERE id=$1`, deviceID).Scan(&wiped); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return 0, err
+	}
+	if wiped {
+		return 0, errDeviceWiped
+	}
 	if typ == "wipe" { // a wiped device no longer needs network access
 		if err := revokeNetworkCerts(ctx, tx, deviceID, "wiped"); err != nil {
 			return 0, err

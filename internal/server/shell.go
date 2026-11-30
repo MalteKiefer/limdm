@@ -265,9 +265,12 @@ func (s *Server) startShell(ctx context.Context, sess session, id, localUser str
 	if !set.allows(sess.Role) {
 		return "", "", &userError{http.StatusForbidden, "remote shell is not enabled for your role"}
 	}
-	var retired bool
-	if err := s.db.QueryRow(ctx, `SELECT retired FROM devices WHERE id=$1`, id).Scan(&retired); err != nil || retired || !s.inScope(ctx, sess, id) {
+	var retired, wiped bool
+	if err := s.db.QueryRow(ctx, `SELECT retired, wiped_at IS NOT NULL FROM devices WHERE id=$1`, id).Scan(&retired, &wiped); err != nil || retired || !s.inScope(ctx, sess, id) {
 		return "", "", errNotFound
+	}
+	if wiped {
+		return "", "", errDeviceWiped
 	}
 	if ok, err := s.policyAllowsShell(ctx, id); err != nil {
 		return "", "", err
