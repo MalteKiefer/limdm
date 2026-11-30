@@ -492,11 +492,16 @@ var wipeCache struct {
 }
 
 // wipeInventory is the wipe method for the inventory, probed at most every
-// six hours (hdparm -I may wake a disk from standby). A wipe probes again.
+// six hours (hdparm -I may wake a disk from standby), best effort every 15
+// minutes (nvme-cli or hdparm installed meanwhile). A wipe probes again.
 func wipeInventory() *api.WipeInfo {
 	wipeCache.Lock()
 	defer wipeCache.Unlock()
-	if age := time.Since(wipeCache.at); wipeCache.at.IsZero() || age > 6*time.Hour || age < 0 { // < 0: the clock was set back
+	maxAge := 6 * time.Hour
+	if wipeCache.info.Method == wipeBestEffort {
+		maxAge = 15 * time.Minute
+	}
+	if age := time.Since(wipeCache.at); wipeCache.at.IsZero() || age > maxAge || age < 0 { // < 0: the clock was set back
 		wipeCache.info, _ = planWipe()
 		wipeCache.at = time.Now().Round(0) // wall clock: suspend counts
 	}
