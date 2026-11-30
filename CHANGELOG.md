@@ -4,6 +4,11 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.28.1 (2026-11-30)
+
+### Fixed
+- A new agent release reached the server only up to 6 hours after it was published: the server looked for releases at start and then every 6 hours, so a release published shortly after a restart waited, and the update action of a device did nothing meanwhile. The server looks every hour now; Settings, Agents and updates, **Check for versions** still fetches at once.
+
 ## 0.28.0 (2026-11-30)
 
 ### Fixed

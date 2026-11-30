@@ -312,8 +312,10 @@ type ghRelease struct {
 
 var releaseClient = &http.Client{Timeout: 5 * time.Minute}
 
+// releaseLoop looks for new releases at start and every hour: one GitHub
+// API request, well below its limit of 60 an hour per address.
 func (s *Server) releaseLoop(ctx context.Context) {
-	t := time.NewTicker(6 * time.Hour)
+	t := time.NewTicker(time.Hour)
 	defer t.Stop()
 	for {
 		if n, err := s.fetchReleases(ctx); err != nil {
