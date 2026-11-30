@@ -4,6 +4,11 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.29.1 (2026-11-30)
+
+### Changed
+- The console sidebar shows the server version under the user name (in the tooltip of the avatar when the sidebar is collapsed).
+
 ## 0.29.0 (2026-11-30)
 
 This release fixes the findings of an audit of the software side of 0.28.1 (patches, software deployment and queries, uninstalls, system packages, repositories and sources, agent self update): every finding was confirmed by two independent reviews before it was fixed.
