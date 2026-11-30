@@ -4,7 +4,7 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## 0.28.0 (unreleased)
+## 0.28.0 (2026-11-30)
 
 ### Fixed
 - New devices got an old agent: the install script and the rollout offered only a version an admin had approved, so a device enrolled after 0.27.0 was published still installed 0.25.0. Devices now always get the newest release.
