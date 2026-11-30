@@ -102,7 +102,8 @@ export function useDeviceMenu(target: Target, open: (d: Dialog) => void): MenuEn
     { group: t('devices.menu.updates') },
     { label: t('devices.cmd.sync'), icon: RefreshCw, onClick: () => run('sync') },
     { label: t('devices.cmd.update'), icon: Download, onClick: () => run('update') },
-    admin && { label: t('devices.cmd.agentUpdate'), icon: Bot, onClick: () => open({ kind: 'agent' }) },
+    // agents update on their own; the action shows while the device is behind
+    admin && !!target.detail?.agent_update && { label: t('devices.cmd.agentUpdateTo', { version: target.detail.agent_update }), icon: Bot, onClick: () => open({ kind: 'agent' }) },
     { label: t('devices.cmd.message'), icon: MessageSquare, onClick: () => open({ kind: 'message' }) },
     { group: t('devices.menu.power') },
     confirm('reboot', 'devices.cmd.rebootNow', 'devices.confirm.reboot', Power),

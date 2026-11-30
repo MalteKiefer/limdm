@@ -304,7 +304,6 @@ function Overview({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
   const root = vols.find((v) => v.mount === '/')
   const [now] = useState(() => Date.now())
   const certDays = Math.round((new Date(d.cert_expires).getTime() - now) / 86_400_000)
-  const newest = d.agent_versions[0]
   const canRec = useCan('commands')
   const upd = updatesHealth(checks)
   const fw = firewallHealth(checks, d.declarations)
@@ -324,8 +323,8 @@ function Overview({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
           icon={Bot}
           label={t('devices.health.agent')}
           value={<span className="font-mono">{d.agent_version}</span>}
-          tone={!newest || newest === d.agent_version ? 'ok' : 'warn'}
-          note={newest && newest !== d.agent_version ? t('devices.health.newer', { version: newest }) : t('devices.health.current')}
+          tone={d.agent_update ? 'warn' : 'ok'}
+          note={d.agent_update ? t('devices.health.newer', { version: d.agent_update }) : t('devices.health.current')}
         />
         <Health icon={ShieldCheck} label={t('devices.health.cert')} value={dateShort(d.cert_expires)} tone={certDays < 14 ? 'warn' : 'ok'} note={t('devices.health.certDays', { count: certDays })} />
         <Health icon={Download} label={t('devices.health.updates')} value={t(`devices.health.upd.${upd.state}`)} tone={upd.tone} note={upd.detail ?? ''} />

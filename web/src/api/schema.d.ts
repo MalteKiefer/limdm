@@ -962,7 +962,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Pending security updates and devices on the newest approved agent release, devices in scope; daily history in the global view */
+        /** Pending security updates and devices on the newest available agent release, devices in scope; daily history in the global view */
         get: operations["statsUpdates"];
         put?: never;
         post?: never;
@@ -1188,8 +1188,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Update the agent at the next check in
-         * @description version empty: the newest approved version. Audited as agent_update.request. Role admin.
+         * Update the agent now
+         * @description Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Audited as agent_update.request. Role admin.
          */
         post: operations["requestAgentUpdate"];
         delete?: never;
@@ -2556,31 +2556,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Agent releases and update policy
-         * @description Releases newest first with their spread in the fleet.
+         * Agent releases and their spread in the fleet
+         * @description Releases newest first with their spread in the fleet. Every release that is not blocked is available: devices update to the newest one automatically, each within 6 hours after the server fetched it. A version is blocked automatically when it keeps failing.
          */
         get: operations["getAgents"];
         put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/agents/policy": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        /**
-         * Save the agent update policy
-         * @description delay 0 to 90 days, spread 0 to 720 hours, pilot tag a simple word. Audited as agent_updates.policy.
-         */
-        put: operations["saveUpdatePolicy"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2602,26 +2582,6 @@ export interface paths {
          * @description Fetches signed releases from the release repository.
          */
         post: operations["fetchAgentReleases"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/agents/releases/{version}/{op}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Approve or block a version
-         * @description Audited as agent_release.approve or .block.
-         */
-        post: operations["agentReleaseAction"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4052,9 +4012,10 @@ export interface components {
             security_updates: number;
             /** @description Devices failing updates.security for more than 14 days */
             security_old: number;
-            /** @description Newest approved agent release, else the newest version reported */
+            /** @description Newest available agent release, else the newest version reported */
             agent_newest: string;
-            agent_approved: boolean;
+            /** @description agent_newest is an available release */
+            agent_released: boolean;
             agent_current: number;
             agent_total: number;
             /** @description Global view only, oldest first */
@@ -4287,6 +4248,8 @@ export interface components {
                 rotate: boolean;
             }[];
             agent_versions: string[];
+            /** @description Newest available agent version when it is newer than the running agent, else empty */
+            agent_update: string;
             network_certs: {
                 serial: string;
                 sans: string;
@@ -5085,20 +5048,16 @@ export interface components {
             /** Format: date-time */
             ca_not_after: string;
         };
-        UpdatePolicy: {
-            auto: boolean;
-            delay_days: number;
-            pilot_tag: string;
-            spread_hours: number;
-        };
         AgentRelease: {
             version: string;
             /** Format: date-time */
             published_at: string;
             signed: boolean;
-            /** Format: date-time */
-            approved_at: string | null;
-            approved_by: string | null;
+            /**
+             * Format: date-time
+             * @description When the server fetched the release; the rollout window of 6 hours starts here
+             */
+            fetched_at: string;
             blocked: boolean;
             blocked_reason: string;
             devices: number;
@@ -5106,12 +5065,12 @@ export interface components {
             older: boolean;
         };
         Agents: {
-            policy: components["schemas"]["UpdatePolicy"];
             releases: components["schemas"]["AgentRelease"][];
             fleet: {
                 version: string;
                 devices: number;
             }[];
+            /** @description Newest available (unblocked) release */
             latest: string;
             outdated: {
                 id: string;
@@ -10681,36 +10640,6 @@ export interface operations {
             503: components["responses"]["Problem"];
         };
     };
-    saveUpdatePolicy: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdatePolicy"];
-            };
-        };
-        responses: {
-            /** @description Done */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            400: components["responses"]["Problem"];
-            401: components["responses"]["Problem"];
-            403: components["responses"]["Problem"];
-            404: components["responses"]["Problem"];
-            409: components["responses"]["Problem"];
-            422: components["responses"]["Problem"];
-            429: components["responses"]["Problem"];
-            503: components["responses"]["Problem"];
-        };
-    };
     fetchAgentReleases: {
         parameters: {
             query?: never;
@@ -10730,35 +10659,6 @@ export interface operations {
                         fetched: number;
                     };
                 };
-            };
-            400: components["responses"]["Problem"];
-            401: components["responses"]["Problem"];
-            403: components["responses"]["Problem"];
-            404: components["responses"]["Problem"];
-            409: components["responses"]["Problem"];
-            422: components["responses"]["Problem"];
-            429: components["responses"]["Problem"];
-            503: components["responses"]["Problem"];
-        };
-    };
-    agentReleaseAction: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                version: string;
-                op: "approve" | "block";
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Done */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
             };
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];

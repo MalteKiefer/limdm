@@ -4118,7 +4118,7 @@
     "/api/v1/stats/updates": {
       "get": {
         "operationId": "statsUpdates",
-        "summary": "Pending security updates and devices on the newest approved agent release, devices in scope; daily history in the global view",
+        "summary": "Pending security updates and devices on the newest available agent release, devices in scope; daily history in the global view",
         "parameters": [
           {
             "name": "days",
@@ -4871,8 +4871,8 @@
     "/api/v1/devices/{id}/agent-update": {
       "post": {
         "operationId": "requestAgentUpdate",
-        "summary": "Update the agent at the next check in",
-        "description": "version empty: the newest approved version. Audited as agent_update.request. Role admin.",
+        "summary": "Update the agent now",
+        "description": "Installs at the next check in, without waiting for the rollout window. version empty: the newest available version. Audited as agent_update.request. Role admin.",
         "parameters": [
           {
             "name": "id",
@@ -10269,8 +10269,8 @@
     "/api/v1/agents": {
       "get": {
         "operationId": "getAgents",
-        "summary": "Agent releases and update policy",
-        "description": "Releases newest first with their spread in the fleet.",
+        "summary": "Agent releases and their spread in the fleet",
+        "description": "Releases newest first with their spread in the fleet. Every release that is not blocked is available: devices update to the newest one automatically, each within 6 hours after the server fetched it. A version is blocked automatically when it keeps failing.",
         "responses": {
           "200": {
             "description": "OK",
@@ -10305,63 +10305,6 @@
           },
           "503": {
             "$ref": "#/components/responses/Problem"
-          }
-        },
-        "tags": [
-          "Updates"
-        ],
-        "security": [
-          {
-            "bearer": []
-          },
-          {
-            "session": []
-          }
-        ]
-      }
-    },
-    "/api/v1/agents/policy": {
-      "put": {
-        "operationId": "saveUpdatePolicy",
-        "summary": "Save the agent update policy",
-        "description": "delay 0 to 90 days, spread 0 to 720 hours, pilot tag a simple word. Audited as agent_updates.policy.",
-        "responses": {
-          "204": {
-            "description": "Done"
-          },
-          "400": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "401": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "403": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "404": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "409": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "422": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "429": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "503": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UpdatePolicy"
-              }
-            }
           }
         },
         "tags": [
@@ -10426,77 +10369,6 @@
             "$ref": "#/components/responses/Problem"
           }
         },
-        "tags": [
-          "Updates"
-        ],
-        "security": [
-          {
-            "bearer": []
-          },
-          {
-            "session": []
-          }
-        ]
-      }
-    },
-    "/api/v1/agents/releases/{version}/{op}": {
-      "post": {
-        "operationId": "agentReleaseAction",
-        "summary": "Approve or block a version",
-        "description": "Audited as agent_release.approve or .block.",
-        "responses": {
-          "204": {
-            "description": "Done"
-          },
-          "400": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "401": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "403": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "404": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "409": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "422": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "429": {
-            "$ref": "#/components/responses/Problem"
-          },
-          "503": {
-            "$ref": "#/components/responses/Problem"
-          }
-        },
-        "parameters": [
-          {
-            "name": "version",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            },
-            "description": ""
-          },
-          {
-            "name": "op",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string",
-              "enum": [
-                "approve",
-                "block"
-              ]
-            },
-            "description": ""
-          }
-        ],
         "tags": [
           "Updates"
         ],
@@ -15933,7 +15805,7 @@
           "security_updates",
           "security_old",
           "agent_newest",
-          "agent_approved",
+          "agent_released",
           "agent_current",
           "agent_total",
           "history"
@@ -15953,10 +15825,11 @@
           },
           "agent_newest": {
             "type": "string",
-            "description": "Newest approved agent release, else the newest version reported"
+            "description": "Newest available agent release, else the newest version reported"
           },
-          "agent_approved": {
-            "type": "boolean"
+          "agent_released": {
+            "type": "boolean",
+            "description": "agent_newest is an available release"
           },
           "agent_current": {
             "type": "integer"
@@ -16832,6 +16705,10 @@
                   "type": "string"
                 }
               },
+              "agent_update": {
+                "type": "string",
+                "description": "Newest available agent version when it is newer than the running agent, else empty"
+              },
               "network_certs": {
                 "type": "array",
                 "items": {
@@ -17135,6 +17012,7 @@
               "place",
               "recovery_keys",
               "agent_versions",
+              "agent_update",
               "network_certs",
               "app_names",
               "app_busy",
@@ -19867,29 +19745,6 @@
           "ca_not_after"
         ]
       },
-      "UpdatePolicy": {
-        "type": "object",
-        "properties": {
-          "auto": {
-            "type": "boolean"
-          },
-          "delay_days": {
-            "type": "integer"
-          },
-          "pilot_tag": {
-            "type": "string"
-          },
-          "spread_hours": {
-            "type": "integer"
-          }
-        },
-        "required": [
-          "auto",
-          "delay_days",
-          "pilot_tag",
-          "spread_hours"
-        ]
-      },
       "AgentRelease": {
         "type": "object",
         "properties": {
@@ -19903,18 +19758,10 @@
           "signed": {
             "type": "boolean"
           },
-          "approved_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "approved_by": {
-            "type": [
-              "string",
-              "null"
-            ]
+          "fetched_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When the server fetched the release; the rollout window of 6 hours starts here"
           },
           "blocked": {
             "type": "boolean"
@@ -19936,8 +19783,7 @@
           "version",
           "published_at",
           "signed",
-          "approved_at",
-          "approved_by",
+          "fetched_at",
           "blocked",
           "blocked_reason",
           "devices",
@@ -19948,9 +19794,6 @@
       "Agents": {
         "type": "object",
         "properties": {
-          "policy": {
-            "$ref": "#/components/schemas/UpdatePolicy"
-          },
           "releases": {
             "type": "array",
             "items": {
@@ -19976,7 +19819,8 @@
             }
           },
           "latest": {
-            "type": "string"
+            "type": "string",
+            "description": "Newest available (unblocked) release"
           },
           "outdated": {
             "type": "array",
@@ -20013,7 +19857,6 @@
           }
         },
         "required": [
-          "policy",
           "releases",
           "fleet",
           "latest",

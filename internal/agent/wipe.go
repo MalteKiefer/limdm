@@ -504,6 +504,23 @@ func wipeInventory() *api.WipeInfo {
 	return &info
 }
 
+// forgetWipePlan makes the next inventory probe the wipe method again.
+func forgetWipePlan() {
+	wipeCache.Lock()
+	wipeCache.at = time.Time{}
+	wipeCache.Unlock()
+}
+
+// wipeTools installs nvme-cli and hdparm when missing: without them a disk
+// that supports a firmware erase only gets best effort.
+func (a *Agent) wipeTools() {
+	for _, c := range []string{"nvme", "hdparm"} {
+		if err := a.installFor(c); err != nil {
+			a.event("installing missing tools %v failed: %v", []string{c}, err)
+		}
+	}
+}
+
 // eraseArgs are the commands of one firmware erase and how long each may take.
 func eraseArgs(d diskErase) [][]string {
 	ctrl := d.Disk

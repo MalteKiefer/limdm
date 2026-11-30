@@ -320,6 +320,29 @@ test('wipe dialog: shows the erase method before confirming, unknown for older a
   await expect(page.getByRole('dialog').getByTestId('wipe-method')).toContainText('Agent älter als 0.26')
 })
 
+test('agent update: offered only while the agent is behind, settings read only with the outdated devices', async ({ page }) => {
+  await page.goto('/app/devices/e2e-ws2')
+  await page.getByRole('button', { name: 'Aktionen für e2e-ws2' }).click()
+  await page.getByRole('menuitem', { name: 'Agent auf 0.17.0 aktualisieren' }).click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Aktualisieren' }).click()
+  await expect(page.getByText('Update angefordert').first()).toBeVisible()
+
+  await page.goto('/app/devices/e2e-ws1')
+  await page.getByRole('button', { name: 'Aktionen für e2e-ws1' }).click()
+  await expect(page.getByRole('menuitem', { name: 'Nachricht senden' })).toBeVisible()
+  await expect(page.getByRole('menuitem', { name: /Agent auf/ })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  // no approval, policy or block: the page shows the fleet and links to the devices behind
+  await page.goto('/app/settings?s=agents')
+  await expect(page.getByRole('button', { name: 'Freigeben' })).toHaveCount(0)
+  await expect(page.getByText('Update Richtlinie')).toHaveCount(0)
+  await page.getByRole('link', { name: 'Veraltete Geräte in der Geräteliste' }).click()
+  const grid = page.getByRole('table', { name: 'Geräte' })
+  await expect(grid.getByRole('link', { name: 'e2e-ws2' })).toBeVisible()
+  await expect(grid.getByRole('link', { name: 'e2e-ws1' })).toHaveCount(0)
+})
+
 test('retire and delete a device', async ({ page }) => {
   await page.goto('/app/devices/e2e-srv1')
   await page.getByRole('button', { name: 'Aktionen für e2e-srv1' }).click()

@@ -4,6 +4,15 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.28.0 (unreleased)
+
+### Fixed
+- New devices got an old agent: the install script and the rollout offered only a version an admin had approved, so a device enrolled after 0.27.0 was published still installed 0.25.0. Devices now always get the newest release.
+- Wipe offered only best effort on Arch, CachyOS and Alpine devices with an NVMe or SATA disk that supports a firmware erase: their packages cannot recommend `nvme-cli` and `hdparm`. The agent installs both with its other missing tools and right before a wipe, and probes the wipe method again afterwards.
+
+### Changed
+- **Breaking**: agent updates are automatic and immediate, as in other MDMs. Every release the server fetched and verified is available at once and reaches every device within 6 hours, each device at its own fixed point in that window. Approving versions, the update policy (automatic on or off, delay, pilot tag, rollout window) and blocking versions by hand are gone from the console and the API (`PUT /api/v1/agents/policy` and `POST /api/v1/agents/releases/{version}/{op}` are removed, `GET /api/v1/agents` has no `policy` and releases carry `fetched_at` instead of `approved_at` and `approved_by`, `/api/v1/stats/updates` reports `agent_released` instead of `agent_approved`). The stored policy is no longer read. A version that keeps failing or rolling back is still blocked automatically and the next release supersedes it. The update action per device stays: it shows while the agent is older than the newest release, names the target version and installs at the next check in without waiting for the window; Settings, Agents and updates links to the outdated devices for a bulk update. The device filter `agent:<0.28.0` finds devices on an older agent.
+
 ## 0.27.0 (2026-11-29)
 
 This release fixes the findings of a full code audit of 0.26.1: every finding was confirmed by two independent reviews before it was fixed.

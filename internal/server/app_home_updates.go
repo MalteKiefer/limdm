@@ -13,7 +13,7 @@ import (
 // Security updates and agent versions for the home page KPI, and the
 // events the history charts mark. The agent reports pending updates in the
 // detail of the check updates.security ("3 security updates, 12 updates in
-// total pending"); the newest approved agent release comes from
+// total pending"); the newest available agent release comes from
 // agent_releases. historyLoop records the daily values (snapshotUpdates).
 
 const securityCheck = "updates.security"
@@ -30,8 +30,8 @@ type statsUpdates struct {
 	SecurityDevices int               `json:"security_devices"` // devices with pending security updates
 	SecurityUpdates int               `json:"security_updates"` // their sum
 	SecurityOld     int               `json:"security_old"`     // devices failing the check for more than 14 days
-	AgentNewest     string            `json:"agent_newest"`     // newest approved release, else the newest version reported
-	AgentApproved   bool              `json:"agent_approved"`   // AgentNewest is an approved release
+	AgentNewest     string            `json:"agent_newest"`     // newest available release, else the newest version reported
+	AgentReleased   bool              `json:"agent_released"`   // AgentNewest is an available release
 	AgentCurrent    int               `json:"agent_current"`    // devices on AgentNewest or later
 	AgentTotal      int               `json:"agent_total"`      // active devices that report a version
 	History         []statsUpdatesDay `json:"history"`          // global view only, oldest first
@@ -63,7 +63,7 @@ func (s *Server) updateStats(ctx context.Context, sess session) (statsUpdates, e
 	if err != nil {
 		return st, err
 	}
-	approved, err := collect(ctx, s.db, pgx.RowTo[string], `SELECT version FROM agent_releases WHERE approved_at IS NOT NULL AND NOT blocked`)
+	released, err := collect(ctx, s.db, pgx.RowTo[string], `SELECT version FROM agent_releases WHERE NOT blocked`)
 	if err != nil {
 		return st, err
 	}
@@ -77,8 +77,8 @@ func (s *Server) updateStats(ctx context.Context, sess session) (statsUpdates, e
 	if err != nil {
 		return st, err
 	}
-	st.AgentNewest, st.AgentApproved = newestVersion(approved), len(approved) > 0
-	if !st.AgentApproved {
+	st.AgentNewest, st.AgentReleased = newestVersion(released), len(released) > 0
+	if !st.AgentReleased {
 		seen := make([]string, 0, len(versions))
 		for _, v := range versions {
 			seen = append(seen, v.V)

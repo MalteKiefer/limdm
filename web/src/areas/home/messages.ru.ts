@@ -144,8 +144,8 @@ export default {
   },
   'home.kpi.securitySpark': 'Устройства с открытыми обновлениями безопасности по дням',
   'home.kpi.agent': 'Агент актуален',
-  'home.kpi.agentOn': 'на {version}, новейшем одобренном выпуске',
-  'home.kpi.agentNewest': 'на {version}; ни один выпуск ещё не одобрен',
+  'home.kpi.agentOn': 'на {version}, новейшем выпуске',
+  'home.kpi.agentNewest': 'на {version}; ни один выпуск ещё не загружен',
   'home.kpi.agentNone': 'агенты ещё не отчитались',
   'home.kpi.agentSpark': 'Доля актуальных агентов по дням',
 } satisfies Record<keyof typeof de, Msg>

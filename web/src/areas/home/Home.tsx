@@ -341,7 +341,7 @@ function AgentKpi({ u }: { u?: Schemas['StatsUpdates'] }) {
       value={share === undefined ? '–' : pct(share)}
       delta={
         <span className="text-meta text-muted">
-          {u.agent_newest ? t(u.agent_approved ? 'home.kpi.agentOn' : 'home.kpi.agentNewest', { version: u.agent_newest }) : t('home.kpi.agentNone')}
+          {u.agent_newest ? t(u.agent_released ? 'home.kpi.agentOn' : 'home.kpi.agentNewest', { version: u.agent_newest }) : t('home.kpi.agentNone')}
         </span>
       }
       spark={spark.length > 1 ? spark : undefined}

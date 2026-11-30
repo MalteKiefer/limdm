@@ -62,8 +62,9 @@ ISO/IEC 27001:2022 Annex A.
 * **Security by default:** mTLS only between agent and server (TLS 1.3, private device CA,
   pinned fingerprint, device key in the TPM 2.0 where present), signed library items, IP
   allow and block lists for the console, append only audit log.
-* **Agent self updates** with signed checksums and automatic rollback; packages for deb,
-  rpm, Arch and Alpine, systemd and OpenRC. Console in English and German.
+* **Automatic agent updates**: every device gets the newest release within 6 hours, with
+  signed checksums and automatic rollback; packages for deb, rpm, Arch and Alpine, systemd
+  and OpenRC. Console in English and German.
 
 Upgrading from 0.15: stop every server instance first, see
 [Upgrades](https://docs.limdm.com/operations/upgrades/#upgrading-from-015-to-016).

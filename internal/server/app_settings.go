@@ -68,9 +68,7 @@ func (s *Server) appSettingsRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/network/crl-token", s.need("admin", s.globalOnly(s.apiCRLToken)))
 
 	m.HandleFunc("GET /api/v1/agents", s.need("audit", s.globalOnly(s.apiAgents)))
-	m.HandleFunc("PUT /api/v1/agents/policy", s.need("admin", s.globalOnly(s.apiAgentPolicy)))
 	m.HandleFunc("POST /api/v1/agents/fetch", s.need("admin", s.globalOnly(s.apiAgentFetch)))
-	m.HandleFunc("POST /api/v1/agents/releases/{version}/{op}", s.need("admin", s.globalOnly(s.apiAgentRelease)))
 
 	m.HandleFunc("GET /api/v1/glossary", s.need("read", s.apiGlossary))
 	m.HandleFunc("GET /api/v1/profile", s.need("read", s.sessionOnly(s.apiProfile)))
@@ -1058,16 +1056,15 @@ func (s *Server) apiCRLToken(w http.ResponseWriter, r *http.Request, c apiCaller
 // ---- agent updates ----
 
 type apiRelease struct {
-	Version       string     `json:"version"`
-	PublishedAt   time.Time  `json:"published_at"`
-	Signed        bool       `json:"signed"`
-	ApprovedAt    *time.Time `json:"approved_at"`
-	ApprovedBy    *string    `json:"approved_by"`
-	Blocked       bool       `json:"blocked"`
-	BlockedReason string     `json:"blocked_reason"`
-	Devices       int        `json:"devices"`
-	Failed        int        `json:"failed"`
-	Older         bool       `json:"older"` // hidden on the console page until "show older"
+	Version       string    `json:"version"`
+	PublishedAt   time.Time `json:"published_at"`
+	Signed        bool      `json:"signed"`
+	FetchedAt     time.Time `json:"fetched_at"`
+	Blocked       bool      `json:"blocked"`
+	BlockedReason string    `json:"blocked_reason"`
+	Devices       int       `json:"devices"`
+	Failed        int       `json:"failed"`
+	Older         bool      `json:"older"` // hidden on the console page until "show older"
 }
 
 func (s *Server) apiAgents(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -1079,7 +1076,7 @@ func (s *Server) apiAgents(w http.ResponseWriter, r *http.Request, c apiCaller) 
 	_, older := splitOlder(v.Releases, v.Fleet)
 	rels := make([]apiRelease, len(v.Releases))
 	for i, x := range v.Releases {
-		rels[i] = apiRelease{x.Version, x.PublishedAt, x.SumsSig != "", x.ApprovedAt, x.ApprovedBy, x.Blocked, x.BlockedReason, x.Devices, x.Failed,
+		rels[i] = apiRelease{x.Version, x.PublishedAt, x.SumsSig != "", x.FetchedAt, x.Blocked, x.BlockedReason, x.Devices, x.Failed,
 			slices.ContainsFunc(older, func(o releaseView) bool { return o.Version == x.Version })}
 	}
 	type fleet struct {
@@ -1100,15 +1097,7 @@ func (s *Server) apiAgents(w http.ResponseWriter, r *http.Request, c apiCaller) 
 	for i, d := range v.Outdated {
 		od[i] = outdated(d)
 	}
-	writeJSON(w, map[string]any{"policy": v.Policy, "releases": rels, "fleet": fl, "latest": v.Latest, "outdated": od, "repo": s.cfg.ReleaseRepo})
-}
-
-func (s *Server) apiAgentPolicy(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	var pol UpdatePolicy
-	if !decodeJSON(w, r, &pol) {
-		return
-	}
-	s.apiDone(w, s.saveUpdatePolicy(r.Context(), c.sess(), pol))
+	writeJSON(w, map[string]any{"releases": rels, "fleet": fl, "latest": v.Latest, "outdated": od, "repo": s.cfg.ReleaseRepo})
 }
 
 func (s *Server) apiAgentFetch(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -1121,10 +1110,6 @@ func (s *Server) apiAgentFetch(w http.ResponseWriter, r *http.Request, c apiCall
 		return
 	}
 	writeJSON(w, map[string]int{"fetched": n})
-}
-
-func (s *Server) apiAgentRelease(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	s.apiDone(w, s.releaseOp(r.Context(), c.sess(), r.PathValue("version"), r.PathValue("op")))
 }
 
 // ---- help ----

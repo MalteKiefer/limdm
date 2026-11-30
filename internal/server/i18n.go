@@ -192,12 +192,12 @@ var deCatalog = map[string]string{
 	"Boot loader password":     "Bootloader Passwort",
 	"Disk encryption recovery": "Wiederherstellung Festplattenverschlüsselung", "polkit rules": "polkit Regeln", "sudo rules": "sudo Regeln",
 	// profile
-	"Agent version": "Agent Version",
-	"Pilot tag":     "Pilot Tag", "Versions": "Versionen",
+	"Agent version": "Agent Version", "Versions": "Versionen",
 	"approved": "freigegeben", "available": "verfügbar", "blocked": "gesperrt",
-	"signed": "signiert",
-	"The delay must be 0 to 90 days and the pilot tag a simple word.": "Die Verzögerung muss 0 bis 90 Tage betragen und der Pilot Tag ein einfaches Wort sein.",
-	"Fetching the releases failed, see the server log.":               "Laden der Releases fehlgeschlagen, siehe Serverlog.", "Unknown version.": "Unbekannte Version.",
+	"signed":       "signiert",
+	"Agent update": "Agent Update",
+	"New agent versions install automatically: every device gets the newest release within 6 hours after the server fetched it. Update agent on a device installs it at once. A version that fails on several devices is blocked.": "Neue Agent Versionen werden automatisch installiert: jedes Gerät erhält das neueste Release innerhalb von 6 Stunden, nachdem der Server es geladen hat. Agent aktualisieren an einem Gerät installiert es sofort. Eine Version, die auf mehreren Geräten fehlschlägt, wird gesperrt.",
+	"Fetching the releases failed, see the server log.": "Laden der Releases fehlgeschlagen, siehe Serverlog.",
 	"update":  "Update",
 	"offered": "angeboten", "rolled_back": "zurückgerollt",
 	"Location": "Standort", "Provider": "Provider",
@@ -507,9 +507,8 @@ var deCatalog = map[string]string{
 	"Device details changed":                                   "Gerätedetails geändert",
 	"Device non-compliant":                                     "Gerät nicht konform",
 	"Device retired":                                           "Gerät ausgemustert",
-	"Devices with this tag get a newly approved agent version at once; the others follow after the delay.": "Geräte mit diesem Tag erhalten eine neu freigegebene Agent Version sofort; die übrigen folgen nach der Wartezeit.",
-	"Directory user disabled": "Verzeichnisbenutzer deaktiviert",
-	"Duplicate device":        "Doppeltes Gerät",
+	"Directory user disabled":                                  "Verzeichnisbenutzer deaktiviert",
+	"Duplicate device":                                         "Doppeltes Gerät",
 	"Ends management: the client certificate is revoked and the device can no longer check in. Data on the device and its history in the console stay. Not reversible; the device must enroll again.": "Beendet die Verwaltung: das Clientzertifikat wird widerrufen und das Gerät kann sich nicht mehr melden. Daten auf dem Gerät und sein Verlauf in der Konsole bleiben erhalten. Nicht umkehrbar; das Gerät muss neu registriert werden.",
 	"Enrollment token created": "Registrierungstoken erstellt",
 	"Enrollment token revoked": "Registrierungstoken widerrufen",
@@ -717,7 +716,6 @@ var deCatalog = map[string]string{
 	"Restart every server instance to apply the change.": "Starten Sie jede Serverinstanz neu, damit die Änderung wirkt.",
 	// review
 	// L
-	"The rollout window must be 0 to 720 hours.": "Das Verteilungsfenster muss 0 bis 720 Stunden betragen.",
 	// S1
 	"this entry was changed outside the console; save it again in full":                       "dieser Eintrag wurde außerhalb der Konsole geändert; speichern Sie ihn vollständig neu",
 	"Test failed: the target did not accept the message. Check the URL or the mail settings.": "Test fehlgeschlagen: Das Ziel hat die Nachricht nicht angenommen. Prüfen Sie die URL oder die Mail Einstellungen.",

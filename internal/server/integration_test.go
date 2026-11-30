@@ -1417,17 +1417,14 @@ func TestAgentUpdates(t *testing.T) {
 	}
 	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	s.rt.Store(&runtimeState{set: Settings{StaleHours: 24}, auth: &oidcAuth{}})
-	for i, id := range []string{"d1", "d2", "d3", "d4"} {
-		tags := "{}"
-		if i == 0 {
-			tags = "{pilot}"
-		}
-		if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname, tags) VALUES ($1, $1, now(), $1, $2)`, id, tags); err != nil {
+	for _, id := range []string{"d1", "d2", "d3", "d4"} {
+		if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname) VALUES ($1, $1, now(), $1)`, id); err != nil {
 			t.Fatal(err)
 		}
 	}
 	sums := strings.Repeat("a", 64) + "  " + api.PackageName("1.1.0", "amd64", "deb") + "\n"
-	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums) VALUES ('1.1.0', now(), $1), ('1.2.0', now(), $1)`, sums)
+	// 1.2.0 is blocked for now: the first steps look at 1.1.0 alone
+	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, blocked) VALUES ('1.1.0', now(), $1, false), ('1.2.0', now(), $1, true)`, sums)
 	offer := func(id string) *api.AgentUpdate {
 		t.Helper()
 		tx, _ := db.Begin(ctx)
@@ -1439,24 +1436,21 @@ func TestAgentUpdates(t *testing.T) {
 		tx.Commit(ctx)
 		return u
 	}
-	db.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('agent_updates', '{"auto":true,"delay_days":7,"pilot_tag":"pilot"}')`)
-	if u := offer("d1"); u != nil {
-		t.Fatalf("unapproved version offered: %+v", u)
-	}
-	db.Exec(ctx, `UPDATE agent_releases SET approved_at=now() WHERE version='1.1.0'`)
-	if u := offer("d1"); u == nil || u.Version != "1.1.0" {
-		t.Fatalf("pilot device: %+v", u)
-	}
+	// fetched just now: a device waits for its offset in the rollout window
+	// unless an admin requests the update
+	db.Exec(ctx, `UPDATE agent_releases SET fetched_at=now() + interval '1 hour'`)
 	if u := offer("d2"); u != nil {
-		t.Fatal("delay ignored")
+		t.Fatal("rollout window ignored")
 	}
 	db.Exec(ctx, `UPDATE devices SET update_requested=true WHERE id='d2'`)
 	if u := offer("d2"); u == nil {
 		t.Fatal("requested update not offered")
 	}
-	db.Exec(ctx, `UPDATE agent_releases SET approved_at=now() - interval '8 days' WHERE version='1.1.0'`)
-	if u := offer("d3"); u == nil {
-		t.Fatal("due update not offered")
+	db.Exec(ctx, `UPDATE agent_releases SET fetched_at=now() - interval '7 hours'`)
+	for _, id := range []string{"d1", "d3"} {
+		if u := offer(id); u == nil || u.Version != "1.1.0" {
+			t.Fatalf("due update not offered to %s: %+v", id, u)
+		}
 	}
 
 	report := func(id string, res api.UpdateResult) {
@@ -1519,17 +1513,17 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatalf("public address kept: %q %s", ip, geo)
 	}
 
-	// an admin picks an unapproved version for one device
+	// an admin picks a version for one device
+	db.Exec(ctx, `UPDATE agent_releases SET blocked=false WHERE version='1.2.0'`)
 	db.Exec(ctx, `UPDATE devices SET update_requested=true, update_target='1.2.0' WHERE id='d4'`)
 	if u := offer("d4"); u == nil || u.Version != "1.2.0" {
 		t.Fatalf("picked version not offered: %+v", u)
 	}
-	if u := offer("d3"); u != nil && u.Version == "1.2.0" {
-		t.Fatal("picked version leaked to another device")
-	}
-	// package download: only approved versions and files listed in the sums
+	// package download: only unblocked versions and files listed in the sums
 	s.cfg.ReleaseDir = t.TempDir()
 	db.Exec(ctx, `UPDATE agent_releases SET blocked=false WHERE version='1.1.0'`)
+	db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, blocked) VALUES ('1.3.0', now(), $1, true)`,
+		strings.Repeat("c", 64)+"  "+api.PackageName("1.3.0", "amd64", "deb")+"\n")
 	os.MkdirAll(filepath.Join(s.cfg.ReleaseDir, "1.1.0"), 0o755)
 	os.WriteFile(filepath.Join(s.cfg.ReleaseDir, "1.1.0", api.PackageName("1.1.0", "amd64", "deb")), []byte("pkg"), 0o644)
 	mux := http.NewServeMux()
@@ -1547,7 +1541,7 @@ func TestAgentUpdates(t *testing.T) {
 	for path, want := range map[string]int{
 		"/p/1.1.0/" + api.PackageName("1.1.0", "amd64", "deb"): 200,
 		"/p/1.1.0/" + api.PackageName("1.1.0", "arm64", "deb"): 404, // not in sums
-		"/p/1.2.0/" + api.PackageName("1.2.0", "amd64", "deb"): 404, // not approved
+		"/p/1.3.0/" + api.PackageName("1.3.0", "amd64", "deb"): 404, // blocked
 		"/p/1.1.0/" + api.PackageName("1.2.0", "amd64", "deb"): 404, // version mismatch
 		"/p/1.1.0/limdm-server_1.1.0_linux_amd64.deb":          404,
 	} {
@@ -1560,7 +1554,7 @@ func TestAgentUpdates(t *testing.T) {
 
 	// poll reports a due agent update, but not while it installs or after it failed here
 	db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname, agent_version) VALUES ('d5', 'd5', now(), 'd5', '1.0.0')`)
-	db.Exec(ctx, `UPDATE agent_releases SET approved_at=now() - interval '30 days', blocked=false WHERE version='1.2.0'`)
+	db.Exec(ctx, `UPDATE agent_releases SET fetched_at=now() - interval '30 days', blocked=false WHERE version='1.2.0'`)
 	if !pollOf("d5") {
 		t.Fatal("due update not reported by poll")
 	}

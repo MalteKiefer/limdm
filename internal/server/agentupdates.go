@@ -25,25 +25,23 @@ import (
 
 // Agent updates. The server fetches releases from LIMDM_RELEASE_REPO on
 // GitHub, verifies every agent package against the release's SHA256SUMS and
-// keeps them in LIMDM_RELEASE_DIR. An admin approves a version; devices tagged
-// "pilot" (configurable) get it at once, all others after delay_days plus a
-// fixed offset per device within spread_hours (rolloutOffset). The
-// agent installs the package itself and rolls back to the previous binary
-// when the new one does not check in (see internal/agent/update.go); after
-// rollbackLimit rollbacks a version is blocked automatically.
+// keeps them in LIMDM_RELEASE_DIR. Every fetched release that is not blocked
+// is available at once: each device gets the newest one at its own fixed
+// offset within rolloutWindow after the release was fetched (rolloutOffset),
+// or at once when an admin requests the update. The agent installs the
+// package itself and rolls back to the previous binary when the new one does
+// not check in (see internal/agent/update.go); after rollbackLimit rollbacks
+// a version is blocked automatically and the next release supersedes it.
+// The old settings row "agent_updates" (auto, delay, pilot tag, spread) is
+// no longer read.
 
 const rollbackLimit = 3
 
-// UpdatePolicy is the rollout configuration (settings key "agent_updates").
-type UpdatePolicy struct {
-	Auto      bool   `json:"auto"`
-	DelayDays int    `json:"delay_days"`
-	PilotTag  string `json:"pilot_tag"`
-	// SpreadHours spreads the devices after the delay over this window, each
-	// at its own fixed offset, so a release does not reach the whole fleet in
-	// the same minute (downloads, check ins with results, audit entries)
-	SpreadHours int `json:"spread_hours"`
-}
+// rolloutWindow spreads a new release over the fleet, so it does not reach
+// every device in the same minute (downloads, check ins with results, audit
+// entries).
+// ponytail: fixed window, make it configurable only if a fleet needs it.
+const rolloutWindow = 6 * time.Hour
 
 // rolloutOffset is the fixed point of a device within the rollout window of
 // a version: the same device gets the same offset at every check in, and the
@@ -57,30 +55,16 @@ func rolloutOffset(deviceID, version string, spread time.Duration) time.Duration
 	return time.Duration(h.Sum64() % uint64(spread)) //nolint:gosec // spread is positive
 }
 
-func (s *Server) updatePolicy(ctx context.Context, q querier) (UpdatePolicy, error) {
-	p := UpdatePolicy{DelayDays: 7, PilotTag: "pilot", SpreadHours: 24}
-	var raw []byte
-	err := q.QueryRow(ctx, `SELECT value FROM settings WHERE key='agent_updates'`).Scan(&raw)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return p, nil
-	}
-	if err != nil {
-		return p, err
-	}
-	return p, json.Unmarshal(raw, &p)
-}
-
 type agentRelease struct {
 	Version       string
 	PublishedAt   time.Time
+	FetchedAt     time.Time
 	Sums, SumsSig string
-	ApprovedAt    *time.Time
-	ApprovedBy    *string
 	Blocked       bool
 	BlockedReason string
 }
 
-const agentReleaseCols = `version, published_at, sums, sums_sig, approved_at, approved_by, blocked, blocked_reason`
+const agentReleaseCols = `version, published_at, fetched_at, sums, sums_sig, blocked, blocked_reason`
 
 type querier interface {
 	Query(context.Context, string, ...any) (pgx.Rows, error)
@@ -89,23 +73,23 @@ type querier interface {
 
 // dueUpdate decides which agent version a device running "running" should
 // install now, without changing anything: the version an admin picked for
-// it, otherwise the newest approved version that is due by policy. A version
-// that already failed on this device is not offered again unless an admin
-// requests it. clearTarget reports a picked version that is already running.
+// it, otherwise the newest available version once the device's offset in
+// the rollout window has passed (at once when an admin requested the
+// update). A version that already failed on this device is not offered
+// again unless an admin requests it. clearTarget reports a picked version
+// that is already running.
 func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running string) (rel *agentRelease, clearTarget bool, err error) {
-	pol, rels, err := s.rollout(ctx, q)
+	rels, err := s.rollout(ctx, q)
 	if err != nil {
 		return nil, false, err
 	}
-	var tags []string
 	var requested bool
 	var target, state, lastVersion string
-	if err := q.QueryRow(ctx, `SELECT tags, update_requested, update_target, update_state, update_version FROM devices WHERE id=$1`, deviceID).
-		Scan(&tags, &requested, &target, &state, &lastVersion); err != nil {
+	if err := q.QueryRow(ctx, `SELECT update_requested, update_target, update_state, update_version FROM devices WHERE id=$1`, deviceID).
+		Scan(&requested, &target, &state, &lastVersion); err != nil {
 		return nil, false, err
 	}
 	if requested && target != "" {
-		// a version an admin picked for this device counts as its approval;
 		// agents never downgrade, so an older pick is dropped instead of
 		// being offered (and making the device poll) forever
 		if target == running || !api.NewerVersion(target, running) {
@@ -113,11 +97,11 @@ func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running str
 		}
 		var r agentRelease
 		err := q.QueryRow(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE version=$1 AND NOT blocked`, target).
-			Scan(&r.Version, &r.PublishedAt, &r.Sums, &r.SumsSig, &r.ApprovedAt, &r.ApprovedBy, &r.Blocked, &r.BlockedReason)
+			Scan(&r.Version, &r.PublishedAt, &r.FetchedAt, &r.Sums, &r.SumsSig, &r.Blocked, &r.BlockedReason)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			// blocked or gone meanwhile: the pick is dropped and the policy
-			// decides, or the device would never update again
+			// blocked or gone meanwhile: the pick is dropped and the newest
+			// release is offered, or the device would never update again
 			requested, clearTarget = false, true
 		case err != nil:
 			return nil, false, err
@@ -125,13 +109,8 @@ func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running str
 			return &r, false, nil
 		}
 	}
-	if !pol.Auto && !requested {
-		return nil, clearTarget, nil
-	}
-	pilot := pol.PilotTag != "" && slices.ContainsFunc(tags, func(t string) bool { return strings.EqualFold(t, pol.PilotTag) })
 	for _, r := range rels {
-		due := requested || pilot ||
-			time.Since(*r.ApprovedAt) >= time.Duration(pol.DelayDays)*24*time.Hour+rolloutOffset(deviceID, r.Version, time.Duration(pol.SpreadHours)*time.Hour)
+		due := requested || time.Since(r.FetchedAt) >= rolloutOffset(deviceID, r.Version, rolloutWindow)
 		failedHere := !requested && r.Version == lastVersion && (state == "failed" || state == "rolled_back")
 		if !due || failedHere || !api.NewerVersion(r.Version, running) {
 			continue
@@ -141,44 +120,39 @@ func (s *Server) dueUpdate(ctx context.Context, q querier, deviceID, running str
 	return nil, clearTarget, nil
 }
 
-// rolloutCache is the update policy and the approved releases, newest
-// first, as the poll of every device needs them (rollout).
+// rolloutCache is the unblocked releases, newest first, as the poll of
+// every device needs them (rollout).
 type rolloutCache struct {
 	at   time.Time
-	pol  UpdatePolicy
 	rels []agentRelease
 }
 
-// rollout loads the update policy and the approved, unblocked releases.
+// rollout loads the unblocked releases, newest first.
 // Reads through the pool (the minute poll of every device) share a copy for
 // up to 30 seconds; changes on this instance drop it at once (forgetRollout),
 // those of other instances arrive within that time. Reads inside a
 // transaction (the check in) always read fresh.
-func (s *Server) rollout(ctx context.Context, q querier) (UpdatePolicy, []agentRelease, error) {
+func (s *Server) rollout(ctx context.Context, q querier) ([]agentRelease, error) {
 	_, pooled := q.(*pgxpool.Pool)
 	if c := s.rolloutC.Load(); pooled && c != nil && time.Since(c.at) < 30*time.Second {
-		return c.pol, c.rels, nil
+		return c.rels, nil
 	}
-	pol, err := s.updatePolicy(ctx, q)
+	rows, err := q.Query(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE NOT blocked`)
 	if err != nil {
-		return pol, nil, err
-	}
-	rows, err := q.Query(ctx, `SELECT `+agentReleaseCols+` FROM agent_releases WHERE approved_at IS NOT NULL AND NOT blocked`)
-	if err != nil {
-		return pol, nil, err
+		return nil, err
 	}
 	rels, err := pgx.CollectRows(rows, pgx.RowToStructByPos[agentRelease])
 	if err != nil {
-		return pol, nil, err
+		return nil, err
 	}
 	slices.SortFunc(rels, func(a, b agentRelease) int { return api.CompareVersions(b.Version, a.Version) })
 	if pooled {
-		s.rolloutC.Store(&rolloutCache{time.Now(), pol, rels})
+		s.rolloutC.Store(&rolloutCache{time.Now(), rels})
 	}
-	return pol, rels, nil
+	return rels, nil
 }
 
-// forgetRollout drops the cached rollout after a change of releases or policy.
+// forgetRollout drops the cached rollout after a change of releases.
 func (s *Server) forgetRollout() { s.rolloutC.Store(nil) }
 
 // offerUpdate hands the due version to the device in this check in.
@@ -245,12 +219,11 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	if state == "ok" {
 		return nil
 	}
-	// failures since the last approval (approving again starts over) of
-	// devices still in use; the threshold grows with the devices that got it
+	// failures of devices still in use; the threshold grows with the
+	// devices that got it
 	var n, tried int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE d.update_state IN ('rolled_back','failed')), count(*)
-		FROM devices d JOIN agent_releases r ON r.version = d.update_version
-		WHERE d.update_version=$1 AND d.update_state <> '' AND NOT d.retired AND d.update_at >= coalesce(r.approved_at, '-infinity')`, res.To).Scan(&n, &tried); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE update_state IN ('rolled_back','failed')), count(*)
+		FROM devices WHERE update_version=$1 AND update_state <> '' AND NOT retired`, res.To).Scan(&n, &tried); err != nil {
 		return err
 	}
 	if n < max(rollbackLimit, tried/20) {
@@ -272,7 +245,7 @@ func downloadFailure(detail string) bool {
 	return strings.HasPrefix(detail, "download ") || strings.HasPrefix(detail, `Get "`)
 }
 
-// agentPackage serves a package of an approved release to devices (mTLS).
+// agentPackage serves a package of an unblocked release to devices (mTLS).
 // downloadWait is how long a package download waits for a free slot.
 var downloadWait = 20 * time.Second
 
@@ -284,9 +257,7 @@ func (s *Server) agentPackage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var sums string
-	device, _ := r.Context().Value(deviceKey).(string)
-	err := s.db.QueryRow(r.Context(), `SELECT sums FROM agent_releases WHERE version=$1 AND NOT blocked
-		AND (approved_at IS NOT NULL OR EXISTS (SELECT 1 FROM devices WHERE id=$2 AND update_target=$1))`, version, device).Scan(&sums)
+	err := s.db.QueryRow(r.Context(), `SELECT sums FROM agent_releases WHERE version=$1 AND NOT blocked`, version).Scan(&sums)
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -540,7 +511,7 @@ type releaseView struct {
 	Devices, Failed int
 }
 
-// outdatedDevice is a device behind the newest approved agent version.
+// outdatedDevice is a device behind the newest available agent version.
 type outdatedDevice struct {
 	ID, Hostname, Version string
 	LastSeen              *time.Time
@@ -548,21 +519,16 @@ type outdatedDevice struct {
 
 // agentsView is what the agents page shows; the admin API serves it too.
 type agentsView struct {
-	Policy   UpdatePolicy
 	Releases []releaseView // newest first
 	Fleet    []versionCount
 	Latest   string
 	Outdated []outdatedDevice
 }
 
-// agentsOverview reads the update policy, the releases with their spread
-// and the devices behind the newest approved version.
+// agentsOverview reads the releases with their spread and the devices
+// behind the newest available version.
 func (s *Server) agentsOverview(ctx context.Context) (agentsView, error) {
 	var v agentsView
-	var err error
-	if v.Policy, err = s.updatePolicy(ctx, s.db); err != nil {
-		return v, err
-	}
 	rows, err := s.db.Query(ctx, `SELECT `+agentReleaseCols+`,
 		(SELECT count(*) FROM devices d WHERE NOT d.retired AND split_part(d.agent_version, '-', 1) = r.version),
 		(SELECT count(*) FROM devices d WHERE d.update_version = r.version AND d.update_state IN ('rolled_back','failed'))
@@ -572,7 +538,7 @@ func (s *Server) agentsOverview(ctx context.Context) (agentsView, error) {
 	}
 	v.Releases, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (releaseView, error) {
 		var v releaseView
-		return v, row.Scan(&v.Version, &v.PublishedAt, &v.Sums, &v.SumsSig, &v.ApprovedAt, &v.ApprovedBy, &v.Blocked, &v.BlockedReason, &v.Devices, &v.Failed)
+		return v, row.Scan(&v.Version, &v.PublishedAt, &v.FetchedAt, &v.Sums, &v.SumsSig, &v.Blocked, &v.BlockedReason, &v.Devices, &v.Failed)
 	})
 	if err != nil {
 		return v, err
@@ -585,13 +551,11 @@ func (s *Server) agentsOverview(ctx context.Context) (agentsView, error) {
 	if v.Fleet, err = pgx.CollectRows(rows, pgx.RowToStructByPos[versionCount]); err != nil {
 		return v, err
 	}
-	// devices behind the newest approved version (or the newest known one)
+	// devices behind the newest available version
 	for _, rel := range v.Releases {
-		if !rel.Blocked && (rel.ApprovedAt != nil || v.Latest == "") {
+		if !rel.Blocked {
 			v.Latest = rel.Version
-			if rel.ApprovedAt != nil {
-				break
-			}
+			break
 		}
 	}
 	if v.Latest != "" {
@@ -610,23 +574,6 @@ func (s *Server) agentsOverview(ctx context.Context) (agentsView, error) {
 		}
 	}
 	return v, nil
-}
-
-// saveUpdatePolicy validates and stores the agent update policy.
-func (s *Server) saveUpdatePolicy(ctx context.Context, sess session, pol UpdatePolicy) error {
-	pol.PilotTag = strings.ToLower(strings.TrimSpace(pol.PilotTag))
-	if pol.DelayDays < 0 || pol.DelayDays > 90 || (pol.PilotTag != "" && (!identOK(pol.PilotTag) || len(pol.PilotTag) > 32)) {
-		return &userError{http.StatusUnprocessableEntity, "The delay must be 0 to 90 days and the pilot tag a simple word."}
-	}
-	if pol.SpreadHours < 0 || pol.SpreadHours > 720 {
-		return &userError{http.StatusUnprocessableEntity, "The rollout window must be 0 to 720 hours."}
-	}
-	doc, _ := json.Marshal(pol)
-	defer s.forgetRollout()
-	return s.auditAction(ctx, sess.Email, "agent_updates.policy", "agent", string(doc), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('agent_updates', $1) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()`, string(doc))
-		return err
-	})
 }
 
 // versionCount is the number of devices running an agent version.
@@ -662,7 +609,8 @@ func splitOlder(rels []releaseView, fleet []versionCount) (current, older []rele
 }
 
 // requestAgentUpdate marks a device for an agent update at its next check
-// in: target is an approved, unblocked version, or empty for the newest.
+// in, without waiting for its rollout offset: target is an unblocked
+// version, or empty for the newest.
 // errNotFound when the device is unknown or retired.
 func (s *Server) requestAgentUpdate(ctx context.Context, actor, id, target string) error {
 	if target != "" {
@@ -680,30 +628,4 @@ func (s *Server) requestAgentUpdate(ctx context.Context, actor, id, target strin
 	})
 }
 
-var (
-	errNotFound       = errors.New("not found")
-	errUnknownVersion = errors.New("unknown version")
-)
-
-// releaseOp approves or blocks an agent version.
-func (s *Server) releaseOp(ctx context.Context, sess session, version, op string) error {
-	q := map[string]string{
-		"approve": `UPDATE agent_releases SET approved_at=now(), approved_by=$2, blocked=false, blocked_reason='' WHERE version=$1`,
-		"block":   `UPDATE agent_releases SET blocked=true, blocked_reason='blocked by ' || $2 WHERE version=$1`,
-	}[op]
-	if q == "" {
-		return &userError{http.StatusNotFound, "not found"}
-	}
-	defer s.forgetRollout()
-	err := s.auditAction(ctx, sess.Email, "agent_release."+op, version, "", func(tx pgx.Tx) error {
-		tag, err := tx.Exec(ctx, q, version, sess.Email)
-		if err == nil && tag.RowsAffected() == 0 {
-			err = errUnknownVersion
-		}
-		return err
-	})
-	if errors.Is(err, errUnknownVersion) {
-		return &userError{http.StatusNotFound, "Unknown version."}
-	}
-	return err
-}
+var errNotFound = errors.New("not found")

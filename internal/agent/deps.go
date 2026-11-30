@@ -35,6 +35,10 @@ var dependencies = []dependency{
 	{cmd: "gpg", debian: "gpg", fedora: "gnupg2", arch: "gnupg", alpine: "gnupg", suse: "gpg2"},
 	{cmd: "nft", debian: "nftables", fedora: "nftables"},
 	{cmd: "auditctl", debian: "auditd", fedora: "audit"},
+	// firmware erase of a wipe (wipe.go): the deb and rpm only recommend them,
+	// pacman and apk packages cannot
+	{cmd: "nvme", debian: "nvme-cli", fedora: "nvme-cli"},
+	{cmd: "hdparm", debian: "hdparm", fedora: "hdparm"},
 	{cmd: "notify-send", debian: "libnotify-bin", fedora: "libnotify", desktop: true, suse: "libnotify-tools"},
 	{cmd: "dconf", debian: "dconf-cli", fedora: "dconf", desktop: true},
 	// the GTK 4 desktop app (packaging/limdm-desktop-ui)
@@ -97,6 +101,7 @@ func (a *Agent) ensureDependencies() {
 		return
 	}
 	a.event("installed missing tools %v", pkgs)
+	forgetWipePlan() // nvme-cli or hdparm may change the wipe method
 }
 
 // installFor installs the package that provides cmd (an entry of
