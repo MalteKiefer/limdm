@@ -74,6 +74,7 @@ export default async function globalSetup() {
     LIMDM_CA_DIR: join(dir, 'ca'),
     LIMDM_ARTIFACT_DIR: join(dir, 'artifacts'), // package uploads
     LIMDM_LOCAL_LOGIN: 'true',
+    LIMDM_SESSION_RATE: '6000', // one session walks every page; the default of 600 a minute is for people
     LIMDM_SESSION_KEY: readFileSync(keyFile, 'utf8'),
   }
   const server = spawn(bin, ['serve'], { env, stdio: ['ignore', 'ignore', 'inherit'] })

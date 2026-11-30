@@ -1374,6 +1374,7 @@ var frCatalog = map[string]string{
 	"queued":                                                              "en file d'attente",
 	"rate limit: 120 searches per minute":                                 "limite de débit : 120 recherches par minute",
 	"rate limit: 600 requests per minute":                                 "limite de débit : 600 requêtes par minute",
+	"rate limit: too many requests this minute":                           "limite de débit : trop de requêtes cette minute",
 	"rate limit: 600 requests per minute and token":                       "limite de débit : 600 requêtes par minute et par jeton",
 	"reason: 1 to 1000 characters":                                        "reason : 1 à 1000 caractères",
 	"reason: say why the request is rejected":                             "reason : indiquez pourquoi la demande est rejetée",

@@ -1374,6 +1374,7 @@ var ruCatalog = map[string]string{
 	"queued":                                                              "в очереди",
 	"rate limit: 120 searches per minute":                                 "ограничение частоты: 120 поисков в минуту",
 	"rate limit: 600 requests per minute":                                 "ограничение частоты: 600 запросов в минуту",
+	"rate limit: too many requests this minute":                           "ограничение частоты: слишком много запросов за эту минуту",
 	"rate limit: 600 requests per minute and token":                       "ограничение частоты: 600 запросов в минуту на токен",
 	"reason: 1 to 1000 characters":                                        "reason: от 1 до 1000 символов",
 	"reason: say why the request is rejected":                             "reason: укажите, почему запрос отклонён",

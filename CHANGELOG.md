@@ -25,6 +25,7 @@ This release fixes the findings of an audit of the software side of 0.28.1 (patc
 
 ### Added
 - Removing a package no longer silently takes dependent packages along: the agent simulates the removal on every distribution, refuses when more packages would go and names them, and protected system and agent packages are never removed. The console (Software and Activity tabs), the desktop app and `limdm software remove --with-dependents` show that list and remove all of them only after an explicit confirmation, and the agent checks again that nothing beyond the confirmed packages goes.
+- `LIMDM_SESSION_RATE` sets the console API requests a session may send per minute (default 600, as before). The 429 answer no longer names a fixed number.
 - `limdm-agent release`, which the agent package removal runs after the services stop. It restores the original package sources, removes LiMDM's sources and keys, releases package holds, removes the store lock and lifts the Flatpak filters (system wide and per user). apt and zypper holds are released by a short lived `limdm-release-holds` unit once the removal transaction has ended.
 - The device filter `updates:security` finds devices with pending security updates by the same rule as the Home security count.
 - Updates, Security shows devices whose pending update query failed as a fifth count when there are any (`pending_error_devices` in the fleet update API).

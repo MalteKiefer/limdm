@@ -73,9 +73,13 @@ func (s *Server) sessionCaller(w http.ResponseWriter, r *http.Request) (apiCalle
 			return apiCaller{}, false
 		}
 	}
-	if !s.limit.allow("apisess:"+sess.Email, 600, time.Minute) {
+	rate := s.cfg.SessionRate
+	if rate <= 0 {
+		rate = 600 // LIMDM_SESSION_RATE's default
+	}
+	if !s.limit.allow("apisess:"+sess.Email, rate, time.Minute) {
 		w.Header().Set("Retry-After", "60")
-		problem(w, http.StatusTooManyRequests, "rate limit: 600 requests per minute")
+		problem(w, http.StatusTooManyRequests, "rate limit: too many requests this minute")
 		return apiCaller{}, false
 	}
 	return apiCaller{Name: sess.Email, Role: sess.Role, Tags: sess.Tags, Tenant: sess.Tenant, Sess: &sess}, true

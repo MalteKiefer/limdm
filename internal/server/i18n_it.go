@@ -1374,6 +1374,7 @@ var itCatalog = map[string]string{
 	"queued":                                                              "in coda",
 	"rate limit: 120 searches per minute":                                 "limite di frequenza: 120 ricerche al minuto",
 	"rate limit: 600 requests per minute":                                 "limite di frequenza: 600 richieste al minuto",
+	"rate limit: too many requests this minute":                           "limite di frequenza: troppe richieste in questo minuto",
 	"rate limit: 600 requests per minute and token":                       "limite di frequenza: 600 richieste al minuto per token",
 	"reason: 1 to 1000 characters":                                        "reason: da 1 a 1000 caratteri",
 	"reason: say why the request is rejected":                             "reason: indica perché la richiesta viene rifiutata",

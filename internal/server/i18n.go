@@ -1087,6 +1087,7 @@ var deCatalog = map[string]string{
 	"query: invalid regular expression":                                   "query: ungültiger regulärer Ausdruck",
 	"rate limit: 120 searches per minute":                                 "Ratenlimit: 120 Suchen pro Minute",
 	"rate limit: 600 requests per minute":                                 "Ratenlimit: 600 Anfragen pro Minute",
+	"rate limit: too many requests this minute":                           "Ratenlimit: zu viele Anfragen in dieser Minute",
 	"rate limit: 600 requests per minute and token":                       "Ratenlimit: 600 Anfragen pro Minute und Token",
 	"reason: 1 to 1000 characters":                                        "reason: 1 bis 1000 Zeichen",
 	"reason: say why the request is rejected":                             "reason: Grund für die Ablehnung angeben",

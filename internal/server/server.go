@@ -83,6 +83,7 @@ type Config struct {
 	// parallel agent package downloads per instance; more wait, then get 503 (LIMDM_UPDATE_DOWNLOADS)
 	UpdateDownloads int
 	MaxCheckins     int    // check ins decoded and processed at once per instance (LIMDM_MAX_CHECKINS)
+	SessionRate     int    // console API requests per minute and session (LIMDM_SESSION_RATE)
 	SyslogCA        string // PEM of the CA for tcp+tls syslog targets; empty: system roots
 	AccessLog       bool   // a log line per request (LIMDM_ACCESS_LOG)
 	AuditAPIReads   string // off, sensitive or all: API reads written to the audit log (LIMDM_AUDIT_API_READS)
@@ -170,6 +171,9 @@ func ConfigFromEnv() (Config, error) {
 		return c, err
 	}
 	if c.MaxCheckins, err = envInt("LIMDM_MAX_CHECKINS", 64, 1, 10000); err != nil {
+		return c, err
+	}
+	if c.SessionRate, err = envInt("LIMDM_SESSION_RATE", 600, 60, 100000); err != nil {
 		return c, err
 	}
 	if !slices.Contains([]string{"off", "sensitive", "all"}, c.AuditAPIReads) {
