@@ -33,7 +33,8 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 # none approved yet, the latest) from https://github.com/[[.Repo]]
 # (deb or rpm; SHA256SUMS signed with the release key below, SHA-256 verified)
 # with osquery, writes /etc/limdm/enroll.conf
-# and enrolls the device. Without LIMDM_TOKEN an existing
+# and enrolls the device. The server must accept the token before anything
+# is installed. Without LIMDM_TOKEN an existing
 # /etc/limdm/enroll.conf is used (mass deployment).
 set -eu
 
@@ -81,13 +82,55 @@ elif command -v apk >/dev/null 2>&1; then ext=apk
 else echo "needs apt-get, dnf, zypper, pacman or apk; other systems: install the tar.gz release manually" >&2; exit 1
 fi
 
-install -d -m 0700 /etc/limdm
+# check_token SERVER FINGERPRINT TOKEN: asks the server whether it accepts
+# the enrollment token now (no use is consumed), before anything is
+# installed. The CA is fetched without verification and used only when its
+# SHA-256 is the pinned FINGERPRINT; the check itself verifies the server
+# certificate and name against that CA.
+check_token() {
+    d=$(mktemp -d) || exit 1
+    if ! curl -fsS --max-time 30 -k -o "$d/ca.pem" "$1/api/v1/ca" 2>"$d/err"; then
+        echo "LiMDM server $1 unreachable, nothing installed: $(cat "$d/err")" >&2; rm -rf "$d"; exit 1
+    fi
+    fp=$(openssl x509 -in "$d/ca.pem" -outform DER 2>/dev/null | sha256sum | cut -d ' ' -f 1)
+    if [ "$fp" != "$(printf '%s' "$2" | tr -d ':' | tr 'A-F' 'a-f')" ]; then
+        echo "the CA of $1 does not match the pinned fingerprint $2, nothing installed" >&2; rm -rf "$d"; exit 1
+    fi
+    if ! code=$(printf '{"token":"%s"}' "$3" | curl -sS --max-time 30 --cacert "$d/ca.pem" -H 'Content-Type: application/json' \
+        --data-binary @- -o "$d/body" -w '%{http_code}' "$1/api/v1/enroll/check" 2>"$d/err"); then
+        echo "LiMDM server $1 unreachable, nothing installed: $(cat "$d/err")" >&2; rm -rf "$d"; exit 1
+    fi
+    detail=$(sed -n 's/.*"detail": *"\([^"]*\)".*/\1/p' "$d/body" 2>/dev/null | head -n1)
+    rm -rf "$d"
+    case "$code" in
+        204) ;;
+        403) echo "enrollment token refused by $1 ($detail), nothing installed: create a new token in the console" >&2; exit 1 ;;
+        *) echo "token check at $1 failed with HTTP $code ($detail), nothing installed" >&2; exit 1 ;;
+    esac
+}
+# conf_value KEY: the value of KEY in /etc/limdm/enroll.conf
+conf_value() { awk -v k="$1" 'index($0, "=") { key = substr($0, 1, index($0, "=") - 1); gsub(/[ \t]/, "", key); if (key == k) { print substr($0, index($0, "=") + 1); exit } }' /etc/limdm/enroll.conf | tr -d " \t\"'"; }
+# check_conf: check_token with the server, fingerprint and token of /etc/limdm/enroll.conf
+check_conf() {
+    srv=$(conf_value server)
+    fpr=$(conf_value fingerprint)
+    tok=$(conf_value token)
+    case "$srv" in https://*) ;; *) echo "/etc/limdm/enroll.conf: server must be an https URL" >&2; exit 1 ;; esac
+    case "$tok" in ''|*[!A-Za-z0-9_-]*) echo "/etc/limdm/enroll.conf: token missing or invalid" >&2; exit 1 ;; esac
+    case "$fpr" in ''|*[!0-9A-Fa-f:]*) echo "/etc/limdm/enroll.conf: fingerprint missing or invalid" >&2; exit 1 ;; esac
+    check_token "$srv" "$fpr" "$tok"
+}
+
 allow=false
 [ "${LIMDM_ALLOW_SCRIPTS:-}" = true ] && allow=true
 shell=false
 [ "${LIMDM_ALLOW_REMOTE_SHELL:-}" = true ] && shell=true
+# no installation with a token the server refuses: the agent would never come
+# online. An enrolled device only updates the agent and needs no token.
 if [ -n "${LIMDM_TOKEN:-}" ]; then
     case "$LIMDM_TOKEN" in *[!A-Za-z0-9_-]*) echo "invalid token" >&2; exit 1 ;; esac
+    [ -f /etc/limdm/device.pem ] || check_token "$SERVER" "$FINGERPRINT" "$LIMDM_TOKEN"
+    install -d -m 0700 /etc/limdm
     umask 077
     cat > /etc/limdm/enroll.conf <<CONF
 server = "$SERVER"
@@ -96,7 +139,11 @@ token = "$LIMDM_TOKEN"
 allow_scripts = $allow
 allow_remote_shell = $shell
 CONF
-elif [ ! -f /etc/limdm/enroll.conf ] && [ ! -f /etc/limdm/device.pem ]; then
+elif [ -f /etc/limdm/device.pem ]; then
+    : # enrolled: the package updates the agent
+elif [ -f /etc/limdm/enroll.conf ]; then
+    check_conf
+else
     echo "set LIMDM_TOKEN or place /etc/limdm/enroll.conf" >&2; exit 1
 fi
 
@@ -171,6 +218,11 @@ gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
 REPO
     dnf install -y -q osquery "$tmp/$pkg"
+fi
+# the package enrolls in its post install script and says how to finish when that fails
+if [ ! -f /etc/limdm/device.pem ]; then
+    echo "limdm-agent $ver is installed but the device is not enrolled, so the agent cannot come online; see the enrollment error above" >&2
+    exit 1
 fi
 if [ -d /run/systemd/system ]; then
     systemctl enable --now limdm-agent.service
