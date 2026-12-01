@@ -671,7 +671,7 @@ func (s *Server) deviceLimit(n int, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, _ := r.Context().Value(deviceKey).(string)
 		if !s.limit.allow("dev:"+r.URL.Path+":"+id, n, 10*time.Minute) {
-			slog.Warn("device over its request limit", "device", id, "path", r.URL.Path)
+			slog.Warn("device over its request limit", "device", logSafe(id), "path", logSafe(r.URL.Path))
 			w.Header().Set("Retry-After", "60")
 			problem(w, http.StatusTooManyRequests, "too many requests")
 			return

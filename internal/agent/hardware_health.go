@@ -3,6 +3,7 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"math"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -27,13 +28,13 @@ func batteries(dir string) []api.Battery {
 			n, _ := strconv.ParseInt(strings.TrimSpace(readFile(filepath.Join(p, name))), 10, 64)
 			return n
 		}
-		b := api.Battery{Name: filepath.Base(p), Model: strings.TrimSpace(readFile(filepath.Join(p, "model_name"))), CycleCount: int(num("cycle_count"))}
+		b := api.Battery{Name: filepath.Base(p), Model: strings.TrimSpace(readFile(filepath.Join(p, "model_name"))), CycleCount: clampInt(num("cycle_count"))}
 		full, design := num("energy_full"), num("energy_full_design")
 		if design <= 0 { // batteries that report charge (µAh) instead of energy
 			full, design = num("charge_full"), num("charge_full_design")
 		}
 		if design > 0 && full > 0 {
-			b.HealthPct = int(full * 100 / design)
+			b.HealthPct = clampInt(full * 100 / design)
 		}
 		out = append(out, b)
 	}
@@ -90,5 +91,17 @@ func parseNVMeSmart(b []byte) *api.DiskHealth {
 	cw, _ := num("critical_warning")
 	spare, _ := num("avail_spare")
 	media, _ := num("media_errors")
-	return &api.DiskHealth{CriticalWarning: int(cw), PercentUsed: int(used), AvailSpare: int(spare), MediaErrors: media}
+	return &api.DiskHealth{CriticalWarning: clampInt(cw), PercentUsed: clampInt(used), AvailSpare: clampInt(spare), MediaErrors: media}
+}
+
+// clampInt converts a sysfs or nvme counter to int within the int32 range,
+// so a bogus value cannot overflow on 32 bit platforms.
+func clampInt(v int64) int {
+	if v > math.MaxInt32 {
+		return math.MaxInt32
+	}
+	if v < math.MinInt32 {
+		return math.MinInt32
+	}
+	return int(v)
 }
