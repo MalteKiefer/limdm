@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -77,6 +78,9 @@ func dconfProfileOverrides(sessions []graphicalSession) []string {
 		}
 	}
 	for uid, name := range users {
+		if uid > math.MaxInt32 { // int(uid) below must not wrap on 32 bit
+			continue
+		}
 		u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 		if err != nil || found[name] || u.HomeDir == "" {
 			continue
