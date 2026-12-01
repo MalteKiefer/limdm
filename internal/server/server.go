@@ -1683,8 +1683,12 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 		// only the event itself, not text inside it (script output names
 		// anything): "<time> tamper: <message>"
 		if rest, ok := strings.CutPrefix(msg, "tamper: "); ok { // security relevant: chained audit log
-			tamper = append(tamper, truncate(rest, 500))
-			if err := audit(ctx, tx, "device:"+id, "agent.tamper", id, truncate(ev, 2000)); err != nil {
+			checked, err := checkReleaseClaim(ctx, tx, id, at, rest)
+			if err != nil {
+				return nil, err
+			}
+			tamper = append(tamper, truncate(checked, 500))
+			if err := audit(ctx, tx, "device:"+id, "agent.tamper", id, truncate(ev+strings.TrimPrefix(checked, rest), 2000)); err != nil {
 				return nil, err
 			}
 			continue

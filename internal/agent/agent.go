@@ -813,8 +813,11 @@ func (a *Agent) Run(ctx context.Context) error {
 		// jitter spreads the fleet: after a blueprint change every device would
 		// otherwise check in at the same moment
 		wait := checkinWait(interval, a.checkinFailures)
-		if a.syncNow {
-			a.syncNow, wait = false, 5*time.Second+time.Duration(mrand.Int64N(int64(55*time.Second))) //nolint:gosec // scheduling jitter
+		// syncNow stays set until a full cycle converges (cycle clears it): a
+		// quick cycle in between (commands, wake) must not swallow it. While
+		// updates run, their end starts the full cycle
+		if a.syncNow && !a.maintaining.Load() {
+			wait = 5*time.Second + time.Duration(mrand.Int64N(int64(55*time.Second))) //nolint:gosec // scheduling jitter
 		}
 		wait = a.busy.wait(wait)
 		qc := a.quick
@@ -918,7 +921,7 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 	a.applyCatalog(inv.Flatpaks)
 	inv.Apps = a.catalogStates(inv.Flatpaks)
 	a.lastFlatpaks = inv.Flatpaks
-	a.lastSystem = DesktopSystem{OS: strings.TrimSpace(inv.OSName + " " + inv.OSVersion), Kernel: inv.Kernel, Arch: inv.Arch,
+	a.lastSystem = DesktopSystem{OS: osLabel(inv.OSName, inv.OSVersion), Kernel: inv.Kernel, Arch: inv.Arch,
 		Inventory: inv.Source, Vendor: inv.Vendor, Model: inv.Model, Serial: inv.Serial}
 	return api.Status{Inventory: inv, Checks: checks, Declarations: a.declarationStatus(), CatalogVersion: CatalogVersion, Updates: a.updateStatus(),
 		Workloads: a.workloads()}
@@ -929,12 +932,13 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 // the hashes of the last full cycle: the commands arrive in one round trip
 // instead of after minutes of package and inventory queries.
 func (a *Agent) cycle(ctx context.Context, quick bool) {
-	defer trackCycle()()
+	defer a.trackCycle()()
 	if a.maintaining.Load() && a.lastStatus != nil {
 		quick = true
 	}
 	quick = quick && a.quickAllowed()
 	if !quick {
+		a.syncNow = false // this cycle converges; the check in below may ask again
 		// after the check in and its commands, also when the server is
 		// unreachable: updates install offline too
 		defer a.startMaintenance(time.Now())
@@ -1252,6 +1256,11 @@ func (a *Agent) execute(c api.Command) api.CommandResult {
 		} else if fo != "" {
 			out += "\n" + lastLines(fo, 10)
 		}
+		if so, serr := snapRefresh(); serr != nil {
+			out += "\nsnap: " + serr.Error()
+		} else if so != "" {
+			out += "\n" + lastLines(so, 10)
+		}
 		out = cleanUpgradeOutput(out) // LastUpdateRun: recordResult
 	case "package_hold":
 		out, err = a.packageHold(c.Payload)
@@ -1275,7 +1284,7 @@ func (a *Agent) execute(c api.Command) api.CommandResult {
 	case "wipe":
 		out, err = a.wipe()
 	case "allow_uninstall":
-		out, err = allowUninstall()
+		out, err = allowUninstall(c)
 	case "message":
 		out, err = a.showMessage(c.Payload)
 	case "software_remove":
@@ -1489,6 +1498,7 @@ func (a *Agent) maintainLoop(ctx context.Context) {
 		if !a.retired.Load() { // a retired device enforces no policy, an IT lock stays
 			a.ensureHelpers()   // within a minute of a desktop login
 			a.ensureIdleLocks() // compositors without a locker of their own
+			a.guardScheduledReboot(now)
 		}
 		a.enforceDeviceLock() // a locked device stays locked
 		if p := a.polView.Load(); p != nil && windowOpened(p.Updates, prev, now) {

@@ -49,8 +49,15 @@ file=$(basename "$pkg")
 ver=$(printf '%s' "$file" | sed -n 's/^limdm-agent_\([^_]*\)_linux_.*/\1/p')
 sums=$(dirname "$pkg")/limdm_${ver}_SHA256SUMS
 [ -n "$ver" ] && [ -f "$sums" ] && [ -f "$sums.sig" ] || { echo "place limdm_${ver}_SHA256SUMS and limdm_${ver}_SHA256SUMS.sig of the release next to the package" >&2; exit 1; }
-verify_sums "$key" "$sums" "$sums.sig" || { echo "release signature of $sums invalid" >&2; exit 1; }
-want=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$sums")
+# work on private copies: the package directory may be writable by others,
+# who could swap the file between the checksum and the install
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
+cat "$sums" > "$tmp/sums"
+cat "$sums.sig" > "$tmp/sums.sig"
+cat "$pkg" > "$tmp/$file"
+pkg=$tmp/$file
+verify_sums "$key" "$tmp/sums" "$tmp/sums.sig" || { echo "release signature of $sums invalid" >&2; exit 1; }
+want=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$tmp/sums")
 got=$(sha256sum "$pkg" | cut -d ' ' -f 1)
 [ -n "$want" ] && [ "$want" = "$got" ] || { echo "checksum mismatch for $file" >&2; exit 1; }
 
@@ -126,7 +133,7 @@ Signed-By: /etc/apt/keyrings/limdm-osquery.asc
 SRC
     fi
     apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q osquery "$(readlink -f "$pkg")"
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q osquery "$pkg"
 elif command -v dnf >/dev/null 2>&1; then
     install -d -m 0755 /etc/pki/rpm-gpg
     printf '%s\n' "$key" > /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
@@ -139,7 +146,7 @@ enabled=1
 gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
 REPO
-    dnf install -y -q osquery "$(readlink -f "$pkg")"
+    dnf install -y -q osquery "$pkg"
 elif command -v zypper >/dev/null 2>&1; then
     # openSUSE Leap, Tumbleweed, SLES: the osquery rpm repository works with zypper;
     # the key is imported into rpm first, so zypper does not ask whether to trust it
@@ -159,13 +166,13 @@ gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
 REPO
     zypper --non-interactive refresh limdm-osquery
     # the agent package is not signed itself; its checksum comes from the release
-    zypper --non-interactive install --allow-unsigned-rpm osquery "$(readlink -f "$pkg")"
+    zypper --non-interactive install --allow-unsigned-rpm osquery "$pkg"
 elif command -v pacman >/dev/null 2>&1; then
     # Arch, Manjaro: osquery is not packaged, the agent uses its native inventory
-    pacman -U --noconfirm "$(readlink -f "$pkg")"
+    pacman -U --noconfirm "$pkg"
 elif command -v apk >/dev/null 2>&1; then
     # Alpine: no osquery either; the package is unsigned, its checksum comes from the release
-    apk add --allow-untrusted "$(readlink -f "$pkg")"
+    apk add --allow-untrusted "$pkg"
 else
     echo "unsupported distribution: needs apt-get, dnf, zypper, pacman or apk" >&2
     exit 1

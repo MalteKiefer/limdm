@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -30,7 +29,7 @@ func remoteKeyless(inst *api.Account, name string) bool {
 	if inst == nil {
 		return !exists(filepath.Join("/var/lib/flatpak/repo", key))
 	}
-	f, err := os.OpenInRoot(inst.Home, ".local/share/flatpak/repo/"+key) // the user owns the path: no links out
+	f, _, err := openUserFile(inst.Home, ".local/share/flatpak/repo/"+key) // the user owns the path: no links out, no FIFO
 	if err != nil {
 		return true
 	}

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bytes"
+	"math"
 	"os"
 	"os/user"
 	"path/filepath"
@@ -77,13 +78,18 @@ func dconfProfileOverrides(sessions []graphicalSession) []string {
 		}
 	}
 	for uid, name := range users {
+		if uid > math.MaxInt32 { // int(uid) below must not wrap on 32 bit
+			continue
+		}
 		u, err := user.LookupId(strconv.FormatUint(uint64(uid), 10))
 		if err != nil || found[name] || u.HomeDir == "" {
 			continue
 		}
+		// the user owns these files: read below the home only, no FIFO or device
 		files, _ := filepath.Glob(filepath.Join(u.HomeDir, ".config/environment.d/*.conf"))
 		for _, f := range append(files, filepath.Join(u.HomeDir, ".pam_environment")) {
-			if setsDconfProfile(readFile(f)) {
+			rel, err := filepath.Rel(u.HomeDir, f)
+			if err == nil && setsDconfProfile(readUserFile(u.HomeDir, rel, int(uid))) {
 				found[name] = true
 				break
 			}

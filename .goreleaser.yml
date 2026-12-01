@@ -116,8 +116,10 @@ nfpms:
         packager: deb
         file_info:
           mode: 0o644
+      # a conffile: local edits (Hidden=true on kiosks and servers) survive updates
       - src: packaging/limdm-desktop-autostart.desktop
         dst: /etc/xdg/autostart/limdm-desktop.desktop
+        type: config|noreplace
         file_info:
           mode: 0o644
       - src: packaging/limdm-desktop.service
@@ -161,10 +163,14 @@ nfpms:
     # installs missing ones itself (deps.go). Firewall front ends stay weak:
     # ufw and firewalld exclude each other.
     # Desktop tools are only suggested: servers must not pull in GTK.
+    # osquery is only recommended: it is not in the distribution archives, so
+    # a hard dependency breaks plain apt, dnf and zypper installs without its
+    # repository; the agent adds the repository and installs it in its first
+    # cycle (ensureOsquery), install.sh and install-agent.sh install it directly.
     overrides:
       deb:
-        dependencies: [osquery, systemd, util-linux, cryptsetup-bin, iproute2, procps, kmod, gpg, "openssl (>= 3)", nftables, auditd, nvme-cli, hdparm]
-        recommends: [unattended-upgrades, ufw, libpam-pwquality]
+        dependencies: [systemd, util-linux, cryptsetup-bin, iproute2, procps, kmod, gpg, "openssl (>= 3)", nftables, auditd, nvme-cli, hdparm]
+        recommends: [osquery, unattended-upgrades, ufw, libpam-pwquality]
         suggests: [zenity, kdialog, libnotify-bin, dconf-cli, flatpak, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1]
       # one rpm for Fedora and SUSE: hard dependencies only on names both use;
       # iproute, procps-ng and gnupg2 are named iproute2, procps and gpg2 on
@@ -172,8 +178,8 @@ nfpms:
       # openssl: the release signature needs OpenSSL 3 (install.sh); SUSE
       # names the package openssl-3, a rich dependency accepts either
       rpm:
-        dependencies: [osquery, systemd, util-linux, cryptsetup, kmod, "(openssl >= 3 or openssl-3)", nftables, audit, nvme-cli, hdparm]
-        recommends: [iproute, procps-ng, gnupg2, firewalld, dnf-plugins-core]
+        dependencies: [systemd, util-linux, cryptsetup, kmod, "(openssl >= 3 or openssl-3)", nftables, audit, nvme-cli, hdparm]
+        recommends: [osquery, iproute, procps-ng, gnupg2, firewalld, dnf-plugins-core]
         suggests: [zenity, kdialog, libnotify, dconf, flatpak, python3-gobject, gtk4, libadwaita]
       # osquery is not packaged for Arch and Alpine; the agent uses its native inventory there.
       # nfpm writes no optdepends for pacman or apk: what remediation and declared

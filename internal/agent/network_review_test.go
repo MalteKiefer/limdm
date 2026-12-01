@@ -171,7 +171,7 @@ func TestCleanOVPNCerts(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(conns, "limdm-a.nmconnection"), []byte("[vpn]\nkey="+used+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := cleanOVPNCerts(certs, conns); err != nil {
+	if err := cleanOVPNCerts(certs, filepath.Join(t.TempDir(), "*.yaml"), filepath.Join(conns, "*.nmconnection")); err != nil {
 		t.Fatal(err)
 	}
 	if !exists(used) || exists(stale) || !exists(foreign) {

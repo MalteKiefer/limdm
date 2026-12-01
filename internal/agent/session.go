@@ -286,7 +286,8 @@ func notifyAs(company, urgency, title, body string, args ...any) bool {
 		if _, err := os.Stat(brandingLogo); err == nil {
 			cmd = append(cmd, "--icon="+brandingLogo)
 		}
-		cmd = append(cmd, locale.T(lang, title), locale.T(lang, body, args...))
+		// "--": a text starting with "-" is no option of notify-send
+		cmd = append(cmd, "--", locale.T(lang, title), locale.T(lang, body, args...))
 		if _, err := run(15*time.Second, "runuser", cmd...); err == nil {
 			sent = true
 		}
@@ -305,13 +306,9 @@ func (a *Agent) showMessage(payload string) (string, error) {
 	if len(sessions) == 0 {
 		return "", errors.New("nobody is signed in to a graphical session")
 	}
-	// texts of IT are shown as written; the default title is translated,
-	// here and by the dialog of limdm-desktop
-	if m.Title == "" {
-		a.notifyUsers(normal, "Message from IT", m.Text)
-	} else {
-		a.notifyUsers(normal, m.Title, m.Text)
-	}
+	// the notification only announces the dialog: notify-send takes its
+	// texts in argv, which every local account can read
+	a.notifyUsers(normal, "Message from IT", "IT sent you a message. It opens in a window.")
 	// title and text on stdin: argv is readable by every local account
 	msg, _ := json.Marshal(api.Message{Title: m.Title, Text: m.Text})
 	var shown []string

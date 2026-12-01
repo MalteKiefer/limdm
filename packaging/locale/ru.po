@@ -144,6 +144,15 @@ msgstr "Это устройство стёрто ИТ-отделом и сейч
 msgid "No Connection to the Server"
 msgstr "Нет связи с сервером"
 
+msgid "Status May Be Outdated"
+msgstr "Статус может быть устаревшим"
+
+msgid "The agent has not reached the server for a long time. Contact IT if this persists."
+msgstr "Агент давно не связывался с сервером. Обратитесь в ИТ-отдел, если это не изменится."
+
+msgid "the agent is still busy with a running task, the sync follows when it ends"
+msgstr "агент ещё занят выполняемой задачей, синхронизация начнётся после её завершения"
+
 msgid "Action Needed"
 msgstr "Требуется действие"
 

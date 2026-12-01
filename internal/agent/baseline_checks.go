@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 )
 
 // Baseline checks of the catalog: firmware updates, kernel lockdown, the
@@ -51,6 +52,12 @@ func runFirmwareUpdates(a *Agent) (string, string) {
 	if systemd() && unitStatus(fwupdRefreshTimer).file == "disabled" {
 		gaps = append(gaps, fwupdRefreshTimer+" disabled, the update metadata is never refreshed")
 	}
+	var remotes fwupdRemotes
+	if fwupdJSON(&remotes, "get-remotes") {
+		if g := fwupdMetadataGap(remotes, time.Now()); g != "" {
+			gaps = append(gaps, g)
+		}
+	}
 	var r fwupdUpdates
 	if !fwupdJSON(&r, "get-updates") {
 		if len(gaps) == 0 {
@@ -65,16 +72,65 @@ func runFirmwareUpdates(a *Agent) (string, string) {
 	return pass, "no firmware update pending"
 }
 
-// fixFirmwareUpdates enables the metadata refresh and fetches the metadata
-// once; installing firmware needs a reboot and stays with the admin.
+// fwupdMetadataMaxAge: the refresh timer runs daily, metadata older than
+// this means the refresh keeps failing (proxy, offline).
+const fwupdMetadataMaxAge = 14 * 24 * time.Hour
+
+type fwupdRemotes struct {
+	Remotes []struct {
+		ID            string `json:"Id"`
+		Kind          string
+		Enabled       bool
+		Mtime         int64
+		FilenameCache string
+	}
+}
+
+// fwupdMetadataGap: without current metadata from an enabled download
+// remote (LVFS) fwupd cannot know of any update, so an empty update list
+// says nothing.
+func fwupdMetadataGap(r fwupdRemotes, now time.Time) string {
+	newest, enabled := int64(0), false
+	for _, rm := range r.Remotes {
+		if rm.Kind != "download" || !rm.Enabled {
+			continue
+		}
+		enabled = true
+		m := rm.Mtime
+		if m <= 0 && rm.FilenameCache != "" {
+			if fi, err := os.Stat(rm.FilenameCache); err == nil {
+				m = fi.ModTime().Unix()
+			}
+		}
+		newest = max(newest, m)
+	}
+	switch {
+	case !enabled:
+		return "no firmware download remote (LVFS) is enabled, updates stay unknown"
+	case newest <= 0:
+		return "fwupd has never downloaded firmware metadata, updates are unknown"
+	case now.Sub(time.Unix(newest, 0)) > fwupdMetadataMaxAge:
+		return "firmware metadata is older than 14 days (last refresh " + time.Unix(newest, 0).UTC().Format(time.DateOnly) + ")"
+	}
+	return ""
+}
+
+// fixFirmwareUpdates enables the metadata refresh and fetches missing or
+// stale metadata; installing firmware needs a reboot and stays with the
+// admin.
 func fixFirmwareUpdates(a *Agent) error {
-	if !systemd() || unitStatus(fwupdRefreshTimer).file != "disabled" {
+	if systemd() && unitStatus(fwupdRefreshTimer).file == "disabled" {
+		if err := svc("enable-now", fwupdRefreshTimer); err != nil {
+			return err
+		}
+	}
+	var remotes fwupdRemotes
+	if !fwupdJSON(&remotes, "get-remotes") || fwupdMetadataGap(remotes, time.Now()) == "" {
 		return nil
 	}
-	if err := svc("enable-now", fwupdRefreshTimer); err != nil {
-		return err
+	if out, err := sh("fwupdmgr", "refresh", "--force", "--no-unreported-check"); err != nil {
+		return fmt.Errorf("fwupdmgr refresh: %s", lastLines(out, 2))
 	}
-	_, _ = sh("fwupdmgr", "refresh", "--no-unreported-check") // no network: the timer retries
 	return nil
 }
 

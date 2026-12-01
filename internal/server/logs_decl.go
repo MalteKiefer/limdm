@@ -25,6 +25,8 @@ func init() {
 		"journald":      h("systemd journal", "systemd Journal").sec(src[0], src[1]),
 		"units":         h("Only these units", "Nur diese Units").d("Empty: all units. * matches any text.", "Leer: alle Units. * steht für beliebigen Text.").sec(src[0], src[1]),
 		"exclude_units": h("Exclude units", "Units ausschließen").sec(src[0], src[1]),
+		"user_journals": h("User session journals", "Journale der Benutzersitzungen").d("Also ships the lines of user sessions (uid 1000 and up), for example desktop and application messages. Off by default for privacy; sudo, su, sshd and other security lines of users ship anyway.",
+			"Sendet auch die Zeilen der Benutzersitzungen (uid ab 1000), zum Beispiel Desktop und Anwendungsmeldungen. Standardmäßig aus zum Schutz der Privatsphäre; sudo, su, sshd und andere Sicherheitszeilen der Benutzer werden trotzdem gesendet.").sec(src[0], src[1]),
 		"min_priority": h("Minimum priority", "Mindestpriorität").d("Lines of this priority and more severe ones; default info.", "Zeilen dieser und schwererer Priorität; Standard info.").
 			enum(strs(api.LogPriorities...), prios...).sec(src[0], src[1]),
 		"containers":         h("Docker and Podman containers", "Docker und Podman Container").sec(src[0], src[1]),

@@ -250,6 +250,12 @@ func info(args []string) error {
 		fmt.Fprintf(w, "%s\t%s\n", tr("Agent"), st.Version)
 		row(w, tr("Inventory"), sys.Inventory)
 		fmt.Fprintf(w, "%s\t%s\n", tr("Last sync"), when(st.LastCheckin))
+		if st.Stale {
+			fmt.Fprintf(w, "\t%s\n", tr("Status may be outdated"))
+		}
+		if st.CycleSince != nil && time.Since(*st.CycleSince) > time.Minute {
+			fmt.Fprintf(w, "%s\t%s\n", tr("Busy since"), when(st.CycleSince))
+		}
 		if st.CheckinEvery > 0 {
 			fmt.Fprintf(w, "%s\t%s\n", tr("Sync every"), tr("%s (and at once when IT sends a command)", time.Duration(st.CheckinEvery)*time.Second))
 		}

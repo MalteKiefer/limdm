@@ -2,6 +2,7 @@ package agent
 
 import (
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -59,10 +60,12 @@ func parseAptList(content, file string) []api.Repo {
 				continue
 			}
 			signed = strings.Contains(rest[:end], "signed-by=")
-			trusted = strings.Contains(rest[:end], "trusted=yes")
 			for _, o := range strings.Fields(rest[1:end]) {
 				if v, ok := strings.CutPrefix(o, "signed-by="); ok && strings.HasPrefix(v, "/") {
 					keyFile = v
+				}
+				if k, v, ok := strings.Cut(o, "="); ok && slices.Contains(aptUnverifiedOptions, k) && truthy(v) {
+					trusted = true
 				}
 			}
 			rest = strings.TrimSpace(rest[end+1:])
@@ -95,7 +98,8 @@ func parseDeb822(content, file string) []api.Repo {
 		}
 		out = append(out, api.Repo{Type: "deb", Name: filepath.Base(file), URL: kv["uris"],
 			Suites: kv["suites"], Components: kv["components"], Enabled: !strings.EqualFold(kv["enabled"], "no"),
-			Signed: kv["signed-by"] != "", Check: aptCheck(kv["signed-by"] != "", truthy(kv["trusted"])), KeyFile: keyPath(kv["signed-by"]), File: file})
+			Signed: kv["signed-by"] != "", Check: aptCheck(kv["signed-by"] != "", slices.ContainsFunc(aptUnverifiedOptions, func(o string) bool { return truthy(kv[o]) })),
+			KeyFile: keyPath(kv["signed-by"]), File: file})
 	}
 	return out
 }
@@ -221,6 +225,41 @@ func pacmanPkgSig(flags []string) (level, trust string) {
 		}
 	}
 	return level, trust
+}
+
+// aptUnverifiedOptions are the source options (one line and deb822, case
+// insensitive there) that let apt install packages without a valid
+// signature.
+var aptUnverifiedOptions = []string{"trusted", "allow-insecure", "allow-weak", "allow-downgrade-to-insecure"}
+
+// aptUnverifiedConfig lists the apt-config dump settings that turn off
+// signature enforcement for every source.
+func aptUnverifiedConfig(dump string) []string {
+	keys := []string{"APT::Get::AllowUnauthenticated", "Acquire::AllowInsecureRepositories",
+		"Acquire::AllowDowngradeToInsecureRepositories", "Acquire::AllowWeakRepositories"}
+	var bad []string
+	for _, l := range strings.Split(dump, "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(l), " ")
+		if !ok {
+			continue
+		}
+		v = strings.Trim(strings.TrimSpace(v), `";`)
+		for _, want := range keys {
+			if strings.EqualFold(k, want) && aptTrue(v) && !slices.Contains(bad, want) {
+				bad = append(bad, want)
+			}
+		}
+	}
+	return bad
+}
+
+// aptTrue follows apt's boolean parsing.
+func aptTrue(v string) bool {
+	switch strings.ToLower(v) {
+	case "1", "yes", "true", "with", "on", "enable":
+		return true
+	}
+	return false
 }
 
 func aptCheck(signedBy, trusted bool) string {

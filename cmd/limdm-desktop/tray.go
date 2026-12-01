@@ -135,6 +135,8 @@ func (t *tray) refresh() {
 		icon, mark, line = iconBad, "✕ ", tr("Device is locked")
 	case st.LastError != "":
 		icon, mark, line = iconBad, "✕ ", tr("No contact to the server")
+	case st.Stale: // no error, but no check in for long: the state below is old
+		icon, mark, line = iconWarn, "! ", tr("Status may be outdated")
 	case len(st.Failing) > 0:
 		icon, mark, line = iconWarn, "! ", trn(len(st.Failing), "%d check failing", "%d checks failing")
 	}

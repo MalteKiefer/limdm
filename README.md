@@ -85,6 +85,8 @@ enrollment token and install the agent on a device:
 
 ```sh
 export LIMDM_TOKEN=lmt_...; curl -fsSL https://mdm.example.com/install.sh | sudo --preserve-env=LIMDM_TOKEN sh
+# without curl (Ubuntu Desktop ships only wget):
+export LIMDM_TOKEN=lmt_...; wget -qO- https://mdm.example.com/install.sh | sudo --preserve-env=LIMDM_TOKEN sh
 ```
 
 Host installation with deb, rpm, Arch or Alpine packages behind Caddy, OIDC and all options:

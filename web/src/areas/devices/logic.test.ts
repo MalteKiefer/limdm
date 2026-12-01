@@ -18,8 +18,10 @@ describe('Proxmox VE guests', () => {
 
 describe('enrollment texts', () => {
   it('prints the install command and enroll.conf', () => {
-    expect(installCommand('https://mdm.test', 'lmt_x')).toBe('export LIMDM_TOKEN=lmt_x; curl -fsSL https://mdm.test/install.sh | sudo --preserve-env=LIMDM_TOKEN sh')
-    expect(installCommand('https://mdm.test')).toBe('curl -fsSL https://mdm.test/install.sh | sudo sh')
+    expect(installCommand('https://mdm.test', 'lmt_x')).toBe(
+      'export LIMDM_TOKEN=lmt_x; if command -v curl >/dev/null; then curl -fsSL https://mdm.test/install.sh; else wget -qO- https://mdm.test/install.sh; fi | sudo --preserve-env=LIMDM_TOKEN sh',
+    )
+    expect(installCommand('https://mdm.test')).toBe('if command -v curl >/dev/null; then curl -fsSL https://mdm.test/install.sh; else wget -qO- https://mdm.test/install.sh; fi | sudo sh')
     expect(enrollConf('https://a:8444', 'ab:cd', 'lmt_x').split('\n')).toEqual(['server = "https://a:8444"', 'fingerprint = "ab:cd"', 'token = "lmt_x"', 'allow_scripts = false', 'allow_remote_shell = false'])
   })
 })

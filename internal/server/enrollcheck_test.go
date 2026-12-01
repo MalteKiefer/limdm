@@ -139,7 +139,7 @@ func TestInstallScriptChecksToken(t *testing.T) {
 	checks := strings.Index(script, `check_token "$SERVER"`)
 	confCheck := strings.Index(script, "\n    check_conf\n")
 	writes := first("cat > /etc/limdm/enroll.conf", "install -d -m 0700 /etc/limdm")
-	installs := first("pacman -U", "apk add", "apt-get update", "apt-get install", "rpm --import", "zypper --non-interactive", "dnf install", "curl -fsSL -o")
+	installs := first("pacman -U", "apk add", "apt-get update", "apt-get install", "rpm --import", "zypper --non-interactive", "dnf install", `fetch "$base/`)
 	if checks < 0 || confCheck < 0 || checks > writes || confCheck > installs || writes > installs {
 		t.Fatalf("token check %d / %d must come before enroll.conf %d and installing %d", checks, confCheck, writes, installs)
 	}
@@ -153,11 +153,10 @@ func TestInstallScriptChecksToken(t *testing.T) {
 	}
 
 	sh, err1 := exec.LookPath("sh")
-	_, err2 := exec.LookPath("curl")
 	_, err3 := exec.LookPath("openssl")
 	_, err4 := exec.LookPath("sha256sum")
-	if err1 != nil || err2 != nil || err3 != nil || err4 != nil {
-		t.Skip("sh, curl, openssl or sha256sum missing")
+	if err1 != nil || err3 != nil || err4 != nil {
+		t.Skip("sh, openssl or sha256sum missing")
 	}
 	tc, err := s.AgentTLSConfig()
 	if err != nil {
@@ -186,24 +185,36 @@ func TestInstallScriptChecksToken(t *testing.T) {
 
 	start := strings.Index(script, "check_token() {")
 	end := start + strings.Index(script[start:], "\n}\n") + 3
-	run := func(server, fp, token string) (string, error) {
-		out, err := exec.Command(sh, "-c", script[start:end]+`check_token "$0" "$1" "$2"`, server, fp, token).CombinedOutput()
-		return string(out), err
-	}
-	fp := s.tlsCA().Fingerprint()
-	if out, err := run(srv.URL, fp, "lmt_good"); err != nil {
-		t.Fatalf("valid token: %v %s", err, out)
-	}
-	if out, err := run(srv.URL, strings.ToUpper(fp[:2])+":"+fp[2:], "lmt_good"); err != nil {
-		t.Fatalf("fingerprint with colons and upper case: %v %s", err, out)
-	}
-	for name, c := range map[string]struct{ server, fp, token, want string }{
-		"refused":     {srv.URL, fp, "lmt_bad", "refused by " + srv.URL + " (invalid or expired token)"},
-		"pin":         {srv.URL, strings.Repeat("0", 64), "lmt_good", "does not match the pinned fingerprint"},
-		"unreachable": {"https://127.0.0.1:1", fp, "lmt_good", "unreachable"},
-	} {
-		if out, err := run(c.server, c.fp, c.token); err == nil || !strings.Contains(out, c.want) || !strings.Contains(out, "nothing installed") {
-			t.Errorf("%s: %v %q", name, err, out)
+	// every HTTP client the script supports that is installed here: curl,
+	// and GNU wget where curl is missing (Ubuntu Desktop)
+	clients := 0
+	for _, client := range []string{"curl", "wget"} {
+		if _, err := exec.LookPath(client); err != nil {
+			continue
 		}
+		clients++
+		run := func(server, fp, token string) (string, error) {
+			out, err := exec.Command(sh, "-c", "set -eu\nhttp="+client+"\n"+script[start:end]+`check_token "$0" "$1" "$2"`, server, fp, token).CombinedOutput()
+			return string(out), err
+		}
+		fp := s.tlsCA().Fingerprint()
+		if out, err := run(srv.URL, fp, "lmt_good"); err != nil {
+			t.Fatalf("%s: valid token: %v %s", client, err, out)
+		}
+		if out, err := run(srv.URL, strings.ToUpper(fp[:2])+":"+fp[2:], "lmt_good"); err != nil {
+			t.Fatalf("%s: fingerprint with colons and upper case: %v %s", client, err, out)
+		}
+		for name, c := range map[string]struct{ server, fp, token, want string }{
+			"refused":     {srv.URL, fp, "lmt_bad", "refused by " + srv.URL + " (invalid or expired token)"},
+			"pin":         {srv.URL, strings.Repeat("0", 64), "lmt_good", "does not match the pinned fingerprint"},
+			"unreachable": {"https://127.0.0.1:1", fp, "lmt_good", "unreachable"},
+		} {
+			if out, err := run(c.server, c.fp, c.token); err == nil || !strings.Contains(out, c.want) || !strings.Contains(out, "nothing installed") {
+				t.Errorf("%s %s: %v %q", client, name, err, out)
+			}
+		}
+	}
+	if clients == 0 {
+		t.Skip("neither curl nor wget installed")
 	}
 }

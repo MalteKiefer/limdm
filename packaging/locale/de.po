@@ -144,6 +144,15 @@ msgstr "Dieses Gerät wurde von der IT gelöscht und startet jetzt neu oder fäh
 msgid "No Connection to the Server"
 msgstr "Keine Verbindung zum Server"
 
+msgid "Status May Be Outdated"
+msgstr "Status möglicherweise veraltet"
+
+msgid "The agent has not reached the server for a long time. Contact IT if this persists."
+msgstr "Der Agent hat den Server seit längerer Zeit nicht erreicht. Wenden Sie sich an die IT, wenn das so bleibt."
+
+msgid "the agent is still busy with a running task, the sync follows when it ends"
+msgstr "der Agent arbeitet noch an einer laufenden Aufgabe, die Synchronisation folgt danach"
+
 msgid "Action Needed"
 msgstr "Handlung erforderlich"
 

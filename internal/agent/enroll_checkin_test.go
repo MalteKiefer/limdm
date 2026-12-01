@@ -46,7 +46,7 @@ url=https://example.org/repo/
 	if err := os.WriteFile(filepath.Join(home, ".local/share/flatpak/repo/config"), []byte(cfg), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := remoteFilter(flatpakRepoConfig(&api.Account{Home: home}), "flathub"); got != "/etc/flatpak/limdm-flathub.filter" {
+	if got := remoteFilter(flatpakRepoConfig(&api.Account{Home: home, UID: os.Getuid()}), "flathub"); got != "/etc/flatpak/limdm-flathub.filter" {
 		t.Fatalf("user installation: %q", got)
 	}
 	if flatpakRepoConfig(&api.Account{Home: filepath.Join(home, "missing")}) != "" {

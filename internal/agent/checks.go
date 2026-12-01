@@ -38,7 +38,7 @@ type check struct {
 // CatalogVersion identifies the check catalog and its framework mapping. It
 // is reported with every result; raise it whenever a check, its level or a
 // reference changes, so evidence can be tied to the mapping it was made with.
-const CatalogVersion = "2026.12.2"
+const CatalogVersion = "2026.12.3"
 
 // cisBenchmark is the benchmark edition the CIS recommendation numbers refer
 // to. The titles are shared by the Debian and RHEL family benchmarks, whose
@@ -130,8 +130,9 @@ var catalog = []check{
 		Refs: refs(l(bsiClient, bsiLinux), l("A.8.20"), "4.1.1 Ensure a single firewall configuration utility is in use", "4.2.3 Ensure ufw service is enabled"),
 		Run:  runFirewall, Fix: fixFirewall},
 	{ID: "mac.enabled", Title: "Mandatory access control is enabled (AppArmor/SELinux)", Level: 1,
-		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiMAC), l("A.8.7", "A.8.9"), "1.3.1.1 Ensure AppArmor is installed", "1.3.1.2 Ensure AppArmor is enabled in the bootloader configuration"),
-		Run:  runMACEnabled},
+		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiMAC), l("A.8.7", "A.8.9"), "1.3.1.1 Ensure AppArmor is installed", "1.3.1.2 Ensure AppArmor is enabled in the bootloader configuration",
+			"1.3.1.3 Ensure all AppArmor Profiles are in enforce or complain mode"),
+		Run: runMACEnabled},
 	{ID: "mac.enforcing", Title: "Mandatory access control is enforcing", Level: 2,
 		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiMAC), l("A.8.7", "A.8.9"), "1.3.1.4 Ensure all AppArmor profiles are enforcing"),
 		Run:  runMACEnforcing},
@@ -168,17 +169,21 @@ var catalog = []check{
 		Refs: refs(l(bsiLinux), l("A.8.9"), "1.5.2 Ensure ptrace_scope is restricted")},
 	{ID: "kernel.coredumps", Title: "Core dumps are restricted", Level: 1, Group: "sysctl",
 		KV:   map[string]string{"fs.suid_dumpable": "0"},
-		Refs: refs(l(bsiLinux), l("A.8.9", "A.8.12"), "1.5.3 Ensure core dumps are restricted")},
+		Refs: refs(l(bsiLinux), l("A.8.9", "A.8.12"), "1.5.3 Ensure core dumps are restricted", "1.5.5 Ensure Automatic Error Reporting is not enabled")},
 	{ID: "kernel.dmesg", Title: "Kernel log and pointers are restricted", Level: 2, Group: "sysctl",
 		KV:   map[string]string{"kernel.dmesg_restrict": "1", "kernel.kptr_restrict": "2"},
 		Refs: refs(l(bsiLinux), l("A.8.9"))},
 	// kernel.kexec_load_disabled is left out: it holds until reboot and
-	// blocks kdump; user namespaces stay too, Flatpak and browsers need them
+	// blocks kdump; user namespaces stay too, Flatpak and browsers need them.
+	// Ubuntu's AppArmor mediation of unprivileged user namespaces keeps
+	// those working through profiles; the keys exist only on its kernels
+	// and are skipped elsewhere.
 	{ID: "kernel.selfprotect", Title: "Kernel self protection settings are enabled", Level: 2, Group: "sysctl",
 		KV: map[string]string{
 			"dev.tty.ldisc_autoload": "0", "net.core.bpf_jit_harden": "2", "kernel.unprivileged_bpf_disabled": "1",
 			"fs.protected_fifos": "1", "fs.protected_regular": "2", "fs.protected_symlinks": "1", "fs.protected_hardlinks": "1",
 			"kernel.sysrq": "0",
+			"kernel.apparmor_restrict_unprivileged_userns": "1", "kernel.apparmor_restrict_unprivileged_unconfined": "1",
 		},
 		Refs: refs(l(bsiLinux), l("A.8.9"))},
 	{ID: "net.forwarding", Title: "IP forwarding is disabled", Level: 1, Group: "sysctl",
@@ -543,7 +548,7 @@ func fixSysctl(a *Agent) error {
 	if a.groupHas("sysctl", "fs.suid_dumpable") {
 		_, e1 := writeIfChanged("/etc/security/limits.d/60-limdm.conf", managedHeader+"* hard core 0\n", 0o644)
 		_, e2 := writeIfChanged("/etc/systemd/coredump.conf.d/60-limdm.conf", managedHeader+"[Coredump]\nStorage=none\nProcessSizeMax=0\n", 0o644)
-		err = errors.Join(err, e1, e2)
+		err = errors.Join(err, e1, e2, disableApport())
 	}
 	return err
 }
@@ -880,14 +885,22 @@ func runOSSupported(a *Agent) (string, string) {
 			return fail, "the running kernel " + pkg + " is no longer in the repositories (end of life series), install a supported one"
 		}
 	}
-	min, ok := a.pol.MinOSVersion[a.host.ID]
-	if !ok {
-		return pass, a.host.Name + " (no minimum version declared)"
+	eolStatus, eolNote := a.host.osEOL(time.Now())
+	if eolStatus == fail {
+		return fail, eolNote
 	}
-	if api.CompareVersions(a.host.Version, min) < 0 {
+	min, ok := a.pol.MinOSVersion[a.host.ID]
+	if ok && api.CompareVersions(a.host.Version, min) < 0 {
 		return fail, fmt.Sprintf("%s is below the minimum %s", a.host.Version, min)
 	}
-	return pass, a.host.Name
+	detail := a.host.Name
+	if !ok {
+		detail += " (no minimum version declared)"
+	}
+	if eolNote != "" {
+		detail += ", " + eolNote
+	}
+	return pass, detail
 }
 
 func runSecurityUpdates(a *Agent) (string, string) {
@@ -911,7 +924,8 @@ func runSecurityUpdates(a *Agent) (string, string) {
 const flatpakSystemRepoConfig = "/var/lib/flatpak/repo/config"
 
 // runPackageSignatures fails when an enabled package source installs
-// packages without a signature check: apt trusted=yes, rpm without
+// packages without a signature check: apt trusted=yes or allow-insecure
+// (per source or globally in apt.conf), rpm without
 // gpgcheck, a pacman repository without PackageRequired, a Flatpak remote
 // with gpg-verify=false. pacman's LocalFileSigLevel (Optional by default,
 // for pacman -U of local files) is left alone.
@@ -924,6 +938,12 @@ func runPackageSignatures(a *Agent) (string, string) {
 	}
 	for _, name := range flatpakUnverified(readFile(flatpakSystemRepoConfig)) {
 		bad = append(bad, "flatpak remote "+name)
+	}
+	if a.host.family == "debian" && hasCmd("apt-config") {
+		out, _ := sh("apt-config", "dump")
+		for _, k := range aptUnverifiedConfig(out) {
+			bad = append(bad, "apt "+k+" is on")
+		}
 	}
 	if len(bad) == 0 {
 		return pass, "every enabled package source verifies signatures"
@@ -1048,6 +1068,9 @@ func runFirewall(a *Agent) (string, string) {
 		out, _ := sh("ufw", "status", "verbose")
 		if _, pol := parseUFWStatus(out); pol.In != "deny" && pol.In != "reject" {
 			return fail, "ufw active, but its default for incoming traffic is " + firstNonEmpty(pol.In, "unknown") + " (deny required)"
+		}
+		if added, _ := sh("ufw", "show", "added"); len(ufwExposure(added)) > 0 {
+			return fail, "ufw lets unsolicited inbound traffic in: " + strings.Join(ufwExposure(added), ", ")
 		}
 		if ufwSkipsIPv6(readFile(ufwDefaults), readFile(ifInet6)) {
 			return fail, "ufw active, but IPV6 is not yes in " + ufwDefaults + ": inbound IPv6 is not filtered"
@@ -1184,6 +1207,9 @@ func (a *Agent) applyFirewall() error {
 
 func runMACEnabled(a *Agent) (string, string) {
 	if readTrim("/sys/module/apparmor/parameters/enabled") == "Y" {
+		if gaps := appArmorGaps(); len(gaps) > 0 {
+			return fail, "AppArmor enabled, but " + strings.Join(gaps, ", ")
+		}
 		return pass, "AppArmor enabled"
 	}
 	if exists("/sys/fs/selinux/enforce") {
@@ -1209,6 +1235,9 @@ func runMACEnforcing(a *Agent) (string, string) {
 		return fail, "SELinux permissive"
 	}
 	if readTrim("/sys/module/apparmor/parameters/enabled") == "Y" {
+		if exists(apparmorProfiles) {
+			return appArmorEnforcing(readFile(apparmorProfiles))
+		}
 		if !hasCmd("aa-status") {
 			return fail, "AppArmor enabled, enforcement unknown: aa-status missing (install the AppArmor utilities)"
 		}
@@ -1221,18 +1250,41 @@ func runMACEnforcing(a *Agent) (string, string) {
 	return fail, "no mandatory access control enabled"
 }
 
-func runSecureBoot(a *Agent) (string, string) {
-	b, err := os.ReadFile("/sys/firmware/efi/efivars/SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+// efivarsDir holds the UEFI variables; a variable for tests.
+var efivarsDir = "/sys/firmware/efi/efivars"
+
+// efiFlag reads a one byte UEFI variable after its 4 byte attribute header:
+// set is true for value 1, ok is false when the variable is missing.
+func efiFlag(name string) (set, ok bool) {
+	b, err := os.ReadFile(filepath.Join(efivarsDir, name))
 	if err != nil {
-		if !exists("/sys/firmware/efi") {
+		return false, false
+	}
+	return len(b) >= 5 && b[4] == 1, true
+}
+
+// runSecureBoot also reads shim's MokSBStateRT: after mokutil
+// --disable-validation shim boots anything and the kernel treats Secure
+// Boot as off (no lockdown, no forced module signatures) although the
+// firmware variable still says enabled.
+func runSecureBoot(a *Agent) (string, string) {
+	on, ok := efiFlag("SecureBoot-8be4df61-93ca-11d2-aa0d-00e098032b8c")
+	if !ok {
+		if !exists(filepath.Dir(efivarsDir)) {
 			return fail, "not booted with UEFI"
 		}
 		return fail, "Secure Boot state unreadable"
 	}
-	if len(b) >= 5 && b[4] == 1 {
-		return pass, "Secure Boot is enabled"
+	if !on {
+		if setup, _ := efiFlag("SetupMode-8be4df61-93ca-11d2-aa0d-00e098032b8c"); setup {
+			return fail, "Secure Boot disabled, the firmware is in setup mode (no platform key enrolled)"
+		}
+		return fail, "Secure Boot disabled"
 	}
-	return fail, "Secure Boot disabled"
+	if insecure, _ := efiFlag("MokSBStateRT-605dab50-e046-4300-abb6-3dd810dd8b23"); insecure {
+		return fail, "Secure Boot is enabled in the firmware, but shim validation is disabled (mokutil --enable-validation)"
+	}
+	return pass, "Secure Boot is enabled"
 }
 
 func shadowEntries() [][]string {
@@ -1303,10 +1355,7 @@ func runAdmins(a *Agent) (string, string) {
 			allowed[u.Username] = true
 		}
 	}
-	sudoers := readFile("/etc/sudoers")
-	for _, f := range sudoersFiles() {
-		sudoers += "\n" + readFile(f)
-	}
+	sudoers := sudoersText(sudoersWalk(sudoersMains()...))
 	var extra []string
 	for _, m := range sudoAdmins(readFile("/etc/passwd"), readFile("/etc/group"), sudoers, a.host.adminGroup()) {
 		if !allowed[m] {
@@ -1663,52 +1712,76 @@ var (
 	sudoLogfile = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*[\s,]logfile\s*=`)
 )
 
-func sudoDefaults() string {
-	s := readFile("/etc/sudoers")
-	for _, f := range sudoersFiles() {
-		s += "\n" + readFile(f)
-	}
-	return s
-}
+// sudoDefaults is the policy the sudo command reads: its main file and
+// what that includes.
+func sudoDefaults() string { return sudoersText(sudoersWalk(sudoersMain())) }
 
 func runSudoLog(a *Agent) (string, string) {
 	if !hasCmd("sudo") && !exists("/etc/sudoers") {
 		return na, "sudo not installed"
 	}
-	s := sudoDefaults()
+	rs := sudoIsRS()
+	miss := sudoLogMissing(sudoDefaults(), readFile(sudoLimdm), rs)
+	if !rs && sudoLogrotateMissing() {
+		miss = append(miss, "rotation of "+sudoLogFile)
+	}
+	if len(miss) > 0 {
+		return fail, "missing: " + strings.Join(miss, ", ")
+	}
+	if rs {
+		return pass, "sudo-rs logs every command to syslog (the journal)"
+	}
+	return pass, ""
+}
+
+// sudoLogMissing lists what the sudo policy s lacks; own is LiMDM's drop-in.
+// sudo-rs logs through syslog only and rejects logfile and loglinelen, so
+// for it only use_pty counts and own must not carry those settings.
+func sudoLogMissing(s, own string, rs bool) []string {
 	var miss []string
+	if rs {
+		// use_pty is the sudo-rs default
+		if sudoNoPTY.MatchString(s) {
+			miss = append(miss, "use_pty")
+		}
+		if strings.HasPrefix(own, managedHeader) && own != sudoLimdmFor(true) {
+			miss = append(miss, "sudo-rs compatible "+sudoLimdm)
+		}
+		return miss
+	}
 	if !sudoUsePTY.MatchString(s) || sudoNoPTY.MatchString(s) {
 		miss = append(miss, "use_pty")
 	}
 	if !sudoLogfile.MatchString(s) {
 		miss = append(miss, "logfile")
 	}
-	if sudoLogrotateMissing() {
-		miss = append(miss, "rotation of "+sudoLogFile)
-	}
 	// LiMDM's own file of older versions wraps sudo.log at 80 columns:
 	// the remediation rewrites it
-	if own := readFile(sudoLimdm); strings.HasPrefix(own, managedHeader) && !sudoNoWrap.MatchString(own) {
+	if strings.HasPrefix(own, managedHeader) && !sudoNoWrap.MatchString(own) {
 		miss = append(miss, "loglinelen=0")
 	}
-	if len(miss) > 0 {
-		return fail, "missing: " + strings.Join(miss, ", ")
-	}
-	return pass, ""
+	return miss
 }
 
 const sudoLimdm = "/etc/sudoers.d/60-limdm"
 
 var sudoNoWrap = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*[\s,]loglinelen\s*=\s*0\b`)
 
-// sudoLimdmContent keeps each sudo.log event on one line (loglinelen=0):
-// wrapped continuation lines ship without context and split key=value
-// pairs that masking needs on one line.
-const sudoLimdmContent = managedHeader + "Defaults use_pty\nDefaults logfile=\"" + sudoLogFile + "\"\nDefaults loglinelen=0\n"
+// sudoLimdmFor is LiMDM's sudo drop-in. It keeps each sudo.log event on one
+// line (loglinelen=0): wrapped continuation lines ship without context and
+// split key=value pairs that masking needs on one line. sudo-rs gets
+// use_pty only, it rejects logfile and loglinelen.
+func sudoLimdmFor(rs bool) string {
+	if rs {
+		return managedHeader + "Defaults use_pty\n"
+	}
+	return managedHeader + "Defaults use_pty\nDefaults logfile=\"" + sudoLogFile + "\"\nDefaults loglinelen=0\n"
+}
 
 func fixSudoLog(a *Agent) error {
 	const f = sudoLimdm
-	content := sudoLimdmContent
+	rs := sudoIsRS()
+	content := sudoLimdmFor(rs)
 	tmp := f + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o440); err != nil { //nolint:gosec // sudoers mode, readable by root only
 		return err
@@ -1719,6 +1792,9 @@ func fixSudoLog(a *Agent) error {
 	}
 	if err := os.Rename(tmp, f); err != nil {
 		return err
+	}
+	if rs {
+		return nil
 	}
 	return writeSudoLogrotate()
 }

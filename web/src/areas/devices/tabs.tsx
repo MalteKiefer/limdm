@@ -385,7 +385,15 @@ function Apps({ d }: { d: DeviceDetail }) {
           cols={[{ label: 'Snap' }, { label: t('devices.sw.version') }, { label: t('devices.sw.publisher') }, { label: t('devices.sw.notes') }, ...(admin ? [{ label: '' }] : [])]}
           rows={(inv.snaps ?? []).map((s) => ({
             key: s.name,
-            cells: [mono(s.name), mono(s.version), s.publisher, <span className="text-muted">{s.notes}</span>, ...(admin ? [['base', 'snapd', 'core'].includes(s.notes) ? <span className="text-muted">{t('devices.sw.system')}</span> : rm('snap', s.name)] : [])],
+            cells: [
+              mono(s.name),
+              <span className="font-mono text-meta">
+                {s.version}
+                {s.revision && <span className="text-muted"> ({s.revision}{s.tracking ? `, ${s.tracking}` : ''})</span>}
+                {s.refresh_version && <span className="text-warn"> → {s.refresh_version}</span>}
+              </span>,
+              `${s.publisher}${s.validation === 'verified' ? ' ✓' : s.validation === 'starred' ? ' ✪' : ''}`,
+              <span className="text-muted">{s.notes}</span>, ...(admin ? [['base', 'snapd', 'core'].includes(s.notes) ? <span className="text-muted">{t('devices.sw.system')}</span> : rm('snap', s.name)] : [])],
           }))}
         />
       </Card>

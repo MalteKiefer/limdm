@@ -19,6 +19,10 @@ func TestLocalInstallNoSystemUpgrade(t *testing.T) {
 			t.Errorf("%s: %s", family, cmd)
 		}
 	}
+	// a new Recommends must not change PAM or the firewall during the update
+	if cmd := strings.Join(localInstall("debian", "p"), " "); !strings.Contains(cmd, "--no-install-recommends") {
+		t.Errorf("debian: %s", cmd)
+	}
 }
 
 // The token file must be root's own (here: the test user's) regular file;

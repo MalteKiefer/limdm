@@ -4,7 +4,10 @@ import (
 	"context"
 	"net"
 	"os"
+	"runtime"
 	"strconv"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -33,6 +36,82 @@ func trackCycle() func() {
 	return func() { cycleStart.Store(nil) }
 }
 
+// A cycle that runs longer than slowCycle is noted with the agent functions
+// it waits in (slowCycleFile), and reported as an event when it ends or,
+// after the watchdog restarted a hung agent, when the next cycle starts:
+// otherwise the console only sees a device that stopped checking in.
+const (
+	slowCycle     = 30 * time.Minute
+	slowCycleFile = stateDir + "/slow-cycle"
+)
+
+var slowMu sync.Mutex
+
+// trackCycle is trackCycle with the slow cycle report.
+func (a *Agent) trackCycle() func() {
+	a.reportSlowCycle() // a cycle before a restart
+	end := trackCycle()
+	return func() {
+		end()
+		a.reportSlowCycle()
+	}
+}
+
+func (a *Agent) reportSlowCycle() {
+	slowMu.Lock()
+	defer slowMu.Unlock()
+	b, err := os.ReadFile(slowCycleFile)
+	if err != nil {
+		return
+	}
+	_ = os.Remove(slowCycleFile)
+	if took, where, ok := strings.Cut(string(b), "\t"); ok {
+		a.event("a check in cycle ran for %s, waiting in %s", took, where)
+	}
+}
+
+// noteSlowCycle saves how long the running cycle has taken and where it
+// waits, once it runs longer than slowCycle.
+func noteSlowCycle(start *time.Time) {
+	if start == nil || time.Since(*start) < slowCycle {
+		return
+	}
+	buf := make([]byte, 1<<20)
+	where := stackWhere(string(buf[:runtime.Stack(buf, true)]))
+	slowMu.Lock()
+	defer slowMu.Unlock()
+	if cycleStart.Load() == start { // not ended meanwhile
+		took := strconv.Itoa(int(time.Since(*start).Minutes())) + " min"
+		_ = os.WriteFile(slowCycleFile, []byte(took+"\t"+where), 0o600)
+	}
+}
+
+// stackWhere names the innermost agent functions of the cycle goroutine in
+// a runtime.Stack dump of all goroutines.
+func stackWhere(stack string) string {
+	const pkg = "github.com/maltekiefer/limdm/internal/agent."
+	for _, g := range strings.Split(stack, "\n\n") {
+		if !strings.Contains(g, "\n"+pkg+"(*Agent).cycle(") {
+			continue
+		}
+		var frames []string
+		for _, l := range strings.Split(g, "\n") {
+			fn, ok := strings.CutPrefix(l, pkg)
+			if !ok {
+				continue
+			}
+			if i := strings.LastIndexByte(fn, '('); i > 0 {
+				fn = fn[:i]
+			}
+			if frames = append(frames, fn); len(frames) == 3 {
+				break
+			}
+		}
+		return strings.Join(frames, " < ")
+	}
+	return "unknown"
+}
+
 // cycleHealthy: no cycle runs, or it runs shorter than hungCycle.
 func cycleHealthy(start *time.Time) bool {
 	return start == nil || time.Since(*start) < hungCycle
@@ -54,11 +133,9 @@ func sdNotify(msg string) error {
 	return err
 }
 
-// heartbeat turns the watchdog on and pings it while the agent works.
+// heartbeat turns the watchdog on and pings it while the agent works, and
+// notes a slow cycle (also outside systemd, where sdNotify does nothing).
 func heartbeat(ctx context.Context) {
-	if os.Getenv("NOTIFY_SOCKET") == "" {
-		return
-	}
 	_ = sdNotify("WATCHDOG=1\nWATCHDOG_USEC=" + strconv.FormatInt(heartbeatTimeout.Microseconds(), 10))
 	t := time.NewTicker(heartbeatTimeout / 3)
 	defer t.Stop()
@@ -68,7 +145,9 @@ func heartbeat(ctx context.Context) {
 			return
 		case <-t.C:
 		}
-		if cycleHealthy(cycleStart.Load()) {
+		start := cycleStart.Load()
+		noteSlowCycle(start)
+		if cycleHealthy(start) {
 			_ = sdNotify("WATCHDOG=1")
 		}
 	}

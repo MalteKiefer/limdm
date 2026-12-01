@@ -9,6 +9,7 @@ export type Inventory = Partial<{
   os_codename: string
   os_product: string
   proxmox: { version: string; node: string; cluster?: string }
+  ubuntu_pro?: { attached: boolean; services?: string[] }
   kernel: string
   arch: string
   cpu: string
@@ -32,7 +33,7 @@ export type Inventory = Partial<{
   repos: { type: string; name: string; url: string; suites: string; components: string; enabled: boolean; signed: boolean; check?: 'pinned' | 'global' | 'metadata' | 'none'; file: string }[]
   flatpaks: { id: string; name?: string; version?: string; branch?: string; origin?: string; installation: string }[]
   flatpak_remotes: { name: string; url: string; title?: string; installation: string; disabled?: boolean }[]
-  snaps: { name: string; version: string; publisher: string; notes: string }[]
+  snaps: { name: string; version: string; publisher: string; notes: string; revision?: string; tracking?: string; validation?: 'verified' | 'starred'; refresh_version?: string; refresh_revision?: string }[]
   appimages: { path: string; owner: string; size_mb: number }[]
   certificates: { name: string; status?: 'installed' | 'missing' | 'unmanaged'; subject: string; issuer: string; not_before: string; not_after: string; sha256: string }[]
   apps: { id: string; installed: boolean; via?: string; error?: string }[]

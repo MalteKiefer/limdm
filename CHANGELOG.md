@@ -4,6 +4,84 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.33.0 (2026-12-01)
+
+This release fixes the findings of a third live audit of the agent (0.32.0), this time on Ubuntu 26.10 GNOME: installation and enrollment, software and snaps, hardening with sudo-rs, network with netplan, remote management, observability and local attack surface. Every finding was confirmed by an independent review. Sign in (PAM and SSO) was not part of this audit.
+
+### Security
+- A local user can no longer stall the agent's check in with a FIFO or a device link in place of ~/.pam_environment or ~/.config/environment.d files: the agent reads them non blocking, below the home only and as regular files only.
+- Reads of a user's Flatpak repository config and keyring no longer block on a FIFO or follow a device link.
+- Tamper reports that claim a console release are marked in the console when the server never delivered an uninstall release to the device, and a forged release file on the device is removed and reported.
+- Moving /etc/limdm/device.pem away no longer counts as a never enrolled device: removal, release, re-enrollment and the watchdog still require the console release, and the missing key is reported.
+- Security only update runs now also upgrade osquery from its own repository, so the inventory tool that runs as root gets its fixes.
+- install-agent.sh verifies and installs a private root owned copy of the package, so a package directory writable by others can no longer swap the file between the checksum check and the install.
+- The remote shell root guard and accounts.admins now see sudo rights granted in /etc/sudoers-rs.
+- sudo, su, pkexec and passwd lines that users trigger always ship as security lines. A single user flooding the journal can use at most half of the daily log quota, so file, container and root lines keep shipping.
+
+### Added
+- The tamper check now also covers the Debian removal script and verifies the agent's packaged binaries with dpkg or rpm, so an edited prerm or a wrapper binary is reported.
+- The watchdog now detects resource limits written directly into the agent's cgroup (cpu.max, pids.max, memory.max, memory.high), restores the unit's values and reports it as tampering.
+- Read only software stores now cover snapd's polkit actions, so stores_read_only holds on Ubuntu as well.
+- os.supported warns in its detail 30 days before a Debian or Ubuntu release reaches its end of life.
+- kernel.selfprotect now also checks and enforces Ubuntu's AppArmor restriction of unprivileged user namespaces.
+- The snap inventory reports pending refreshes from the store, so outdated snaps such as Firefox are visible per device.
+- The diagnostics bundle includes the unattended-upgrades log, the apt terminal log and the snap change history.
+- The inventory and device header show the Ubuntu Pro state: attached or not, and the enabled services (esm-infra, esm-apps, livepatch).
+
+### Fixed
+- A check in cycle that runs longer than 30 minutes is now reported to the console with the step it waits in, also when the watchdog had to restart the agent.
+- A post update restart cancelled at the device with shutdown -c is now scheduled again for the planned time and reported to the console.
+- The desktop helper autostart file in /etc/xdg/autostart is now a config file, so local edits such as Hidden=true survive agent updates.
+- On Ubuntu and Debian, update runs that stop for battery power, a metered connection or a package manager lock are deferred and retried 15 minutes later in the window, with no problem raised. The full updates (apt-get) path now also waits for AC power.
+- CVE findings on Debian and Ubuntu now cover only the packages of the running kernel ABI, so leftover old kernel packages no longer create findings that updates never clear.
+- The software catalog no longer reports an app as installed because of an Ubuntu transitional snap package; it checks the snap itself.
+- Catalog apps installed as snaps (for example Firefox on Ubuntu) now show as installed and can be removed from the catalog. On Ubuntu without Flatpak, catalog installs try the distribution package first.
+- logging.sudo now passes with sudo-rs (Ubuntu 25.10 and later). The remediation writes only settings sudo-rs accepts, which ends the failing visudo retry on every cycle.
+- mac.enforcing names the AppArmor profiles in complain mode and fails when no profile is loaded.
+- Snap inventory stores the publisher correctly (no stray asterisk) with its verified or starred status, plus revision, tracking channel and any refresh the store offers, and the console shows them.
+- The disk inventory keeps the NVMe system disk and its SMART health when a USB stick, SD card or second disk is attached on devices with osquery.
+- Account last login and source host are filled from the journal (logind sessions and sshd logins) on systems without lastlog or wtmp, such as Ubuntu 26.04 and later.
+- Lenovo devices report the same model name (for example ThinkPad E14 Gen 4) with and without osquery, not the machine type.
+- OpenVPN profiles on Ubuntu (netplan backend) are now imported once: duplicates are no longer created every cycle, removed profiles are deleted from netplan, and inline keys used by netplan connections stay in place.
+- Outbound deny now allows NTS key exchange (4460/tcp), so chrony keeps syncing time with Ubuntu's default NTS pools.
+- A declared SSH Port or ListenAddress now applies on systems with socket activated SSH (Ubuntu 22.10 and newer) without a reboot.
+- A declared proxy now also applies to snapd, so snap refresh works behind a mandatory proxy; removing the declaration unsets it.
+- Package transactions (flatpak, pacman, apk, zypper) now run with the declared proxy.
+- New declarations are now applied within a minute even if a quick check in for commands happens in between.
+- The certificate inventory and 'limdm certificates' show a CA as missing until the trust store rebuild has succeeded.
+- IT messages no longer put their text in the process list: the desktop notification only announces the message, the dialog shows it, and texts starting with a dash no longer break notifications.
+- An idle desktop tray no longer makes the agent start loginctl processes every 15 seconds: session checks for status requests are cached longer and batched.
+- A failed script without a shebang line now explains in its error output that it ran with dash or another non bash /bin/sh, so mixed results across distributions are easy to trace.
+- limdm info and the desktop app no longer show the OS version twice (for example 'Ubuntu 26.10 26.10').
+- Checking who is asking the agent now costs two loginctl calls per request instead of one per session of the user.
+
+### Changed
+- **Breaking**: The uninstall release is now the signed console command itself; a hand made or touched /var/lib/limdm/uninstall-allowed no longer allows removal, release or re-enrollment, and a release issued before this update must be sent again.
+- **Breaking**: limdm-agent release with LIMDM_PACKAGE_RELEASE set now also needs the console release on an enrolled device; without it the release is refused and reported, so IT locks and lost mode stay.
+- **Breaking**: install.sh falls back to GNU wget when curl is missing, so enrollment works on a stock Ubuntu Desktop; the console's install command now picks curl or wget itself.
+- **Breaking**: the deb and rpm packages only recommend osquery, so a plain apt, dnf or zypper install works without the osquery repository; the agent sets up the repository and installs osquery in its first cycle.
+- **Breaking**: Debian agent self updates and console deb artifacts install without Recommends, and the self update refreshes the package lists first, so a new dependency no longer fails on stale lists.
+- **Breaking**: Retiring a device or removing the agent package now turns Ubuntu's unattended-upgrades back on and removes LiMDM's snap refresh hold or timer, so the device keeps getting updates after it leaves management.
+- **Breaking**: With snap_refresh set to hold, OS update runs now refresh snaps such as Firefox in their window and ring, and LiMDM sets the hold or timer again if it was changed on the device.
+- **Breaking**: On Debian and Ubuntu, an OS update run that leaves security updates pending (because of local unattended-upgrades settings or kept back packages) is now recorded as failed and lists those packages, so updates.security no longer passes on it.
+- **Breaking**: Read only software stores now also block snap installs from Ubuntu App Center and snap install for non-root users, as well as PackageKit downgrade, reinstall, signing key trust and offline updates.
+- **Breaking**: The console's Update now command also refreshes snaps, and its result includes the snap output.
+- **Breaking**: os.supported now fails on Debian and Ubuntu releases past their end of security support, using the distro-info-data tables on the device. Ubuntu ESM dates count only when Ubuntu Pro is attached.
+- **Breaking**: packages.signatures now fails for apt sources with allow-insecure, allow-weak or allow-downgrade-to-insecure (one line and deb822 format).
+- **Breaking**: packages.signatures now fails when apt.conf turns off signature checks globally (AllowUnauthenticated, AllowInsecureRepositories, AllowWeakRepositories, AllowDowngradeToInsecureRepositories).
+- **Breaking**: The sudo compliance checks also read /etc/sudoers-rs, which sudo-rs uses in place of /etc/sudoers, and follow the include lines. accounts.sudo_auth fails when /etc/sudoers-rs does not include /etc/sudoers.d.
+- **Breaking**: kernel.coredumps now fails while core_pattern pipes crashes to apport or another helper. On Ubuntu the remediation turns off apport and whoopsie (CIS 1.5.5).
+- **Breaking**: boot.secureboot now fails when shim validation is disabled (mokutil --disable-validation). The detail also names firmware setup mode.
+- **Breaking**: firmware.updates now fails while fwupd has no current LVFS metadata (never downloaded or older than 14 days), and the remediation downloads it.
+- **Breaking**: mac.enabled now fails when AppArmor has no profile loaded in enforce or complain mode, or when apparmor.service is disabled.
+- **Breaking**: Log shipping now includes root journal lines that remote scripts and the support shell write (useradd, sudo, runuser, systemctl and so on). Only lines the agent binary writes itself are still filtered, so admin actions show up in the central log.
+- **Breaking**: With journald shipping on, a /var/log pattern no longer ships the rsyslog copies of the journal (auth.log, kern.log, syslog, ufw.log, messages, secure and similar), so lines stop arriving two or three times and forged sshd lines in auth.log are gone. Name a file explicitly to ship it anyway.
+- **Breaking**: Journal shipping no longer includes the desktop and application lines of user sessions (uid 1000 and up) unless the new logging option user_journals is on. The security lines of users (sudo, su, sshd) still ship.
+- **Breaking**: On Ubuntu, managed WiFi, EAP and WireGuard profiles that NetworkManager moved to netplan after a local change are reset to the declaration, so PSK changes and profile removal apply again. Local edits to managed profiles no longer survive.
+- **Breaking**: firewall.active now fails on ufw when a rule allows inbound traffic from anywhere on every port, a whole protocol or a port range wider than 1024 ports.
+- **Breaking**: Declared NTP servers now replace Ubuntu's default NTS pools and win over DHCP time sources instead of only being added next to them.
+- **Breaking**: Tray, desktop app and limdm info now warn when the device has not synced for three check in intervals, and Sync Now (and limdm sync, which now exits non zero) reports that the agent is still busy instead of success when a cycle has been running for minutes.
+
 ## 0.32.0 (2026-12-01)
 
 This release fixes the findings of a second live audit of the agent (0.31.x) on a Manjaro GNOME device: regressions of 0.31.0, connectivity, software, hardening, network security, remote management and user experience, observability and local attack surface. Every finding was confirmed by an independent review. Sign in (PAM and SSO) was not part of this audit.

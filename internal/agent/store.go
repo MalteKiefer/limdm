@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"html"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -104,16 +103,17 @@ func (a *Agent) appState(app api.CatalogApp, flatpaks map[string]string) api.App
 				return st
 			}
 		case "package":
-			names := familyPackages(src, a.host.family)
-			if len(names) > 0 && a.host.isInstalled(names[0]) {
-				st.Installed, st.Via = true, "package"
-				return st
+			if names := familyPackages(src, a.host.family); len(names) > 0 {
+				if via := a.installedVia(names[0]); via != "" {
+					st.Installed, st.Via = true, via
+					return st
+				}
 			}
 		}
 	}
 	for _, d := range app.Detect {
-		if a.host.isInstalled(d) {
-			st.Installed, st.Via = true, "package"
+		if via := a.installedVia(d); via != "" {
+			st.Installed, st.Via = true, via
 			return st
 		}
 	}
@@ -151,7 +151,14 @@ func (a *Agent) catalogApp(id string) (api.CatalogApp, bool) {
 // installApp installs from the first source that works.
 func (a *Agent) installApp(app api.CatalogApp) error {
 	var errs []error
-	for _, src := range app.Sources {
+	sources := app.Sources
+	if preferPackages() {
+		sources = slices.Clone(sources)
+		slices.SortStableFunc(sources, func(x, y api.AppSource) int {
+			return strings.Compare(y.Kind, x.Kind) // package before flatpak
+		})
+	}
+	for _, src := range sources {
 		switch src.Kind {
 		case "flatpak":
 			if err := a.ensureRemote(src.RemoteOf()); err != nil {
@@ -193,7 +200,9 @@ func (a *Agent) installApp(app api.CatalogApp) error {
 }
 
 // removalSource is the source a removal of app takes: the first one
-// installed, with its packages for a package source.
+// installed, with its packages for a package source. A snap (kind "snap")
+// or a package found through a package or detect name comes with that
+// name only.
 func (a *Agent) removalSource(app api.CatalogApp, flatpaks map[string]string) (src api.AppSource, names []string, ok bool) {
 	for _, src := range app.Sources {
 		switch src.Kind {
@@ -202,22 +211,35 @@ func (a *Agent) removalSource(app api.CatalogApp, flatpaks map[string]string) (s
 				return src, nil, true
 			}
 		case "package":
-			if names := familyPackages(src, a.host.family); len(names) > 0 && a.host.isInstalled(names[0]) {
-				return src, names, true
+			names := familyPackages(src, a.host.family)
+			if len(names) == 0 {
+				continue
 			}
+			switch a.installedVia(names[0]) {
+			case "package":
+				return src, names, true
+			case "snap":
+				return api.AppSource{Kind: "snap"}, names[:1], true
+			}
+		}
+	}
+	for _, d := range app.Detect {
+		if via := a.installedVia(d); via != "" {
+			return api.AppSource{Kind: via}, []string{d}, true
 		}
 	}
 	return api.AppSource{}, nil, false
 }
 
-// removeApp removes what installed the app (system Flatpak or packages);
-// also are the additional packages the user confirmed.
+// removeApp removes what installed the app (system Flatpak, snap or
+// packages); also are the additional packages the user confirmed.
 func (a *Agent) removeApp(app api.CatalogApp, flatpaks map[string]string, also []string) error {
 	src, names, ok := a.removalSource(app, flatpaks)
 	if !ok {
 		return errors.New("installed outside the catalog sources; ask IT to remove it")
 	}
-	if src.Kind == "flatpak" {
+	switch src.Kind {
+	case "flatpak":
 		if flatpaks[src.Flatpak] != "system" {
 			return errors.New("installed by the user in their own Flatpak installation")
 		}
@@ -225,6 +247,12 @@ func (a *Agent) removeApp(app api.CatalogApp, flatpaks map[string]string, also [
 			return err
 		}
 		a.event("removed %s (Flatpak %s)", app.Name, src.Flatpak)
+		return nil
+	case "snap":
+		if _, err := run(30*time.Minute, "snap", "remove", "--", names[0]); err != nil {
+			return err
+		}
+		a.event("removed %s (snap %s)", app.Name, names[0])
 		return nil
 	}
 	more, err := a.host.removeConfirmed(also, names...)
@@ -243,8 +271,8 @@ func (a *Agent) removeApp(app api.CatalogApp, flatpaks map[string]string, also [
 func (a *Agent) removalCheck(app api.CatalogApp, also []string) *DesktopResponse {
 	accts, _ := nssAccounts()
 	apps, _ := flatpakInventory(accts)
-	_, names, _ := a.removalSource(app, installedFlatpaks(apps))
-	if len(names) == 0 {
+	src, names, _ := a.removalSource(app, installedFlatpaks(apps))
+	if src.Kind != "package" || len(names) == 0 {
 		return nil
 	}
 	if _, err := a.host.removeGuard(names, also); err != nil {
@@ -464,13 +492,7 @@ func flatpakRepoConfig(inst *api.Account) string {
 	if inst == nil {
 		return readFile("/var/lib/flatpak/repo/config")
 	}
-	f, err := os.OpenInRoot(inst.Home, ".local/share/flatpak/repo/config")
-	if err != nil {
-		return ""
-	}
-	defer f.Close()
-	b, _ := io.ReadAll(io.LimitReader(f, 1<<20))
-	return string(b)
+	return readUserFile(inst.Home, ".local/share/flatpak/repo/config", inst.UID)
 }
 
 // remoteFilter is the xa.filter of remote name in an OSTree repository
@@ -550,6 +572,16 @@ var storeLockActions = []string{
 	"org.freedesktop.packagekit.upgrade-system",
 	"org.freedesktop.packagekit.repair-system",
 	"org.freedesktop.packagekit.system-sources-configure",
+	"org.freedesktop.packagekit.package-downgrade",
+	"org.freedesktop.packagekit.package-reinstall",
+	"org.freedesktop.packagekit.system-trust-signing-key",
+	"org.freedesktop.packagekit.trigger-offline-update",
+	"org.freedesktop.packagekit.trigger-offline-upgrade",
+	// snapd: Ubuntu's App Center and snap install, connect and set as a user
+	"io.snapcraft.snapd.manage",
+	"io.snapcraft.snapd.manage-interfaces",
+	"io.snapcraft.snapd.manage-configuration",
+	"io.snapcraft.snapd.login",
 	"org.freedesktop.Flatpak.app-install",
 	"org.freedesktop.Flatpak.runtime-install",
 	"org.freedesktop.Flatpak.install-bundle",

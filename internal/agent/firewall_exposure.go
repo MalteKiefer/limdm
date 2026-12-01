@@ -153,3 +153,25 @@ func nftDropsInput(ruleset string) bool {
 	}
 	return drops["inet"] || drops["ip"] && drops["ip6"]
 }
+
+// ufwExposure lists the rules of `ufw show added` that let inbound traffic
+// in from anywhere on every port, a whole protocol or a wide port range.
+// Rules bound to an interface (Docker, VPN tunnels), a source network or
+// an application profile are the admin's deliberate openings.
+func ufwExposure(added string) []string {
+	var why []string
+	for _, r := range parseUFWAdded(added, nil) {
+		anywhere := r.From == "" || r.From == "0.0.0.0/0" || r.From == "::/0"
+		if r.Direction != "in" || r.Action != "allow" && r.Action != "limit" || !anywhere || r.Iface != "" || r.Service != "" {
+			continue
+		}
+		span := 0
+		for _, p := range strings.Split(r.Port, ",") { // "80,443" or "60000:61000"
+			span += portSpan(strings.ReplaceAll(p, ":", "-"))
+		}
+		if r.Port == "" || span > wideRange {
+			why = append(why, strings.TrimPrefix(r.Raw, "ufw "))
+		}
+	}
+	return why
+}

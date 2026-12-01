@@ -693,12 +693,12 @@ func dedupeFixes(ctx context.Context, tx pgx.Tx, cmp func(a, b string) int) erro
 // when its package changed or went away, and dropped when the package is
 // unchanged, because then the data was corrected and it never applied.
 func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
-	var osID, version, like, base, pendingErr string
+	var osID, version, like, base, pendingErr, kernel string
 	var pendingRaw []byte
 	// the row lock orders this against a check in of the same device
 	if err := tx.QueryRow(ctx, `SELECT `+osReleaseCols+`,
 		CASE WHEN jsonb_typeof(updates->'pending') = 'array' THEN updates->'pending' ELSE '[]' END,
-		coalesce(updates->>'pending_error', '') FROM devices WHERE id=$1 FOR UPDATE`, id).Scan(&osID, &version, &like, &base, &pendingRaw, &pendingErr); err != nil {
+		coalesce(updates->>'pending_error', ''), coalesce(inventory->>'kernel', '') FROM devices WHERE id=$1 FOR UPDATE`, id).Scan(&osID, &version, &like, &base, &pendingRaw, &pendingErr, &kernel); err != nil {
 		return err
 	}
 	var pkgs, cves, inst, fixed, sevs, vias []string
@@ -740,6 +740,9 @@ func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
 		var name, ver, srcVer, fpkg, cve, fix, sev string
 		if _, err := pgx.ForEachRow(rows, []any{&name, &ver, &srcVer, &fpkg, &cve, &fix, &sev}, func() error {
 			if fpkg != name && manjaroKernel.MatchString(name) && !sameKernelSeries(srcVer, fix) {
+				return nil
+			}
+			if (distro == "debian" || distro == "ubuntu") && otherKernelABI(name, kernel) {
 				return nil
 			}
 			if cmp(srcVer, fix) < 0 {

@@ -144,6 +144,15 @@ msgstr "Questo dispositivo è stato cancellato dall'IT e si riavvia o si spegne 
 msgid "No Connection to the Server"
 msgstr "Nessuna connessione al server"
 
+msgid "Status May Be Outdated"
+msgstr "Lo stato potrebbe non essere aggiornato"
+
+msgid "The agent has not reached the server for a long time. Contact IT if this persists."
+msgstr "L'agente non raggiunge il server da molto tempo. Contatta l'IT se il problema persiste."
+
+msgid "the agent is still busy with a running task, the sync follows when it ends"
+msgstr "l'agente è ancora occupato con un'attività in corso, la sincronizzazione seguirà al termine"
+
 msgid "Action Needed"
 msgstr "Azione necessaria"
 

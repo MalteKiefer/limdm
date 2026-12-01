@@ -42,7 +42,11 @@ func (h *host) ensureOsquery() error {
 	if h.family == "arch" || h.family == "alpine" {
 		return errors.New("osquery is not packaged for " + h.family + "; the native inventory is used")
 	}
-	if h.family == "debian" {
+	if h.family == "debian" && aptHasOsquerySource("/etc/apt") {
+		// set up already (Fleet, osquery's own docs): a second entry for the
+		// same URI with another Signed-By breaks every apt run
+		h.aptStale.Store(true)
+	} else if h.family == "debian" {
 		const key = "/etc/apt/keyrings/limdm-osquery.asc"
 		if _, err := writeIfChanged(key, osqueryKey, 0o644); err != nil {
 			return err
@@ -73,6 +77,43 @@ func (h *host) ensureOsquery() error {
 		}
 	}
 	return h.install("osquery")
+}
+
+// aptHasOsquerySource reports whether a source other than LiMDM's own
+// below dir (/etc/apt) already points at the osquery repository.
+func aptHasOsquerySource(dir string) bool {
+	files, _ := filepath.Glob(filepath.Join(dir, "sources.list.d", "*"))
+	for _, f := range append(files, filepath.Join(dir, "sources.list")) {
+		if filepath.Base(f) == "limdm-osquery.sources" {
+			continue
+		}
+		if b, err := os.ReadFile(f); err == nil && strings.Contains(string(b), "pkg.osquerypackages.com") {
+			return true
+		}
+	}
+	return false
+}
+
+// upgradeOsqueryLocked upgrades osquery on its own. It comes from its own
+// repository, which security only runs never cover (unattended-upgrades
+// allows the distribution's security origins, dnf and zypper follow
+// advisories the osquery repository does not publish), so the inventory
+// tool running as root would stay at its install version. The caller holds
+// pkgMu.
+func (h *host) upgradeOsqueryLocked() (string, error) {
+	if !hasOsquery() {
+		return "", nil
+	}
+	switch h.family {
+	case "debian":
+		return aptGet(time.Hour, "install", "--only-upgrade", "-y", "-q", "--no-install-recommends",
+			"-o", "DPkg::Lock::Timeout=900", "-o", "Dpkg::Options::=--force-confold", "osquery")
+	case "suse":
+		return zypper(time.Hour, "update", "osquery")
+	case "arch", "alpine":
+		return "", nil // no osquery package
+	}
+	return run(time.Hour, "dnf", "upgrade", "-y", "-q", "osquery")
 }
 
 // osq runs one query; osquery returns every column as a string.
@@ -143,7 +184,9 @@ func enrichFromOsquery(inv *api.Inventory) {
 	if r, err := osq("SELECT swap_total FROM memory_info"); err == nil && len(r) == 1 {
 		inv.SwapMB = atou(r[0]["swap_total"]) >> 20
 	}
-	if r, err := osq("SELECT name, model, size, block_size, type FROM block_devices WHERE parent = '' AND name NOT LIKE '/dev/loop%' AND name NOT LIKE '/dev/ram%' AND name NOT LIKE '/dev/zram%' AND name NOT LIKE '/dev/sr%'" +
+	// whole disks: no parent, or an NVMe namespace whose parent is the
+	// controller (/dev/nvme0), not a partition of /dev/nvme0n1
+	if r, err := osq("SELECT name, model, size, block_size, type FROM block_devices WHERE (parent = '' OR (parent LIKE '/dev/nvme%' AND parent NOT LIKE '/dev/nvme%n%')) AND name NOT LIKE '/dev/loop%' AND name NOT LIKE '/dev/ram%' AND name NOT LIKE '/dev/zram%' AND name NOT LIKE '/dev/sr%'" +
 		" AND name NOT LIKE '/dev/dm-%' AND name NOT LIKE '/dev/nbd%' AND name NOT LIKE '/dev/zd%' AND name NOT LIKE '/dev/mtdblock%' AND name NOT LIKE '/dev/fd%'"); err == nil && len(r) > 0 {
 		var disks []api.Disk
 		for _, d := range r {
@@ -153,10 +196,38 @@ func enrichFromOsquery(inv *api.Inventory) {
 			}
 			disks = append(disks, api.Disk{Name: d["name"], Model: strings.TrimSpace(d["model"]), SizeGB: gib(size), Type: diskType(d["name"])})
 		}
-		if disks != nil {
-			inv.Disks = disks
+		inv.Disks = mergeDisks(inv.Disks, disks)
+	}
+}
+
+// mergeDisks fills gaps of the native disk list (type, NVMe health and
+// removable media come from there) with osquery's model and size; osquery
+// replaces the list only when the native one is empty.
+func mergeDisks(native, osq []api.Disk) []api.Disk {
+	if len(native) == 0 {
+		return osq
+	}
+	for i := range native {
+		for _, o := range osq {
+			if o.Name == native[i].Name || o.Name == "/dev/"+native[i].Name {
+				native[i].Model = firstNonEmpty(native[i].Model, o.Model)
+				if native[i].SizeGB == 0 {
+					native[i].SizeGB = o.SizeGB
+				}
+			}
 		}
 	}
+	return native
+}
+
+// dmiModel is the model name from DMI. Lenovo puts the machine type
+// (21E30065GE) into product_name and the model (ThinkPad E14 Gen 4) into
+// product_version, as osquery reports it.
+func dmiModel(vendor, name, version string) string {
+	if strings.EqualFold(strings.TrimSpace(vendor), "LENOVO") && cleanDMI(version) != "" {
+		return cleanDMI(version)
+	}
+	return cleanDMI(name)
 }
 
 // cleanDMI drops the placeholders vendors leave in firmware fields.

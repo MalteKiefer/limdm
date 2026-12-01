@@ -31,6 +31,7 @@ const usage = `usage:
   limdm-agent recovery-key [--all] create and escrow LUKS recovery keys (asks for the passphrase)
   limdm-agent watchdog            used by limdm-watchdog.timer
   limdm-agent tamper-report MSG   queue a tamper event (package scripts)
+  limdm-agent removal-check       may the agent be removed: 0 no release needed, 3 released from the console (package scripts)
   limdm-agent release             undo source, hold and store changes (package removal, needs the console release)
   limdm-agent pam-auth            PAM helper for desktop OIDC login (called by pam_exec)
   limdm-agent pam-account         PAM account check of the desktop login (called by pam_exec)
@@ -104,7 +105,14 @@ func main() {
 		defer stop()
 		if !agent.Enrolled() {
 			if _, serr := os.Stat(agent.EnrollConfig); serr == nil {
-				if err = enrollWithBackoff(ctx, log, time.Minute, func() error { return agent.EnrollFromConfig(agent.EnrollConfig) }); err != nil {
+				enroll := func() error {
+					// an enrolled device whose key was moved away needs the release too
+					if err := agent.CheckReenroll(false); err != nil {
+						return err
+					}
+					return agent.EnrollFromConfig(agent.EnrollConfig)
+				}
+				if err = enrollWithBackoff(ctx, log, time.Minute, enroll); err != nil {
 					break
 				}
 				log.Info("enrolled from " + agent.EnrollConfig)
@@ -130,6 +138,9 @@ func main() {
 			os.Exit(1)
 		}
 		return
+	case "removal-check":
+		// package scripts: 0 no release needed, 3 released from the console
+		os.Exit(agent.RemovalCheck())
 	case "tamper-report":
 		err = agent.TamperReportWait(strings.Join(os.Args[2:], " "), 30*time.Second)
 	case "recovery-key":

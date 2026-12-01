@@ -418,8 +418,8 @@ func (c *logCollector) logFiles() []string {
 			if rotatedLog.MatchString(filepath.Base(m)) {
 				continue
 			}
-			if c.cfg.Journald && m == sudoLogFile {
-				continue // sudo logs every command to the journal too: shipped once (named explicitly, it ships)
+			if c.cfg.Journald && journalCopy(m) {
+				continue // a copy of journal lines: shipped once (named explicitly, it ships)
 			}
 			if fi, err := os.Lstat(m); err != nil || !fi.Mode().IsRegular() {
 				continue // directories, links and devices are never read
@@ -557,4 +557,16 @@ func plausible(t, now time.Time) time.Time {
 		return now
 	}
 	return t.UTC()
+}
+
+// journalCopies are the files of /var/log that rsyslog or syslog-ng fill
+// from the journal (Debian and Ubuntu, Fedora and RHEL, openSUSE) and sudo
+// writes besides its journal lines. With journald shipped a pattern skips
+// them: every line would ship two or three times, and the file copy loses
+// the _UID that tells a user's logger -t sshd from the real sshd.
+var journalCopies = []string{"sudo.log", "auth.log", "kern.log", "syslog", "user.log", "ufw.log", "daemon.log", "mail.log", "cron.log",
+	"messages", "secure", "maillog", "cron", "debug", "mail.err", "mail.warn", "mail.info", "lpr.log", "spooler", "firewalld"}
+
+func journalCopy(p string) bool {
+	return filepath.Dir(p) == "/var/log" && slices.Contains(journalCopies, filepath.Base(p))
 }

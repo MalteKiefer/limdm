@@ -39,7 +39,50 @@ func guardedFiles() map[string]string {
 		files[removeHookPath] = packaging.RemoveHook
 		files["/usr/lib/limdm/limdm-check-release.sh"] = packaging.CheckReleaseScript
 	}
+	// deb: the removal gate and its report live in the maintainer script
+	if exists(debPreRemove) {
+		files[debPreRemove] = packaging.PreRemoveScript
+	}
 	return files
+}
+
+const debPreRemove = "/var/lib/dpkg/info/limdm-agent.prerm"
+
+// packageVerify reports packaged files of the agent whose content changed or
+// that are missing (a binary replaced by a wrapper), as dpkg or rpm verify
+// them against the package's checksums.
+// ponytail: a check during a package upgrade may see the new binary before
+// the new checksums and report it once; reportOnce clears it on the next run.
+func packageVerify() []string {
+	var out string
+	switch {
+	case exists("/var/lib/dpkg/info/limdm-agent.md5sums") && hasCmd("dpkg"):
+		out, _ = run(2*time.Minute, "dpkg", "--verify", "limdm-agent")
+	case hasCmd("rpm"):
+		if _, err := run(30*time.Second, "rpm", "-q", "--quiet", "limdm-agent"); err != nil {
+			return nil
+		}
+		out, _ = run(2*time.Minute, "rpm", "-V", "--nomtime", "--nouser", "--nogroup", "--nomode", "limdm-agent")
+	default:
+		return nil
+	}
+	return verifyIssues(out)
+}
+
+// verifyIssues reads "dpkg --verify" or "rpm -V" output: a changed digest
+// (third flag 5) or a missing file, configuration files excepted.
+func verifyIssues(out string) []string {
+	var issues []string
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) < 2 || len(f) == 3 && f[1] == "c" {
+			continue
+		}
+		if f[0] == "missing" || len(f[0]) >= 3 && f[0][2] == '5' {
+			issues = append(issues, f[len(f)-1]+" differs from the packaged file")
+		}
+	}
+	return issues
 }
 
 // integrityChanges reports overrides and changes of the packaged units and
@@ -64,6 +107,7 @@ func integrityChanges() []string {
 			issues = append(issues, f+" differs from the packaged file")
 		}
 	}
+	issues = append(issues, packageVerify()...)
 	return reportOnce(unitOverrides, strings.Join(issues, "; "))
 }
 

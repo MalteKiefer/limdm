@@ -87,8 +87,18 @@ func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) (ra
 		if osSuccess(run) {
 			a.state.LastUpdateRun = run.At // the last OS update run that worked (updates.security)
 		}
+		held := a.state.SnapRefresh == "hold"
 		a.evMu.Unlock()
 		installed = installed || run.Result == "installed"
+		// snapd holds every refresh for LiMDM: the OS run refreshes the
+		// snaps (Firefox, Thunderbird on Ubuntu) in its window and ring
+		if held && (r.Source == api.SourceOSSecurity || r.Source == api.SourceOSAll) && run.Result != "unsupported" {
+			if out, err := snapRefresh(); err != nil {
+				a.problem(api.TypeUpdates, "snap refresh failed: %v", err)
+			} else if strings.TrimSpace(out) != "" {
+				a.event("snap refresh: %s", lastLines(out, 3))
+			}
+		}
 	}
 	if installed && u.Autoremove {
 		if out, err := a.host.autoremove(); err != nil {
@@ -113,7 +123,8 @@ func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) (ra
 // pacman was busy) is tried again an hour later, still in the window.
 // It returns the wave the run belongs to.
 func runDue(r api.UpdateRule, last api.UpdateRun, g *api.UpdateGate, now time.Time) (bool, int) {
-	daily := now.Sub(last.At) > 20*time.Hour || last.Result == "failed" && lockFailure(last.Detail) && now.Sub(last.At) > time.Hour
+	daily := now.Sub(last.At) > 20*time.Hour || last.Result == "failed" && lockFailure(last.Detail) && now.Sub(last.At) > time.Hour ||
+		last.Result == "failed" && strings.HasPrefix(last.Detail, deferredPrefix) && now.Sub(last.At) > deferredRetry
 	if !r.Rings || g == nil { // no ring: no gate
 		return daily, 0
 	}
@@ -136,10 +147,20 @@ func lockFailure(detail string) bool {
 // updates, not the exit code.
 func (a *Agent) runSource(r api.UpdateRule, now time.Time, wave int, allThird bool) api.UpdateRun {
 	run := api.UpdateRun{Source: r.Source, At: now.Round(0), Wave: wave} // wall clock: the monotonic one stops during suspend
+	osRun := r.Source == api.SourceOSSecurity || r.Source == api.SourceOSAll
+	if a.host.family == "debian" && r.Source != api.SourceFlatpak && onBattery() {
+		// unattended-upgrade stops on battery by itself, apt-get would not
+		run.Result, run.Detail = "failed", deferredPrefix+"on battery power"
+		a.event("updates (%s): %s", r.Source, run.Detail)
+		return run
+	}
 	before := a.host.pkgVersions()
 	out, err := a.host.installSource(r, allThird)
 	out = cleanUpgradeOutput(out)
 	switch {
+	case err != nil && uuDeferral(out) != "":
+		run.Result, run.Detail = "failed", deferredPrefix+uuDeferral(out)
+		a.event("updates (%s): %s", r.Source, run.Detail)
 	case errors.Is(err, errUnsupported):
 		run.Result, run.Detail = "unsupported", r.Source+" updates are "+err.Error()
 		a.event("updates (%s): %s", r.Source, run.Detail)
@@ -161,6 +182,15 @@ func (a *Agent) runSource(r api.UpdateRule, now time.Time, wave int, allThird bo
 			a.event("updates (%s): %d updated", r.Source, run.Count)
 		} else {
 			a.event("updates (%s): no updates", r.Source)
+		}
+		// unattended-upgrade exits 0 when its local configuration (origins,
+		// Package-Blacklist) or a kept back package skipped the updates: the
+		// run counts only when no security update is left
+		if osRun && a.host.family == "debian" {
+			if left := a.host.securityLeft(); len(left) > 0 {
+				run.Result, run.Detail = "failed", truncate(securityLeftDetail(left), 500)
+				a.problem(api.TypeUpdates, "updates (%s): %s", r.Source, run.Detail)
+			}
 		}
 	}
 	return run
@@ -783,7 +813,7 @@ func iniValues(s, section, key string) string {
 // it would install outside the windows, in paused rings and under notify
 // rules. LiMDM's own runs call unattended-upgrade directly, which does not
 // read this setting. 99 sorts after 20auto-upgrades and wins.
-const aptNoAutoUpgrade = "/etc/apt/apt.conf.d/99-limdm-no-auto-upgrade"
+var aptNoAutoUpgrade = "/etc/apt/apt.conf.d/99-limdm-no-auto-upgrade"
 
 // applyDistroAutoUpgrade writes or removes aptNoAutoUpgrade. dnf-automatic
 // and zypper have no automatic installs unless an admin enables them.
@@ -848,11 +878,13 @@ func (a *Agent) applySnapRefresh(u api.Updates) error {
 	case "window":
 		want = "timer=" + snapTimer(u)
 	}
-	if want == a.state.SnapRefresh {
+	if want == a.state.SnapRefresh && (want == "" || snapRefreshHolds(want, snapGet("refresh.hold"), snapGet("refresh.timer"))) {
 		return nil
 	}
 	var err error
 	switch prev := a.state.SnapRefresh; {
+	case prev == want: // changed in snapd behind LiMDM's back: set it again
+		a.event("snap refresh: changed locally, set to %s again", want)
 	case prev == "hold":
 		_, err = sh("snap", "refresh", "--unhold")
 	case strings.HasPrefix(prev, "timer="):

@@ -8,6 +8,7 @@ import (
 	"hash/fnv"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"syscall"
@@ -107,6 +108,10 @@ func runScript(body string, params map[string]string, timeoutMinutes int) (api.S
 	res.Stdout, res.Stderr = string(out.b), string(errOut.b)
 	if cmd.ProcessState != nil {
 		res.ExitCode = cmd.ProcessState.ExitCode()
+	}
+	if res.ExitCode > 0 {
+		sh, _ := filepath.EvalSymlinks("/bin/sh")
+		res.Stderr += noShebangHint(body, res.ExitCode, sh)
 	}
 	switch {
 	case errors.Is(err, exec.ErrWaitDelay) && res.ExitCode == 0:

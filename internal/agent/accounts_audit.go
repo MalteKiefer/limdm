@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"encoding/json"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -9,7 +11,8 @@ import (
 )
 
 // Account audit data for the inventory: the password state and its last
-// change from /etc/shadow, and the last login from lastlog2 or lastlog. A
+// change from /etc/shadow, and the last login from lastlog2 or lastlog,
+// else from the journal (logind sessions and sshd logins). A
 // usable root password and dormant admin accounts are CIS 5.4 and BSI
 // SYS.2.3 evidence. The source host of a login is a network location and
 // needs privacy.logged_in_users.
@@ -25,6 +28,12 @@ func annotateAccountAudit(accts []api.Account, priv api.Privacy) {
 				logins = parseLastlog(out)
 				break
 			}
+		}
+	}
+	if logins == nil && hasCmd("journalctl") {
+		// Ubuntu 26.04 and later have neither lastlog nor wtmp (Y2038)
+		if out, err := run(30*time.Second, "journalctl", journalLoginArgs...); err == nil {
+			logins = parseJournalLogins(out)
 		}
 	}
 	for i := range accts {
@@ -93,6 +102,47 @@ func parseLastlog(out string) map[string]lastLogin {
 			continue
 		}
 		res[name[0]] = lastLogin{at: t.UTC(), from: strings.TrimSpace(l[from:latest])}
+	}
+	return res
+}
+
+// journalLoginArgs reads the newest login lines of root owned logind and
+// sshd processes: _UID=0 keeps out lines a user forged with logger -t.
+var journalLoginArgs = []string{"-o", "json", "--output-fields=MESSAGE", "--no-pager", "-n", "5000",
+	"_UID=0", "SYSLOG_IDENTIFIER=systemd-logind", "SYSLOG_IDENTIFIER=sshd", "SYSLOG_IDENTIFIER=sshd-session"}
+
+var (
+	logindSessionRe = regexp.MustCompile(`^New session '?[^ ']+'? of user (?:'([^']+)'|(\S+?)\.?$)`)
+	sshdAcceptRe    = regexp.MustCompile(`^Accepted \S+ for (\S+) from (\S+) port `)
+)
+
+// parseJournalLogins reads journalctl -o json lines (oldest first) into the
+// last login per user. A logind session right after an sshd login keeps
+// the source host of that login.
+func parseJournalLogins(out string) map[string]lastLogin {
+	res := map[string]lastLogin{}
+	for _, line := range strings.Split(out, "\n") {
+		var e struct {
+			Message string `json:"MESSAGE"`
+			Time    string `json:"__REALTIME_TIMESTAMP"`
+		}
+		if json.Unmarshal([]byte(line), &e) != nil {
+			continue
+		}
+		us, err := strconv.ParseInt(e.Time, 10, 64)
+		if err != nil {
+			continue
+		}
+		at := time.UnixMicro(us).UTC()
+		if m := sshdAcceptRe.FindStringSubmatch(e.Message); m != nil {
+			res[m[1]] = lastLogin{at: at, from: m[2]}
+		} else if m := logindSessionRe.FindStringSubmatch(e.Message); m != nil {
+			user, from := m[1]+m[2], ""
+			if prev, ok := res[user]; ok && at.Sub(prev.at) < 10*time.Second {
+				from = prev.from
+			}
+			res[user] = lastLogin{at: at, from: from}
+		}
 	}
 	return res
 }

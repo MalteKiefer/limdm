@@ -151,10 +151,11 @@ func unmaskArgs(state string) []string {
 
 // Watchdog is the "watchdog" command run by limdm-watchdog.timer.
 func Watchdog() error {
-	if !Enrolled() {
+	if !enrolledDevice() {
 		return nil // nothing to protect yet
 	}
 	fixed := append(ensureUnit(agentUnit, true), ensureUnit(watchdogTimer, true)...)
+	fixed = append(fixed, missingIdentity()...)
 	fixed = append(fixed, checkRemoveHook()...)
 	for _, msg := range append(fixed, ensureRunnable()...) {
 		if err := TamperReport("watchdog: " + msg); err != nil {
@@ -218,11 +219,16 @@ func ensureRunnable() []string {
 	if !systemd() {
 		return nil
 	}
-	out, _ := run(30*time.Second, "systemctl", "show", "--property=FreezerState,MainPID,ControlGroup", agentUnit)
+	out, _ := run(30*time.Second, "systemctl", "show", "--property=FreezerState,MainPID,ControlGroup,"+cgroupLimitProps, agentUnit)
 	st := parseAgentRun(out)
 	var fixed []string
 	if msg := thawAgent(st); msg != "" {
 		fixed = append(fixed, msg)
+	}
+	if st.cgroup != "" {
+		fixed = append(fixed, restoreCgroupLimits(out, "/sys/fs/cgroup"+st.cgroup, readFile, func(p, v string) error {
+			return os.WriteFile(p, []byte(v), 0o600)
+		})...)
 	}
 	if b, err := os.ReadFile("/proc/" + strconv.Itoa(st.pid) + "/stat"); st.pid > 0 && err == nil && procStopped(string(b)) {
 		if syscall.Kill(st.pid, syscall.SIGCONT) == nil {
@@ -272,6 +278,7 @@ func (a *Agent) guardWatchdog() {
 	for _, msg := range fixed {
 		a.tamperEvent("agent: " + msg)
 	}
+	a.checkUninstallGrant()
 }
 
 func (a *Agent) tamperEvent(msg string) {
@@ -298,34 +305,23 @@ func (a *Agent) collectTamper() {
 }
 
 // packageReleaseEnv marks the "release" run of the package removal script,
-// which checks the console release and reports the removal itself.
+// which reports the removal itself. It only skips that second report: any
+// root shell can set it, so the console release is checked all the same.
 const packageReleaseEnv = "LIMDM_PACKAGE_RELEASE"
 
-// ReleaseCommand is the "release" command. Run by hand it strips access and
-// software controls from a managed device, so it needs the console's release
-// like a package removal and is always reported. A retired device needs
-// no release: it can no longer receive one.
+// ReleaseCommand is the "release" command. It strips access and software
+// controls from a managed device and ends an IT lock, so it needs the
+// console's release like a package removal, and a run by hand is reported.
+// A retired device needs no release: it can no longer receive one.
 func ReleaseCommand() error {
-	if os.Getenv(packageReleaseEnv) == "" && Enrolled() && !retiredRelease() {
+	if enrolledDevice() && !retiredRelease() {
 		if !uninstallAllowed(time.Now()) {
 			_ = TamperReport("release attempted without release from the console")
 			return errors.New("refused: ask IT to allow the uninstall for this device in the console")
 		}
-		_ = TamperReport("release run by hand with release from the console")
+		if os.Getenv(packageReleaseEnv) == "" {
+			_ = TamperReport("release run by hand with release from the console")
+		}
 	}
 	return Release()
-}
-
-// uninstallAllowed: the console's release is younger than one hour.
-func uninstallAllowed(now time.Time) bool {
-	st, err := os.Stat(uninstallRelease)
-	return err == nil && now.Sub(st.ModTime()) <= time.Hour
-}
-
-// allowUninstall is the "allow_uninstall" command: removal is possible for one hour.
-func allowUninstall() (string, error) {
-	if err := os.WriteFile(uninstallRelease, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); err != nil {
-		return "", err
-	}
-	return "package removal allowed for one hour", nil
 }

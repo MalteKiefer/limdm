@@ -122,7 +122,15 @@ func (a *Agent) certInfo() []api.CertInfo {
 	if a.host != nil {
 		dir, ext, _ = a.host.caAnchors()
 	}
-	return certInfoIn(a.pol.Extra.Certificates, dir, ext, p11kitStore(dir)...)
+	info := certInfoIn(a.pol.Extra.Certificates, dir, ext, p11kitStore(dir)...)
+	if a.state.CATrustStale { // the anchor file is there, the trust store rebuild failed: TLS clients do not know it yet
+		for i := range info {
+			if info[i].Status == "installed" {
+				info[i].Status = "missing"
+			}
+		}
+	}
+	return info
 }
 
 // p11kitStore is where `trust anchor --store` writes on p11-kit systems:
