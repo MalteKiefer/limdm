@@ -46,7 +46,7 @@ func flatpakCmd(user *api.Account, timeout time.Duration, args ...string) (strin
 		return run(timeout, "flatpak", append([]string{"--system"}, args...)...)
 	}
 	env := []string{"HOME=" + user.Home, "USER=" + user.Name, "LOGNAME=" + user.Name, "XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(user.UID)}
-	if user.UID > 0 && user.GID > 0 && uint64(user.UID) <= math.MaxUint32 && uint64(user.GID) <= math.MaxUint32 {
+	if user.UID > 0 && user.GID > 0 && user.UID <= math.MaxInt32 && user.GID <= math.MaxInt32 {
 		cred := &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}
 		return runAs(cred, env, timeout, "flatpak", append([]string{"--user"}, args...)...)
 	}
