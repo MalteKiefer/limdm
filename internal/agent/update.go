@@ -44,7 +44,22 @@ const (
 	updateResult = stateDir + "/update-result.json" // written by the watchdog script after a rollback
 	rollbackDir  = stateDir + "/rollback"
 	updateDir    = stateDir + "/updates"
+	// output of the detached package install outside systemd (OpenRC, runit)
+	updateInstallLog = stateDir + "/update-install.log"
 )
+
+// installFailure adds the last lines of the detached install's output
+// (updateInstallLog) to the detail of a failed install, so the console
+// shows why it failed.
+func installFailure(detail, output string) string {
+	if out := lastLines(output, 3); out != "" {
+		detail += ": " + out
+	}
+	if len(detail) > 600 {
+		detail = strings.ToValidUTF8(detail[:600], "")
+	}
+	return detail
+}
 
 // releaseError is an update failure caused by the release itself (signature,
 // checksum entry, checksum). Only these are reported as a failed update:
@@ -67,6 +82,9 @@ func (a *Agent) checkUpdateOutcome() {
 	if b, err := os.ReadFile(updateResult); err == nil {
 		var res api.UpdateResult
 		if json.Unmarshal(b, &res) == nil {
+			if res.Detail == "package installation did not complete" { // the watchdog cannot tell why
+				res.Detail = installFailure(res.Detail, readTail(updateInstallLog, 16<<10))
+			}
 			a.state.UpdateResult = &res
 			if res.RolledBack {
 				a.event("agent update to %s rolled back to %s", res.To, res.From)
@@ -95,7 +113,7 @@ func (a *Agent) checkUpdateOutcome() {
 	// (OpenRC has no watchdog to clean up); without this the marker would
 	// block every later update
 	if st, err := os.Stat(updateMarker); err == nil && time.Since(st.ModTime()) > time.Hour {
-		a.state.UpdateResult = &api.UpdateResult{From: m.From, To: m.To, Detail: "the package install did not complete"}
+		a.state.UpdateResult = &api.UpdateResult{From: m.From, To: m.To, Detail: installFailure("the package install did not complete", readTail(updateInstallLog, 16<<10))}
 		os.Remove(updateMarker)
 		a.event("agent update to %s did not complete; it will be offered again", m.To)
 	}
@@ -178,10 +196,13 @@ func xbpsPkgver(file string) string {
 // repositories need no signature: the caller checked the file against the
 // signed release sums. The exact pkgver keeps the configured sources from
 // supplying another version, -f reinstalls the same one (the watchdog's
-// rollback restores only the binaries). No sync: a pending xbps update
-// would refuse every install; the patch run syncs in its window.
+// rollback restores only the binaries). No sync, but xbps refuses every
+// install while the synced index (pending check, a user's xbps-install -S)
+// lists a newer xbps: xbps is updated from that index first, a no op when
+// current.
 const xbpsLocalInstall = `[ -n "$2" ] || { echo "not an agent package: $1" >&2; exit 1; }
 umask 022
+xbps-install -yu xbps >/dev/null 2>&1
 d=$(mktemp -d) || exit 1
 f="$d/$2.$(xbps-uhelper arch).xbps"
 cp "$1" "$f" && xbps-rindex -a "$f" >/dev/null && xbps-install -y -f -R "$d" "$2"
@@ -255,13 +276,23 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		return err
 	}
 	install := localInstall(a.host.family, pkg)
-	if !systemd() { // OpenRC: a detached process outlives the agent's restart
+	if !systemd() { // OpenRC, runit: a detached process outlives the agent's restart
+		// its output goes to updateInstallLog, attached to a failure report
+		logf, err := os.OpenFile(updateInstallLog, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+		if err != nil {
+			os.Remove(updateMarker)
+			return fmt.Errorf("start installation: %w", err)
+		}
+		defer logf.Close() // the child keeps its own descriptor
 		cmd := exec.CommandContext(context.WithoutCancel(ctx), install[0], install[1:]...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Stdout, cmd.Stderr = logf, logf
 		if err := cmd.Start(); err != nil {
 			os.Remove(updateMarker)
 			return fmt.Errorf("start installation: %w", err)
 		}
+		go func() { _ = cmd.Wait() }() // reaped, no zombie until the agent restarts
+		a.event("installing agent %s", u.Version)
 		return nil
 	}
 	args := append([]string{"--unit=limdm-agent-update-" + strconv.FormatInt(time.Now().Unix(), 10), "--collect", "--quiet",

@@ -302,7 +302,7 @@ func (h *host) installSource(r api.UpdateRule, allThird bool) (string, error) {
 	case r.Source == api.SourceOSAll && allThird:
 		return h.upgrade(false)
 	}
-	h.pending = pendingCache{} // the cached list, or a cached error, may be an hour old
+	h.resetPending() // the cached list, or a cached error, may be an hour old
 	pending, err := h.pendingList()
 	if err != nil {
 		return "", err
@@ -333,7 +333,7 @@ func (h *host) installSource(r api.UpdateRule, allThird bool) (string, error) {
 func (h *host) upgradeSelected(sel []api.PendingUpdate) (string, error) {
 	h.pkgMu.Lock()
 	defer h.pkgMu.Unlock()
-	h.pending = pendingCache{}
+	h.resetPending()
 	// by name and version with every repository enabled: a new dependency
 	// may come from another repository of the distribution
 	var specs []string
@@ -376,6 +376,9 @@ func (a *Agent) securitySince(sec int, now time.Time) time.Time {
 
 func runSecurityAge(a *Agent) (string, string) {
 	_, sec, err := a.host.pendingUpdates()
+	if errors.Is(err, errPendingCollecting) {
+		return na, err.Error()
+	}
 	if err != nil {
 		return fail, "update status unknown: " + err.Error()
 	}
@@ -397,7 +400,7 @@ func runSecurityAge(a *Agent) (string, string) {
 
 // updateStatus is the patch part of the status report.
 func (a *Agent) updateStatus() *api.UpdateStatus {
-	list, err := a.host.pendingList()
+	list, err := a.host.pendingSnapshot()
 	st := &api.UpdateStatus{Pending: list}
 	if st.Pending == nil {
 		st.Pending = []api.PendingUpdate{}
@@ -406,7 +409,7 @@ func (a *Agent) updateStatus() *api.UpdateStatus {
 		st.PendingError = truncate(err.Error(), 300)
 	}
 	var warns []string
-	for _, v := range []*atomic.Value{&a.host.aptWarn, &a.host.flatpakWarn} {
+	for _, v := range []*atomic.Value{&a.host.aptWarn, &a.host.flatpakWarn, &a.host.xbpsWarn} {
 		if w, _ := v.Load().(string); w != "" {
 			warns = append(warns, w)
 		}
@@ -534,7 +537,7 @@ func (a *Agent) packageDowngrade(payload string) (string, error) {
 	default:
 		err = errUnsupported
 	}
-	h.pending = pendingCache{}
+	h.resetPending()
 	h.pkgMu.Unlock()
 	if err != nil {
 		return out, err
@@ -726,7 +729,7 @@ func (a *Agent) applyHolds(hold []string) error {
 // xbps holds.
 func (h *host) holds() ([]string, error) {
 	if h.family == "void" {
-		out, err := xbps(time.Minute, "xbps-query", "-H")
+		out, err := run(time.Minute, "xbps-query", "-H")
 		return parseXbpsHolds(out), err
 	}
 	if h.family != "suse" {
@@ -873,8 +876,13 @@ func (h *host) autoremove() (string, error) {
 			return "", nil // pacman -Qdtq exits 1 when there are none
 		}
 		return run(30*time.Minute, "pacman", append([]string{"-Rns", "--noconfirm", "--"}, strings.Fields(orphans)...)...)
-	case "void": // orphans and the cache of packages no longer installed; old kernels stay for vkpurge
-		return xbps(30*time.Minute, "xbps-remove", "-yOo")
+	case "void": // orphans and the cache of packages no longer installed, then old kernels
+		out, err := xbps(30*time.Minute, "xbps-remove", "-yOo")
+		if err != nil {
+			return out, err
+		}
+		more, err := vkpurgeOld()
+		return out + more, err
 	}
 	return "", nil // apk removes unneeded dependencies itself
 }

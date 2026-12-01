@@ -43,8 +43,27 @@ func appArmorGaps() []string {
 		if f := unitStatus("apparmor.service").file; f == "disabled" || f == "masked" {
 			gaps = append(gaps, "apparmor.service is "+f+", no profile is loaded at boot")
 		}
+	} else if runit() {
+		if g := voidAppArmorGap(readFile(voidAppArmor)); g != "" {
+			gaps = append(gaps, g)
+		}
 	}
 	return gaps
+}
+
+// voidAppArmor is read by Void's runit core service (runit-void-apparmor):
+// it loads the profiles at boot only with APPARMOR=complain or enforce.
+var voidAppArmor = "/etc/default/apparmor"
+
+func voidAppArmorGap(conf string) string {
+	switch v := strings.Trim(strings.TrimSpace(iniKey(conf, "APPARMOR")), `"'`); v {
+	case "complain", "enforce":
+		return ""
+	case "":
+		return "APPARMOR is not set in " + voidAppArmor + ", no profile is loaded at boot"
+	default:
+		return "APPARMOR=" + v + " in " + voidAppArmor + ", no profile is loaded at boot"
+	}
 }
 
 // appArmorEnforcing names the profiles in complain mode (CIS 1.3.1.4).

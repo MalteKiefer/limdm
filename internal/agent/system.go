@@ -43,9 +43,13 @@ type host struct {
 	trusted  sync.Map     // key file path -> SHA-256 of the content rpm imported (trustKeys)
 
 	flatpakWarn atomic.Value // string: Flatpak remotes whose pending updates could not be read
+	xbpsWarn    atomic.Value // string: xbps repositories that could not be read while others could
 
 	aptUpdated time.Time
 	pending    pendingCache
+	pendMu     sync.Mutex // guards pending, pendGen, pendBusy: a refresh runs in the background
+	pendGen    uint64     // counts resets: a refresh started before one is not stored
+	pendBusy   bool       // a background refresh runs
 	pkgs       pkgCache
 	provides   providesCache
 }
@@ -211,6 +215,17 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 	cmd.WaitDelay = 5 * time.Second
 	var buf bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &buf, &buf
+	if unit == "" && cred == nil && pkgTransaction(name, args) {
+		// without transient units (runit, OpenRC) the transaction is a child
+		// in its own process group, which outlives an agent restart: a pipe
+		// would lose its reader then and kill it by SIGPIPE mid unpack
+		if f, ferr := os.CreateTemp(stateDir, "limdm-pkg-*.log"); ferr == nil {
+			cleanTxLogs()
+			unitLog = f.Name()
+			cmd.Stdout, cmd.Stderr = f, f
+			defer f.Close()
+		}
+	}
 	var err error
 	timedOut := false
 	if err = cmd.Start(); err == nil {
@@ -700,8 +715,15 @@ func (h *host) installLocked(pkgs ...string) error {
 	case "void":
 		// Void's mirrors keep only the newest version: a stale index would
 		// name files that are gone, so the index is synced first. xbps
-		// updates the dependencies the new packages need in the same run.
-		_, err = xbps(30*time.Minute, "xbps-install", append([]string{"-Sy", "--"}, pkgs...)...)
+		// refuses every install while a newer xbps is in the index ("The
+		// 'xbps' package must be updated"): xbps first, a no op when
+		// current. xbps updates the dependencies the new packages need in
+		// the same run.
+		if _, _, err = xbpsSync(30 * time.Minute); err == nil {
+			if _, err = xbps(30*time.Minute, "xbps-install", "-yu", "xbps"); err == nil {
+				_, err = xbps(30*time.Minute, "xbps-install", append([]string{"-y", "--"}, pkgs...)...)
+			}
+		}
 	default:
 		_, err = run(30*time.Minute, "dnf", append([]string{"install", "-y", "-q", "--"}, pkgs...)...)
 	}
@@ -770,7 +792,7 @@ var removeSim = func(family string, pkgs []string) (string, error) {
 	case "suse":
 		return zypper(5*time.Minute, append([]string{"remove", "--dry-run", "--"}, pkgs...)...)
 	case "void": // refuses (breaks installed pkg) instead of taking dependents along
-		return xbps(5*time.Minute, "xbps-remove", append([]string{"-n", "--"}, pkgs...)...)
+		return run(5*time.Minute, "xbps-remove", append([]string{"-n", "--"}, pkgs...)...)
 	}
 	// --assumeno shows the transaction and exits 1
 	return run(5*time.Minute, "dnf", append([]string{"remove", "--assumeno", "--disablerepo=*", "--"}, pkgs...)...)
@@ -888,7 +910,7 @@ func (h *host) upgrade(securityOnly bool) (string, error) {
 }
 
 func (h *host) upgradeLocked(securityOnly bool) (string, error) {
-	h.pending = pendingCache{}
+	h.resetPending()
 	switch h.family { // rolling releases have no separate security channel: always everything
 	case "arch":
 		if err := pacmanHoldGuard([]string{"-Syu", "--noconfirm"}); err != nil {
@@ -900,13 +922,19 @@ func (h *host) upgradeLocked(securityOnly bool) (string, error) {
 	case "suse":
 		return h.zypperUpgrade(securityOnly, nil)
 	case "void":
-		// xbps refuses every other update while xbps itself is outdated:
-		// xbps first (a no op when current), then everything
-		out, err := xbps(time.Hour, "xbps-install", "-Syu", "xbps")
+		// xbps exits 0 when no repository could be synced: that run checked
+		// and installed nothing and must not count as an update run
+		out, _, err := xbpsSync(time.Hour)
 		if err != nil {
 			return out, err
 		}
-		more, err := xbps(2*time.Hour, "xbps-install", "-yu")
+		// xbps refuses every other update while xbps itself is outdated:
+		// xbps first (a no op when current), then everything
+		more, err := xbps(time.Hour, "xbps-install", "-yu", "xbps")
+		if out += more; err != nil {
+			return out, err
+		}
+		more, err = xbps(2*time.Hour, "xbps-install", "-yu")
 		return out + more, err
 	}
 	if h.family == "debian" {
@@ -961,7 +989,7 @@ func (h *host) rebootRequired() bool {
 	case "alpine":
 		return kernelReplaced()
 	case "void":
-		return xbpsRebootRequired("/usr/lib/modules", xbpsDB, readTrim("/proc/sys/kernel/osrelease"), bootTime())
+		return xbpsRebootRequired("/usr/lib/modules", xbpsDB, readTrim("/proc/sys/kernel/osrelease"), bootTime(), xbpsUpdated)
 	case "suse":
 		return zypperRebootRequired()
 	}

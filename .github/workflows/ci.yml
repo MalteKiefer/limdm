@@ -197,7 +197,7 @@ jobs:
           done
           xbps-install -y -R /tmp/repo-0.0.1-ci.1 limdm-agent-0.0.1.ci.1_1
           xbps-pkgdb limdm-agent
-          for f in limdm-agent/run limdm-agent/log/run limdm-watchdog/run; do
+          for f in limdm-agent/run limdm-agent/finish limdm-agent/control/d limdm-agent/log/run limdm-watchdog/run limdm-watchdog/log/run; do
             test -x "/etc/sv/$f"
             cmp "/etc/sv/$f" "packaging/runit/$f"
             sh -n "/etc/sv/$f"

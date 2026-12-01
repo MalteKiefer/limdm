@@ -627,6 +627,8 @@ func applyNTP(n *api.NTP) error {
 		return err
 	case chronyReadsConfd():
 		return applyChronyConfd(n)
+	case unitActive("chronyd") && exists("/etc/chrony.conf"):
+		return applyChronyInclude(n)
 	}
 	return errors.New("no supported time service (systemd-timesyncd, or chrony with /etc/chrony/sources.d or /etc/chrony.d)")
 }

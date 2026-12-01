@@ -17,6 +17,9 @@ const (
 	repoBackupDir = stateDir + "/repo-backup"
 	disabledMark  = "# Disabled by LiMDM; the original is kept in " + repoBackupDir + "\n"
 	disabledLine  = "# limdm-disabled: "
+	// xbpsMaskBackup is the backup of an /etc/xbps.d file LiMDM created to
+	// mask the /usr/share/xbps.d file of the same name: restoring removes it.
+	xbpsMaskBackup = "# limdm: no " + xbpsEtcConf + " file, it masks " + xbpsShareConf + "\n"
 )
 
 var enabledKey = regexp.MustCompile(`(?im)^(enabled)\s*[:=].*\n?`)
@@ -30,8 +33,9 @@ func (h *host) repoPath(name string) string {
 	case (h.family == "fedora" || h.family == "suse") && strings.HasSuffix(name, ".repo"):
 		_, dir := h.repoDirs()
 		return dir + "/" + name
-	case h.family == "void" && strings.HasSuffix(name, ".conf") && exists(xbpsEtcConf+"/"+name):
-		// only /etc/xbps.d: a file of /usr/share/xbps.d belongs to its package
+	case h.family == "void" && strings.HasSuffix(name, ".conf") && (exists(xbpsEtcConf+"/"+name) || exists(xbpsShareConf+"/"+name)):
+		// a file of /usr/share/xbps.d belongs to its package: a file of the
+		// same name in /etc/xbps.d masks it (xbpsMaskBackup)
 		return xbpsEtcConf + "/" + name
 	}
 	return ""
@@ -86,6 +90,13 @@ func disableRepoContent(name, s string) string {
 				b.WriteString("enabled=0\n")
 			}
 		}
+	case strings.HasSuffix(name, ".conf"): // xbps.d: only the repositories, other settings stay
+		for _, line := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
+			if k, _, ok := strings.Cut(strings.TrimSpace(line), "="); ok && strings.TrimSpace(k) == "repository" {
+				line = disabledLine + line
+			}
+			b.WriteString(line + "\n")
+		}
 	default: // one line format: comment out every source line
 		for _, line := range strings.Split(strings.TrimRight(s, "\n"), "\n") {
 			if t := strings.TrimSpace(line); t != "" && !strings.HasPrefix(t, "#") {
@@ -111,18 +122,24 @@ func (a *Agent) applyRepoDisable(files []string) error {
 		}
 		want[name] = true
 		cur, err := os.ReadFile(path)
-		if err != nil || strings.HasPrefix(string(cur), disabledMark) {
+		content, backup := string(cur), string(cur)
+		if errors.Is(err, os.ErrNotExist) && a.host.family == "void" {
+			if share, serr := os.ReadFile(xbpsShareConf + "/" + name); serr == nil {
+				content, backup, err = string(share), xbpsMaskBackup, nil
+			}
+		}
+		if err != nil || strings.HasPrefix(content, disabledMark) {
 			continue // missing or already off
 		}
 		if err := os.MkdirAll(repoBackupDir, 0o700); err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.WriteFile(filepath.Join(repoBackupDir, name), cur, 0o600); err != nil { //nolint:gosec // name matches repoFileRe (no path separators)
+		if err := os.WriteFile(filepath.Join(repoBackupDir, name), []byte(backup), 0o600); err != nil { //nolint:gosec // name matches repoFileRe (no path separators)
 			errs = append(errs, err)
 			continue
 		}
-		if _, err := writeIfChanged(path, disableRepoContent(name, string(cur)), 0o644); err != nil {
+		if _, err := writeIfChanged(path, disableRepoContent(name, content), 0o644); err != nil {
 			errs = append(errs, err)
 			continue
 		}
@@ -138,7 +155,10 @@ func (a *Agent) applyRepoDisable(files []string) error {
 		path := a.host.repoPath(name)
 		if path != "" && strings.HasPrefix(readFile(path), disabledMark) {
 			orig, err := os.ReadFile(b)
-			if err == nil {
+			switch {
+			case err == nil && string(orig) == xbpsMaskBackup:
+				err = os.Remove(path)
+			case err == nil:
 				_, err = writeIfChanged(path, string(orig), 0o644)
 			}
 			if err != nil {

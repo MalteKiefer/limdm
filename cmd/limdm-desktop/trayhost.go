@@ -16,19 +16,25 @@ import (
 
 // statusNotifierWatcher is the D-Bus name of the tray host: without it the
 // tray icon is invisible (GNOME without the AppIndicator extension, which
-// openSUSE does not package).
+// openSUSE and Void Linux do not package).
 const statusNotifierWatcher = "org.kde.StatusNotifierWatcher"
 
-// trayHostHint tells the user once when nothing shows the tray icon, with
-// an action that opens the app: otherwise the helper runs unseen and the
-// app grid entry is the only way to state, sync and compliance.
+// trayHintEvery is how long the tray host hint stays away after it showed.
+const trayHintEvery = 30 * 24 * time.Hour
+
+// trayHostHint tells the user when nothing shows the tray icon, with an
+// action that opens the app: otherwise the helper runs unseen and the app
+// grid entry is the only way to state, sync and compliance. It comes back
+// every trayHintEvery while there is still no tray host; the reminders for
+// a recovery key and the company account do not need the tray.
 func trayHostHint() {
 	time.Sleep(30 * time.Second) // the shell registers its watcher after login
 	marker := trayHintFile()
-	if marker == "" || exists(marker) || trayHostPresent() {
+	if marker == "" || shownWithin(marker, trayHintEvery, time.Now()) || trayHostPresent() {
 		return
 	}
-	if os.MkdirAll(filepath.Dir(marker), 0o700) != nil || os.WriteFile(marker, nil, 0o600) != nil {
+	now := time.Now()
+	if os.MkdirAll(filepath.Dir(marker), 0o700) != nil || os.WriteFile(marker, nil, 0o600) != nil || os.Chtimes(marker, now, now) != nil {
 		return // without the marker the hint would repeat at every login
 	}
 	body := tr("This desktop shows no tray icon for LiMDM. Open LiMDM from the app list; on GNOME the AppIndicator extension adds the icon.")
@@ -64,7 +70,8 @@ func trayHintFile() string {
 	return filepath.Join(dir, "limdm", "tray-hint-shown")
 }
 
-func exists(p string) bool {
-	_, err := os.Stat(p)
-	return err == nil
+// shownWithin reports whether the marker p was written less than d before now.
+func shownWithin(p string, d time.Duration, now time.Time) bool {
+	fi, err := os.Stat(p)
+	return err == nil && now.Sub(fi.ModTime()) < d
 }

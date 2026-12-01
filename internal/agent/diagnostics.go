@@ -125,6 +125,11 @@ func (a *Agent) collectDiagnostics() string {
 	// enabled service instead of the journal and the units
 	if runit() {
 		fmt.Fprintf(&b, "\n===== agent log (%s, last lines) =====\n%s\n", agentLogFile, redact(readTail(agentLogFile, maxSection)))
+		for _, f := range []string{watchdogLogFile, "/var/log/limdm-firewall/current"} {
+			if exists(f) {
+				fmt.Fprintf(&b, "\n===== %s (last lines) =====\n%s\n", f, redact(readTail(f, 16<<10)))
+			}
+		}
 		if svs, _ := filepath.Glob(runitDir + "/*"); len(svs) > 0 {
 			out, err := run(time.Minute, "sv", append([]string{"status"}, svs...)...)
 			if err != nil {
@@ -135,6 +140,9 @@ func (a *Agent) collectDiagnostics() string {
 	}
 	// MemoryCurrent stays "[not set]" without memory accounting (SUSE's
 	// default): the unit's cgroup has the numbers anyway
+	if s := desktopLogs("/run/user", maxFileSection); s != "" { // desktop_log.go
+		fmt.Fprintf(&b, "\n===== desktop helper logs =====\n%s\n", tail(redact(s), maxFileSection))
+	}
 	if s := cgroupMemory("/sys/fs/cgroup/system.slice/" + agentUnit); s != "" {
 		fmt.Fprintf(&b, "\n===== agent memory (cgroup) =====\n%s\n", s)
 	}

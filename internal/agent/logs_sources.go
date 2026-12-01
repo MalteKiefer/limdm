@@ -434,6 +434,10 @@ var rotatedLog = regexp.MustCompile(`(\.[0-9]+|[-_.][0-9]{8}|\.(gz|xz|bz2|zst|zi
 // copies, at most logPatternMax per source. Every match passes openLogFile.
 func (c *logCollector) logFiles() []string {
 	var out []string
+	socklog := c.cfg.Journald && socklogHost()
+	if socklog {
+		out = append(out, socklogFiles...)
+	}
 	for _, f := range c.cfg.Files {
 		p, ok := api.LogFilePattern(f, c.cfg.Roots)
 		if !api.LogFileWild(p) {
@@ -455,7 +459,7 @@ func (c *logCollector) logFiles() []string {
 			if rotatedLog.MatchString(filepath.Base(m)) {
 				continue
 			}
-			if c.cfg.Journald && journalCopy(m) {
+			if c.cfg.Journald && !socklog && journalCopy(m) {
 				continue // a copy of journal lines: shipped once (named explicitly, it ships)
 			}
 			if fi, err := os.Lstat(m); err != nil || !fi.Mode().IsRegular() {
@@ -498,7 +502,8 @@ func (c *logCollector) collectFile(p string) {
 	}
 	if cur.Inode != ino {
 		// rotated: read the rest of the old file when it was renamed to .1
-		if old, ofi, err := openLogFile(p+".1", c.cfg.Roots); err == nil {
+		// (svlogd: to @<tai64n>.s)
+		if old, ofi, err := openLogFile(rotatedName(p), c.cfg.Roots); err == nil {
 			if inode(ofi) == cur.Inode {
 				if lines, _, err := readFileFrom(old, p, cur, true); err == nil {
 					_ = c.add(lines)
@@ -514,6 +519,28 @@ func (c *logCollector) collectFile(p string) {
 	if err == nil && c.add(lines) == nil {
 		c.st.Files[p] = fileCursor{ino, off}
 	}
+}
+
+// socklogFiles are the socklog-void logs on runit (Void Linux), read as the
+// journald source there: everything holds all but auth and authpriv,
+// secure holds those. svlogd rotates them itself.
+var socklogFiles = []string{"/var/log/socklog/everything/current", "/var/log/socklog/secure/current"}
+
+// socklogHost: the journald source reads socklogFiles, no journal.
+var socklogHost = runit
+
+// rotatedName is where the rotation of p went: p.1, or for an svlogd
+// current the newest @<tai64n>.s (or .u) beside it.
+func rotatedName(p string) string {
+	if filepath.Base(p) != "current" {
+		return p + ".1"
+	}
+	old, _ := filepath.Glob(filepath.Join(filepath.Dir(p), "@*.[su]"))
+	if len(old) == 0 {
+		return p + ".1"
+	}
+	slices.Sort(old) // tai64n sorts by time
+	return old[len(old)-1]
 }
 
 // readChunk bounds what one readFileFrom call reads.

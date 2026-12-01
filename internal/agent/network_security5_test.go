@@ -115,6 +115,12 @@ func TestConfdirHasChronyD(t *testing.T) {
 			t.Errorf("%q: %v", tc.conf, got)
 		}
 	}
+	// the Void stock chrony.conf gets the include once
+	void := "pool pool.ntp.org iburst\ndriftfile /var/lib/chrony/drift\nmakestep 1.0 3\nrtcsync"
+	inc := withChronyInclude(void)
+	if inc != void+"\n"+chronyInclude || !confdirHasChronyD(inc) || withChronyInclude(inc) != "" {
+		t.Fatalf("include: %q", inc)
+	}
 	got := chronyServers(&api.NTP{Servers: []string{"ntp1.example.com", "ntp2.example.com"}, NTS: true})
 	if !strings.Contains(got, "server ntp1.example.com iburst nts prefer\nserver ntp2.example.com iburst nts prefer\n") {
 		t.Fatalf("servers: %q", got)

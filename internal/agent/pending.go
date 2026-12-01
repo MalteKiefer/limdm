@@ -28,23 +28,80 @@ import (
 const maxPending = 1000
 
 // pendingList lists available updates; cached for an hour because it hits
-// the mirrors.
+// the mirrors. The age is wall clock time (at carries no monotonic
+// reading): an hour of suspend counts. An expired list is still returned
+// while a refresh runs in the background: with slow DNS or dead mirrors
+// the refresh takes minutes, which must not hold up the check in (lock,
+// wipe). Only without any list (first cycle, after an update run) the
+// caller waits for it.
 func (h *host) pendingList() ([]api.PendingUpdate, error) {
-	if time.Since(h.pending.at) < time.Hour {
-		return h.pending.list, h.pending.err
+	h.pendMu.Lock()
+	c, gen := h.pending, h.pendGen
+	switch {
+	case c.at.IsZero():
+		h.pendMu.Unlock()
+		return h.refreshPending(gen, false)
+	case time.Since(c.at) >= time.Hour && !h.pendBusy:
+		h.pendBusy = true
+		go h.refreshPending(gen, true) //nolint:errcheck // the result goes to the cache
 	}
+	h.pendMu.Unlock()
+	return c.list, c.err
+}
+
+// errPendingCollecting: no pending update list yet, it is being collected
+// in the background (first cycle after the agent started or after an
+// update run).
+var errPendingCollecting = errors.New("pending update list is being collected")
+
+// pendingSnapshot is pendingList for the check in and the checks: it never
+// waits for the mirrors. Without any list it starts the collection in the
+// background and reports errPendingCollecting, so the first check in after
+// a start or a resume is not held up for minutes (lock, wipe).
+func (h *host) pendingSnapshot() ([]api.PendingUpdate, error) {
+	h.pendMu.Lock()
+	c, gen := h.pending, h.pendGen
+	if c.at.IsZero() || time.Since(c.at) >= time.Hour {
+		if !h.pendBusy {
+			h.pendBusy = true
+			go h.refreshPending(gen, true) //nolint:errcheck // the result goes to the cache
+		}
+	}
+	h.pendMu.Unlock()
+	if c.at.IsZero() {
+		return nil, errPendingCollecting
+	}
+	return c.list, c.err
+}
+
+func (h *host) refreshPending(gen uint64, bg bool) ([]api.PendingUpdate, error) {
 	list, err := h.fetchPending()
 	if len(list) > maxPending {
 		list = list[:maxPending]
 	}
-	h.pending = pendingCache{at: time.Now(), list: list, err: err}
+	h.pendMu.Lock()
+	defer h.pendMu.Unlock()
+	if bg {
+		h.pendBusy = false
+	}
+	if gen == h.pendGen { // no update run reset the cache meanwhile
+		h.pending = pendingCache{at: time.Now().Round(0), list: list, err: err}
+	}
 	return list, err
+}
+
+// resetPending drops the cached list: the next pendingList fetches it.
+func (h *host) resetPending() {
+	h.pendMu.Lock()
+	h.pending = pendingCache{}
+	h.pendGen++
+	h.pendMu.Unlock()
 }
 
 // pendingUpdates counts the pending OS updates and the security updates
 // among them (rolling releases: every one, see markRolling).
 func (h *host) pendingUpdates() (all, security int, err error) {
-	list, err := h.pendingList()
+	list, err := h.pendingSnapshot()
 	for _, p := range list {
 		switch {
 		case p.Source == api.SourceFlatpak:
@@ -101,7 +158,9 @@ func (h *host) osPending() ([]api.PendingUpdate, error) {
 	case "arch":
 		list, err = archPending()
 	case "void":
-		list, err = xbpsPending()
+		h.pkgMu.Lock() // the sync rewrites the indexes: not under the agent's own transactions
+		list, err = h.xbpsPending()
+		h.pkgMu.Unlock()
 	case "alpine":
 		if _, err = run(10*time.Minute, "apk", "update", "-q"); err != nil {
 			return nil, err
@@ -446,13 +505,25 @@ func (h *host) flatpakPending() []api.PendingUpdate {
 			warns = append(warns, fmt.Sprintf("flatpak (%s): %v", installName(inst), err))
 			continue
 		}
-		for _, r := range parseFlatpakRemotes(out, "") {
-			out, err := flatpakCmd(inst, 5*time.Minute, "remote-ls", "--updates", "--columns=application,version,origin", r.Name)
-			if err != nil {
-				warns = append(warns, fmt.Sprintf("flatpak remote %s (%s): %s", r.Name, installName(inst), lastLines(out, 1)))
+		// the remotes are asked at the same time: each one waits up to
+		// minutes for a name that does not resolve
+		remotes := parseFlatpakRemotes(out, "")
+		outs, errs := make([]string, len(remotes)), make([]error, len(remotes))
+		var wg sync.WaitGroup
+		for i, r := range remotes {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				outs[i], errs[i] = flatpakCmd(inst, 5*time.Minute, "remote-ls", "--updates", "--columns=application,version,origin", r.Name)
+			}()
+		}
+		wg.Wait()
+		for i, r := range remotes {
+			if errs[i] != nil {
+				warns = append(warns, fmt.Sprintf("flatpak remote %s (%s): %s", r.Name, installName(inst), lastLines(outs[i], 1)))
 				continue
 			}
-			list = append(list, parseFlatpakPending(out, inst)...)
+			list = append(list, parseFlatpakPending(outs[i], inst)...)
 		}
 	}
 	h.flatpakWarn.Store(strings.Join(warns, "; "))

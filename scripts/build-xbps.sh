@@ -43,11 +43,17 @@ for b in limdm-agent limdm limdm-desktop; do
 done
 put 0755 "$src/packaging/runit/limdm-agent/run" etc/sv/limdm-agent/run
 put 0755 "$src/packaging/runit/limdm-agent/log/run" etc/sv/limdm-agent/log/run
+put 0755 "$src/packaging/runit/limdm-agent/finish" etc/sv/limdm-agent/finish
+# runsv runs control/d and control/x before "sv down" and "sv exit"
+put 0755 "$src/packaging/runit/limdm-agent/control/d" etc/sv/limdm-agent/control/d
+put 0755 "$src/packaging/runit/limdm-agent/control/d" etc/sv/limdm-agent/control/x
 put 0755 "$src/packaging/runit/limdm-watchdog/run" etc/sv/limdm-watchdog/run
+put 0755 "$src/packaging/runit/limdm-watchdog/log/run" etc/sv/limdm-watchdog/log/run
 # runit keeps its state in /run, as Void's own services do (/etc may be read only)
 ln -s /run/runit/supervise.limdm-agent "$stage/etc/sv/limdm-agent/supervise"
 ln -s /run/runit/supervise.limdm-agent-log "$stage/etc/sv/limdm-agent/log/supervise"
 ln -s /run/runit/supervise.limdm-watchdog "$stage/etc/sv/limdm-watchdog/supervise"
+ln -s /run/runit/supervise.limdm-watchdog-log "$stage/etc/sv/limdm-watchdog/log/supervise"
 put 0755 "$src/packaging/limdm-watchdog.sh" usr/lib/limdm/limdm-watchdog.sh
 put 0755 "$src/packaging/limdm-desktop-ui" usr/lib/limdm/limdm-desktop-ui
 put 0644 "$src/packaging/limdm-desktop-autostart.desktop" etc/xdg/autostart/limdm-desktop.desktop

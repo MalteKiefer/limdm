@@ -139,6 +139,10 @@ func applyRemote(user *api.Account, r api.FlatpakRemote, existing []api.FlatpakR
 			_, _ = flatpakCmd(user, time.Minute, "remote-delete", "--force", r.Name)
 			return fmt.Errorf("%w%s", err, keylessHint(r.URL))
 		}
+		if remoteKeyless(user, r.Name) { // added without fetching its key (no network): just as unusable
+			_, _ = flatpakCmd(user, time.Minute, "remote-delete", "--force", r.Name)
+			return fmt.Errorf("the remote was added without a signing key, it could not verify anything%s", keylessHint(r.URL))
+		}
 	} else if remoteURLChanged(cur.URL, r.URL) {
 		if _, err := flatpakCmd(user, time.Minute, "remote-modify", "--url="+r.URL, r.Name); err != nil {
 			return err

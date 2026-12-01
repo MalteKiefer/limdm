@@ -1749,14 +1749,17 @@ func (a *Agent) powerAction(typ, payload string, sent time.Time) (string, error)
 	} else {
 		a.notifyUsers(urgent, "Restart scheduled", "%s requested a restart at %s. Save your work.", a.company(), at.Format("15:04"))
 	}
-	if runit() {
-		// runit-void's shutdown sleeps in the foreground until the time:
+	if isRunit() {
+		// a delay: the agent keeps the time (reboot_runit.go); now:
 		// runitShutdown detaches it, or the timeout of sh would kill it
+		if m > 0 {
+			if err := scheduleRunitPower(flag, "LiMDM: "+word+" requested by administrator now", time.Now(), at); err != nil {
+				return "", err
+			}
+			return word + " scheduled in " + strconv.Itoa(m) + " minutes", nil
+		}
 		if err := runitShutdown(flag, when, text); err != nil {
 			return "", err
-		}
-		if m > 0 {
-			return word + " scheduled in " + strconv.Itoa(m) + " minutes", nil
 		}
 		return "", nil
 	}

@@ -137,9 +137,30 @@ func runitSvc(action, unit string) error {
 	return errors.New("unknown service action " + action)
 }
 
+// runitSettle is how long a service must be in its run state to count as
+// up: runsv restarts an exiting service after a second, so a crash looping
+// daemon shows a short run state now and then.
+var runitSettle = 2 * time.Second
+
+// runitUp: up, and a fresh run state still up with the same pid after
+// runitSettle.
+func runitUp(name string) bool {
+	return steadyUp(func() svState { return runitStatus(name) })
+}
+
+func steadyUp(sample func() svState) bool {
+	st := sample()
+	if !st.up || time.Duration(st.seconds)*time.Second >= runitSettle {
+		return st.up
+	}
+	time.Sleep(runitSettle)
+	again := sample()
+	return again.up && again.pid == st.pid
+}
+
 func unitActive(name string) bool {
 	if runit() {
-		return runitStatus(name).up
+		return runitUp(name)
 	}
 	if openrc() {
 		_, err := run(30*time.Second, "rc-service", name, "status")
@@ -167,7 +188,7 @@ func unitStatus(name string) unitState {
 		default:
 			file = "disabled"
 		}
-		return unitState{file: file, active: runitStatus(name).up}
+		return unitState{file: file, active: runitUp(name)}
 	}
 	if openrc() {
 		file := "disabled"

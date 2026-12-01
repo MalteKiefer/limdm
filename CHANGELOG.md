@@ -4,6 +4,81 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.37.0 (2026-12-01)
+
+This release fixes the findings of the first live audit of the Void Linux support (0.36.0) on a Void Linux GNOME device: the desktop helper without a user service manager, the root causes of the compliance results on Void, the runit lifecycle, xbps software handling and the local attack surface. Every finding was confirmed by an independent review. The failing compliance checks on a fresh Void install were confirmed to be the real device state (Void defaults), not missing permissions, paths or packages of the agent. Sign in (PAM and SSO) was not part of this audit.
+
+### Security
+- Void Linux: the agent and the watchdog now continue a stopped runsv and restart a watchdog run that is stopped or hung. A hung watchdog script ends after 10 minutes.
+- On runit the watchdog kills a hung or frozen agent by its pid and checks that it restarted, so a control/k hook can no longer turn the kill into a no op.
+- On runit the watchdog moves an agent that was put into another cgroup (frozen or limited by cpu.max, memory.max or pids.max) back to init's cgroup and reports it.
+- On Void the integrity check reports an INSTALL or REMOVE script in the xbps package database that differs from the packaged one, so an edited removal gate no longer allows a silent uninstall.
+- On Void the integrity check reports packaged scripts, binaries and service directories with a changed owner, group or other write access, or setuid or setgid bits, which xbps-pkgdb does not check.
+- On runit, files added to the agent's or watchdog's service directory are reported, and hooks runsv would run (control, finish, check) are removed.
+- On Void a changed or dropped remove-script or install-script of limdm-agent in the xbps package database is reported as tamper.
+- On runit a frozen or throttled agent is detected from its cgroup, not only from its heartbeat file, so touching the heartbeat no longer hides it.
+
+### Added
+- Void Linux: the watchdog and the firewall service now keep their own root only logs, and the diagnostics bundle includes them.
+- Void Linux: the agent now runs in its own cgroup with the same memory and task limits as the systemd unit (memory.high 2G, pids.max 4096).
+- The desktop helper writes its errors to limdm-desktop.log in the user's runtime directory when it has no journal (Void Linux). The diagnostics bundle includes the tail of that file.
+- When no tray host exists (GNOME without the AppIndicator extension on openSUSE or Void Linux), the hint that LiMDM shows no tray icon repeats every 30 days instead of only once.
+- os.supported now fails on Void Linux when the running kernel series package (linuxX.Y) is no longer in the repositories.
+- Void: old kernels no longer fill /boot and /usr/lib/modules over time.
+- Void: the repository inventory now shows each repository's signing key, and packages.signatures names trusted xbps keys that no configured repository uses.
+- The watchdog's update rollback check counts only a root xbps-install process, so a user process named like it can no longer postpone the rollback.
+
+### Fixed
+- Void Linux: the post update reboot now takes place at its planned time instead of being rescheduled every minute, because the agent no longer reads elogind's empty schedule as a cancel.
+- Void Linux: a pending post update reboot no longer leaves /etc/nologin in place, which used to block SSH and console logins until someone rebooted by hand.
+- Void Linux: runit now waits 10 seconds before restarting a crashed agent instead of restarting it every second.
+- Void Linux and Alpine: when an agent self update does not complete, the console now shows the last lines of the package manager's output.
+- Void Linux: watchdog errors now appear in the desktop log view and the diagnostics bundle instead of runsvdir's process title, which any user could read.
+- Desktop helper on hosts without a user service manager (Void Linux): the agent leaves the first 2 minutes after login to XDG autostart. A helper on an old binary re-execs itself in its session after an upgrade instead of being killed and replaced by an agent child. Programs started in a session no longer inherit the agent's nice 10, idle IO class or umask 077. The helper exits when its session bus goes away after logout.
+- Device lock on elogind GNOME sessions with an empty Desktop property (Void Linux GDM): a session the desktop locked now counts as locked. The agent no longer logs 'cannot lock' every minute, and sessions the desktop locks are counted in the lock result.
+- The desktop helper ends its pending notifications and dialogs when it stops or restarts, so they are no longer left orphaned without a handler.
+- On hosts without systemd the agent starts the desktop helper directly with an info log line. It no longer logs a systemd-run warning on every start, and session environment values are kept out of the log.
+- The agent's direct desktop helper start under runit runs with normal priority and umask, without needless systemd-run attempts or warning lines.
+- user_create and user_password now verify in /etc/shadow that chpasswd stored the password. On Void, where the chpasswd PAM service sets nothing, chpasswd now hashes the password itself with SHA512. A password that was not stored now makes the command fail instead of reporting success.
+- accounts.umask and accounts.tmout now read /etc/bash/bashrc and /etc/bash/bashrc.d (Void, Gentoo). The TMOUT remediation also covers interactive non-login shells there.
+- cron.perms now reports n/a when no cron daemon is installed, instead of PASS for leftover cron directories.
+- Void Linux: the journald log source now ships the socklog logs (everything and secure, following svlogd rotation), and /var/log/sudo.log is no longer skipped as a journal copy when no journal exists.
+- Declared time servers now reach chrony on Void Linux (and other stock chrony.conf files without /etc/chrony.d): the agent adds an include for /etc/chrony.d once and restarts chronyd.
+- mac.enabled gives Void Linux specific AppArmor instructions and, on runit, fails when /etc/default/apparmor does not load profiles at boot (APPARMOR unset or disable).
+- logging.sudo no longer passes on hosts without logrotate while LiMDM's /var/log/sudo.log grows unrotated.
+- Void Linux: rsyslogd, metalog, isc-ntpd and ntpd-rs count as syslog and time services, and the remediations start an installed daemon instead of a second, competing one.
+- runit services count as active only when they stay up (a crash looping daemon no longer passes), and time.sync fails when chronyc gets no answer from chronyd.
+- Void: when no xbps repository can be read or synced (DNS, proxy or mirror outage), the pending update check and the update run now fail instead of reporting 0 pending updates and a successful run. Repositories that fail while others work show up as a pending warning.
+- Void: an update run that could not sync any repository is no longer recorded as successful, and disabling every repository no longer leads to a false pass for updates.security.
+- Void: installing dbus, elogind or another listed package for the first time after boot no longer marks the device as needing a reboot.
+- Void: reboot detection now ignores first installs and also detects microcode updates (intel-ucode, linux-firmware-amd).
+- Void: the autoremove step now removes the files of replaced kernels with vkpurge, keeping the running kernel, every packaged kernel and one fallback.
+- Void and Alpine: package transactions no longer write to a pipe into the agent, so an agent restart no longer kills an update or install halfway through.
+- Void: when another xbps holds the package database lock, the agent waits up to 15 minutes and then reports which process holds it, instead of running into unexplained timeouts.
+- Void: catalog installs and agent self updates update xbps first, so they keep working after a new xbps release. Syncs no longer import new repository keys automatically.
+- Flatpak: a declared remote that cannot be added (missing key, no network) is no longer retried and reported every cycle, and a remote added without a key is removed again instead of being reported as added.
+- Slow or failing mirrors no longer delay the check in for minutes: an expired pending update list is refreshed in the background, Flatpak remotes are queried in parallel, and the cache age now includes time spent in suspend.
+- Void: catalog apps now use the right Void package names (obs, wireshark-qt, telegram-desktop, handbrake), and vendor repository apps such as NetBird no longer try an xbps install that cannot work.
+- Void: the hourly pending update check no longer downloads every repository index in full: it syncs the on disk index only when it changed.
+- The agent exits at most 30 seconds after SIGTERM, also while a command hangs: runit and OpenRC never escalate a stop, so a hung command kept the old agent running through an update.
+- The first check in after an agent start or a resume no longer waits for the pending update list (several minutes with slow mirrors): the list is collected in the background, and updates.security and updates.security_age report NA until it is there.
+- Packaged runit files (finish, the watchdog's log service) are no longer reported and removed as foreign files by the integrity check; a test keeps the two lists in sync.
+
+### Changed
+- **Breaking**: Void Linux: delayed restarts and shutdowns no longer use runit's shutdown script. Terminals get no wall broadcast and /etc/nologin is no longer written. The agent keeps the time and announces a post update reboot again if a suspend made it miss the time.
+- **Breaking**: Releasing, retiring or uninstalling the agent now removes LiMDM's nftables table inet limdm and its limdm-firewall boot service on Alpine and Void Linux.
+- **Breaking**: Disk key escrow, company account confirmation and PAM sign in requests are refused for processes started by D-Bus activation. This closes a path where an SSH session of the same user could reach the seat session through the session bus on elogind hosts.
+- **Breaking**: accounts.pwquality now also checks the passwd service stack. On Void and Arch, /etc/pam.d/passwd has its own pam_unix line, so the check reports FAIL there until remediation adds pam_pwquality to that file.
+- **Breaking**: accounts.su now also checks /etc/pam.d/su-l (used by su -) and names every su PAM file without pam_wheel use_uid.
+- **Breaking**: accounts.faillock now checks every password service (login, gdm-password, sshd, sudo, su, su-l, polkit-1) for pam_faillock preauth, authfail and account lines, and names each service that lacks them. An account line alone no longer passes.
+- **Breaking**: accounts.umask now reports pam_umask umask= arguments weaker than 027 (for example su and su-l on Void). It also reports usergroups, or USERGROUPS_ENAB yes, that turns 027 into 007 for user private groups.
+- **Breaking**: accounts.aging (now titled 'Password aging is configured') also checks INACTIVE in /etc/default/useradd and the aging of existing accounts with a password. Devices whose accounts have no expiry now report FAIL.
+- **Breaking**: New report only check accounts.hash (CIS 5.4.1.4, 5.3.3.4.3). It requires ENCRYPT_METHOD SHA512 or YESCRYPT in login.defs and no weak hash on pam_unix password lines. It fails on Void, which sets no ENCRYPT_METHOD.
+- **Breaking**: On hosts without logrotate (Void Linux), logging.sudo no longer writes Defaults logfile; sudo logs through syslog, and an existing LiMDM sudo drop-in with an unrotated /var/log/sudo.log now fails until the remediation rewrites it.
+- **Breaking**: Void: default and vendor repositories in /usr/share/xbps.d can now be disabled (LiMDM masks them with a file in /etc/xbps.d, which is removed again on restore). Disabling an xbps.d file now leaves its non repository settings active.
+- **Breaking**: On runit, `sv down` or `sv exit` of limdm-agent without a release from the console is now reported as a tamper event, and an agent that starts after a stop or hang of more than 3 minutes in the same boot reports the gap.
+- **Breaking**: On runit (Void) only root and members of wheel or socklog can read the agent log through the desktop socket; members of adm or systemd-journal no longer can.
+
 ## 0.36.0 (2026-12-01)
 
 Void Linux (glibc and musl) is now a supported platform for the agent: xbps package management, runit init with watchdog and heartbeat, logs through svlogd and socklog, elogind sessions, xbps packages in every release, install scripts and self update. Developed and tested on a real Void Linux GNOME device.

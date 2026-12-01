@@ -61,9 +61,13 @@ const debPreRemove = "/var/lib/dpkg/info/limdm-agent.prerm"
 // runitFiles are the packaged runit service files at their installed paths.
 func runitFiles() map[string]string {
 	return map[string]string{
-		filepath.Join(svDir, runitAgent, "run"):        packaging.RunitAgentRun,
-		filepath.Join(svDir, runitAgent, "log", "run"): packaging.RunitAgentLogRun,
-		filepath.Join(svDir, runitWatchdog, "run"):     packaging.RunitWatchdogRun,
+		filepath.Join(svDir, runitAgent, "run"):           packaging.RunitAgentRun,
+		filepath.Join(svDir, runitAgent, "log", "run"):    packaging.RunitAgentLogRun,
+		filepath.Join(svDir, runitAgent, "finish"):        packaging.RunitAgentFinish,
+		filepath.Join(svDir, runitAgent, "control", "d"):  packaging.RunitAgentControl,
+		filepath.Join(svDir, runitAgent, "control", "x"):  packaging.RunitAgentControl,
+		filepath.Join(svDir, runitWatchdog, "run"):        packaging.RunitWatchdogRun,
+		filepath.Join(svDir, runitWatchdog, "log", "run"): packaging.RunitWatchdogLogRun,
 	}
 }
 
@@ -82,7 +86,7 @@ func packageVerify() []string {
 			return nil
 		}
 		out, _ = run(2*time.Minute, "xbps-pkgdb", "limdm-agent")
-		return xbpsVerifyIssues(out)
+		return append(xbpsVerifyIssues(out), xbpsScriptIssues(xbpsQueryProp)...)
 	case hasCmd("rpm"):
 		if _, err := run(30*time.Second, "rpm", "-q", "--quiet", "limdm-agent"); err != nil {
 			return nil
@@ -172,8 +176,15 @@ func integrityChanges() []string {
 			issues = append(issues, f+" differs from the packaged file")
 		}
 	}
+	var removed []string
+	if runit() {
+		issues = append(issues, runitModeIssues(sortedKeys(files))...)
+		var left []string
+		removed, left = runitExtras(svDir, !released)
+		issues = append(issues, left...)
+	}
 	issues = append(issues, packageVerify()...)
-	return reportOnce(unitOverrides, strings.Join(issues, "; "))
+	return append(removed, reportOnce(unitOverrides, strings.Join(issues, "; "))...)
 }
 
 // unitFiles reads FragmentPath and DropInPaths of a systemctl show output.

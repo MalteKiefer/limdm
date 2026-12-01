@@ -126,6 +126,33 @@ func userJob(cgroup string) bool {
 	return false
 }
 
+// busActivated reports whether a D-Bus daemon is among the ancestors of
+// pid (procRoot is /proc). Without systemd (elogind, Void Linux) the
+// session bus is a dbus-daemon inside the seat session: a service it
+// activates, also on request of the user's SSH session, inherits the seat
+// session's audit ID (or session scope, with dbus-launch on systemd) and
+// would count as local. No LiMDM program is started by bus activation.
+// ponytail: same uid code still reaches the seat session through autostart
+// files and shell rc files at the next login.
+func busActivated(procRoot, pid string) bool {
+	for range 64 {
+		stat := readFile(procRoot + "/" + pid + "/stat")
+		open, end := strings.IndexByte(stat, '('), strings.LastIndexByte(stat, ')')
+		if open < 0 || end < open {
+			return false
+		}
+		if comm := stat[open+1 : end]; strings.HasPrefix(comm, "dbus-daemon") || strings.HasPrefix(comm, "dbus-broker") {
+			return true
+		}
+		f := strings.Fields(stat[end+1:]) // state, ppid, ...
+		if len(f) < 2 || f[1] == "0" || f[1] == "1" {
+			return false
+		}
+		pid = f[1]
+	}
+	return false
+}
+
 // remoteRequest is remotePeer for one request. GNOME and other desktops
 // start apps (the tray, the desktop app, a terminal, the agent's reboot
 // dialog) under user@.service, outside the seat session's scope. Such a

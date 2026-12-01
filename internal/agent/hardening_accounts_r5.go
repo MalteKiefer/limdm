@@ -17,22 +17,6 @@ func suRestricted(content string) bool {
 	return false
 }
 
-// runSuRestricted reports only: restricting su to a group can lock out
-// admins who rely on it.
-func runSuRestricted(a *Agent) (string, string) {
-	for _, d := range pamStackDirs {
-		f := d + "/su"
-		if !exists(f) {
-			continue
-		}
-		if suRestricted(readFile(f)) {
-			return pass, ""
-		}
-		return fail, "no auth required pam_wheel.so use_uid in " + f + " (anyone who knows the root password can use su)"
-	}
-	return na, "no PAM su configuration"
-}
-
 // sharedRootGap: root has a password and sudo asks for the target's
 // password (Defaults targetpw, openSUSE) with a rule for ALL users, so the
 // root password is a shared admin secret for sudo, su and polkit. files

@@ -115,16 +115,22 @@ func startWithInput(life time.Duration, stdin io.Reader, name string, env []stri
 		cancel()
 		return nil, err
 	}
+	resetPriority(cmd.Process.Pid) // not the agent's background nice and IO class (runit: chpst -n 10, ionice)
 	go func() { _ = cmd.Wait(); cancel() }()
 	return cmd.Process, nil
 }
+
+// sessionUmask runs the rest of the command with the usual umask 022, not
+// the agent's 077: files the program or what it opens (the browser, the
+// app's downloads) creates would be private otherwise.
+var sessionUmask = []string{"sh", "-c", `umask 022 && exec "$@"`, "sh"}
 
 // sessionArgv is the command startWithInput runs: runuser with env, inside
 // a scope in user-<uid>.slice when scope is true. unit is that scope. A
 // label (userLabel) runs prog in the user's SELinux context: runuser -u
 // opens no pam_selinux session.
 func sessionArgv(name, uid string, scope bool, now time.Time, env []string, label, prog string, args ...string) (argv []string, unit string) {
-	argv = append([]string{"runuser", "-u", name, "--", "env"}, env...)
+	argv = append(append(append([]string{"runuser", "-u", name, "--"}, sessionUmask...), "env"), env...)
 	if label != "" {
 		argv = append(argv, "runcon", label)
 	}
@@ -402,11 +408,24 @@ func trayHelper(procDir string) (tray, stale bool) {
 	return true, strings.HasSuffix(exe, " (deleted)")
 }
 
+// helperGrace is how long a new login session is left to XDG autostart:
+// a helper the agent starts runs outside the session (Void Linux, without
+// a user service manager) and should be the last resort.
+const helperGrace = 2 * time.Minute
+
+// sessionYoung reports whether logind's session id started less than
+// helperGrace before now (REALTIME of its record, in microseconds).
+func sessionYoung(id string, now time.Time) bool {
+	us, err := strconv.ParseInt(sessionRecord(id)["REALTIME"], 10, 64)
+	return err == nil && now.Sub(time.UnixMicro(us)) < helperGrace
+}
+
 // ensureHelpers starts the desktop helper (tray) in graphical sessions
 // where it does not run: compositors without XDG autostart and without
 // graphical-session.target. The helper's lock prevents duplicates. A helper
-// still running the binary of an older package gets SIGTERM; the next call,
-// a minute later, starts the new one once its lock and unit are gone.
+// still running the binary of an older package gets SIGHUP and runs the new
+// binary in its own process, so it stays in the session; one of a version
+// before that ends on SIGHUP and is started again a minute later.
 func (a *Agent) ensureHelpers() {
 	running := map[string]bool{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
@@ -421,8 +440,8 @@ func (a *Agent) ensureHelpers() {
 		}
 		running[strconv.FormatUint(uint64(st.Uid), 10)] = true
 		if pid, err := strconv.Atoi(filepath.Base(d)); err == nil && stale {
-			if syscall.Kill(pid, syscall.SIGTERM) == nil {
-				a.log.Info("stopped the desktop helper of an older version", "pid", pid, "uid", st.Uid)
+			if syscall.Kill(pid, syscall.SIGHUP) == nil {
+				a.log.Info("restarted the desktop helper of an older version", "pid", pid, "uid", st.Uid)
 			}
 		}
 	}
@@ -430,25 +449,32 @@ func (a *Agent) ensureHelpers() {
 	if len(sessions) > 0 {
 		defer a.deliverPending(sessions) // after the helpers started
 	}
+	manager := systemd() && hasCmd("systemd-run")
 	for _, s := range sessions {
-		if running[s.uid] {
+		if running[s.uid] || sessionYoung(s.id, time.Now()) {
 			continue
 		}
-		// in the user's own service manager: outside the agent's cgroup (an
-		// agent restart must not end it) and with its log in the user journal
-		if err := runInManager(s.user, "limdm-desktop-session", s.env, 0, "/usr/bin/limdm-desktop"); err != nil {
-			if helperRetry(s.uid, hasCmd("systemd-run")) {
+		if manager {
+			// in the user's own service manager: outside the agent's cgroup (an
+			// agent restart must not end it) and with its log in the user journal
+			err := runInManager(s.user, "limdm-desktop-session", s.env, 0, "/usr/bin/limdm-desktop")
+			if err == nil {
+				delete(helperFails, s.uid)
+				a.log.Info("started the desktop helper", "user", s.user)
+				continue
+			}
+			if helperRetry(s.uid, true) {
 				a.log.Warn("starting the desktop helper with systemd-run failed, trying again in a minute", "user", s.user, "err", err)
 				continue
 			}
 			a.log.Warn("starting the desktop helper with systemd-run failed, starting it directly", "user", s.user, "err", err)
-			if _, err := startInSession(0, s.user, s.env, "/usr/bin/limdm-desktop"); err != nil {
-				a.log.Warn("starting the desktop helper failed", "user", s.user, "err", err)
-				continue
-			}
+		}
+		if _, err := startInSession(0, s.user, s.env, "/usr/bin/limdm-desktop"); err != nil {
+			a.log.Warn("starting the desktop helper failed", "user", s.user, "err", err)
+			continue
 		}
 		delete(helperFails, s.uid)
-		a.log.Info("started the desktop helper", "user", s.user)
+		a.log.Info("started the desktop helper in the session (no user service manager)", "user", s.user)
 	}
 }
 
@@ -475,7 +501,7 @@ func managerArgv(user, unit string, env []string, life time.Duration, prog strin
 // reaches the user manager.
 func runInManager(user, unit string, env []string, life time.Duration, prog string, args ...string) error {
 	argv := managerArgv(user, unit, env, life, prog, args...)
-	_, err := run(30*time.Second, argv[0], argv[1:]...)
+	out, err := run(30*time.Second, argv[0], argv[1:]...)
 	if err == nil {
 		return nil
 	}
@@ -486,7 +512,9 @@ func runInManager(user, unit string, env []string, life time.Duration, prog stri
 	if _, err2 := run(30*time.Second, own[0], own[1:]...); err2 == nil {
 		return nil
 	}
-	return err
+	// run's error names the command: here it carries the session's
+	// environment, which must not end up in the log
+	return fmt.Errorf("systemd-run --user for %s: %w: %s", user, errors.Unwrap(err), lastLines(out, 3))
 }
 
 // launchInManager starts a dialog in the user's service manager and does

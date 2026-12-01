@@ -12,7 +12,6 @@ package main
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -34,8 +33,6 @@ import (
 )
 
 const socket = "/run/limdm/agent.sock"
-
-var ctx = context.Background()
 
 // lang follows the session's locale, falling back to the system locale.
 var lang = locale.System()
@@ -427,6 +424,9 @@ func main() {
 		return // systemd user unit, XDG autostart and the agent may all start it
 	}
 	defer lock.Close()
+	handleSignals()
+	logToRuntimeDir()
+	go exitWithSessionBus()
 	if *noTray {
 		reminders()
 		return
@@ -437,11 +437,7 @@ func main() {
 // takeLock takes a lock in the user's runtime directory, held while the
 // returned file stays open; nil means another process of this user holds it.
 func takeLock(name string) *os.File {
-	dir := os.Getenv("XDG_RUNTIME_DIR")
-	if dir == "" {
-		dir = fmt.Sprintf("/run/user/%d", os.Getuid())
-	}
-	f, err := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // the user's own runtime directory, runs as that user
+	f, err := os.OpenFile(filepath.Join(runtimeDir(), name), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return os.Stdin // no runtime dir: better a second icon than none
 	}

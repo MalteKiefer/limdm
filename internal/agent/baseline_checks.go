@@ -242,7 +242,8 @@ func shellProfiles() []string {
 	for _, m := range []string{"profile", "bashrc", "bash.bashrc"} {
 		files = append(files, vendorConf(m, "", "")...)
 	}
-	return append(files, vendorConf("", "profile.d", ".sh")...)
+	files = append(files, vendorConf("", "profile.d", ".sh")...)
+	return append(files, bashrcFiles()...)
 }
 
 // loginDefs parses /etc/login.defs, the last value of a key wins.
@@ -276,20 +277,6 @@ func agingGaps(defs map[string]string) []string {
 		gaps = append(gaps, "PASS_WARN_AGE="+v("PASS_WARN_AGE")+" (want at least 7)")
 	}
 	return gaps
-}
-
-// runAging reports only: login.defs reaches every account created later,
-// the accounts of the desktop login too, whose expired password would
-// force a change at the next login.
-func runAging(a *Agent) (string, string) {
-	defs, files := loginDefsMerged()
-	if len(files) == 0 {
-		return na, "no login.defs"
-	}
-	if gaps := agingGaps(defs); len(gaps) > 0 {
-		return fail, strings.Join(gaps, ", ") + " in " + strings.Join(files, ", ")
-	}
-	return pass, "applies to accounts created from now on"
 }
 
 var umaskLine = regexp.MustCompile(`(?m)^\s*umask\s+([0-7]{3,4})\b`)
@@ -338,6 +325,7 @@ func readAll(paths []string) map[string]string {
 func runUmask(a *Agent) (string, string) {
 	defs, defsFiles := loginDefsMerged()
 	gaps, found := umaskGaps(defs, defsFiles, readAll(shellProfiles()))
+	gaps = append(gaps, pamUmaskGaps(defs, readAll(pamStackFiles(pamStackDirs)))...)
 	switch {
 	case len(gaps) > 0:
 		return fail, strings.Join(gaps, ", ") + " (want 027 or stricter)"
@@ -377,7 +365,13 @@ func runTmout(a *Agent) (string, string) {
 }
 
 func fixTmout(a *Agent) error {
-	_, err := writeIfChanged(tmoutFile, managedHeader+"TMOUT=900\nreadonly TMOUT\nexport TMOUT\n", 0o644)
+	if _, err := writeIfChanged(tmoutFile, managedHeader+"TMOUT=900\nreadonly TMOUT\nexport TMOUT\n", 0o644); err != nil {
+		return err
+	}
+	if !exists(bashrcDir) { // Void, Gentoo: interactive non-login shells
+		return nil
+	}
+	_, err := writeIfChanged(bashrcDir+"/60-limdm-tmout.sh", bashrcTmout, 0o644)
 	return err
 }
 
@@ -410,19 +404,6 @@ func faillockGaps(stacks, conf string) []string {
 		gaps = append(gaps, "unlock_time="+opts["unlock_time"]+" (want 0 or at least 900)")
 	}
 	return gaps
-}
-
-// runFaillock reports only: the lockout belongs to the login stack, which
-// the agent does not change.
-func runFaillock(a *Agent) (string, string) {
-	var stacks strings.Builder
-	for _, f := range pamSharedStacks {
-		stacks.WriteString(readFile(f) + "\n")
-	}
-	if gaps := faillockGaps(stacks.String(), readFile("/etc/security/faillock.conf")); len(gaps) > 0 {
-		return fail, strings.Join(gaps, ", ")
-	}
-	return pass, ""
 }
 
 // ---- file permissions ----
@@ -528,6 +509,8 @@ func fixPerms(specs []permSpec) error {
 func runCronPerms(a *Agent) (string, string) {
 	gaps, found := permGaps(cronPerms)
 	switch {
+	case !cronInstalled():
+		return na, "no cron daemon installed"
 	case !found:
 		return na, "no cron installed"
 	case len(gaps) > 0:
@@ -624,4 +607,39 @@ func eolKernelPackage() string {
 		return pkg
 	}
 	return ""
+}
+
+// voidKernelPkg reads the kernel series package (linux6.18) from
+// "xbps-query -o" output ("linux6.18-6.18.66_1: /boot/vmlinuz-6.18.66_1
+// (regular file)"); "" for other owners.
+func voidKernelPkg(out string) string {
+	pkgver, _, _ := strings.Cut(strings.TrimSpace(out), ":")
+	i := strings.LastIndexByte(pkgver, '-') // xbps pkgver: name-version_revision
+	if i < 0 || !voidKernel.MatchString(pkgver[:i]) {
+		return ""
+	}
+	return pkgver[:i]
+}
+
+// voidEOLKernel names the series package of the running kernel when it is
+// no longer in the repository index (Void drops end of life series and
+// never moves a directly installed linuxX.Y on), "" otherwise.
+func voidEOLKernel() string {
+	vmlinuz := "/boot/vmlinuz-" + readTrim("/proc/sys/kernel/osrelease")
+	if !exists(vmlinuz) || !hasCmd("xbps-query") {
+		return ""
+	}
+	out, err := sh("xbps-query", "-o", vmlinuz)
+	pkg := voidKernelPkg(out)
+	if err != nil || pkg == "" {
+		return ""
+	}
+	// the linux meta package found proves the index is there (synced)
+	if _, err := sh("xbps-query", "-R", "linux"); err != nil {
+		return ""
+	}
+	if _, err := sh("xbps-query", "-R", pkg); err == nil {
+		return ""
+	}
+	return pkg
 }
