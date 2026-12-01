@@ -229,11 +229,17 @@ func protectedPackage(name string) bool {
 		"util-linux", "cryptsetup-bin", "iproute2", "procps", "procps-ng", "kmod", "gpg", "gnupg", "openssl", "openssl-3",
 		"nftables", "auditd", "audit", "nvme-cli", "hdparm", "shadow", "pacman-contrib", "openrc", "findmnt", "lsblk", "runuser",
 		// Proxmox VE: the stack, its cluster, storage and guests
-		"proxmox-ve", "pve-manager", "pve-cluster", "pve-qemu-kvm", "lxc-pve", "zfsutils-linux", "corosync":
+		"proxmox-ve", "pve-manager", "pve-cluster", "pve-qemu-kvm", "lxc-pve", "zfsutils-linux", "corosync",
+		// Void: the package manager, the base meta package (runit, the C library, elogind) and the syslog
+		"xbps", "base-system", "runit-void", "socklog-void":
 		return true
 	}
-	return archKernel.MatchString(name) || pveKernel.MatchString(name)
+	return archKernel.MatchString(name) || pveKernel.MatchString(name) || voidKernel.MatchString(name)
 }
+
+// voidKernel matches Void's kernel series packages (linux6.18), not the
+// headers or dbg packages.
+var voidKernel = regexp.MustCompile(`^linux\d+\.\d+$`)
 
 // pveKernel matches the Proxmox VE kernels and their meta packages
 // (proxmox-kernel-6.8, proxmox-kernel-6.8.12-4-pve-signed, the older

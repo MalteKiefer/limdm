@@ -248,7 +248,7 @@ func showLog(last agent.DesktopResponse) {
 		lines = lines[len(lines)-15:]
 	}
 	if len(lines) == 0 {
-		d.sheet("emblem-ok-symbolic", tr("Agent Log"), tr("No warnings or errors recorded."), nil, "")
+		d.sheet("object-select-symbolic", tr("Agent Log"), tr("No warnings or errors recorded."), nil, "")
 		return
 	}
 	d.sheet("utilities-terminal", tr("Agent Log"), tr("Latest warnings and errors of the agent."), nil, strings.Join(lines, "\n"))

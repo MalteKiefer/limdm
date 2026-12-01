@@ -173,7 +173,7 @@ export default {
   'updates.dev.release': 'Снять фиксацию',
   'updates.dev.downgrade': 'Откатить версию',
   'updates.dev.holdTitle': 'Зафиксировать {name} на установленной версии?',
-  'updates.dev.holdBody': 'apt-mark hold, dnf versionlock или zypper addlock. Arch и Alpine это не поддерживают.',
+  'updates.dev.holdBody': 'apt-mark hold, dnf versionlock, zypper addlock или xbps-pkgdb -m hold. Arch и Alpine это не поддерживают.',
   'updates.dev.releaseTitle': 'Снова разрешить обновление {name}?',
   'updates.dev.releaseBody': 'Снимает фиксацию; следующий запуск обновит пакет.',
   'updates.dev.downgradeTitle': 'Откатить {name}?',

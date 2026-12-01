@@ -391,6 +391,7 @@
   "Die App und diese %d Pakete entfernen? [j/N] "
  ],
  "the agent log is only shown at the device itself; over SSH use: sudo journalctl -u limdm-agent": "das Agent Protokoll wird nur am Gerät selbst angezeigt; über SSH: sudo journalctl -u limdm-agent",
+ "the agent log is only shown at the device itself; over SSH use: sudo tail /var/log/limdm-agent/current": "das Agent Protokoll wird nur am Gerät selbst angezeigt; über SSH: sudo tail /var/log/limdm-agent/current",
  "too many connections, try again": "zu viele Verbindungen, versuchen Sie es erneut",
  "could not create the recovery key, IT was informed": "der Wiederherstellungsschlüssel konnte nicht erstellt werden, die IT wurde informiert",
  "recovery key for %s (run limdm recovery-key at the device itself)": "Wiederherstellungsschlüssel für %s (limdm recovery-key am Gerät selbst ausführen)",

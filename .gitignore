@@ -2,6 +2,9 @@
 /dist/
 *.deb
 *.rpm
+*.apk
+*.pkg.tar.zst
+*.xbps
 *.test
 *.out
 coverage.*

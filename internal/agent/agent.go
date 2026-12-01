@@ -1195,8 +1195,8 @@ func (a *Agent) enforce() {
 	}
 	a.applyExtra()
 	// osquery is mandatory as inventory source; retry hourly, not every cycle.
-	// Arch and Alpine have no osquery package: the native inventory is used.
-	if a.host.family != "arch" && a.host.family != "alpine" && !hasOsquery() && time.Since(a.osqueryTried) > time.Hour {
+	// Arch, Alpine and Void have no osquery package: the native inventory is used.
+	if !a.host.noOsquery() && !hasOsquery() && time.Since(a.osqueryTried) > time.Hour {
 		a.osqueryTried = time.Now()
 		if err := a.host.ensureOsquery(); err != nil {
 			a.problem(api.TypeAgent, "osquery install: %v", err)
@@ -1748,6 +1748,17 @@ func (a *Agent) powerAction(typ, payload string, sent time.Time) (string, error)
 		a.notifyUsers(urgent, "Shutdown scheduled", "%s requested a shutdown at %s. Save your work.", a.company(), at.Format("15:04"))
 	} else {
 		a.notifyUsers(urgent, "Restart scheduled", "%s requested a restart at %s. Save your work.", a.company(), at.Format("15:04"))
+	}
+	if runit() {
+		// runit-void's shutdown sleeps in the foreground until the time:
+		// runitShutdown detaches it, or the timeout of sh would kill it
+		if err := runitShutdown(flag, when, text); err != nil {
+			return "", err
+		}
+		if m > 0 {
+			return word + " scheduled in " + strconv.Itoa(m) + " minutes", nil
+		}
+		return "", nil
 	}
 	return sh("shutdown", flag, when, text)
 }

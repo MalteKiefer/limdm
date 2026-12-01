@@ -20,6 +20,7 @@ type dependency struct {
 	debian, fedora string   // package providing it
 	arch, alpine   string   // where the name differs from Fedora's
 	suse           string   // likewise; noPackage when openSUSE has none
+	void           string   // likewise; noPackage when Void has none
 	desktop        bool     // only on devices with a desktop
 	with           []string // only if one of these programs is installed
 }
@@ -29,10 +30,10 @@ var dependencies = []dependency{
 	{cmd: "findmnt", debian: "util-linux", fedora: "util-linux", alpine: "findmnt"},
 	{cmd: "lsblk", debian: "util-linux", fedora: "util-linux", alpine: "lsblk"},
 	{cmd: "runuser", debian: "util-linux", fedora: "util-linux", alpine: "runuser"},
-	{cmd: "ip", debian: "iproute2", fedora: "iproute", arch: "iproute2", alpine: "iproute2", suse: "iproute2"},
+	{cmd: "ip", debian: "iproute2", fedora: "iproute", arch: "iproute2", alpine: "iproute2", suse: "iproute2", void: "iproute2"},
 	{cmd: "sysctl", debian: "procps", fedora: "procps-ng", arch: "procps-ng", alpine: "procps", suse: "procps"},
 	{cmd: "modprobe", debian: "kmod", fedora: "kmod"},
-	{cmd: "gpg", debian: "gpg", fedora: "gnupg2", arch: "gnupg", alpine: "gnupg", suse: "gpg2"},
+	{cmd: "gpg", debian: "gpg", fedora: "gnupg2", arch: "gnupg", alpine: "gnupg", suse: "gpg2", void: "gnupg"},
 	{cmd: "nft", debian: "nftables", fedora: "nftables"},
 	{cmd: "auditctl", debian: "auditd", fedora: "audit"},
 	// firmware erase of a wipe (wipe.go): the deb and rpm only recommend them,
@@ -52,7 +53,7 @@ var dependencies = []dependency{
 	// would replace the distribution's list (Ubuntu's dock). openSUSE does
 	// not package it: the helper says so with a notification (tray.go).
 	{cmd: "/usr/share/gnome-shell/extensions/*appindicator*/metadata.json", debian: "gnome-shell-extension-appindicator",
-		fedora: "gnome-shell-extension-appindicator", desktop: true, with: []string{"gnome-shell"}, suse: noPackage},
+		fedora: "gnome-shell-extension-appindicator", desktop: true, with: []string{"gnome-shell"}, suse: noPackage, void: noPackage},
 	// idle screen lock for compositors and window managers (screenlock.go)
 	{cmd: "swayidle", debian: "swayidle", fedora: "swayidle", desktop: true, with: waylandCompositors},
 	{cmd: "swaylock", debian: "swaylock", fedora: "swaylock", desktop: true, with: waylandCompositors},
@@ -186,8 +187,10 @@ func present(c string) bool {
 // family has none.
 func (d dependency) pkg(family string) string {
 	switch {
-	case family == "suse" && d.suse == noPackage:
+	case family == "suse" && d.suse == noPackage, family == "void" && d.void == noPackage:
 		return ""
+	case family == "void" && d.void != "":
+		return d.void
 	case family == "debian":
 		return d.debian
 	case family == "arch" && d.arch != "":

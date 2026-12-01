@@ -36,7 +36,7 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 #
 # Installs the newest limdm-agent release approved on this server (or, with
 # none approved yet, the latest) from https://github.com/[[.Repo]]
-# (deb or rpm; SHA256SUMS signed with the release key below, SHA-256 verified)
+# (deb, rpm, pacman, apk or xbps; SHA256SUMS signed with the release key below, SHA-256 verified)
 # with osquery, writes /etc/limdm/enroll.conf
 # and enrolls the device. The server must accept the token before anything
 # is installed. Without LIMDM_TOKEN an existing
@@ -96,7 +96,10 @@ elif command -v dnf >/dev/null 2>&1; then ext=rpm
 elif command -v zypper >/dev/null 2>&1; then ext=rpm suse=1 # other zypper systems
 elif command -v pacman >/dev/null 2>&1; then ext=pkg.tar.zst
 elif command -v apk >/dev/null 2>&1; then ext=apk
-else echo "needs apt-get, dnf, zypper, pacman or apk; other systems: install the tar.gz release manually" >&2; exit 1
+elif command -v xbps-install >/dev/null 2>&1; then ext=xbps
+    # Void Linux: separate packages for musl
+    case "$(xbps-uhelper arch)" in *-musl) arch="$arch-musl" ;; esac
+else echo "needs apt-get, dnf, zypper, pacman, apk or xbps-install; other systems: install the tar.gz release manually" >&2; exit 1
 fi
 
 # check_token SERVER FINGERPRINT TOKEN: asks the server whether it accepts
@@ -205,6 +208,16 @@ if [ "$ext" = pkg.tar.zst ]; then
 elif [ "$ext" = apk ]; then
     # apk does not know the release key; the SHA-256 was checked against the release sums above
     apk add --allow-untrusted --no-interactive "$tmp/$pkg"
+elif [ "$ext" = xbps ]; then
+    # Void Linux, no osquery either. xbps installs only from repositories: a
+    # local one in the private directory holds the package under its canonical
+    # name; it needs no signature, the SHA-256 was checked against the release
+    # sums above. xbps refuses every install while xbps itself is outdated.
+    xpkg="limdm-agent-$(printf '%s' "$ver" | tr -- - .)_1"
+    cp "$tmp/$pkg" "$tmp/$xpkg.$(xbps-uhelper arch).xbps"
+    xbps-rindex -a "$tmp/$xpkg.$(xbps-uhelper arch).xbps"
+    xbps-install -Syu xbps
+    xbps-install -y -R "$tmp" "$xpkg"
 elif [ "$ext" = deb ]; then
     # osquery or its repository set up already (Fleet, osquery's own docs): a
     # second entry for the same URI with another Signed-By breaks every apt run
@@ -269,6 +282,11 @@ if [ ! -f /etc/limdm/device.pem ]; then
 fi
 if [ -d /run/systemd/system ]; then
     systemctl enable --now limdm-agent.service
+elif [ "$ext" = xbps ]; then
+    # runit: a link in /var/service starts the service within 5 seconds
+    for s in limdm-agent limdm-watchdog; do
+        [ -e "/var/service/$s" ] || ln -s "/etc/sv/$s" "/var/service/$s"
+    done
 else
     rc-update add limdm-agent default && rc-service limdm-agent start
 fi

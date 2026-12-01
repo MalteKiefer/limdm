@@ -63,6 +63,50 @@ func TestInstallScriptVerifiesSums(t *testing.T) {
 	}
 }
 
+// TestInstallScriptVoid runs the package selection of /install.sh on a Void
+// host (only xbps tools on PATH): xbps, with the musl package on musl.
+func TestInstallScriptVoid(t *testing.T) {
+	sh, err1 := exec.LookPath("sh")
+	uname, err2 := exec.LookPath("uname")
+	if err1 != nil || err2 != nil {
+		t.Skip("sh or uname missing")
+	}
+	ca, err := loadOrCreateCA(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{ca: ca, cfg: Config{ReleaseRepo: "o/r", PublicURL: "https://mdm.test", AgentURL: "https://mdm.test:8444", ReleaseKey: strings.Repeat("ab", 32)}}
+	w := httptest.NewRecorder()
+	s.installScript(w, httptest.NewRequest("GET", "/install.sh", nil))
+	script := w.Body.String()
+	if err := exec.Command(sh, "-n", "-c", script).Run(); err != nil {
+		t.Fatalf("install.sh syntax: %v", err)
+	}
+	start := strings.Index(script, "case \"$(uname -m)\"")
+	end := strings.Index(script, "\n# check_token")
+	if start < 0 || end < start {
+		t.Fatal("package selection not found in the script")
+	}
+	for xarch, suffix := range map[string]string{"x86_64": "", "x86_64-musl": "-musl"} {
+		bin := t.TempDir()
+		os.Symlink(uname, filepath.Join(bin, "uname"))
+		os.WriteFile(filepath.Join(bin, "xbps-install"), []byte("#!/bin/sh\n"), 0o700)
+		os.WriteFile(filepath.Join(bin, "xbps-uhelper"), []byte("#!/bin/sh\necho "+xarch+"\n"), 0o700)
+		c := exec.Command(sh, "-c", script[start:end]+"\necho \"$ext $arch\"")
+		c.Env = []string{"PATH=" + bin}
+		out, err := c.Output()
+		got := strings.TrimSpace(string(out))
+		if err != nil || (got != "xbps amd64"+suffix && got != "xbps arm64"+suffix) {
+			t.Errorf("%s: %q %v", xarch, got, err)
+		}
+	}
+	for _, want := range []string{`xbps-install -y -R "$tmp" "$xpkg"`, `ln -s "/etc/sv/$s" "/var/service/$s"`} {
+		if !strings.Contains(script, want) {
+			t.Errorf("install.sh lacks %s", want)
+		}
+	}
+}
+
 // TestInstallScriptsNeedOpenSSL3 runs the OpenSSL check of /install.sh and
 // scripts/install-agent.sh against fake openssl binaries: 1.1.1 and LibreSSL
 // are refused, OpenSSL 3 with pkeyutl -rawin is accepted.

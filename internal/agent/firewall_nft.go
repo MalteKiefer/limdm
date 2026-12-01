@@ -27,7 +27,7 @@ var nftFile = "/etc/nftables.d/limdm.nft"
 // would drop the tables of Docker, NetBird or CrowdSec at runtime.
 var (
 	nftMainConfs   = []string{"/etc/nftables.conf", "/etc/nftables.nft", "/etc/sysconfig/nftables.conf"}
-	nftEnabled     = []string{"/etc/systemd/system/sysinit.target.wants/nftables.service", "/etc/systemd/system/multi-user.target.wants/nftables.service", "/etc/runlevels/default/nftables", "/etc/runlevels/boot/nftables"}
+	nftEnabled     = []string{"/etc/systemd/system/sysinit.target.wants/nftables.service", "/etc/systemd/system/multi-user.target.wants/nftables.service", "/etc/runlevels/default/nftables", "/etc/runlevels/boot/nftables", "/var/service/nftables"}
 	nftUnitDir     = "/etc/systemd/system"
 	nftInitDir     = "/etc/init.d"
 	nftUnitEnabled = []string{"/etc/systemd/system/multi-user.target.wants/limdm-firewall.service", "/etc/runlevels/default/limdm-firewall"}
@@ -77,6 +77,9 @@ func ensureNftBoot() error {
 		}
 		return err
 	}
+	if runit() {
+		return ensureNftRunit(nft)
+	}
 	script := "#!/sbin/openrc-run\n# Loads only LiMDM's table (inet limdm); written by the LiMDM agent.\ndescription=\"LiMDM host firewall table\"\n\n" +
 		"depend() {\n\tafter nftables\n}\n\nstart() {\n\tebegin \"Loading the LiMDM firewall table\"\n\t" + nft + " -f " + nftFile + "\n\teend $?\n}\n"
 	if _, err := writeIfChanged(filepath.Join(nftInitDir, "limdm-firewall"), script, 0o755); err != nil {
@@ -87,6 +90,29 @@ func ensureNftBoot() error {
 	}
 	_, err = sh("rc-update", "add", "limdm-firewall", "default")
 	return err
+}
+
+// ensureNftRunit is ensureNftBoot on runit: the service limdm-firewall
+// loads the table once nftables is up (when that service is enabled) and
+// then stays up doing nothing (pause), so runsv does not load it again.
+func ensureNftRunit(nft string) error {
+	script := "#!/bin/sh\n# Loads only LiMDM's table (inet limdm); written by the LiMDM agent.\nexec 2>&1\n" +
+		"# after nftables, whose configuration may begin with flush ruleset\n" +
+		"[ ! -e /var/service/nftables ] || sv check nftables >/dev/null || { sleep 5; exit 1; }\n" +
+		nft + " -f " + nftFile + " || { sleep 5; exit 1; }\nexec pause\n"
+	dir := filepath.Join(svDir, "limdm-firewall")
+	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // a service directory, as the distribution's
+		return err
+	}
+	if _, err := writeIfChanged(filepath.Join(dir, "run"), script, 0o755); err != nil {
+		return err
+	}
+	if runitLinked("limdm-firewall") {
+		return nil
+	}
+	// enable only: the table is loaded already; runsvdir runs it within
+	// 5 seconds, which loads the same table again
+	return os.Symlink(dir, filepath.Join(runitDir, "limdm-firewall"))
 }
 
 // nftAddr is the match of a source or destination address.

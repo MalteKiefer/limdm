@@ -4,6 +4,53 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.36.0 (2026-12-01)
+
+Void Linux (glibc and musl) is now a supported platform for the agent: xbps package management, runit init with watchdog and heartbeat, logs through svlogd and socklog, elogind sessions, xbps packages in every release, install scripts and self update. Developed and tested on a real Void Linux GNOME device.
+
+### Added
+- Void Linux (glibc and musl, xbps, runit, elogind) is a supported agent platform. Releases ship four xbps packages (limdm-agent_<version>_linux_amd64.xbps, amd64-musl, arm64 and arm64-musl), built with xbps-create in a pinned Void container, listed in the signed SHA256SUMS and covered by the provenance attestation.
+- The xbps package installs runit services in /etc/sv/limdm-agent (with svlogd logging) and /etc/sv/limdm-watchdog. Its INSTALL script enrolls from /etc/limdm/enroll.conf and links both services into /var/service; its REMOVE script refuses the removal of an enrolled agent without a release from the console, stops and unlinks the services and runs limdm-agent release, as on the other distributions.
+- install.sh and install-agent.sh install the agent on Void Linux, picking the musl package on musl systems. xbps installs only from repositories, so the package goes through a temporary local repository; its checksum is verified against the signed release sums first.
+- Agent self updates and the watchdog rollback work on Void Linux: the agent downloads the xbps package for its libc and installs exactly that version from a temporary local repository.
+- CI builds, installs, updates and removes the xbps package in Void glibc and musl containers on every change.
+- Agent: Void Linux (glibc and musl) is detected as its own family and reports its version as rolling.
+- Agent: package inventory, installs, removals with a removal simulation, full upgrades and autoremove use xbps on Void and wait for a held package database lock.
+- Agent: pending updates on Void come from xbps-install -Mun without touching the on disk indexes; every update counts as a security update.
+- Agent: package holds on Void use xbps-pkgdb, and holds set by LiMDM are released after the agent package is removed.
+- Agent: reboot required on Void detects a newer installed kernel and C library or init system upgrades since boot.
+- Agent: xbps repositories from /etc/xbps.d and /usr/share/xbps.d are reported and judged by the package signature check; repositories in /etc/xbps.d can be switched off.
+- Agent: on Void the osquery check is not applicable, the firewall uses the LiMDM nftables table, password quality and SSO login edit /etc/pam.d/system-auth, and persistent logging accepts and sets up socklog.
+- Agent: a delayed reboot or shutdown on Void runs detached so the scheduled restart really happens.
+- Agent: xbps, base-system, runit-void, socklog-void and Void kernel packages are protected from removal.
+- Console: texts on package holds and the osquery check mention Void.
+- Add runit service control on Void Linux: status, enable, disable, restart and reload through sv and /var/service links.
+- Run the agent and its watchdog as runit services (packaging/runit), with the agent log kept by svlogd in /var/log/limdm-agent.
+- Restore a downed, unlinked or stopped agent on runit, and restart an agent whose heartbeat file goes stale over two watchdog runs.
+- Check the runit service files against the packaged copies and verify the agent package with xbps-pkgdb.
+- Recognise elogind sessions by the audit session ID, so SSH processes on Void count as remote and seat processes as local.
+- Schedule reboots and shutdowns on runit in a detached process, replacing a pending schedule, so delayed power actions run.
+- Show the agent log in the desktop app and the diagnostics bundle from the svlogd file on runit, and skip the journald log source there.
+- Load the LiMDM firewall table at boot on runit through a limdm-firewall service.
+- Name the runit commands in the enroll hint and the limdm log hint on Void.
+- Void Linux agent packages: releases ship limdm-agent_<version>_linux_amd64.xbps, amd64-musl, arm64 and arm64-musl, built with scripts/build-xbps.sh in a Void container pinned by digest, listed in the signed SHA256SUMS and covered by the provenance attestation.
+- The xbps package installs the runit services /etc/sv/limdm-agent (with svlogd logging) and /etc/sv/limdm-watchdog with supervise state in /run/runit, and no systemd units.
+- xbps INSTALL post creates /etc/limdm and /var/lib/limdm with mode 0700, enrolls from /etc/limdm/enroll.conf, links both services into /var/service and restarts the agent on upgrade.
+- xbps REMOVE pre refuses the removal of an enrolled agent without a release from the console, then stops and unlinks the runit services and runs limdm-agent release, PAM, access and update cleanup as on the other distributions. Updates pass.
+- The package removal now reloads sshd through runit (sv reload sshd) on Void.
+- install.sh and install-agent.sh support Void Linux: they pick the musl package on musl systems, update xbps first and install the verified package from a temporary local repository.
+- Agent self updates on Void download the xbps package for the host's libc and install exactly that version from a temporary local repository, so the watchdog rollback and update reporting work as on other distributions.
+- The release package name pattern accepts xbps packages and the musl suffix, so the server imports and serves Void packages.
+- CI builds, installs, updates and removes the xbps package in Void glibc and musl containers and checks that an enrolled agent cannot be removed.
+- README and CHANGELOG list Void Linux, xbps and runit.
+
+### Fixed
+- The desktop app, tray and dialogs no longer show empty icon slots with current Adwaita (46 and later), which dropped emblem-documents, emblem-synchronizing and emblem-ok; a test keeps those names out.
+
+### Changed
+- Releases contain four xbps packages (x86_64, x86_64-musl, aarch64, aarch64-musl), built in pinned voidlinux containers and listed in the signed SHA256SUMS.
+- CI builds, installs, updates and removes the xbps package on glibc and musl Void containers.
+
 ## 0.35.0 (2026-12-01)
 
 This release fixes the findings of a fifth live audit of the agent (0.34.0), on openSUSE Tumbleweed GNOME: installation and the osquery repository, zypper patching, hardening with vendor configs in /usr/etc and SELinux, network, console and end user experience, observability and local attack surface. Every finding was confirmed by an independent review. Sign in (PAM and SSO) was not part of this audit.

@@ -1,0 +1,10 @@
+#!/bin/sh
+# xbps INSTALL script of the Void Linux package. scripts/build-xbps.sh
+# appends packaging/agent-postinstall.sh to this head: xbps keeps the
+# script in its package database, it is not a file on disk.
+# xbps passes: $1 action (pre, post), $2 package name, $3 version,
+# $4 update (yes, no), $5 xbps.conf, $6 architecture.
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+[ "$1" = post ] || exit 0
+# xbps packages carry no empty directories
+install -d -m 0700 /etc/limdm /var/lib/limdm

@@ -485,6 +485,9 @@ func logLines(args []string) error {
 		return err
 	}
 	if resp.LogsWithheld {
+		if _, err := os.Stat("/etc/sv/limdm-agent"); err == nil { // runit (Void Linux): no journal
+			return errors.New(tr("the agent log is only shown at the device itself; over SSH use: sudo tail /var/log/limdm-agent/current"))
+		}
 		return errors.New(tr("the agent log is only shown at the device itself; over SSH use: sudo journalctl -u limdm-agent"))
 	}
 	lines := resp.LogLines

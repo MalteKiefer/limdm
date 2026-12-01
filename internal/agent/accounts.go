@@ -30,6 +30,9 @@ func (h *host) repos() []api.Repo {
 	if h.family == "arch" {
 		return pacmanRepos()
 	}
+	if h.family == "void" {
+		return xbpsRepos()
+	}
 	_, dir := h.repoDirs()
 	files, _ := filepath.Glob(dir + "/*.repo")
 	def := dnfDefaults()

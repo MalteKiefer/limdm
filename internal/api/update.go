@@ -32,8 +32,9 @@ type UpdateResult struct {
 	Detail     string `json:"detail,omitempty"`
 }
 
-// PackageRe matches the agent package names a release ships.
-var PackageRe = regexp.MustCompile(`^limdm-agent_([0-9][0-9A-Za-z.~+-]*)_linux_(amd64|arm64)\.(deb|rpm|apk|pkg\.tar\.zst)$`)
+// PackageRe matches the agent package names a release ships. Void Linux
+// has separate xbps packages for musl (amd64-musl, arm64-musl).
+var PackageRe = regexp.MustCompile(`^limdm-agent_([0-9][0-9A-Za-z.~+-]*)_linux_(amd64|arm64)(-musl)?\.(deb|rpm|apk|pkg\.tar\.zst|xbps)$`)
 
 // SumsSigned is the message the release key signs.
 func SumsSigned(sums string) []byte { return []byte("limdm SHA256SUMS v1\n" + sums) }
@@ -66,7 +67,8 @@ func SumsEntry(sums, name string) (string, error) {
 	return "", fmt.Errorf("%s is not listed in the release checksums", name)
 }
 
-// PackageName is the file of version for an architecture and format (deb, rpm).
+// PackageName is the file of version for an architecture (amd64, arm64,
+// amd64-musl, arm64-musl) and format (deb, rpm, apk, pkg.tar.zst, xbps).
 func PackageName(version, arch, format string) string {
 	return "limdm-agent_" + version + "_linux_" + arch + "." + format
 }

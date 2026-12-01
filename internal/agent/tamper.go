@@ -63,7 +63,7 @@ func queueTamper(msg string) (woken bool, err error) {
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	_, kerr := run(10*time.Second, "systemctl", "kill", "--kill-who=main", "--signal=SIGUSR1", agentUnit) // check in now, if running
+	kerr := wakeAgent() // check in now, if running
 	return kerr == nil, err
 }
 
@@ -102,11 +102,18 @@ func RestartRunning() {
 		if unitActive("limdm-agent") {
 			_, _ = sh("rc-service", "limdm-agent", "restart")
 		}
+	case runit():
+		if runitStatus(runitAgent).up {
+			_, _ = sh("sv", "restart", runitAgent)
+		}
 	}
 }
 
 // ensureUnit makes unit enabled, unmasked and active; it reports what it fixed.
 func ensureUnit(unit string, start bool) []string {
+	if runit() {
+		return ensureRunit(unit, start)
+	}
 	fixed := unmaskUnit(unit)
 	if _, err := run(15*time.Second, "systemctl", "is-enabled", "--quiet", unit); err != nil {
 		if _, err := sh("systemctl", "enable", unit); err == nil {
@@ -216,6 +223,9 @@ func procStopped(stat string) bool {
 // all management while systemd still shows the unit as running. Overrides and
 // changes of the packaged units and scripts are reported once each.
 func ensureRunnable() []string {
+	if runit() {
+		return runitRunnable()
+	}
 	if !systemd() {
 		return nil
 	}
@@ -282,6 +292,8 @@ func (a *Agent) guardWatchdog() {
 		fixed = append(fixed, removeHookOverride()...)
 		fixed = append(fixed, integrityChanges()...)
 		fixed = append(fixed, watchdogHealth()...)
+	} else if runit() {
+		fixed = append(fixed, integrityChanges()...)
 	}
 	for _, msg := range fixed {
 		a.tamperEvent("agent: " + msg)

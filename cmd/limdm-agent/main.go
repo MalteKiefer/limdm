@@ -54,6 +54,14 @@ func wantsHelp(args []string) bool {
 // printEnrolled ends an enrollment; the hint to start the agent only where
 // its unit is not enabled yet (the packages enable it).
 func printEnrolled() {
+	if _, err := os.Stat("/etc/sv/limdm-agent"); err == nil { // runit (Void Linux)
+		if _, err := os.Lstat("/var/service/limdm-agent"); err == nil {
+			fmt.Println("enrolled")
+			return
+		}
+		fmt.Println("enrolled. start the agent: ln -s /etc/sv/limdm-agent /etc/sv/limdm-watchdog /var/service/")
+		return
+	}
 	if exec.CommandContext(context.Background(), "systemctl", "is-enabled", "--quiet", "limdm-agent").Run() == nil {
 		fmt.Println("enrolled")
 		return

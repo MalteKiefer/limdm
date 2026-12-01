@@ -20,4 +20,12 @@ var (
 	RemoveHook string
 	//go:embed agent-preremove.sh
 	PreRemoveScript string
+	// runit service directories (Void Linux): /etc/sv/limdm-agent and
+	// /etc/sv/limdm-watchdog
+	//go:embed runit/limdm-agent/run
+	RunitAgentRun string
+	//go:embed runit/limdm-agent/log/run
+	RunitAgentLogRun string
+	//go:embed runit/limdm-watchdog/run
+	RunitWatchdogRun string
 )

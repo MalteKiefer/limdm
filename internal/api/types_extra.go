@@ -317,7 +317,7 @@ var (
 	hostRe     = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?$`)
 	suiteRe    = regexp.MustCompile(`^[A-Za-z0-9._/ -]{0,200}$`)
 	sshValRe   = regexp.MustCompile(`^[A-Za-z0-9 ,@._:/*-]{1,200}$`)
-	repoFileRe = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]{0,100}\.(list|sources|repo)|sources\.list)$`)
+	repoFileRe = regexp.MustCompile(`^([A-Za-z0-9][A-Za-z0-9._-]{0,100}\.(list|sources|repo|conf)|sources\.list)$`)
 	shellRe    = regexp.MustCompile(`^/[A-Za-z0-9/_.+-]{1,100}$`)
 	sshKeyRe   = regexp.MustCompile(`^(ssh-(ed25519|rsa|dss)|ecdsa-sha2-nistp(256|384|521)|sk-(ssh-ed25519|ecdsa-sha2-nistp256)@openssh\.com) [A-Za-z0-9+/]+={0,3}( [^\x00-\x1f]{0,200})?$`)
 	dconfKeyRe = regexp.MustCompile(`^(/[A-Za-z0-9_.-]+)+$`)
@@ -396,7 +396,7 @@ func (d Declaration) applyExtra(p *Policy) (bool, error) {
 		}
 		for _, f := range v.Disable {
 			if !repoFileRe.MatchString(f) || strings.HasPrefix(f, "limdm-") {
-				bad("disable: %q must be a source file name (.list, .sources, .repo) not managed by LiMDM", f)
+				bad("disable: %q must be a source file name (.list, .sources, .repo, .conf) not managed by LiMDM", f)
 			}
 		}
 		p.Extra.RepoDisable = v.Disable

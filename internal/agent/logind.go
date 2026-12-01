@@ -12,24 +12,56 @@ var sessionsDir = "/run/systemd/sessions"
 // logindSession returns the record logind keeps for the session scope a
 // /proc/<pid>/cgroup text names (keys REMOTE, SEAT, TYPE, SERVICE, ...);
 // nil when the process runs outside a session scope. Processes started by
-// the user's systemd manager (user@.service) belong to no session.
+// the user's systemd manager (user@.service) belong to no session. A text
+// from procSessionText may carry the audit session ID after a NUL byte
+// (elogind): its record counts when no scope names a session.
 func logindSession(cgroup string) map[string]string {
+	cgroup, auditID, _ := strings.Cut(cgroup, "\x00")
 	for _, l := range strings.Split(cgroup, "\n") {
-		id := sessionScopeID(l)
-		if id == "" {
-			continue
-		}
-		rec := map[string]string{}
-		for _, kv := range strings.Split(readFile(sessionsDir+"/"+id), "\n") {
-			if k, v, ok := strings.Cut(kv, "="); ok {
-				rec[k] = v
+		if id := sessionScopeID(l); id != "" {
+			if rec := sessionRecord(id); len(rec) > 0 {
+				return rec
 			}
 		}
-		if len(rec) > 0 {
+	}
+	if sessionIDRe.MatchString(auditID) {
+		// elogind names a session by its audit session ID; a record with
+		// another AUDIT value does not count
+		if rec := sessionRecord(auditID); rec["AUDIT"] == auditID {
 			return rec
 		}
 	}
 	return nil
+}
+
+func sessionRecord(id string) map[string]string {
+	rec := map[string]string{}
+	for _, kv := range strings.Split(readFile(sessionsDir+"/"+id), "\n") {
+		if k, v, ok := strings.Cut(kv, "="); ok {
+			rec[k] = v
+		}
+	}
+	return rec
+}
+
+// noAuditSession is /proc/<pid>/sessionid outside any login session.
+const noAuditSession = "4294967295"
+
+// procSessionText is the /proc/<pid>/cgroup text of pid ("self" too) for
+// the session checks. Without systemd (elogind on Void Linux) sessions get
+// no session-<id>.scope cgroup and sshd no ssh.service: the audit session ID
+// (/proc/<pid>/sessionid, set by pam_loginuid at login, which the user
+// cannot change, inherited by every child) names the elogind session. It is
+// appended after a NUL byte, which no cgroup name can contain.
+func procSessionText(pid string) string {
+	cg := readFile("/proc/" + pid + "/cgroup")
+	if cg == "" || systemd() {
+		return cg
+	}
+	if id := strings.TrimSpace(readFile("/proc/" + pid + "/sessionid")); id != "" && id != noAuditSession {
+		cg += "\x00" + id
+	}
+	return cg
 }
 
 // sessionScopeID is the logind session ID of a cgroup line ending in

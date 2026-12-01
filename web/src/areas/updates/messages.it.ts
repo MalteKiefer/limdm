@@ -137,7 +137,7 @@ export default {
   'updates.dev.release': 'Sblocca',
   'updates.dev.downgrade': 'Retrocedi',
   'updates.dev.holdTitle': 'Bloccare {name} alla versione installata?',
-  'updates.dev.holdBody': 'apt-mark hold, dnf versionlock o zypper addlock. Arch e Alpine non lo supportano.',
+  'updates.dev.holdBody': 'apt-mark hold, dnf versionlock, zypper addlock o xbps-pkgdb -m hold. Arch e Alpine non lo supportano.',
   'updates.dev.releaseTitle': 'Consentire di nuovo l’aggiornamento di {name}?',
   'updates.dev.releaseBody': 'Rimuove il blocco; la prossima esecuzione aggiorna il pacchetto.',
   'updates.dev.downgradeTitle': 'Retrocedere {name}?',

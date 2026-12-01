@@ -1,11 +1,31 @@
 #!/bin/sh
 # deb: configure (install and upgrade); rpm: $1 = 1 install, 2 upgrade;
 # pacman and apk run it as post install and, configured in .goreleaser.yml,
-# as post upgrade hook.
+# as post upgrade hook; xbps runs it as INSTALL post (packaging/void/INSTALL).
 set -e
 # package managers keep the mode of a directory that existed before (mass
 # deployment tooling placing enroll.conf): the token must not be readable
 chmod 0700 /etc/limdm /var/lib/limdm 2>/dev/null || true
+if ! [ -d /run/systemd/system ] && command -v sv >/dev/null 2>&1 && [ -d /etc/sv/limdm-agent ]; then
+    # runit (Void Linux, xbps INSTALL post): a link in /var/service enables
+    # a service, runsvdir starts it within 5 seconds
+    gtk-update-icon-cache -q /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    enable_runit() {
+        [ -d /var/service ] || { echo "LiMDM: no /var/service (chroot or container): link /etc/sv/limdm-agent and /etc/sv/limdm-watchdog into the runit service directory"; return 0; }
+        for s in limdm-agent limdm-watchdog; do
+            [ -e "/var/service/$s" ] || ln -sfn "/etc/sv/$s" "/var/service/$s" || true
+        done
+    }
+    if [ -f /etc/limdm/device.pem ]; then
+        enable_runit
+        sv restart limdm-agent >/dev/null 2>&1 || true
+    elif [ -f /etc/limdm/enroll.conf ] && limdm-agent enroll --config /etc/limdm/enroll.conf; then
+        enable_runit
+    else
+        echo "LiMDM: place /etc/limdm/enroll.conf, run limdm-agent enroll --config /etc/limdm/enroll.conf, then: ln -s /etc/sv/limdm-agent /etc/sv/limdm-watchdog /var/service/"
+    fi
+    exit 0
+fi
 if ! [ -d /run/systemd/system ] && command -v rc-update >/dev/null 2>&1; then
     # OpenRC (Alpine)
     gtk-update-icon-cache -q /usr/share/icons/hicolor >/dev/null 2>&1 || true

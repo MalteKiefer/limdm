@@ -86,9 +86,10 @@ func firewalldZoneExposure(info string) []string {
 }
 
 // unitOffAtBoot is "disabled" or "masked" when a running unit will not
-// start at the next boot, "" otherwise (OpenRC runlevels are not judged).
+// start at the next boot, "" otherwise (OpenRC runlevels and runit links
+// are not judged).
 func unitOffAtBoot(name string) string {
-	if openrc() {
+	if !systemd() {
 		return ""
 	}
 	switch f := unitStatus(name).file; f {

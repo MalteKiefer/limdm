@@ -135,9 +135,9 @@ func runDue(r api.UpdateRule, last api.UpdateRun, g *api.UpdateGate, now time.Ti
 }
 
 // lockFailure: the run failed because another process held the package
-// manager's lock (pacman, apt, zypper).
+// manager's lock (pacman, apt, zypper, xbps).
 func lockFailure(detail string) bool {
-	for _, s := range []string{"unable to lock database", "Could not get lock", "System management is locked"} {
+	for _, s := range []string{"unable to lock database", "Could not get lock", "System management is locked", "lock the pkgdb"} {
 		if strings.Contains(detail, s) {
 			return true
 		}
@@ -284,8 +284,8 @@ func changedPackages(before, after map[string]string) int {
 // distribution's packages of a fresh pending list go (apt: name=version,
 // dnf: name-version, zypper: names). dnf's security filter covers every
 // repository, so Fedora selects the distribution's security updates the
-// same way. Arch, Alpine and rolling openSUSE have no third party source
-// the agent can separate.
+// same way. Arch, Alpine, Void and rolling openSUSE have no third party
+// source the agent can separate.
 func (h *host) installSource(r api.UpdateRule, allThird bool) (string, error) {
 	switch {
 	case r.Source == api.SourceFlatpak:
@@ -294,7 +294,7 @@ func (h *host) installSource(r api.UpdateRule, allThird bool) (string, error) {
 		return "", errTransactional
 	case r.Source == api.SourceOSSecurity && (h.family != "fedora" || allThird):
 		return h.upgrade(true)
-	case h.family == "arch" || h.family == "alpine" || h.rolling():
+	case h.family == "arch" || h.family == "alpine" || h.family == "void" || h.rolling():
 		if r.Source == api.SourceThirdParty {
 			return "", errUnsupported
 		}
@@ -356,6 +356,8 @@ func (h *host) upgradeSelected(sel []api.PendingUpdate) (string, error) {
 		return aptGet(2*time.Hour, args...)
 	case "suse":
 		return h.zypperUpgrade(false, specs)
+	case "void": // installSource upgrades everything there
+		return "", errUnsupported
 	}
 	return run(2*time.Hour, "dnf", append([]string{"upgrade", "-y", "-q", "--refresh"}, specs...)...)
 }
@@ -475,6 +477,8 @@ func (h *host) hold(name string, on bool) (string, error) {
 		}
 		_, err := syncINIList(pacmanConf, "options", "IgnorePkg", " ", want, owned)
 		return "", err
+	case "void":
+		return xbps(time.Minute, "xbps-pkgdb", "-m", map[bool]string{true: "hold", false: "unhold"}[on], "--", name)
 	}
 	return "", errUnsupported
 }
@@ -642,7 +646,7 @@ func updateGap(u api.Updates) time.Duration {
 func (a *Agent) applyHolds(hold []string) error {
 	hold = slices.Sorted(slices.Values(hold))
 	switch a.host.family {
-	case "debian", "suse":
+	case "debian", "suse", "void":
 		if len(hold) == 0 && len(a.state.Held) == 0 {
 			return nil
 		}
@@ -718,8 +722,13 @@ func (a *Agent) applyHolds(hold []string) error {
 	return nil
 }
 
-// holds lists the held packages: apt-mark holds, zypper package locks.
+// holds lists the held packages: apt-mark holds, zypper package locks,
+// xbps holds.
 func (h *host) holds() ([]string, error) {
+	if h.family == "void" {
+		out, err := xbps(time.Minute, "xbps-query", "-H")
+		return parseXbpsHolds(out), err
+	}
 	if h.family != "suse" {
 		out, err := sh("apt-mark", "showhold")
 		return strings.Fields(out), err
@@ -731,12 +740,15 @@ func (h *host) holds() ([]string, error) {
 	return parseZypperLocks(out), nil
 }
 
-// setHolds holds or releases packages (apt-mark, zypper locks).
+// setHolds holds or releases packages (apt-mark, zypper locks, xbps-pkgdb).
 func (h *host) setHolds(on bool, names []string) error {
 	var err error
-	if h.family == "suse" {
+	switch h.family {
+	case "void":
+		_, err = xbps(time.Minute, "xbps-pkgdb", append([]string{"-m", map[bool]string{true: "hold", false: "unhold"}[on], "--"}, names...)...)
+	case "suse":
 		_, err = zypper(time.Minute, append([]string{map[bool]string{true: "addlock", false: "removelock"}[on], "--"}, names...)...)
-	} else {
+	default:
 		_, err = sh("apt-mark", append([]string{map[bool]string{true: "hold", false: "unhold"}[on], "--"}, names...)...)
 	}
 	return err
@@ -861,6 +873,8 @@ func (h *host) autoremove() (string, error) {
 			return "", nil // pacman -Qdtq exits 1 when there are none
 		}
 		return run(30*time.Minute, "pacman", append([]string{"-Rns", "--noconfirm", "--"}, strings.Fields(orphans)...)...)
+	case "void": // orphans and the cache of packages no longer installed; old kernels stay for vkpurge
+		return xbps(30*time.Minute, "xbps-remove", "-yOo")
 	}
 	return "", nil // apk removes unneeded dependencies itself
 }

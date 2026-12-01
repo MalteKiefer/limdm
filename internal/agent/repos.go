@@ -30,6 +30,9 @@ func (h *host) repoPath(name string) string {
 	case (h.family == "fedora" || h.family == "suse") && strings.HasSuffix(name, ".repo"):
 		_, dir := h.repoDirs()
 		return dir + "/" + name
+	case h.family == "void" && strings.HasSuffix(name, ".conf") && exists(xbpsEtcConf+"/"+name):
+		// only /etc/xbps.d: a file of /usr/share/xbps.d belongs to its package
+		return xbpsEtcConf + "/" + name
 	}
 	return ""
 }
@@ -101,7 +104,7 @@ func (a *Agent) applyRepoDisable(files []string) error {
 	for _, name := range files {
 		path := a.host.repoPath(name)
 		if path == "" {
-			if a.host.family == "arch" || a.host.family == "alpine" { // no source files to switch off
+			if a.host.family == "arch" || a.host.family == "alpine" || a.host.family == "void" { // no source files to switch off
 				a.event("package source %s not disabled: %v", name, errUnsupported)
 			}
 			continue // other distribution family

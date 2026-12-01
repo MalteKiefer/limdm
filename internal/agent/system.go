@@ -26,7 +26,7 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// host describes the local system. family is debian, fedora, suse, arch or alpine (see familyOf).
+// host describes the local system. family is debian, fedora, suse, arch, alpine or void (see familyOf).
 type host struct {
 	ID, Version, Name, family string
 	// Like (ID_LIKE) and BaseCodename (UBUNTU_CODENAME, else
@@ -72,6 +72,7 @@ func (h *host) pkgDBStamp() string {
 		"fedora": {"/var/lib/rpm/rpmdb.sqlite", "/var/lib/rpm/Packages", "/usr/lib/sysimage/rpm/rpmdb.sqlite"},
 		"arch":   {"/var/lib/pacman/local"},
 		"alpine": {"/lib/apk/db/installed"},
+		"void":   {xbpsDB + "/pkgdb-0.38.plist"},
 		"suse":   {"/usr/lib/sysimage/rpm/Packages.db", "/usr/lib/sysimage/rpm/rpmdb.sqlite", "/var/lib/rpm/Packages"},
 	}[h.family]
 	var b strings.Builder
@@ -97,6 +98,9 @@ func detectHost() (*host, error) {
 	if h.family == "" {
 		return nil, fmt.Errorf("unsupported distribution %q", h.ID)
 	}
+	if h.family == "void" && h.Version == "" { // rolling, without VERSION_ID or BUILD_ID
+		h.Version = "rolling"
+	}
 	return h, nil
 }
 
@@ -108,8 +112,8 @@ func osVersion(osr map[string]string, lsb string) string {
 
 // familyOf maps os-release to the package family: debian (apt), fedora
 // (dnf: Fedora, CentOS Stream, RHEL, Rocky, Alma), suse (zypper: openSUSE
-// Leap, Tumbleweed, SLES), arch (pacman: Arch, Manjaro, EndeavourOS, CachyOS) or
-// alpine (apk, OpenRC).
+// Leap, Tumbleweed, SLES), arch (pacman: Arch, Manjaro, EndeavourOS, CachyOS),
+// alpine (apk, OpenRC) or void (xbps, runit; glibc and musl).
 func familyOf(osr map[string]string) string {
 	like := " " + osr["ID"] + " " + osr["ID_LIKE"] + " "
 	switch {
@@ -123,6 +127,8 @@ func familyOf(osr map[string]string) string {
 		return "arch"
 	case strings.Contains(like, " alpine "):
 		return "alpine"
+	case strings.Contains(like, " void "):
+		return "void"
 	}
 	return ""
 }
@@ -489,6 +495,8 @@ func (h *host) nativePackages() ([]api.Package, error) {
 			return pkgs, nil
 		}
 		return parseApkInfo(run(time.Minute, "apk", "info", "-v"))
+	case "void":
+		return h.xbpsPackages()
 	}
 	if h.family == "debian" {
 		out, err = run(time.Minute, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n")
@@ -584,6 +592,9 @@ func (h *host) isInstalled(name string) bool {
 		return err == nil
 	case "alpine":
 		_, err := run(30*time.Second, "apk", "info", "-e", "--", name)
+		return err == nil
+	case "void": // exits 2 for a package that is not installed
+		_, err := run(30*time.Second, "xbps-query", "--", name)
 		return err == nil
 	}
 	_, err := run(30*time.Second, "rpm", "-q", "--quiet", name)
@@ -686,6 +697,11 @@ func (h *host) installLocked(pkgs ...string) error {
 		_, err = run(30*time.Minute, "apk", append([]string{"add", "--no-interactive", "--"}, pkgs...)...)
 	case "suse":
 		err = h.zypperInstall(pkgs)
+	case "void":
+		// Void's mirrors keep only the newest version: a stale index would
+		// name files that are gone, so the index is synced first. xbps
+		// updates the dependencies the new packages need in the same run.
+		_, err = xbps(30*time.Minute, "xbps-install", append([]string{"-Sy", "--"}, pkgs...)...)
 	default:
 		_, err = run(30*time.Minute, "dnf", append([]string{"install", "-y", "-q", "--"}, pkgs...)...)
 	}
@@ -722,6 +738,8 @@ func (h *host) removeConfirmed(confirmed []string, pkgs ...string) ([]string, er
 		_, err = run(30*time.Minute, "apk", append([]string{"del", "--no-interactive", "-r", "--"}, pkgs...)...)
 	case "suse":
 		_, err = zypper(30*time.Minute, append([]string{"remove", "--"}, all...)...)
+	case "void":
+		_, err = xbps(30*time.Minute, "xbps-remove", append([]string{"-y", "--"}, all...)...)
 	default:
 		_, err = run(30*time.Minute, "dnf", append([]string{"remove", "-y", "-q", "--"}, all...)...)
 	}
@@ -751,6 +769,8 @@ var removeSim = func(family string, pkgs []string) (string, error) {
 		return run(5*time.Minute, "apk", append([]string{"del", "-r", "--simulate", "--"}, pkgs...)...)
 	case "suse":
 		return zypper(5*time.Minute, append([]string{"remove", "--dry-run", "--"}, pkgs...)...)
+	case "void": // refuses (breaks installed pkg) instead of taking dependents along
+		return xbps(5*time.Minute, "xbps-remove", append([]string{"-n", "--"}, pkgs...)...)
 	}
 	// --assumeno shows the transaction and exits 1
 	return run(5*time.Minute, "dnf", append([]string{"remove", "--assumeno", "--disablerepo=*", "--"}, pkgs...)...)
@@ -777,6 +797,8 @@ func simRemovals(family, out string) []string {
 				}
 			}
 		}
+	case "void": // "pkgver remove arch repository size size"
+		names = xbpsRemovals(out)
 	case "suse": // "The following 2 packages are going to be REMOVED:", then indented names
 		in := false
 		for _, l := range lines {
@@ -829,7 +851,7 @@ func (h *host) removeGuard(pkgs, confirmed []string) ([]string, error) {
 	}
 	out, err := removeSim(h.family, pkgs)
 	took := simRemovals(h.family, out)
-	if err != nil && (len(took) == 0 || slices.Contains([]string{"debian", "arch", "alpine", "suse"}, h.family)) {
+	if err != nil && (len(took) == 0 || slices.Contains([]string{"debian", "arch", "alpine", "suse", "void"}, h.family)) {
 		return nil, fmt.Errorf("not removed: the simulation failed: %w %s", err, lastLines(out, 3))
 	}
 	var more []string
@@ -877,6 +899,15 @@ func (h *host) upgradeLocked(securityOnly bool) (string, error) {
 		return run(2*time.Hour, "apk", "upgrade", "--update-cache", "--no-interactive")
 	case "suse":
 		return h.zypperUpgrade(securityOnly, nil)
+	case "void":
+		// xbps refuses every other update while xbps itself is outdated:
+		// xbps first (a no op when current), then everything
+		out, err := xbps(time.Hour, "xbps-install", "-Syu", "xbps")
+		if err != nil {
+			return out, err
+		}
+		more, err := xbps(2*time.Hour, "xbps-install", "-yu")
+		return out + more, err
 	}
 	if h.family == "debian" {
 		h.aptStale.Store(true) // a fresh list for the upgrade
@@ -929,6 +960,8 @@ func (h *host) rebootRequired() bool {
 		return kernelReplaced() || len(archRebootPkgs(tailFile(pacmanLog), bootTime())) > 0
 	case "alpine":
 		return kernelReplaced()
+	case "void":
+		return xbpsRebootRequired("/usr/lib/modules", xbpsDB, readTrim("/proc/sys/kernel/osrelease"), bootTime())
 	case "suse":
 		return zypperRebootRequired()
 	}
@@ -949,7 +982,7 @@ func (h *host) adminGroup() string {
 	if h.family == "debian" {
 		return "sudo"
 	}
-	return "wheel" // Fedora and SUSE family, Arch, Alpine
+	return "wheel" // Fedora and SUSE family, Arch, Alpine, Void
 }
 
 // adminSudoers grants the wheel group sudo where the distribution does not:

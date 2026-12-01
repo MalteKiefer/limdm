@@ -1,5 +1,6 @@
 #!/bin/sh
-# LiMDM watchdog (limdm-watchdog.timer). Plain shell on purpose: it must work
+# LiMDM watchdog (limdm-watchdog.timer, or the limdm-watchdog runit service
+# on Void Linux). Plain shell on purpose: it must work
 # even when a freshly installed agent binary does not start.
 #
 # Rollback: an agent update is judged 15 minutes after it was started, once
@@ -20,7 +21,11 @@ saved=$state/rollback
 
 # the package install may still wait for the package manager lock: judge it
 # once its transient unit ended, after an hour regardless
-installing() { systemctl list-units --no-legend --state=active,activating 'limdm-agent-update-*' 2>/dev/null | grep -q .; }
+# (runit: the detached xbps-install of the agent package still runs)
+installing() {
+    systemctl list-units --no-legend --state=active,activating 'limdm-agent-update-*' 2>/dev/null | grep -q . ||
+        pgrep -f 'xbps-install.*limdm-agent' >/dev/null 2>&1
+}
 age=0
 [ -f "$marker" ] && age=$(( $(date +%s) - $(stat -c %Y "$marker") ))
 if [ -f "$marker" ] && [ "$age" -gt 900 ] && { [ "$age" -gt 3600 ] || ! installing; }; then
@@ -57,7 +62,8 @@ if [ -f "$marker" ] && [ "$age" -gt 900 ] && { [ "$age" -gt 3600 ] || ! installi
             printf '{"from":"%s","to":"%s","ok":false,"detail":"agent %s did not stay running; restoring the binaries of %s failed for:%s"}\n' "$from" "$to" "$to" "$from" "$failed" > "$state/update-result.json"
         fi
         rm -f "$marker" "$suspect"
-        systemctl kill --kill-who=main --signal=SIGTERM limdm-agent.service >/dev/null 2>&1 || systemctl start limdm-agent.service >/dev/null 2>&1 || true
+        systemctl kill --kill-who=main --signal=SIGTERM limdm-agent.service >/dev/null 2>&1 || systemctl start limdm-agent.service >/dev/null 2>&1 ||
+            sv restart limdm-agent >/dev/null 2>&1 || true
     else
         rm -f "$marker" "$suspect"
     fi

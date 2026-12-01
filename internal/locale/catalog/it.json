@@ -391,6 +391,7 @@
   "Rimuovere l’app e questi %d pacchetti? [s/N] "
  ],
  "the agent log is only shown at the device itself; over SSH use: sudo journalctl -u limdm-agent": "il log dell'agente è mostrato solo sul dispositivo stesso; via SSH usa: sudo journalctl -u limdm-agent",
+ "the agent log is only shown at the device itself; over SSH use: sudo tail /var/log/limdm-agent/current": "il log dell'agente è mostrato solo sul dispositivo stesso; via SSH usa: sudo tail /var/log/limdm-agent/current",
  "too many connections, try again": "troppe connessioni, riprova",
  "could not create the recovery key, IT was informed": "impossibile creare la chiave di ripristino, l'IT è stato informato",
  "recovery key for %s (run limdm recovery-key at the device itself)": "chiave di ripristino per %s (esegui limdm recovery-key sul dispositivo stesso)",

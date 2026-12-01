@@ -52,6 +52,9 @@ func (s *Server) sourceTemplate(ctx context.Context, deviceID, file, mode string
 	}{Repositories: []repoT{}, Disable: []string{base}}
 	it := api.LibraryItem{Type: api.TypeRepositories, Name: "Disable " + base,
 		Description: "Switches off " + file + " on devices with this item."}
+	if mode == "edit" && entries[0].Type == "xbps" { // no managed xbps repositories: switching off only
+		return api.LibraryItem{}, errors.New("unknown or managed source")
+	}
 	if mode == "edit" {
 		stem := strings.ToLower(nonName.ReplaceAllString(strings.TrimSuffix(base, filepath.Ext(base)), "-"))
 		i := 0

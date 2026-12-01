@@ -1,8 +1,9 @@
 #!/bin/sh
 # Install the LiMDM agent with its mandatory dependency osquery.
 #
-#   sudo LIMDM_RELEASE_PUBLIC_KEY=<hex> sh install-agent.sh ./limdm-agent_<version>_<arch>.deb|.rpm|.pkg.tar.zst|.apk
-#   (Debian, Ubuntu, Fedora, RHEL, openSUSE, SLES, Arch, Manjaro, Alpine)
+#   sudo LIMDM_RELEASE_PUBLIC_KEY=<hex> sh install-agent.sh ./limdm-agent_<version>_<arch>.deb|.rpm|.pkg.tar.zst|.apk|.xbps
+#   (Debian, Ubuntu, Fedora, RHEL, openSUSE, SLES, Arch, Manjaro, Alpine, Void
+#   Linux with the _amd64.xbps or, on musl, the _amd64-musl.xbps package)
 #
 # Checks the package against limdm_<version>_SHA256SUMS and its Ed25519
 # signature limdm_<version>_SHA256SUMS.sig from the same release, both next to
@@ -180,8 +181,18 @@ elif command -v pacman >/dev/null 2>&1; then
 elif command -v apk >/dev/null 2>&1; then
     # Alpine: no osquery either; the package is unsigned, its checksum comes from the release
     apk add --allow-untrusted "$pkg"
+elif command -v xbps-install >/dev/null 2>&1; then
+    # Void Linux: no osquery either. xbps installs only from repositories: a
+    # local one in the private directory holds the package under its canonical
+    # name; it needs no signature, the checksum comes from the release.
+    # xbps refuses every install while xbps itself is outdated.
+    xpkg="limdm-agent-$(printf '%s' "$ver" | tr -- - .)_1"
+    cp "$pkg" "$tmp/$xpkg.$(xbps-uhelper arch).xbps"
+    xbps-rindex -a "$tmp/$xpkg.$(xbps-uhelper arch).xbps"
+    xbps-install -Syu xbps
+    xbps-install -y -R "$tmp" "$xpkg"
 else
-    echo "unsupported distribution: needs apt-get, dnf, zypper, pacman or apk" >&2
+    echo "unsupported distribution: needs apt-get, dnf, zypper, pacman, apk or xbps-install" >&2
     exit 1
 fi
 echo "installed. enroll with: limdm-agent enroll --server URL --fingerprint FP --token-file FILE (or --token-file - to type it)"

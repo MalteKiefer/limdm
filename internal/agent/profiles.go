@@ -235,6 +235,9 @@ func certInfoIn(certs []api.Certificate, dir, ext string, stores ...string) []ap
 
 // agentJournal returns the latest entries of the agent and its watchdog.
 func agentJournal(n int) []DesktopLogLine {
+	if runit() {
+		return svlogdLines(readTail(agentLogFile, 1<<20), n)
+	}
 	out, err := run(10*time.Second, "journalctl", "-u", agentUnit, "-u", "limdm-watchdog.service",
 		"-n", strconv.Itoa(n), "-o", "json", "--all", "--output-fields=MESSAGE,PRIORITY", "--no-pager", "-q") // --all: long messages are not null
 	if err != nil {
@@ -255,41 +258,48 @@ func agentJournal(n int) []DesktopLogLine {
 			continue // binary message
 		}
 		us, _ := strconv.ParseInt(e.Realtime, 10, 64)
-		line := DesktopLogLine{Time: time.UnixMicro(us), Level: "info", Text: msg}
-		switch p, _ := strconv.Atoi(e.Priority); {
-		case p <= 3:
-			line.Level = "error"
-		case p == 4:
-			line.Level = "warning"
-		}
-		// the agent logs JSON (slog): show the message and its attributes
-		if strings.HasPrefix(msg, "{") {
-			var j map[string]any
-			if json.Unmarshal([]byte(msg), &j) == nil {
-				if lv, _ := j["level"].(string); lv == "ERROR" {
-					line.Level = "error"
-				} else if lv == "WARN" {
-					line.Level = "warning"
-				}
-				var b bytes.Buffer
-				fmt.Fprint(&b, j["msg"])
-				keys := make([]string, 0, len(j))
-				for k := range j {
-					if k != "msg" && k != "time" && k != "level" {
-						keys = append(keys, k)
-					}
-				}
-				sort.Strings(keys)
-				for _, k := range keys {
-					fmt.Fprintf(&b, " %s=%v", k, j[k])
-				}
-				line.Text = b.String()
-			}
-		}
-		if len(line.Text) > 600 {
-			line.Text = line.Text[:600]
-		}
-		lines = append(lines, line)
+		p, _ := strconv.Atoi(e.Priority)
+		lines = append(lines, agentLogLine(time.UnixMicro(us), p, msg))
 	}
 	return lines
+}
+
+// agentLogLine is one agent log line at a syslog priority; a JSON line
+// (slog) shows its message and attributes and sets the level itself.
+func agentLogLine(t time.Time, prio int, msg string) DesktopLogLine {
+	line := DesktopLogLine{Time: t, Level: "info", Text: msg}
+	switch {
+	case prio <= 3:
+		line.Level = "error"
+	case prio == 4:
+		line.Level = "warning"
+	}
+	// the agent logs JSON (slog): show the message and its attributes
+	if strings.HasPrefix(msg, "{") {
+		var j map[string]any
+		if json.Unmarshal([]byte(msg), &j) == nil {
+			if lv, _ := j["level"].(string); lv == "ERROR" {
+				line.Level = "error"
+			} else if lv == "WARN" {
+				line.Level = "warning"
+			}
+			var b bytes.Buffer
+			fmt.Fprint(&b, j["msg"])
+			keys := make([]string, 0, len(j))
+			for k := range j {
+				if k != "msg" && k != "time" && k != "level" {
+					keys = append(keys, k)
+				}
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				fmt.Fprintf(&b, " %s=%v", k, j[k])
+			}
+			line.Text = b.String()
+		}
+	}
+	if len(line.Text) > 600 {
+		line.Text = line.Text[:600]
+	}
+	return line
 }

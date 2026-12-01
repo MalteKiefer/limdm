@@ -194,7 +194,7 @@ func (d *dialogs) message(heading, body string, isErr bool) {
 		return
 	}
 	if d.zenity {
-		kind, icon := "--info", "emblem-ok-symbolic"
+		kind, icon := "--info", "object-select-symbolic"
 		if isErr {
 			kind, icon = "--error", "dialog-error"
 		}

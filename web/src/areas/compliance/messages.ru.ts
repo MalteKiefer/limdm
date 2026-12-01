@@ -236,7 +236,7 @@ export default {
   'compliance.cmd.history': 'История соответствия',
   'compliance.cmd.export': 'Экспорт доказательств',
 
-  'compliance.fix.agent.osquery': 'Агент устанавливает osquery и повторяет попытку каждый час; на Arch и Alpine н/п.',
+  'compliance.fix.agent.osquery': 'Агент устанавливает osquery и повторяет попытку каждый час; на Arch, Alpine и Void н/п.',
   'compliance.fix.os.supported': 'Автоматического устранения нет. Обновите операционную систему; минимум задан в com.limdm.osversion; Debian и Ubuntu не проходят проверку после окончания поддержки выпуска.',
   'compliance.fix.updates.auto': 'Назначьте политику com.limdm.updates в блупринте.',
   'compliance.fix.updates.security': 'Устанавливается в окне обслуживания com.limdm.updates.',

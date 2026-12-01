@@ -1,0 +1,14 @@
+#!/bin/sh
+# LiMDM device agent on runit (Void Linux). runsv restarts it after an exit
+# or a kill; the limdm-watchdog service links and starts it again after
+# "sv down" or a removed /var/service link, and kills it when its heartbeat
+# goes stale. Removal goes through the package and needs a release from the
+# console.
+exec 2>&1
+umask 077
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+# background work yields to the user, as with the systemd unit
+io=
+command -v ionice >/dev/null 2>&1 && io="ionice -c2 -n7"
+exec chpst -n 10 $io /usr/bin/limdm-agent run

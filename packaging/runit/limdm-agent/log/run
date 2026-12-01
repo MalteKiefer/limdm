@@ -1,0 +1,6 @@
+#!/bin/sh
+# Log of the LiMDM agent: svlogd keeps /var/log/limdm-agent/current, root
+# only, one UTC timestamp per line (read by the agent's diagnostics and
+# its log view).
+install -d -m 0700 /var/log/limdm-agent
+exec svlogd -tt /var/log/limdm-agent
