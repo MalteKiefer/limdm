@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -133,10 +134,29 @@ func sdNotify(msg string) error {
 	return err
 }
 
+// heartbeatFile is the heartbeat on runit, which has no service watchdog:
+// the agent touches it while it works, and the limdm-watchdog service kills
+// an agent whose heartbeat went stale (runitHeartbeat), runsv restarts it.
+var heartbeatFile = "/run/limdm/heartbeat"
+
+func touchHeartbeat() {
+	if os.MkdirAll(filepath.Dir(heartbeatFile), 0o755) != nil { //nolint:gosec // also the desktop socket directory, users reach it
+		return
+	}
+	now := time.Now()
+	if os.Chtimes(heartbeatFile, now, now) != nil {
+		_ = os.WriteFile(heartbeatFile, nil, 0o600)
+	}
+}
+
 // heartbeat turns the watchdog on and pings it while the agent works, and
 // notes a slow cycle (also outside systemd, where sdNotify does nothing).
 func heartbeat(ctx context.Context) {
 	_ = sdNotify("WATCHDOG=1\nWATCHDOG_USEC=" + strconv.FormatInt(heartbeatTimeout.Microseconds(), 10))
+	file := runit()
+	if file {
+		touchHeartbeat()
+	}
 	t := time.NewTicker(heartbeatTimeout / 3)
 	defer t.Stop()
 	for {
@@ -149,6 +169,9 @@ func heartbeat(ctx context.Context) {
 		noteSlowCycle(start)
 		if cycleHealthy(start) {
 			_ = sdNotify("WATCHDOG=1")
+			if file {
+				touchHeartbeat()
+			}
 		}
 	}
 }

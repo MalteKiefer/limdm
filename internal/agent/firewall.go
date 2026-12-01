@@ -248,7 +248,7 @@ func (a *Agent) syncFirewallRules() error {
 	if onPVE() {
 		return errPVEFirewall
 	}
-	if a.host.family == "alpine" {
+	if a.host.family == "alpine" || a.host.family == "void" {
 		return a.syncNftables()
 	}
 	// the backend is the firewall that runs; applyFirewall names the one it

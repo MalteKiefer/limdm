@@ -7,8 +7,10 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -72,7 +74,7 @@ func (a *Agent) release(keepLocks bool) error {
 	switch h.family {
 	case "fedora", "arch": // config files only
 		errs = append(errs, a.applyHolds(nil))
-	case "debian", "suse":
+	case "debian", "suse", "void":
 		errs = append(errs, releaseHoldsLater(h.family, a.state.Held))
 	}
 	a.applyStoreLock(false)
@@ -195,16 +197,30 @@ func releaseDeviceLock(userLocked map[string]bool) error {
 	return errors.Join(errs...)
 }
 
-// releaseHoldsLater releases the holds LiMDM set (apt-mark, zypper locks)
-// once the transaction removing the agent has ended: both wait for the
-// package database lock that transaction holds.
+// releaseHoldsLater releases the holds LiMDM set (apt-mark, zypper locks,
+// xbps holds) once the transaction removing the agent has ended: all wait
+// for the package database lock that transaction holds.
 func releaseHoldsLater(family string, names []string) error {
 	if len(names) == 0 {
 		return nil
 	}
 	cmd := "apt-mark unhold --"
-	if family == "suse" {
+	switch family {
+	case "suse":
 		cmd = "zypper --non-interactive removelock --"
+	case "void":
+		cmd = "xbps-pkgdb -m unhold --"
+	}
+	if family == "void" && !systemd() {
+		// xbps-remove holds the lock while it runs the agent's REMOVE script
+		// and writes the package database at its end: a detached loop
+		// outlives it and releases the holds afterwards
+		c := exec.CommandContext(context.Background(), "sh", append([]string{"-c", `sleep 30; for i in $(seq 60); do ` + cmd + ` "$@" && exit 0; sleep 10; done; exit 1`, "sh"}, names...)...)
+		c.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		if err := c.Start(); err != nil {
+			return err
+		}
+		return c.Process.Release()
 	}
 	if !systemd() { // one try, it may find the lock free (rpm -e called directly)
 		_, err := run(time.Minute, "sh", append([]string{"-c", cmd + ` "$@"`, "sh"}, names...)...)

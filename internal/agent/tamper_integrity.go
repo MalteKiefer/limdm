@@ -3,6 +3,7 @@ package agent
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -45,10 +46,26 @@ func guardedFiles() map[string]string {
 	if exists(debPreRemove) {
 		files[debPreRemove] = packaging.PreRemoveScript
 	}
+	// runit: the run scripts are what the services start; a missing one
+	// reads as differing
+	if runit() {
+		for f, c := range runitFiles() {
+			files[f] = c
+		}
+	}
 	return files
 }
 
 const debPreRemove = "/var/lib/dpkg/info/limdm-agent.prerm"
+
+// runitFiles are the packaged runit service files at their installed paths.
+func runitFiles() map[string]string {
+	return map[string]string{
+		filepath.Join(svDir, runitAgent, "run"):        packaging.RunitAgentRun,
+		filepath.Join(svDir, runitAgent, "log", "run"): packaging.RunitAgentLogRun,
+		filepath.Join(svDir, runitWatchdog, "run"):     packaging.RunitWatchdogRun,
+	}
+}
 
 // packageVerify reports packaged files of the agent whose content changed or
 // that are missing (a binary replaced by a wrapper), as dpkg or rpm verify
@@ -60,6 +77,12 @@ func packageVerify() []string {
 	switch {
 	case exists("/var/lib/dpkg/info/limdm-agent.md5sums") && hasCmd("dpkg"):
 		out, _ = run(2*time.Minute, "dpkg", "--verify", "limdm-agent")
+	case hasCmd("xbps-pkgdb"):
+		if _, err := run(30*time.Second, "xbps-query", "limdm-agent"); err != nil {
+			return nil
+		}
+		out, _ = run(2*time.Minute, "xbps-pkgdb", "limdm-agent")
+		return xbpsVerifyIssues(out)
 	case hasCmd("rpm"):
 		if _, err := run(30*time.Second, "rpm", "-q", "--quiet", "limdm-agent"); err != nil {
 			return nil
@@ -92,6 +115,29 @@ func verifyIssues(out string) []string {
 	return issues
 }
 
+// xbpsVerifyIssues reads "xbps-pkgdb <pkg>" output: a file whose SHA256
+// differs ("ERROR: limdm-agent: hash mismatch for /usr/bin/limdm-agent."),
+// a missing one ("unexistent file") and a changed symlink. xbps records no
+// modes or owners.
+func xbpsVerifyIssues(out string) []string {
+	var issues []string
+	for _, l := range strings.Split(out, "\n") {
+		for _, m := range []string{"hash mismatch for ", "unexistent file ", "modified symlink "} {
+			_, f, ok := strings.Cut(l, m)
+			if !ok {
+				continue
+			}
+			if m == "modified symlink " {
+				f, _, _ = strings.Cut(f, " points to ")
+			}
+			if f = strings.TrimSuffix(strings.TrimSpace(f), "."); f != "" {
+				issues = append(issues, f+" differs from the packaged file")
+			}
+		}
+	}
+	return issues
+}
+
 // integrityChanges reports overrides and changes of the packaged units and
 // scripts, each state once (the agent and the watchdog both check).
 // ponytail: compares with the files this binary embeds, so an agent binary
@@ -107,7 +153,11 @@ func integrityChanges() []string {
 	// (removal-check, as the package script asks it); otherwise it lifts
 	// the stop protection and goes
 	released := RemovalCheck() != 1
-	for _, u := range guardedUnits {
+	units := guardedUnits
+	if runit() {
+		units = nil // no units; the run scripts are guarded files
+	}
+	for _, u := range units {
 		out, _ := run(30*time.Second, "systemctl", "show", "--property=FragmentPath,DropInPaths", u.name)
 		frag, dropins := unitFiles(out)
 		issues = append(issues, overridesOf(u.name, u.content, frag, dropins, released, readFile)...)

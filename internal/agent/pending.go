@@ -65,7 +65,7 @@ func (h *host) pendingUpdates() (all, security int, err error) {
 // can carry security fixes. The flag drives the check, the console and the
 // fleet view alike.
 func (h *host) markRolling(list []api.PendingUpdate) {
-	if h.family != "arch" && h.family != "alpine" && !h.rolling() {
+	if h.family != "arch" && h.family != "alpine" && h.family != "void" && !h.rolling() {
 		return
 	}
 	for i := range list {
@@ -100,6 +100,8 @@ func (h *host) osPending() ([]api.PendingUpdate, error) {
 	switch h.family {
 	case "arch":
 		list, err = archPending()
+	case "void":
+		list, err = xbpsPending()
 	case "alpine":
 		if _, err = run(10*time.Minute, "apk", "update", "-q"); err != nil {
 			return nil, err

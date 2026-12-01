@@ -153,7 +153,7 @@ export default {
   'updates.dev.release': 'Liberar',
   'updates.dev.downgrade': 'Revertir versión',
   'updates.dev.holdTitle': '¿Retener {name} en la versión instalada?',
-  'updates.dev.holdBody': 'apt-mark hold, dnf versionlock o zypper addlock. Arch y Alpine no lo admiten.',
+  'updates.dev.holdBody': 'apt-mark hold, dnf versionlock, zypper addlock o xbps-pkgdb -m hold. Arch y Alpine no lo admiten.',
   'updates.dev.releaseTitle': '¿Permitir de nuevo que {name} se actualice?',
   'updates.dev.releaseBody': 'Quita la retención; la próxima ejecución actualiza el paquete.',
   'updates.dev.downgradeTitle': '¿Revertir la versión de {name}?',

@@ -2,7 +2,8 @@
 # Removal (deb "remove"/"purge", rpm $1 = 0) needs a release from the
 # console (Actions, Allow uninstall), valid for one hour. Upgrades pass.
 # pacman (pre_remove) and apk (.pre-deinstall) pass the old version and run
-# this hook only for a removal; upgrades use their own hooks.
+# this hook only for a removal; upgrades use their own hooks. xbps runs it
+# as REMOVE pre of a removal with "remove" (packaging/void/REMOVE).
 set -e
 case "$1" in
     remove|purge|0) ;;
@@ -44,6 +45,8 @@ release_access() {
                     done
                 elif command -v rc-service >/dev/null 2>&1; then
                     rc-service sshd reload >/dev/null 2>&1 || true
+                elif command -v sv >/dev/null 2>&1 && [ -e /var/service/sshd ]; then
+                    sv reload sshd >/dev/null 2>&1 || true
                 fi
             fi
             break
@@ -86,6 +89,18 @@ elif [ "$check" -ne 3 ]; then
     fi
 else
     limdm-agent tamper-report "package removed with release from the console" >/dev/null 2>&1 || true
+fi
+if ! [ -d /run/systemd/system ] && command -v sv >/dev/null 2>&1 && [ -d /etc/sv/limdm-agent ]; then
+    # runit (Void Linux): the watchdog first, it would link the agent again;
+    # without the links runsvdir does not start them at boot
+    sv -w 10 down limdm-watchdog limdm-agent >/dev/null 2>&1 || true
+    rm -f /var/service/limdm-watchdog /var/service/limdm-agent
+    LIMDM_PACKAGE_RELEASE=1 limdm-agent release || true
+    restore_pam
+    release_access
+    release_updates
+    rm -f /var/lib/limdm/pam.installed
+    exit 0
 fi
 if ! [ -d /run/systemd/system ] && command -v rc-service >/dev/null 2>&1; then
     # OpenRC (Alpine)

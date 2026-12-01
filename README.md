@@ -5,7 +5,7 @@
 [![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/MalteKiefer/limdm/badge)](https://scorecard.dev/viewer/?uri=github.com/MalteKiefer/limdm)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Declarative device management for Linux clients with OpenSSL 3 (Debian 12+, Ubuntu 22.04+, Fedora, CentOS Stream and RHEL rebuilds 9+, openSUSE Tumbleweed and Leap 16, SLES 16, Arch, Alpine 3.17+), modelled on
+Declarative device management for Linux clients with OpenSSL 3 (Debian 12+, Ubuntu 22.04+, Fedora, CentOS Stream and RHEL rebuilds 9+, openSUSE Tumbleweed and Leap 16, SLES 16, Arch, Alpine 3.17+, Void Linux with glibc or musl), modelled on
 Apple's Declarative Device Management. Administrators describe the desired state; the agent
 on every device converges to it on its own, also while offline, and reports back.
 Compliance checks map to BSI IT-Grundschutz, CIS Benchmarks (Level 1 and 2) and
@@ -63,8 +63,8 @@ ISO/IEC 27001:2022 Annex A.
   pinned fingerprint, device key in the TPM 2.0 where present), signed library items, IP
   allow and block lists for the console, append only audit log.
 * **Automatic agent updates**: every device gets the newest release within 6 hours, with
-  signed checksums and automatic rollback; packages for deb, rpm, Arch and Alpine, systemd
-  and OpenRC. Console in English and German.
+  signed checksums and automatic rollback; packages for deb, rpm, Arch, Alpine and Void Linux
+  (xbps), systemd, OpenRC and runit. Console in English and German.
 
 Upgrading from 0.15: stop every server instance first, see
 [Upgrades](https://docs.limdm.com/operations/upgrades/#upgrading-from-015-to-016).
@@ -90,7 +90,7 @@ enrollment token and install the agent on a device:
  wget -qO- https://mdm.example.com/install.sh | LIMDM_TOKEN=lmt_... sudo --preserve-env=LIMDM_TOKEN sh
 ```
 
-Host installation with deb, rpm, Arch or Alpine packages behind Caddy, OIDC and all options:
+Host installation with deb, rpm, Arch, Alpine or Void Linux packages behind Caddy, OIDC and all options:
 [Installation](https://docs.limdm.com/installation/).
 
 ## Documentation

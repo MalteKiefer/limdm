@@ -324,7 +324,8 @@ func accountLine(exe string) string {
 // kde-fingerprint include it. "" when the family has none.
 func accountStackFile(family string) string {
 	return resolvedStack(map[string]string{"debian": "/etc/pam.d/common-account", "fedora": "/etc/pam.d/system-auth",
-		"arch": "/etc/pam.d/system-auth", "alpine": "/etc/pam.d/base-account", "suse": "/etc/pam.d/common-account"}[family])
+		"arch": "/etc/pam.d/system-auth", "alpine": "/etc/pam.d/base-account", "suse": "/etc/pam.d/common-account",
+		"void": "/etc/pam.d/system-auth"}[family])
 }
 
 // accountGateActive: the gate is in the account stack, or there is no
@@ -534,7 +535,7 @@ func PAMAuth() int {
 	}
 	pw := readAuthtok()
 	service := os.Getenv("PAM_SERVICE")
-	if !localService(service, os.Getenv("PAM_RHOST"), os.Getenv("PAM_TTY"), readFile("/proc/self/cgroup")) {
+	if !localService(service, os.Getenv("PAM_RHOST"), os.Getenv("PAM_TTY"), procSessionText("self")) {
 		return 1 // remote or unknown service: never start a device flow, pam_unix decides
 	}
 	username := os.Getenv("PAM_USER")
@@ -999,12 +1000,13 @@ func localService(service, rhost, tty, cgroup string) bool {
 }
 
 // pamStackFile is the shared auth stack edited directly on families without
-// pam-auth-update or authselect: Arch's system-auth, Alpine's base-auth
+// pam-auth-update or authselect: Arch's and Void's system-auth, Alpine's base-auth
 // (with linux-pam), SUSE's common-auth. "" elsewhere. On SUSE common-auth
 // links to pam-config's common-auth-pc; the target is edited so the link
 // stays, and a pam-config run that drops the line is caught by pamActive.
 func pamStackFile(family string) string {
-	return resolvedStack(map[string]string{"arch": "/etc/pam.d/system-auth", "alpine": "/etc/pam.d/base-auth", "suse": "/etc/pam.d/common-auth"}[family])
+	return resolvedStack(map[string]string{"arch": "/etc/pam.d/system-auth", "alpine": "/etc/pam.d/base-auth", "suse": "/etc/pam.d/common-auth",
+		"void": "/etc/pam.d/system-auth"}[family])
 }
 
 // resolvedStack is f with its symlinks resolved, "" when it does not exist.

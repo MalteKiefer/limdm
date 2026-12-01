@@ -1,8 +1,13 @@
 package agent
 
 import (
+	"context"
 	"errors"
+	"os"
+	"os/exec"
 	"strconv"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -12,8 +17,36 @@ const rebootText = "LiMDM: rebooting to finish updates"
 
 // shutdownIn (re)schedules the reboot; a new schedule replaces the pending one.
 var shutdownIn = func(minutes int) error {
+	if runit() {
+		return runitShutdown("-r", "+"+strconv.Itoa(minutes), rebootText)
+	}
 	_, err := sh("shutdown", "-r", "+"+strconv.Itoa(minutes), rebootText)
 	return err
+}
+
+// runitShutdownPid is where runit's shutdown keeps the PID of a pending one.
+const runitShutdownPid = "/run/runit/shutdown.pid"
+
+// runitShutdown schedules a reboot or power off with runit's shutdown
+// script, which sleeps in the foreground until the time: it runs detached,
+// so neither the command timeout nor an agent restart ends it. A pending
+// one is cancelled first (a new schedule replaces it, as with logind),
+// without the "shutdown cancelled" message of shutdown -c.
+func runitShutdown(flag, when, text string) error {
+	if pid, err := strconv.Atoi(strings.TrimSpace(readFile(runitShutdownPid))); err == nil && pid > 1 &&
+		strings.Contains(readFile("/proc/"+strconv.Itoa(pid)+"/cmdline"), "shutdown") {
+		_ = syscall.Kill(pid, syscall.SIGTERM)
+		if fi, err := os.Stat("/etc/nologin"); err == nil && fi.Size() == 0 {
+			_ = os.Remove("/etc/nologin") // written in its last 5 minutes
+		}
+	}
+	cmd := exec.CommandContext(context.Background(), "shutdown", flag, when, text)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
 }
 
 // rebootDefaults fills the unset deferral fields of the updates declaration.

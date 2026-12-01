@@ -225,7 +225,7 @@ export const de = {
   'compliance.cmd.history': 'Compliance Verlauf',
   'compliance.cmd.export': 'Nachweis exportieren',
 
-  'compliance.fix.agent.osquery': 'Der Agent installiert osquery und versucht es stündlich erneut; auf Arch und Alpine n. a.',
+  'compliance.fix.agent.osquery': 'Der Agent installiert osquery und versucht es stündlich erneut; auf Arch, Alpine und Void n. a.',
   'compliance.fix.os.supported': 'Keine automatische Abhilfe. Betriebssystem aktualisieren; das Minimum steht in com.limdm.osversion, Debian und Ubuntu fallen nach dem Supportende ihres Release aus.',
   'compliance.fix.updates.auto': 'Eine Richtlinie com.limdm.updates im Blueprint zuweisen.',
   'compliance.fix.updates.security': 'Wird im Wartungsfenster von com.limdm.updates installiert.',
@@ -512,7 +512,7 @@ export const en: Record<keyof typeof de, Msg> = {
   'compliance.cmd.history': 'Compliance history',
   'compliance.cmd.export': 'Export evidence',
 
-  'compliance.fix.agent.osquery': 'The agent installs osquery and retries hourly; n/a on Arch and Alpine.',
+  'compliance.fix.agent.osquery': 'The agent installs osquery and retries hourly; n/a on Arch, Alpine and Void.',
   'compliance.fix.os.supported': 'No automatic remediation. Upgrade the operating system; the minimum is set in com.limdm.osversion, Debian and Ubuntu fail once their release is past its end of support.',
   'compliance.fix.updates.auto': 'Assign a com.limdm.updates policy in the blueprint.',
   'compliance.fix.updates.security': 'Installed in the maintenance window of com.limdm.updates.',

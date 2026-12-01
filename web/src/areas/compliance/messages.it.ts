@@ -226,7 +226,7 @@ export default {
   'compliance.cmd.history': 'Cronologia della conformità',
   'compliance.cmd.export': 'Esportare evidenze',
 
-  'compliance.fix.agent.osquery': 'L’agent installa osquery e riprova ogni ora; n/a su Arch e Alpine.',
+  'compliance.fix.agent.osquery': 'L’agent installa osquery e riprova ogni ora; n/a su Arch, Alpine e Void.',
   'compliance.fix.os.supported': 'Nessuna correzione automatica. Aggiornare il sistema operativo; il minimo è in com.limdm.osversion; Debian e Ubuntu falliscono dopo la fine del supporto della loro versione.',
   'compliance.fix.updates.auto': 'Assegnare un criterio com.limdm.updates nel blueprint.',
   'compliance.fix.updates.security': 'Installati nella finestra di manutenzione di com.limdm.updates.',

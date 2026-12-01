@@ -50,6 +50,10 @@ func pkgTransaction(name string, args []string) bool {
 		return has("install", "in", "update", "up", "patch", "remove", "rm", "dist-upgrade", "dup") && !has("--dry-run", "-D")
 	case "apk":
 		return has("add", "del", "upgrade", "fix") && !has("--simulate", "-s")
+	case "xbps-install", "xbps-remove": // -n (also in -Mun, -nR) is a dry run
+		return !slices.ContainsFunc(args, func(a string) bool {
+			return a == "--dry-run" || len(a) > 1 && a[0] == '-' && a[1] != '-' && strings.ContainsRune(a, 'n')
+		})
 	case "dpkg": // the repair of an interrupted run: an agent restart must not cut it off again
 		return has("--configure", "--install", "-i", "--unpack", "--remove", "-r", "--purge", "-P")
 	case "unattended-upgrade":

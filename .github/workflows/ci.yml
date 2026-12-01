@@ -147,6 +147,80 @@ jobs:
           version: v2.20.3
           args: check
 
+  void-package:
+    name: Void Linux package (${{ matrix.libc }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # pinned by digest; docker run instead of a job container: JavaScript
+        # actions need glibc and would not run in the musl image
+        include:
+          - libc: glibc
+            image: ghcr.io/void-linux/void-glibc:20261101R2@sha256:7de4630b6d3e0a76e9e68771837c15fc179e320de292b06e29c7292756d29583
+          - libc: musl
+            image: ghcr.io/void-linux/void-musl:20261101R2@sha256:1425938d1ece86e601f16c044eac375857cbf5a2f9d2a8ebed0b385c15769f54
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - name: Build the binaries
+        run: |
+          for b in limdm-agent limdm limdm-desktop; do
+            CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -o "bin/$b" "./cmd/$b"
+          done
+      - name: Build, install, update and remove the package
+        # the same script as the release; installed from a local repository
+        # under the canonical file name, as the agent's self update does
+        env:
+          IMAGE: ${{ matrix.image }}
+        run: |
+          docker run --rm -i -v "$PWD:/src" -w /src "$IMAGE" sh -eux <<'EOF'
+          xbps-install -Syu xbps
+          xbps-install -Syu
+          xbps-install -y diffutils # cmp for the service file checks
+          arch=$(xbps-uhelper arch)
+          case "$arch" in *-musl) rel=amd64-musl ;; *) rel=amd64 ;; esac
+          # one repository per version: xbps-rindex registers only the
+          # newest version of a package, as the agent's own update does
+          for v in 0.0.1-ci.1 0.0.2; do
+            scripts/build-xbps.sh "$v" "$arch" bin out
+            mkdir -p "/tmp/repo-$v"
+            cp "out/limdm-agent_${v}_linux_${rel}.xbps" "/tmp/repo-$v/limdm-agent-$(printf '%s' "$v" | tr -- - .)_1.$arch.xbps"
+            xbps-rindex -a "/tmp/repo-$v"/*.xbps
+          done
+          xbps-install -y -R /tmp/repo-0.0.1-ci.1 limdm-agent-0.0.1.ci.1_1
+          xbps-pkgdb limdm-agent
+          for f in limdm-agent/run limdm-agent/log/run limdm-watchdog/run; do
+            test -x "/etc/sv/$f"
+            cmp "/etc/sv/$f" "packaging/runit/$f"
+            sh -n "/etc/sv/$f"
+          done
+          test "$(readlink /etc/sv/limdm-agent/supervise)" = /run/runit/supervise.limdm-agent
+          test "$(stat -c %a /etc/limdm)" = 700
+          test ! -e /usr/lib/systemd/system/limdm-agent.service
+          test ! -e /var/service/limdm-agent
+          /usr/bin/limdm-agent removal-check
+          # enrolled: an update passes, a removal without release is refused
+          : > /etc/limdm/device.pem
+          xbps-install -y -R /tmp/repo-0.0.2 limdm-agent-0.0.2_1
+          test "$(xbps-query -p pkgver limdm-agent)" = limdm-agent-0.0.2_1
+          if xbps-remove -y limdm-agent; then echo "removal of an enrolled agent was not refused"; exit 1; fi
+          xbps-query limdm-agent >/dev/null
+          test -x /usr/bin/limdm-agent
+          # never enrolled: the removal passes and takes the services along
+          rm /etc/limdm/device.pem
+          xbps-remove -y limdm-agent
+          test ! -e /usr/bin/limdm-agent
+          test ! -e /etc/sv/limdm-agent/run
+          EOF
+
   workflows:
     name: Workflow security
     runs-on: ubuntu-latest

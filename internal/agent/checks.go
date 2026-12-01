@@ -98,7 +98,7 @@ var catalog = []check{
 			if v := osqueryVersion(); v != "" {
 				return pass, "osquery " + v
 			}
-			if a.host.family == "arch" || a.host.family == "alpine" {
+			if a.host.noOsquery() {
 				return na, "osquery is not packaged for " + a.host.family + "; the native inventory is used"
 			}
 			return fail, "osquery missing, inventory incomplete (installed by the agent, retried hourly)"
@@ -1211,7 +1211,8 @@ func (a *Agent) applyFirewall() error {
 	// default of allow is reported by the check, never switched by the
 	// agent (that could cut access the admin relies on). Only the declared
 	// rules are kept in line, as with a passing check.
-	if a.host.family != "alpine" {
+	nftOwn := a.host.family == "alpine" || a.host.family == "void" // no firewalld or ufw units: LiMDM's own nft table
+	if !nftOwn {
 		switch {
 		case unitActive("firewalld"):
 			return errors.Join(enableAtBoot("firewalld"), a.syncFirewallBackend(false))
@@ -1219,7 +1220,7 @@ func (a *Agent) applyFirewall() error {
 			return errors.Join(enableAtBoot("ufw"), a.syncFirewallBackend(true))
 		}
 	}
-	if a.host.family == "alpine" { // nftables with LiMDM's own table (firewall_nft.go)
+	if nftOwn { // nftables with LiMDM's own table (firewall_nft.go)
 		if !hasCmd("nft") {
 			if err := a.host.install("nftables"); err != nil {
 				return err
@@ -1504,7 +1505,7 @@ func pwqualityValue(key string) string {
 // pwqualityStack is the shared password stack the agent edits itself where
 // no tool adds pam_pwquality (Debian: pam-auth-update with the package,
 // Fedora: authselect, SUSE: pam-config).
-var pwqualityStack = map[string]string{"arch": "/etc/pam.d/system-auth", "alpine": "/etc/pam.d/base-password"}
+var pwqualityStack = map[string]string{"arch": "/etc/pam.d/system-auth", "alpine": "/etc/pam.d/base-password", "void": "/etc/pam.d/system-auth"}
 
 func pamHasPWQuality() bool {
 	for _, f := range []string{"/etc/pam.d/common-password", "/etc/pam.d/system-auth", "/etc/pam.d/base-password"} {
@@ -1542,7 +1543,7 @@ func runPWQuality(a *Agent) (string, string) {
 }
 
 // pwqualityPkg provides pam_pwquality; Fedora ships it with pam.
-var pwqualityPkg = map[string]string{"debian": "libpam-pwquality", "arch": "libpwquality", "alpine": "libpwquality", "suse": "pam_pwquality"}
+var pwqualityPkg = map[string]string{"debian": "libpam-pwquality", "arch": "libpwquality", "alpine": "libpwquality", "suse": "pam_pwquality", "void": "libpwquality"}
 
 func fixPWQuality(a *Agent) error {
 	if pkg := pwqualityPkg[a.host.family]; pkg != "" && !a.host.isInstalled(pkg) {
@@ -1688,11 +1689,11 @@ func fixTimeSync(a *Agent) error {
 }
 
 // syslogDaemons keep logs on disk on systems without journald (OpenRC:
-// busybox syslogd is the service syslog).
-var syslogDaemons = []string{"rsyslog", "syslog-ng", "syslog"}
+// busybox syslogd is the service syslog; Void: socklog-unix of socklog-void).
+var syslogDaemons = []string{"rsyslog", "syslog-ng", "syslog", "socklog-unix"}
 
 func runJournald(a *Agent) (string, string) {
-	if openrc() {
+	if openrc() || a.host.family == "void" {
 		for _, u := range syslogDaemons {
 			if unitActive(u) {
 				return pass, u + " active"
@@ -1749,6 +1750,14 @@ func journaldStorageIn(root string) string {
 }
 
 func fixJournald(a *Agent) error {
+	if a.host.family == "void" { // socklog keeps /var/log/socklog/*; nanoklogd adds the kernel log
+		if !a.host.isInstalled("socklog-void") {
+			if err := a.host.install("socklog-void"); err != nil {
+				return err
+			}
+		}
+		return errors.Join(svc("enable-now", "socklog-unix"), svc("enable-now", "nanoklogd"))
+	}
 	if openrc() { // no journald: busybox syslogd keeps /var/log/messages
 		return svc("enable-now", "syslog")
 	}

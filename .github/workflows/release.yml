@@ -56,6 +56,29 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Public Ed25519 key the agent accepts self updates from (limdm-server keygen).
           UPDATE_PUBKEY: ${{ vars.UPDATE_PUBKEY }}
+      - name: Build xbps packages
+        # nfpm has no xbps packager: the Void Linux packages (glibc and musl)
+        # come from scripts/build-xbps.sh in a Void container pinned by
+        # digest, from the binaries GoReleaser built. They join the checksums
+        # before these are signed.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE: ghcr.io/void-linux/void-glibc:20261101R2@sha256:7de4630b6d3e0a76e9e68771837c15fc179e320de292b06e29c7292756d29583
+        run: |
+          set -eu
+          ver=${GITHUB_REF_NAME#v}
+          for goarch in amd64 arm64; do
+            mkdir -p "dist/xbps-bin/$goarch"
+            cp dist/agent_linux_"$goarch"_*/limdm-agent dist/cli_linux_"$goarch"_*/limdm dist/desktop_linux_"$goarch"_*/limdm-desktop "dist/xbps-bin/$goarch/"
+          done
+          docker run --rm -v "$PWD:/src" -w /src "$IMAGE" sh -eu -c '
+            for a in x86_64 x86_64-musl aarch64 aarch64-musl; do
+              case "$a" in x86_64*) g=amd64 ;; *) g=arm64 ;; esac
+              scripts/build-xbps.sh "$1" "$a" "dist/xbps-bin/$g" dist
+            done' sh "$ver"
+          sums=$(ls dist/*_SHA256SUMS)
+          (cd dist && sha256sum limdm-agent_"$ver"_linux_*.xbps) >> "$sums"
+          gh release upload --clobber "$GITHUB_REF_NAME" dist/limdm-agent_"$ver"_linux_*.xbps "$sums"
       - name: Sign release checksums
         # Agents only install updates whose SHA256SUMS carry this signature.
         # A missing key fails the release instead of shipping unsigned sums.
@@ -76,6 +99,7 @@ jobs:
             dist/*.rpm
             dist/*.apk
             dist/*.pkg.tar.zst
+            dist/*.xbps
             dist/*_SHA256SUMS
             scripts/install-agent.sh
       - name: Server image digest

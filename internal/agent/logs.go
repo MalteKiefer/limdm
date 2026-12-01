@@ -508,7 +508,7 @@ func (c *logCollector) collect() error {
 	c.startPass()
 	var reset error
 	_, _, _, prio := c.cfg.Limits()
-	if c.cfg.Journald {
+	if c.cfg.Journald && !runit() { // no journal on runit (Void Linux): file sources ship its logs
 		lines, cur, err := readJournal(c.st.Journal, c.cfg.Units, prio)
 		if err != nil && c.st.Journal != "" && strings.Contains(err.Error(), "cursor") {
 			// a cursor journalctl cannot seek to would stall journald

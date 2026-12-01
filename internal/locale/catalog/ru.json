@@ -403,6 +403,7 @@
   "Удалить приложение и эти %d пакетов? [д/N] "
  ],
  "the agent log is only shown at the device itself; over SSH use: sudo journalctl -u limdm-agent": "журнал агента показывается только на самом устройстве; по SSH используйте: sudo journalctl -u limdm-agent",
+ "the agent log is only shown at the device itself; over SSH use: sudo tail /var/log/limdm-agent/current": "журнал агента показывается только на самом устройстве; по SSH используйте: sudo tail /var/log/limdm-agent/current",
  "too many connections, try again": "слишком много подключений, попробуйте ещё раз",
  "could not create the recovery key, IT was informed": "не удалось создать ключ восстановления, ИТ-отдел уведомлён",
  "recovery key for %s (run limdm recovery-key at the device itself)": "ключ восстановления для %s (запустите limdm recovery-key на самом устройстве)",

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -119,6 +120,18 @@ func (a *Agent) collectDiagnostics() string {
 			out += "\n" + err.Error()
 		}
 		fmt.Fprintf(&b, "\n===== %s =====\n%s\n", sec.title, tail(redact(out), sec.max))
+	}
+	// runit (Void Linux): the agent's svlogd log and the state of every
+	// enabled service instead of the journal and the units
+	if runit() {
+		fmt.Fprintf(&b, "\n===== agent log (%s, last lines) =====\n%s\n", agentLogFile, redact(readTail(agentLogFile, maxSection)))
+		if svs, _ := filepath.Glob(runitDir + "/*"); len(svs) > 0 {
+			out, err := run(time.Minute, "sv", append([]string{"status"}, svs...)...)
+			if err != nil {
+				out += "\n" + err.Error()
+			}
+			fmt.Fprintf(&b, "\n===== runit services =====\n%s\n", tail(redact(out), 16<<10))
+		}
 	}
 	// MemoryCurrent stays "[not set]" without memory accounting (SUSE's
 	// default): the unit's cgroup has the numbers anyway

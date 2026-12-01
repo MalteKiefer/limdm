@@ -34,12 +34,18 @@ const (
 
 func hasOsquery() bool { return exists(osqueryi) }
 
+// noOsquery: Arch, Alpine and Void have no osquery package; the native
+// inventory is used.
+func (h *host) noOsquery() bool {
+	return h.family == "arch" || h.family == "alpine" || h.family == "void"
+}
+
 // ensureOsquery adds the osquery repository with the pinned key and installs osquery.
 func (h *host) ensureOsquery() error {
 	if hasOsquery() {
 		return nil
 	}
-	if h.family == "arch" || h.family == "alpine" {
+	if h.noOsquery() {
 		return errors.New("osquery is not packaged for " + h.family + "; the native inventory is used")
 	}
 	if err := h.ensureOsqueryRepo(); err != nil {
@@ -151,7 +157,7 @@ func aptSourceHas(text string, deb822 bool, uri string) bool {
 // tool running as root would stay at its install version. The caller holds
 // pkgMu.
 func (h *host) upgradeOsqueryLocked() (string, error) {
-	if !hasOsquery() || h.family == "arch" || h.family == "alpine" {
+	if !hasOsquery() || h.noOsquery() {
 		return "", nil
 	}
 	if err := h.ensureOsqueryRepo(); err != nil {
@@ -166,7 +172,7 @@ func (h *host) upgradeOsqueryLocked() (string, error) {
 			"-o", "DPkg::Lock::Timeout=900", "-o", "Dpkg::Options::=--force-confold", "osquery")
 	case "suse":
 		return zypper(time.Hour, "update", "osquery")
-	case "arch", "alpine":
+	case "arch", "alpine", "void":
 		return "", nil // no osquery package
 	}
 	return run(time.Hour, "dnf", "upgrade", "-y", "-q", "osquery")

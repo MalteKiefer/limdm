@@ -257,6 +257,9 @@ func (f *ssoFlow) taken(pam bool) bool { return f != nil && f.running && (pam ||
 // agentLog returns the latest warnings and errors of the agent and its
 // watchdog from the journal (the user cannot read the system journal).
 func agentLog() []string {
+	if runit() {
+		return svlogdWarnings(readTail(agentLogFile, 1<<20))
+	}
 	out, err := run(10*time.Second, "journalctl", "-u", agentUnit, "-u", "limdm-watchdog.service", "-p", "warning",
 		"-n", "30", "-o", "short-iso", "--no-pager", "-q")
 	if err != nil {
@@ -418,7 +421,7 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 	}
 	// the cgroup is read first, before the peer can exit and its pid be
 	// reused; unreadable counts as remote
-	cgroup := readFile("/proc/" + strconv.Itoa(int(pid)) + "/cgroup")
+	cgroup := procSessionText(strconv.Itoa(int(pid)))
 	ok, done := d.connLimit(uid)
 	if !ok {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "too many connections, try again"})

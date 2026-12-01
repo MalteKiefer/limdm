@@ -212,7 +212,7 @@ PAGES = [
     ("overview", "computer-symbolic", _("Overview")),
     ("software", "system-software-install-symbolic", _("Software")),
     ("compliance", "security-high-symbolic", _("Compliance")),
-    ("blueprint", "emblem-documents-symbolic", _("Blueprint")),
+    ("blueprint", "document-properties-symbolic", _("Blueprint")),
     ("certificates", "channel-secure-symbolic", _("Certificates")),
     ("disk", "drive-harddisk-system-symbolic", _("Disk Encryption")),
     ("log", "utilities-terminal-symbolic", _("Agent Log")),
@@ -415,7 +415,7 @@ class Window(Adw.ApplicationWindow):
             icon, title, desc, css = "network-offline-symbolic", _("No Connection to the Server"), \
                 st["last_error"], "warning"
         elif st.get("stale"):
-            icon, title, desc, css = "emblem-synchronizing-symbolic", _("Status May Be Outdated"), \
+            icon, title, desc, css = "view-refresh-symbolic", _("Status May Be Outdated"), \
                 _("The agent has not reached the server for a long time. Contact IT if this persists."), "warning"
         elif failing:
             icon, title, css = "dialog-warning-symbolic", _("Action Needed"), "warning"
@@ -435,7 +435,7 @@ class Window(Adw.ApplicationWindow):
         dev.add(self._row(_("Managed by"), self.info.get("company", ""), "system-users-symbolic"))
         sync = Gtk.Button(label=_("Sync Now"), valign=Gtk.Align.CENTER, css_classes=["suggested-action"])
         sync.connect("clicked", self._sync)
-        last = self._row(_("Last sync"), when(st.get("last_checkin")), "emblem-synchronizing-symbolic")
+        last = self._row(_("Last sync"), when(st.get("last_checkin")), "view-refresh-symbolic")
         last.add_suffix(sync)
         dev.add(last)
         page.add(dev)
@@ -555,7 +555,7 @@ class Window(Adw.ApplicationWindow):
         for pr in profiles:
             row = Adw.ExpanderRow(title=GLib.markup_escape_text(pr.get("identifier", "")),
                                   subtitle=GLib.markup_escape_text(TYPE_NAMES.get(pr.get("type"), pr.get("type", ""))))
-            row.add_prefix(Gtk.Image(icon_name="emblem-documents-symbolic"))
+            row.add_prefix(Gtk.Image(icon_name="document-properties-symbolic"))
             badge = Gtk.Label(label=_("Active") if pr.get("active") else _("Not applied"),
                               css_classes=["success" if pr.get("active") else "warning", "caption"], valign=Gtk.Align.CENTER)
             row.add_suffix(badge)
@@ -567,7 +567,7 @@ class Window(Adw.ApplicationWindow):
             row.add_row(view)
             g.add(row)
         if not profiles:
-            g.add(Adw.StatusPage(icon_name="emblem-documents-symbolic", title=_("No Settings"), css_classes=["compact"]))
+            g.add(Adw.StatusPage(icon_name="document-properties-symbolic", title=_("No Settings"), css_classes=["compact"]))
         page.add(g)
         return page
 

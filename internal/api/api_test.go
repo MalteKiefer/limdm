@@ -85,6 +85,17 @@ func TestReleaseSums(t *testing.T) {
 	if !PackageRe.MatchString("limdm-agent_0.8.0_linux_arm64.rpm") || PackageRe.MatchString("../x.deb") {
 		t.Fatal("package name pattern")
 	}
+	for name, want := range map[string]bool{
+		PackageName("0.8.0", "amd64", "xbps"):           true,
+		PackageName("0.8.0-rc.1", "arm64-musl", "xbps"): true,
+		"limdm-agent_0.8.0_linux_amd64-glibc.xbps":      false,
+		"limdm-agent_0.8.0_linux_x86_64.xbps":           false,
+		"limdm-agent-0.8.0_1.x86_64.xbps":               false,
+	} {
+		if m := PackageRe.FindStringSubmatch(name); (m != nil) != want || (want && m[1] != strings.SplitN(name, "_", 3)[1]) {
+			t.Errorf("%s: match %v", name, m)
+		}
+	}
 }
 
 func TestFilesRejectsDangerousTargets(t *testing.T) {

@@ -144,9 +144,50 @@ func packageFormat(family string) string {
 		return "pkg.tar.zst"
 	case "alpine":
 		return "apk"
+	case "void":
+		return "xbps"
 	}
 	return "rpm"
 }
+
+// packageArch is the architecture of the host's agent package: the Go
+// architecture, with "-musl" for Void Linux on musl (separate xbps
+// packages; Alpine's apk is musl only).
+func (h *host) packageArch() string {
+	if h.family == "void" && strings.HasSuffix(h.xbpsArch(), "-musl") {
+		return runtime.GOARCH + "-musl"
+	}
+	return runtime.GOARCH
+}
+
+// xbpsPkgver is the xbps pkgver of an agent release package
+// (limdm-agent_0.36.0-rc.1_linux_amd64-musl.xbps: limdm-agent-0.36.0.rc.1_1)
+// as scripts/build-xbps.sh builds it: xbps versions contain no dash. ""
+// for another file name.
+func xbpsPkgver(file string) string {
+	m := api.PackageRe.FindStringSubmatch(filepath.Base(file))
+	if m == nil || !strings.HasSuffix(file, ".xbps") {
+		return ""
+	}
+	return "limdm-agent-" + strings.ReplaceAll(m[1], "-", ".") + "_1"
+}
+
+// xbpsLocalInstall installs the package file $1 with the pkgver $2. xbps
+// installs only from repositories, so a temporary local one holds it under
+// the canonical name xbps looks up (<pkgver>.<arch>.xbps). Local
+// repositories need no signature: the caller checked the file against the
+// signed release sums. The exact pkgver keeps the configured sources from
+// supplying another version, -f reinstalls the same one (the watchdog's
+// rollback restores only the binaries). No sync: a pending xbps update
+// would refuse every install; the patch run syncs in its window.
+const xbpsLocalInstall = `[ -n "$2" ] || { echo "not an agent package: $1" >&2; exit 1; }
+umask 022
+d=$(mktemp -d) || exit 1
+f="$d/$2.$(xbps-uhelper arch).xbps"
+cp "$1" "$f" && xbps-rindex -a "$f" >/dev/null && xbps-install -y -f -R "$d" "$2"
+rc=$?
+rm -rf "$d"
+exit $rc`
 
 func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	if !api.NewerVersion(u.Version, Version) {
@@ -167,7 +208,7 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	if err := api.VerifySums(ed25519.PublicKey(pub), u.Sums, u.SumsSig); err != nil {
 		return releaseError{err}
 	}
-	file := api.PackageName(u.Version, runtime.GOARCH, packageFormat(a.host.family))
+	file := api.PackageName(u.Version, a.host.packageArch(), packageFormat(a.host.family))
 	if !api.PackageRe.MatchString(file) {
 		return releaseError{errors.New("invalid package name")}
 	}
@@ -258,6 +299,8 @@ func localInstall(family, pkg string) []string {
 		return []string{"apk", "add", "--allow-untrusted", "--no-interactive", pkg}
 	case "suse": // zypper refuses unsigned local rpms otherwise; no Recommends as with apt
 		return []string{"zypper", "--non-interactive", "install", "--force", "--allow-unsigned-rpm", "--no-recommends", pkg}
+	case "void":
+		return []string{"sh", "-c", xbpsLocalInstall, "sh", pkg, xbpsPkgver(pkg)}
 	}
 	// dnf reinstall refuses a version that is not installed, install one
 	// older than the installed (an artifact rolled back)
