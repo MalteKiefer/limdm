@@ -94,7 +94,8 @@ if ! [ -d /run/systemd/system ] && command -v sv >/dev/null 2>&1 && [ -d /etc/sv
     # runit (Void Linux): the watchdog first, it would link the agent again;
     # without the links runsvdir does not start them at boot
     sv -w 10 down limdm-watchdog limdm-agent >/dev/null 2>&1 || true
-    rm -f /var/service/limdm-watchdog /var/service/limdm-agent
+    # limdm-firewall is the agent's: release removes it with its table
+    rm -f /var/service/limdm-watchdog /var/service/limdm-agent /var/service/limdm-firewall
     LIMDM_PACKAGE_RELEASE=1 limdm-agent release || true
     restore_pam
     release_access

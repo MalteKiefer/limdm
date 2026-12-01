@@ -1,15 +1,12 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
-	"os/exec"
 	"os/user"
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
@@ -167,12 +164,10 @@ func revokeAdmin(name string) ([]string, error) {
 // setPassword sets a password through chpasswd's standard input (never in
 // argv) and makes the user choose a new one at the next login.
 func setPassword(name, password string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "chpasswd")
-	cmd.Stdin = strings.NewReader(name + ":" + password + "\n")
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return errors.New("chpasswd: " + strings.TrimSpace(string(out)))
+	if err := chpasswdVerified(name, shadowHash, func(args ...string) (string, error) {
+		return commandWithStdin(name+":"+password+"\n")("chpasswd", args...)
+	}); err != nil {
+		return err
 	}
 	_, err := sh("chage", "-d", "0", name)
 	return err

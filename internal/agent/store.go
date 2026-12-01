@@ -78,6 +78,9 @@ func familyPackages(src api.AppSource, family string) []string {
 	if family == "debian" {
 		return strings.Fields(src.Debian)
 	}
+	if family == "void" {
+		return voidPackages(src)
+	}
 	names := strings.Fields(src.Fedora) // rpm names; SUSE mostly uses the same ones
 	if family == "suse" {
 		for i, n := range names {
@@ -96,6 +99,36 @@ func familyPackages(src api.AppSource, family string) []string {
 var suseNames = map[string]string{
 	"firefox": "MozillaFirefox", "thunderbird": "MozillaThunderbird", "freecad": "FreeCAD",
 	"nextcloud-client": "nextcloud-desktop", "wireshark": "wireshark-ui-qt",
+}
+
+// voidNames are the catalog's package names that Void names differently
+// (wireshark is only the command line part there), and Debian names of
+// apps without a Fedora package that Void ships under a known name.
+var voidNames = map[string]string{"obs-studio": "obs", "wireshark": "wireshark-qt",
+	"telegram-desktop": "telegram-desktop", "handbrake": "handbrake"}
+
+// voidPackages are a source's Void package names: the Fedora names, else
+// the Debian names voidNames knows. Vendor repositories exist for other
+// families only, so a vendor source has no Void package.
+func voidPackages(src api.AppSource) []string {
+	if len(src.Repos) > 0 {
+		return nil
+	}
+	names := strings.Fields(src.Fedora)
+	if len(names) == 0 {
+		for _, n := range strings.Fields(src.Debian) {
+			if voidNames[n] == "" {
+				return nil
+			}
+			names = append(names, n)
+		}
+	}
+	for i, n := range names {
+		if v := voidNames[n]; v != "" {
+			names[i] = v
+		}
+	}
+	return names
 }
 
 // installedFlatpaks are the Flatpak IDs installed system wide or for any user.
@@ -429,6 +462,8 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 			}
 		}
 		if inst == nil { // allowed remotes are set up system wide
+			fails := loadRemoteFails()
+			changed := false
 			for name, m := range managed {
 				if m.State != "allowed" {
 					continue
@@ -436,22 +471,41 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 				cur, ok := present[name]
 				switch {
 				case !ok || remoteKeyless(nil, name): // missing, or left without a key by a failed add
+					if f, off := remoteBackedOff(fails, name, m.URL, time.Now()); off {
+						delete(present, name)
+						a.reason(api.TypePackages, "adding Flatpak remote "+name+" failed: "+f.Err)
+						continue
+					}
 					var existing []api.FlatpakRemoteInfo
 					if ok {
 						existing = append(existing, cur)
 					}
-					// applyRemote removes a remote whose add failed: the next cycle
-					// tries and reports again
+					// applyRemote removes a remote whose add failed or left it
+					// without a key: tried again after remoteRetry
 					if err := applyRemote(nil, api.FlatpakRemote{Name: name, URL: m.URL}, existing); err != nil {
 						delete(present, name)
 						a.problem(api.TypePackages, "adding Flatpak remote %s failed: %v", name, err)
+						fails[name], changed = remoteFail{URL: m.URL, At: time.Now().Round(0), Err: err.Error()}, true
 					} else {
 						a.event("added Flatpak remote %s", name)
 						present[name] = api.FlatpakRemoteInfo{Name: name, URL: m.URL}
+						if _, had := fails[name]; had {
+							delete(fails, name)
+							changed = true
+						}
 					}
 				case remoteURLChanged(cur.URL, m.URL): // IT moved the remote
 					_, _ = flatpakCmd(nil, time.Minute, "remote-modify", "--url="+m.URL, name)
 				}
+			}
+			for name := range fails { // no longer an allowed remote
+				if managed[name].State != "allowed" {
+					delete(fails, name)
+					changed = true
+				}
+			}
+			if changed {
+				saveRemoteFails(fails)
 			}
 		}
 		for name := range present {

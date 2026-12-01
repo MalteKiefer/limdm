@@ -2,6 +2,7 @@ package agent
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -73,4 +74,43 @@ func applyChronyConfd(n *api.NTP) error {
 		return err
 	}
 	return svc("try-restart", "chronyd")
+}
+
+// chronyInclude makes a stock chrony.conf read /etc/chrony.d: include
+// (not confdir) also works on chrony 3, and a pattern without matches is no
+// error.
+const chronyInclude = "# LiMDM: declared time servers\ninclude /etc/chrony.d/*.conf\n"
+
+// withChronyInclude is conf with chronyInclude appended, "" when it
+// already reads /etc/chrony.d.
+func withChronyInclude(conf string) string {
+	if confdirHasChronyD(conf) {
+		return ""
+	}
+	if conf != "" && !strings.HasSuffix(conf, "\n") {
+		conf += "\n"
+	}
+	return conf + chronyInclude
+}
+
+// applyChronyInclude serves a running chronyd whose /etc/chrony.conf reads
+// neither sources.d nor /etc/chrony.d (Void, Arch and Fedora stock files):
+// it writes the snippet, adds the include once and restarts chronyd.
+func applyChronyInclude(n *api.NTP) error {
+	const main = "/etc/chrony.conf"
+	st, err := os.Stat(main)
+	if err != nil {
+		return err
+	}
+	conf := withChronyInclude(readFile(main))
+	if conf == "" {
+		return applyChronyConfd(n)
+	}
+	if _, err := writeIfChanged(chronyConfd, chronyServers(n), 0o644); err != nil {
+		return err
+	}
+	if _, err := writeIfChanged(main, conf, st.Mode().Perm()); err != nil {
+		return err
+	}
+	return svc("restart", "chronyd")
 }

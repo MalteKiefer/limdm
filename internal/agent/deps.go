@@ -50,8 +50,10 @@ var dependencies = []dependency{
 	// GNOME Shell has no tray: the tray icon of the desktop helper needs the
 	// AppIndicator extension (Ubuntu ships its own copy, which counts too).
 	// Installed only; users enable it, a dconf default for enabled-extensions
-	// would replace the distribution's list (Ubuntu's dock). openSUSE does
-	// not package it: the helper says so with a notification (tray.go).
+	// would replace the distribution's list (Ubuntu's dock). openSUSE and
+	// Void Linux do not package it (Void's status-icons extension is XEmbed
+	// only): the helper says so with a notification every 30 days
+	// (trayhost.go); the extension comes from extensions.gnome.org there.
 	{cmd: "/usr/share/gnome-shell/extensions/*appindicator*/metadata.json", debian: "gnome-shell-extension-appindicator",
 		fedora: "gnome-shell-extension-appindicator", desktop: true, with: []string{"gnome-shell"}, suse: noPackage, void: noPackage},
 	// idle screen lock for compositors and window managers (screenlock.go)

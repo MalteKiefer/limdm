@@ -21,10 +21,11 @@ saved=$state/rollback
 
 # the package install may still wait for the package manager lock: judge it
 # once its transient unit ended, after an hour regardless
-# (runit: the detached xbps-install of the agent package still runs)
+# (runit: the detached xbps-install of the agent package still runs, as
+# root; a user's process named like it must not postpone the judgment)
 installing() {
     systemctl list-units --no-legend --state=active,activating 'limdm-agent-update-*' 2>/dev/null | grep -q . ||
-        pgrep -f 'xbps-install.*limdm-agent' >/dev/null 2>&1
+        pgrep -u 0 -f '^xbps-install .*limdm-agent' >/dev/null 2>&1
 }
 age=0
 [ -f "$marker" ] && age=$(( $(date +%s) - $(stat -c %Y "$marker") ))

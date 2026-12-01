@@ -15,10 +15,12 @@ import (
 
 const rebootText = "LiMDM: rebooting to finish updates"
 
-// shutdownIn (re)schedules the reboot; a new schedule replaces the pending one.
+// shutdownIn (re)schedules the reboot; a new schedule replaces the pending
+// one. On runit the agent keeps the time itself (state.RebootAt) and
+// reboots once it is due (runitRebootDue).
 var shutdownIn = func(minutes int) error {
-	if runit() {
-		return runitShutdown("-r", "+"+strconv.Itoa(minutes), rebootText)
+	if isRunit() {
+		return nil
 	}
 	_, err := sh("shutdown", "-r", "+"+strconv.Itoa(minutes), rebootText)
 	return err
@@ -27,9 +29,9 @@ var shutdownIn = func(minutes int) error {
 // runitShutdownPid is where runit's shutdown keeps the PID of a pending one.
 const runitShutdownPid = "/run/runit/shutdown.pid"
 
-// runitShutdown schedules a reboot or power off with runit's shutdown
-// script, which sleeps in the foreground until the time: it runs detached,
-// so neither the command timeout nor an agent restart ends it. A pending
+// runitShutdown reboots or powers off with runit's shutdown script (the
+// agent passes "now" and keeps delays itself, reboot_runit.go): it runs
+// detached, so neither the command timeout nor an agent restart ends it. A pending
 // one is cancelled first (a new schedule replaces it, as with logind),
 // without the "shutdown cancelled" message of shutdown -c.
 func runitShutdown(flag, when, text string) error {
@@ -61,7 +63,8 @@ func rebootDefaults(d api.RebootDefer) api.RebootDefer {
 }
 
 // scheduleReboot plans the post update reboot NoticeMinutes ahead with
-// shutdown (logind keeps the schedule, also across an agent restart) and
+// shutdown (logind keeps the schedule, also across an agent restart; on
+// runit the agent's state) and
 // asks the people at the device whether to postpone it.
 func (a *Agent) scheduleReboot(now time.Time, d api.RebootDefer) error {
 	d = rebootDefaults(d)

@@ -236,7 +236,7 @@ func certInfoIn(certs []api.Certificate, dir, ext string, stores ...string) []ap
 // agentJournal returns the latest entries of the agent and its watchdog.
 func agentJournal(n int) []DesktopLogLine {
 	if runit() {
-		return svlogdLines(readTail(agentLogFile, 1<<20), n)
+		return runitLogs(n)
 	}
 	out, err := run(10*time.Second, "journalctl", "-u", agentUnit, "-u", "limdm-watchdog.service",
 		"-n", strconv.Itoa(n), "-o", "json", "--all", "--output-fields=MESSAGE,PRIORITY", "--no-pager", "-q") // --all: long messages are not null

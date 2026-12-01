@@ -1,0 +1,19 @@
+#!/bin/sh
+# LiMDM: runsv runs this before it acts on "sv down" (control/d) or
+# "sv exit" (control/x) of limdm-agent. Without a release from the console
+# the stop is reported while the agent still runs: stopping the agent and
+# its watchdog together leaves nothing that would start them again. It
+# always exits non zero, so runsv goes on with the stop (exit 0 would skip
+# the signal and leave runsv's state wrong).
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+# system shutdown or reboot: runit-init made stopit executable
+[ -x /etc/runit/stopit ] && exit 1
+limdm-agent removal-check >/dev/null 2>&1
+case $? in
+    0 | 3) exit 1 ;; # never enrolled, retired, or released from the console
+esac
+how="sv down"
+[ "${0##*/}" = x ] && how="sv exit"
+timeout 20 limdm-agent tamper-report "limdm-agent stopped with $how without release from the console" >/dev/null 2>&1
+exit 1

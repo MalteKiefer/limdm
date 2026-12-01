@@ -726,8 +726,11 @@ msgstr "Kernel lockdown включён"
 msgid "Kernel self protection settings are enabled"
 msgstr "Параметры самозащиты ядра включены"
 
-msgid "New accounts get password aging"
-msgstr "Новые учётные записи получают срок действия пароля"
+msgid "Password aging is configured"
+msgstr "Срок действия паролей настроен"
+
+msgid "Passwords are hashed with SHA512 or yescrypt"
+msgstr "Пароли хешируются с помощью SHA512 или yescrypt"
 
 msgid "Default umask is 027 or stricter"
 msgstr "umask по умолчанию 027 или строже"

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -107,12 +108,63 @@ func ensureNftRunit(nft string) error {
 	if _, err := writeIfChanged(filepath.Join(dir, "run"), script, 0o755); err != nil {
 		return err
 	}
+	// a failed load leaves its error in a root only log, not in the process
+	// title of runsvdir. ponytail: runsv starts a log service it did not
+	// see at its own start only after the next boot.
+	if err := os.MkdirAll(filepath.Join(dir, "log"), 0o755); err != nil { //nolint:gosec // a service directory, as the distribution's
+		return err
+	}
+	if _, err := writeIfChanged(filepath.Join(dir, "log", "run"), nftRunitLog, 0o755); err != nil {
+		return err
+	}
 	if runitLinked("limdm-firewall") {
 		return nil
 	}
 	// enable only: the table is loaded already; runsvdir runs it within
 	// 5 seconds, which loads the same table again
 	return os.Symlink(dir, filepath.Join(runitDir, "limdm-firewall"))
+}
+
+const nftRunitLog = "#!/bin/sh\n# Log of limdm-firewall (errors loading the table); written by the LiMDM agent.\n" +
+	"install -d -m 0700 /var/log/limdm-firewall\nexec svlogd -tt /var/log/limdm-firewall\n"
+
+// releaseNftables removes LiMDM's table, its file and the limdm-firewall
+// boot service of each init system (release): a device that left
+// management must not keep IT's rules or load them at every boot.
+func releaseNftables() error {
+	var errs []error
+	if hasCmd("nft") {
+		if _, err := sh("nft", "list", "table", "inet", "limdm"); err == nil {
+			_, err = sh("nft", "delete", "table", "inet", "limdm")
+			errs = append(errs, err)
+		}
+	}
+	rm := func(p string) {
+		if err := os.RemoveAll(p); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	rm(nftFile)
+	if unit := filepath.Join(nftUnitDir, "limdm-firewall.service"); exists(unit) {
+		_, _ = sh("systemctl", "disable", "limdm-firewall.service")
+		rm(unit)
+		_, _ = sh("systemctl", "daemon-reload")
+	}
+	if script := filepath.Join(nftInitDir, "limdm-firewall"); exists(script) {
+		_, _ = sh("rc-update", "del", "limdm-firewall", "default")
+		rm(script)
+	}
+	if dir := filepath.Join(svDir, "limdm-firewall"); exists(dir) {
+		if runitLinked("limdm-firewall") {
+			_, _ = sh("sv", "down", "limdm-firewall")
+		}
+		// runsvdir stops its runsv once the link is gone
+		if err := os.Remove(filepath.Join(runitDir, "limdm-firewall")); err != nil && !os.IsNotExist(err) {
+			errs = append(errs, err)
+		}
+		rm(dir)
+	}
+	return errors.Join(errs...)
 }
 
 // nftAddr is the match of a source or destination address.

@@ -46,13 +46,22 @@ func polkitProbe(u *user.User) func(string) bool {
 // wheel ACL some distributions add).
 var journalGroups = []string{"adm", "systemd-journal", "wheel"}
 
+// runitLogGroups may read logs on runit (Void Linux), which has no journal:
+// the admins and socklog, which owns the system logs. adm reads nothing
+// there, and the agent's own log is root only.
+var runitLogGroups = []string{"socklog", "wheel"}
+
 // journalReader reports whether uid may read the agent's journal anyway:
 // root or a member of a journal group. groups looks up the group names.
 func journalReader(uid uint32, groups func(uid uint32) []string) bool {
 	if uid == 0 {
 		return true
 	}
-	return slices.ContainsFunc(groups(uid), func(g string) bool { return slices.Contains(journalGroups, g) })
+	readers := journalGroups
+	if runit() {
+		readers = runitLogGroups
+	}
+	return slices.ContainsFunc(groups(uid), func(g string) bool { return slices.Contains(readers, g) })
 }
 
 // userGroups are the group names of uid.

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -42,6 +43,9 @@ func ensureRunit(unit string, start bool) []string {
 	if os.Remove(filepath.Join(dir, "down")) == nil {
 		fixed = append(fixed, name+" had a down file (not started at boot), removed")
 	}
+	if name == runitAgent && (!runitLinked(name) || start && !runitStatus(name).up) {
+		_ = os.Remove(heartbeatFile) // reported here, not as a heartbeat gap at its start
+	}
 	if !runitLinked(name) {
 		link := filepath.Join(runitDir, name)
 		_ = os.Remove(link) // a link to another directory
@@ -61,11 +65,15 @@ func ensureRunit(unit string, start bool) []string {
 // runitRunnable is ensureRunnable on runit: it continues a stopped agent
 // and kills one whose heartbeat went stale.
 func runitRunnable() []string {
+	fixed := append(runitSupervision(), runitCgroupThaw()...)
 	st := runitStatus(runitAgent)
-	var fixed []string
 	if st.up && st.pid > 0 {
 		stat, err := os.ReadFile("/proc/" + strconv.Itoa(st.pid) + "/stat")
+		cg := runitCgroupGuard(st.pid, readFile, func(p, v string) error { return os.WriteFile(p, []byte(v), 0o600) }, killAgent)
 		switch {
+		case cg != "":
+			_ = os.Remove(heartbeatSuspect) // judged again once it runs freely
+			fixed = append(fixed, cg)
 		case err == nil && procStopped(string(stat)):
 			if syscall.Kill(st.pid, syscall.SIGCONT) == nil {
 				fixed = append(fixed, runitAgent+" was stopped (SIGSTOP), continued")
@@ -98,10 +106,28 @@ func runitHeartbeat(st svState) []string {
 	if err == nil {
 		what = fmt.Sprintf("no heartbeat for %d min", int(age.Minutes()))
 	}
-	if _, err := sh("sv", "kill", runitAgent); err != nil {
+	_ = os.Remove(heartbeatFile) // reported here, not as a heartbeat gap at its start
+	// the pid itself, not "sv kill": a control/k hook exiting 0 would make
+	// runsv skip the signal
+	if killAgent(st.pid) != nil || !restarted(st.pid, 10*time.Second) {
 		return []string{runitAgent + " sent " + what + " (hung or frozen), killing it failed"}
 	}
 	return []string{runitAgent + " sent " + what + " (hung or frozen), killed for a restart"}
+}
+
+func killAgent(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
+
+// restarted waits until runsv runs the agent with another pid than old or
+// old is gone.
+func restarted(old int, wait time.Duration) bool {
+	for deadline := time.Now().Add(wait); ; time.Sleep(500 * time.Millisecond) {
+		if st := runitStatus(runitAgent); st.pid != old || !exists("/proc/"+strconv.Itoa(old)) {
+			return true
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+	}
 }
 
 // heartbeatStale: the agent has run longer than heartbeatTimeout and its
@@ -117,8 +143,13 @@ func heartbeatStale(uptime, age time.Duration, missing bool) bool {
 // process).
 func wakeAgent() error {
 	if runit() {
-		_, err := run(10*time.Second, "sv", "1", runitAgent)
-		return err
+		// the pid itself, not "sv 1": a control/1 hook could swallow it, and
+		// runsv does not read commands while it runs the control/d hook
+		st := runitStatus(runitAgent)
+		if !st.up || st.pid <= 0 {
+			return errors.New(runitAgent + " is not running")
+		}
+		return syscall.Kill(st.pid, syscall.SIGUSR1)
 	}
 	_, err := run(10*time.Second, "systemctl", "kill", "--kill-who=main", "--signal=SIGUSR1", agentUnit)
 	return err

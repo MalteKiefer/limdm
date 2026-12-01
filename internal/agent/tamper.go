@@ -55,16 +55,22 @@ func TamperReportWait(msg string, wait time.Duration) error {
 }
 
 func queueTamper(msg string) (woken bool, err error) {
+	err = appendTamper(msg)
+	kerr := wakeAgent() // check in now, if running
+	return kerr == nil, err
+}
+
+// appendTamper queues msg for the next check in.
+func appendTamper(msg string) error {
 	f, err := os.OpenFile(tamperLog, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 	if err != nil {
-		return false, err
+		return err
 	}
 	_, err = fmt.Fprintf(f, "%s %s\n", time.Now().UTC().Format(time.RFC3339), tamperText(msg))
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	kerr := wakeAgent() // check in now, if running
-	return kerr == nil, err
+	return err
 }
 
 // tamperText is msg as one line, as it is queued and reported.
@@ -294,6 +300,8 @@ func (a *Agent) guardWatchdog() {
 		fixed = append(fixed, watchdogHealth()...)
 	} else if runit() {
 		fixed = append(fixed, integrityChanges()...)
+		fixed = append(fixed, runitSupervision()...)
+		fixed = append(fixed, runitCgroup(os.Getpid())...)
 	}
 	for _, msg := range fixed {
 		a.tamperEvent("agent: " + msg)

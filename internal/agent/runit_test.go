@@ -115,7 +115,7 @@ func TestXbpsVerifyIssues(t *testing.T) {
 func TestRunitPackagingFiles(t *testing.T) {
 	runitDirs(t)
 	files := runitFiles()
-	if len(files) != 3 {
+	if len(files) != 7 { // agent run, log, finish, control d and x; watchdog run and log
 		t.Fatalf("files: %v", files)
 	}
 	for p, c := range files {
@@ -151,8 +151,18 @@ func TestSvlogdLines(t *testing.T) {
 		t.Errorf("last 2: %+v", got)
 	}
 	want := []string{"2026-12-01T15:48:00Z slow took=5m", "2026-12-01T15:50:00Z boom"}
-	if got := svlogdWarnings(text); !slices.Equal(got, want) {
+	if got := svlogdWarnings(svlogdLines(text, 1<<30)); !slices.Equal(got, want) {
 		t.Errorf("warnings %q, want %q", got, want)
+	}
+	// the watchdog's lines merge in time order and count as warnings
+	wd := "2026-12-01_15:48:30.0 install: cannot create regular file\n"
+	merged := runitLogLines(text, wd, 3)
+	if len(merged) != 3 || merged[0].Text != "limdm-watchdog: install: cannot create regular file" || merged[0].Level != "warning" || merged[2].Text != "boom" {
+		t.Errorf("merged: %+v", merged)
+	}
+	want = []string{"2026-12-01T15:48:00Z slow took=5m", "2026-12-01T15:48:30Z limdm-watchdog: install: cannot create regular file", "2026-12-01T15:50:00Z boom"}
+	if got := svlogdWarnings(runitLogLines(text, wd, 1<<30)); !slices.Equal(got, want) {
+		t.Errorf("merged warnings %q, want %q", got, want)
 	}
 }
 

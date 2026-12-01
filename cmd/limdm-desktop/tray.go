@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -290,7 +291,7 @@ const appPath = "/usr/lib/limdm/limdm-desktop-ui"
 // openApp opens the GTK 4 window on a page. Without GTK 4 and libadwaita 1.4
 // (exit code 3, or the app missing) the simple dialogs are shown instead.
 func openApp(page string, last agent.DesktopResponse, fallback func(agent.DesktopResponse)) {
-	err := exec.CommandContext(ctx, appPath, "--page", page).Run()
+	err := exec.CommandContext(context.WithoutCancel(ctx), appPath, "--page", page).Run() // the user's window: a helper restart keeps it
 	var exit *exec.ExitError
 	if err == nil || (errors.As(err, &exit) && exit.ExitCode() != 3) {
 		return
@@ -370,7 +371,7 @@ func confirmAccount(last agent.DesktopResponse) {
 		d.message(tr("Confirmation Not Started"), firstNonEmpty(tr(resp.Error), tr("The identity provider did not answer.")), true)
 		return
 	}
-	_ = exec.CommandContext(ctx, "xdg-open", resp.SSO.URI).Start()
+	_ = exec.CommandContext(context.WithoutCancel(ctx), "xdg-open", resp.SSO.URI).Start() // may become the browser
 	go d.message(tr("Confirm Your Company Account"),
 		fmt.Sprintf(tr("Sign in on the page that opened (%s) and enter the code %s."), resp.SSO.URI, resp.SSO.Code), false)
 	for i := 0; i < 120; i++ { // up to ten minutes

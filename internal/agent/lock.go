@@ -443,6 +443,22 @@ func logindLocks(desktop string) bool {
 	return false
 }
 
+// lockedByDesktop reports whether the session's desktop locked it on
+// loginctl lock-sessions. elogind leaves Desktop empty for GDM sessions
+// (Void Linux): then XDG_CURRENT_DESKTOP of the session's programs names
+// the desktop, but only together with LockedHint read after the request,
+// as both are the user's to set.
+func lockedByDesktop(desktop string, locked bool, env []string) bool {
+	if desktop == "" && locked {
+		for _, kv := range env {
+			if v, ok := strings.CutPrefix(kv, "XDG_CURRENT_DESKTOP="); ok {
+				desktop = v
+			}
+		}
+	}
+	return logindLocks(desktop)
+}
+
 // lockSessions locks every graphical session: through logind first (the
 // desktop's own locker), then, unless the session's desktop locks itself on
 // logind's request, with swaylock or i3lock started in the session
@@ -451,23 +467,24 @@ func logindLocks(desktop string) bool {
 // environment and display are the user's to choose. Starting a second
 // locker on a locked session fails harmlessly (swaylock finds the session
 // lock taken, i3lock cannot grab the keyboard). Returns the sessions
-// locked that way.
+// locked, by their desktop or by a locker the agent started.
 func (a *Agent) lockSessions() int {
 	sessions := graphicalSessions()
 	if len(sessions) == 0 {
 		return 0
 	}
-	desktops := map[string]string{}
+	desktops, locked := map[string]string{}, map[string]bool{}
 	if hasCmd("loginctl") {
 		_, _ = sh("loginctl", "lock-sessions")
 		time.Sleep(3 * time.Second) // give lockers time to show
 		for _, l := range loginSessions() {
-			desktops[l.ID] = l.Desktop
+			desktops[l.ID], locked[l.ID] = l.Desktop, l.Locked
 		}
 	}
 	n := 0
 	for _, s := range sessions {
-		if logindLocks(desktops[s.id]) {
+		if lockedByDesktop(desktops[s.id], locked[s.id], s.env) {
+			n++
 			continue
 		}
 		var argv []string

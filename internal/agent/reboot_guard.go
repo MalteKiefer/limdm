@@ -46,6 +46,10 @@ func ownSchedule(typ string, at, want time.Time) bool {
 // it was cancelled at the device, at the planned time (NoticeMinutes from
 // now once that passed), and reports it.
 func (a *Agent) guardScheduledReboot(now time.Time) {
+	onRunit := isRunit()
+	if onRunit {
+		a.runitPowerDue(now) // an administrator's delayed restart or shutdown
+	}
 	a.evMu.Lock()
 	planned, at := a.state.RebootPlanned, a.state.RebootAt
 	a.evMu.Unlock()
@@ -54,6 +58,10 @@ func (a *Agent) guardScheduledReboot(now time.Time) {
 	// than an hour (suspend, agent stopped) does not end it
 	if at.IsZero() || !u.Reboot || bootTime().After(planned) {
 		return // nothing pending, or the device restarted since
+	}
+	if onRunit { // logind (elogind) never sees runit's schedule
+		a.runitRebootDue(now, at, rebootDefaults(u.RebootDefer))
+		return
 	}
 	if typ, when, ok := shutdownScheduled(); !ok || ownSchedule(typ, when, at) {
 		return

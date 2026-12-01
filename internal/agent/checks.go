@@ -297,10 +297,14 @@ var catalog = []check{
 	{ID: "accounts.nullok", Title: "pam_unix does not accept empty passwords (nullok)", Level: 1,
 		Refs: refs(l(bsiIAM, bsiLinux, bsiPasswords), l("A.5.17", "A.8.5"), "5.3.3.4.1 Ensure pam_unix does not include nullok"),
 		Run:  runNullok},
-	{ID: "accounts.aging", Title: "New accounts get password aging", Level: 1,
+	{ID: "accounts.aging", Title: "Password aging is configured", Level: 1,
 		Refs: refs(l(bsiIAM, bsiPasswords), l("A.5.17"), "5.4.1.1 Ensure password expiration is configured", "5.4.1.2 Ensure minimum password days is configured",
-			"5.4.1.3 Ensure password expiration warning days is configured"),
+			"5.4.1.3 Ensure password expiration warning days is configured", "5.4.1.5 Ensure inactive password lock is configured"),
 		Run: runAging},
+	{ID: "accounts.hash", Title: "Passwords are hashed with SHA512 or yescrypt", Level: 1,
+		Refs: refs(l(bsiIAM, bsiPasswords), l("A.5.17", "A.8.24"), "5.4.1.4 Ensure strong password hashing algorithm is configured",
+			"5.3.3.4.3 Ensure pam_unix includes a strong password hashing algorithm"),
+		Run: runPasswordHash},
 	{ID: "accounts.umask", Title: "Default umask is 027 or stricter", Level: 1,
 		Refs: refs(l(bsiLinux), l("A.8.3", "A.8.9"), "5.4.3.3 Ensure default user umask is configured"),
 		Run:  runUmask},
@@ -928,10 +932,15 @@ func fixSSHD(a *Agent) error {
 // ---- individual checks ----
 
 func runOSSupported(a *Agent) (string, string) {
-	if a.host.family == "arch" {
-		if pkg := eolKernelPackage(); pkg != "" {
-			return fail, "the running kernel " + pkg + " is no longer in the repositories (end of life series), install a supported one"
-		}
+	pkg := ""
+	switch a.host.family {
+	case "arch":
+		pkg = eolKernelPackage()
+	case "void":
+		pkg = voidEOLKernel()
+	}
+	if pkg != "" {
+		return fail, "the running kernel " + pkg + " is no longer in the repositories (end of life series), install a supported one"
 	}
 	eolStatus, eolNote := a.host.osEOL(time.Now())
 	if eolStatus == fail {
@@ -953,6 +962,9 @@ func runOSSupported(a *Agent) (string, string) {
 
 func runSecurityUpdates(a *Agent) (string, string) {
 	all, sec, err := a.host.pendingUpdates()
+	if errors.Is(err, errPendingCollecting) {
+		return na, err.Error()
+	}
 	if err != nil {
 		return fail, "update status unknown: " + err.Error()
 	}
@@ -994,7 +1006,15 @@ func runPackageSignatures(a *Agent) (string, string) {
 		}
 	}
 	if len(bad) == 0 {
-		return pass, "every enabled package source verifies signatures"
+		detail := "every enabled package source verifies signatures"
+		if a.host.family == "void" { // reported, not failed: a stale key alone verifies nothing
+			if signers, err := xbpsSigners(); err == nil {
+				if unused := xbpsUnusedKeys(filepath.Join(xbpsDB, "keys"), signers); len(unused) > 0 {
+					detail += "; trusted xbps keys of no configured repository: " + strings.Join(unused, ", ")
+				}
+			}
+		}
+		return pass, detail
 	}
 	slices.Sort(bad)
 	if len(bad) > 5 {
@@ -1275,6 +1295,10 @@ func runMACEnabled(a *Agent) (string, string) {
 	}
 	// reported only: the agent neither installs AppArmor nor edits the
 	// kernel command line. The active modules show what lsm= lacks.
+	if exists("/sys/module/apparmor") && a.host.family == "void" { // no apparmor.service: a runit core service loads the profiles
+		return fail, "AppArmor is built into the kernel but not enabled: install apparmor and runit-void-apparmor, set APPARMOR=complain or enforce in " +
+			voidAppArmor + " and add apparmor=1 security=apparmor to the kernel command line (active: " + readTrim("/sys/kernel/security/lsm") + ")"
+	}
 	if exists("/sys/module/apparmor") { // built in, not in lsm= (Arch, Manjaro)
 		return fail, "AppArmor is built into the kernel but not enabled: install apparmor, enable apparmor.service and add apparmor to lsm= on the kernel command line (active: " +
 			readTrim("/sys/kernel/security/lsm") + ")"
@@ -1535,6 +1559,9 @@ func runPWQuality(a *Agent) (string, string) {
 	if !pamHasPWQuality() {
 		return fail, "pam_pwquality not in the PAM stack"
 	}
+	if !passwdHasPWQuality() {
+		return fail, "pam_pwquality not in the password stack of the passwd service (" + pamServiceFile("passwd") + ")"
+	}
 	n, _ := strconv.Atoi(pwqualityValue("minlen"))
 	if n < 14 {
 		return fail, fmt.Sprintf("minlen=%d (want >= 14)", n)
@@ -1565,6 +1592,11 @@ func fixPWQuality(a *Agent) error {
 			return err
 		}
 	}
+	if pwqualityStack[a.host.family] != "" {
+		if err := fixPasswdPWQuality(); err != nil {
+			return err
+		}
+	}
 	// the main file is read last and would override the drop-in
 	if cur := readFile(pwqualityMain); cur != "" {
 		if _, err := writeIfChanged(pwqualityMain, commentKeys(cur, pwqualityKeys), 0o644); err != nil {
@@ -1589,8 +1621,9 @@ func runSSO(a *Agent) (string, string) {
 	return pass, fmt.Sprintf("%s, %d users", a.pol.Login.Issuer, len(a.users))
 }
 
-// timeDaemons are the time synchronisation services in use on Linux.
-var timeDaemons = []string{"chronyd", "chrony", "systemd-timesyncd", "ntpsec", "ntpd", "ntp", "openntpd"}
+// timeDaemons are the time synchronisation services in use on Linux (Void:
+// isc-ntpd of ntp, ntpd-rs).
+var timeDaemons = []string{"chronyd", "chrony", "systemd-timesyncd", "ntpsec", "ntpd", "ntp", "openntpd", "isc-ntpd", "ntpd-rs"}
 
 // clockSkewMax is how far the device clock may be off the server's before
 // time.sync fails: TLS, certificate renewal and evidence need a correct clock.
@@ -1626,8 +1659,9 @@ func daemonSynced(unit string) bool {
 		out, err := run(10*time.Second, "timedatectl", "show", "-p", "NTPSynchronized", "--value")
 		return err != nil || strings.TrimSpace(out) != "no"
 	case "chronyd", "chrony":
+		// a chronyd that does not answer (crashing, restarting) is not synchronised
 		out, err := run(10*time.Second, "chronyc", "-n", "tracking")
-		return err != nil || !chronyUnsynced(out)
+		return err == nil && !chronyUnsynced(out)
 	}
 	return true
 }
@@ -1646,11 +1680,11 @@ func fixTimeSync(a *Agent) error {
 	// an installed daemon is started instead of installing another one: on
 	// Debian, systemd-timesyncd conflicts with ntpsec and apt would remove it
 	if !a.host.isInstalled("chrony") {
-		// unit names differ by distribution (Arch and Fedora: ntpd)
+		// unit names differ by distribution (Arch and Fedora: ntpd, Void: isc-ntpd)
 		for _, d := range []struct {
 			pkg   string
 			units []string
-		}{{"ntpsec", []string{"ntpsec", "ntpd"}}, {"ntp", []string{"ntp", "ntpd"}}, {"openntpd", []string{"openntpd"}}} {
+		}{{"ntpsec", []string{"ntpsec", "ntpd"}}, {"ntp", []string{"ntp", "ntpd", "isc-ntpd"}}, {"openntpd", []string{"openntpd"}}, {"ntpd-rs", []string{"ntpd-rs"}}} {
 			if a.host.isInstalled(d.pkg) {
 				for _, u := range d.units {
 					if svc("enable-now", u) == nil {
@@ -1689,8 +1723,9 @@ func fixTimeSync(a *Agent) error {
 }
 
 // syslogDaemons keep logs on disk on systems without journald (OpenRC:
-// busybox syslogd is the service syslog; Void: socklog-unix of socklog-void).
-var syslogDaemons = []string{"rsyslog", "syslog-ng", "syslog", "socklog-unix"}
+// busybox syslogd is the service syslog; Void: socklog-unix of socklog-void,
+// rsyslogd of rsyslog, metalog).
+var syslogDaemons = []string{"rsyslog", "syslog-ng", "syslog", "socklog-unix", "rsyslogd", "metalog"}
 
 func runJournald(a *Agent) (string, string) {
 	if openrc() || a.host.family == "void" {
@@ -1751,6 +1786,13 @@ func journaldStorageIn(root string) string {
 
 func fixJournald(a *Agent) error {
 	if a.host.family == "void" { // socklog keeps /var/log/socklog/*; nanoklogd adds the kernel log
+		// an installed rsyslog, syslog-ng or metalog is started instead of a
+		// second daemon on /dev/log
+		for _, d := range [][2]string{{"rsyslog", "rsyslogd"}, {"syslog-ng", "syslog-ng"}, {"metalog", "metalog"}} {
+			if a.host.isInstalled(d[0]) {
+				return svc("enable-now", d[1])
+			}
+		}
 		if !a.host.isInstalled("socklog-void") {
 			if err := a.host.install("socklog-void"); err != nil {
 				return err
@@ -1789,8 +1831,8 @@ func runSudoLog(a *Agent) (string, string) {
 	if !hasCmd("sudo") && !exists("/etc/sudoers") {
 		return na, "sudo not installed"
 	}
-	rs := sudoIsRS()
-	miss := sudoLogMissing(sudoDefaults(), readFile(sudoLimdm), rs)
+	rs, rotated := sudoIsRS(), sudoLogRotated()
+	miss := sudoLogMissing(sudoDefaults(), readFile(sudoLimdm), rs, rotated)
 	if !rs && sudoLogrotateMissing() {
 		miss = append(miss, "rotation of "+sudoLogFile)
 	}
@@ -1800,21 +1842,38 @@ func runSudoLog(a *Agent) (string, string) {
 	if rs {
 		return pass, "sudo-rs logs every command to syslog (the journal)"
 	}
+	if !rotated {
+		return pass, "sudo logs every command to syslog (no logrotate for a " + sudoLogFile + ")"
+	}
 	return pass, ""
 }
 
+// sudoLogRotated: logrotate is installed, so a sudo.log can be rotated.
+// Without it (Void Linux: no logrotate, no cron) sudo logs through syslog
+// only, which socklog or the journal rotate.
+func sudoLogRotated() bool { return exists("/etc/logrotate.d") }
+
 // sudoLogMissing lists what the sudo policy s lacks; own is LiMDM's drop-in.
 // sudo-rs logs through syslog only and rejects logfile and loglinelen, so
-// for it only use_pty counts and own must not carry those settings.
-func sudoLogMissing(s, own string, rs bool) []string {
+// for it only use_pty counts and own must not carry those settings. sudo
+// without logrotate (rotated false) is held to the same: a logfile nothing
+// rotates grows without bound.
+func sudoLogMissing(s, own string, rs, rotated bool) []string {
 	var miss []string
-	if rs {
+	if rs || !rotated {
 		// use_pty is the sudo-rs default
-		if sudoNoPTY.MatchString(s) {
+		if (!rs && !sudoUsePTY.MatchString(s)) || sudoNoPTY.MatchString(s) {
 			miss = append(miss, "use_pty")
 		}
-		if strings.HasPrefix(own, managedHeader) && own != sudoLimdmFor(true) {
+		if !rs && sudoNoSyslog.MatchString(s) {
+			miss = append(miss, "syslog")
+		}
+		switch {
+		case !strings.HasPrefix(own, managedHeader) || own == sudoLimdmFor(true):
+		case rs:
 			miss = append(miss, "sudo-rs compatible "+sudoLimdm)
+		default:
+			miss = append(miss, sudoLimdm+" without an unrotated logfile")
 		}
 		return miss
 	}
@@ -1834,14 +1893,18 @@ func sudoLogMissing(s, own string, rs bool) []string {
 
 const sudoLimdm = "/etc/sudoers.d/60-limdm"
 
-var sudoNoWrap = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*[\s,]loglinelen\s*=\s*0\b`)
+var (
+	sudoNoWrap   = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*[\s,]loglinelen\s*=\s*0\b`)
+	sudoNoSyslog = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*!\s*syslog\b`)
+)
 
 // sudoLimdmFor is LiMDM's sudo drop-in. It keeps each sudo.log event on one
 // line (loglinelen=0): wrapped continuation lines ship without context and
-// split key=value pairs that masking needs on one line. sudo-rs gets
-// use_pty only, it rejects logfile and loglinelen.
-func sudoLimdmFor(rs bool) string {
-	if rs {
+// split key=value pairs that masking needs on one line. syslogOnly (sudo-rs,
+// which rejects logfile and loglinelen, or a host without logrotate) gets
+// use_pty only.
+func sudoLimdmFor(syslogOnly bool) string {
+	if syslogOnly {
 		return managedHeader + "Defaults use_pty\n"
 	}
 	return managedHeader + "Defaults use_pty\nDefaults logfile=\"" + sudoLogFile + "\"\nDefaults loglinelen=0\n"
@@ -1850,7 +1913,7 @@ func sudoLimdmFor(rs bool) string {
 func fixSudoLog(a *Agent) error {
 	const f = sudoLimdm
 	rs := sudoIsRS()
-	content := sudoLimdmFor(rs)
+	content := sudoLimdmFor(rs || !sudoLogRotated())
 	tmp := f + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o440); err != nil { //nolint:gosec // sudoers mode, readable by root only
 		return err

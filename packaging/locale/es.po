@@ -723,8 +723,11 @@ msgstr "El lockdown del kernel está activo"
 msgid "Kernel self protection settings are enabled"
 msgstr "Los ajustes de autoprotección del kernel están activos"
 
-msgid "New accounts get password aging"
-msgstr "Las cuentas nuevas reciben caducidad de contraseña"
+msgid "Password aging is configured"
+msgstr "La caducidad de contraseñas está configurada"
+
+msgid "Passwords are hashed with SHA512 or yescrypt"
+msgstr "Las contraseñas se cifran con hash SHA512 o yescrypt"
 
 msgid "Default umask is 027 or stricter"
 msgstr "La umask predeterminada es 027 o más estricta"

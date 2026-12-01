@@ -15,17 +15,17 @@ func TestSessionArgv(t *testing.T) {
 	now := time.Unix(0, 42)
 	argv, unit := sessionArgv("anna", "1000", true, now, []string{"DISPLAY=:0"}, "", "/usr/bin/limdm-desktop", "--message-stdin")
 	want := []string{"systemd-run", "--scope", "--quiet", "--collect", "--unit=limdm-user-1000-42.scope", "--slice=user-1000.slice", "--",
-		"runuser", "-u", "anna", "--", "env", "DISPLAY=:0", "/usr/bin/limdm-desktop", "--message-stdin"}
+		"runuser", "-u", "anna", "--", "sh", "-c", `umask 022 && exec "$@"`, "sh", "env", "DISPLAY=:0", "/usr/bin/limdm-desktop", "--message-stdin"}
 	if unit != "limdm-user-1000-42.scope" || !slices.Equal(argv, want) {
 		t.Fatalf("got %q %q", unit, argv)
 	}
 	argv, unit = sessionArgv("anna", "1000", false, now, nil, "", "swaylock")
-	if unit != "" || !slices.Equal(argv, []string{"runuser", "-u", "anna", "--", "env", "swaylock"}) {
+	if unit != "" || !slices.Equal(argv, []string{"runuser", "-u", "anna", "--", "sh", "-c", `umask 022 && exec "$@"`, "sh", "env", "swaylock"}) {
 		t.Fatalf("got %q %q", unit, argv)
 	}
 	// a confined user's program runs in the user's SELinux context
 	argv, _ = sessionArgv("anna", "1000", false, now, []string{"-i"}, "user_u:user_r:user_t:s0", "swaylock")
-	if !slices.Equal(argv, []string{"runuser", "-u", "anna", "--", "env", "-i", "runcon", "user_u:user_r:user_t:s0", "swaylock"}) {
+	if !slices.Equal(argv, []string{"runuser", "-u", "anna", "--", "sh", "-c", `umask 022 && exec "$@"`, "sh", "env", "-i", "runcon", "user_u:user_r:user_t:s0", "swaylock"}) {
 		t.Fatalf("label: %q", argv)
 	}
 }

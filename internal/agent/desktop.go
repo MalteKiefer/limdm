@@ -258,7 +258,7 @@ func (f *ssoFlow) taken(pam bool) bool { return f != nil && f.running && (pam ||
 // watchdog from the journal (the user cannot read the system journal).
 func agentLog() []string {
 	if runit() {
-		return svlogdWarnings(readTail(agentLogFile, 1<<20))
+		return svlogdWarnings(runitLogs(1 << 30))
 	}
 	out, err := run(10*time.Second, "journalctl", "-u", agentUnit, "-u", "limdm-watchdog.service", "-p", "warning",
 		"-n", "30", "-o", "short-iso", "--no-pager", "-q")
@@ -422,6 +422,7 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 	// the cgroup is read first, before the peer can exit and its pid be
 	// reused; unreadable counts as remote
 	cgroup := procSessionText(strconv.Itoa(int(pid)))
+	viaBus := busActivated("/proc", strconv.Itoa(int(pid))) // sign in ops refuse it
 	ok, done := d.connLimit(uid)
 	if !ok {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "too many connections, try again"})
@@ -455,14 +456,14 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 	// the active local session is checked per uid; a process of the same
 	// user in an SSH session may read status but not change anything and
 	// gets no journal lines
-	req.remote = remoteRequest(cgroup, req.Op, other, present)
+	req.remote = remoteRequest(cgroup, req.Op, other, present) || viaBus && slices.Contains(desktopSignInOps, req.Op)
 	if slices.Contains(desktopChangingOps, req.Op) && req.remote {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed from a remote session, use the device itself"})
 		return
 	}
 	resp := d.serve(uid, req)
 	if req.Op == "status" || req.Op == "info" {
-		resp.Remote = remoteRequest(cgroup, "escrow", other, present)
+		resp.Remote = remoteRequest(cgroup, "escrow", other, present) || viaBus
 	}
 	req.Passphrase = ""
 	json.NewEncoder(c).Encode(resp)

@@ -69,6 +69,9 @@ func printEnrolled() {
 	fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
 }
 
+// stopGrace is how long the agent may take to stop after SIGTERM.
+const stopGrace = 30 * time.Second
+
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
@@ -139,6 +142,16 @@ func main() {
 		log := slog.New(slog.NewJSONHandler(out, nil))
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		// runit and OpenRC never escalate a stop to SIGKILL (systemd does after
+		// TimeoutStopSec): a cycle waiting on a hung command (a remote that
+		// does not answer) would keep the old agent running through an update.
+		// Children run in their own process groups and finish on their own.
+		go func() {
+			<-ctx.Done()
+			time.Sleep(stopGrace)
+			log.Warn("stop took longer than " + stopGrace.String() + ", exiting")
+			os.Exit(0)
+		}()
 		if !agent.Enrolled() {
 			if _, serr := os.Stat(agent.EnrollConfig); serr == nil {
 				enroll := func() error {

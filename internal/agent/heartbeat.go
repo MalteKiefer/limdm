@@ -155,6 +155,7 @@ func heartbeat(ctx context.Context) {
 	_ = sdNotify("WATCHDOG=1\nWATCHDOG_USEC=" + strconv.FormatInt(heartbeatTimeout.Microseconds(), 10))
 	file := runit()
 	if file {
+		reportHeartbeatGap()
 		touchHeartbeat()
 	}
 	t := time.NewTicker(heartbeatTimeout / 3)

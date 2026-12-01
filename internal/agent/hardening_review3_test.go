@@ -23,13 +23,33 @@ func TestSudoLogMissingRS(t *testing.T) {
 		{"sudo stock", stock, "", false, []string{"use_pty", "logfile"}},
 		{"sudo own file", stock + sudoLimdmFor(false), sudoLimdmFor(false), false, nil},
 	} {
-		if got := sudoLogMissing(c.s, c.own, c.rs); !slices.Equal(got, c.want) {
+		if got := sudoLogMissing(c.s, c.own, c.rs, true); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
 	}
 	// sudo-rs visudo rejects "unknown setting: 'logfile'" and 'loglinelen'
 	if rs := sudoLimdmFor(true); strings.Contains(rs, "logfile") || strings.Contains(rs, "loglinelen") || !sudoUsePTY.MatchString(rs) {
 		t.Fatalf("sudo-rs drop-in: %q", rs)
+	}
+}
+
+// Without logrotate (Void) sudo logs through syslog only: a LiMDM logfile
+// nothing rotates fails, the syslog only drop-in passes.
+func TestSudoLogMissingUnrotated(t *testing.T) {
+	stock := "Defaults env_reset\n"
+	for _, c := range []struct {
+		name, s, own string
+		want         []string
+	}{
+		{"stock", stock, "", []string{"use_pty"}},
+		{"own syslog file", stock + sudoLimdmFor(true), sudoLimdmFor(true), nil},
+		{"own logfile", stock + sudoLimdmFor(false), sudoLimdmFor(false), []string{sudoLimdm + " without an unrotated logfile"}},
+		{"admin logfile", stock + "Defaults use_pty\nDefaults logfile=/x\n", "", nil},
+		{"!syslog", stock + "Defaults use_pty\nDefaults !syslog\n", "", []string{"syslog"}},
+	} {
+		if got := sudoLogMissing(c.s, c.own, false, false); !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
 	}
 }
 

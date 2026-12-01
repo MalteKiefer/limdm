@@ -723,8 +723,11 @@ msgstr "Le verrouillage du noyau (lockdown) est actif"
 msgid "Kernel self protection settings are enabled"
 msgstr "Les réglages d'autoprotection du noyau sont activés"
 
-msgid "New accounts get password aging"
-msgstr "Les nouveaux comptes reçoivent une expiration des mots de passe"
+msgid "Password aging is configured"
+msgstr "L’expiration des mots de passe est configurée"
+
+msgid "Passwords are hashed with SHA512 or yescrypt"
+msgstr "Les mots de passe sont hachés avec SHA512 ou yescrypt"
 
 msgid "Default umask is 027 or stricter"
 msgstr "Le umask par défaut est 027 ou plus strict"

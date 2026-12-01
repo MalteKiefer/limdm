@@ -263,9 +263,15 @@ func downloadFailure(detail string) bool {
 
 // installIncomplete reports a package install that never replaced the
 // binary (packaging/limdm-watchdog.sh, internal/agent/update.go): a local
-// fault of the device, not of the release.
+// fault of the device, not of the release. Agents outside systemd append
+// the last lines of the install's output after a colon.
 func installIncomplete(detail string) bool {
-	return detail == "package installation did not complete" || detail == "the package install did not complete"
+	for _, d := range []string{"package installation did not complete", "the package install did not complete"} {
+		if rest, ok := strings.CutPrefix(detail, d); ok && (rest == "" || strings.HasPrefix(rest, ": ")) {
+			return true
+		}
+	}
+	return false
 }
 
 // agentPackage serves a package of an unblocked release to devices (mTLS).

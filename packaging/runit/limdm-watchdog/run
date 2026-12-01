@@ -1,10 +1,12 @@
 #!/bin/sh
 # LiMDM watchdog on runit (Void Linux): every 5 minutes the update rollback
 # check and the agent's watchdog checks. runsv runs this again after each
-# exit, so the pause comes first.
+# exit, so the pause comes first. A run that hangs ends after 10 minutes
+# (timeout); the agent kills a run stuck longer (SIGSTOP) for a restart.
 exec 2>&1
 umask 077
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export PATH
 sleep 300
+command -v timeout >/dev/null 2>&1 && exec timeout 600 /usr/lib/limdm/limdm-watchdog.sh
 exec /usr/lib/limdm/limdm-watchdog.sh

@@ -84,8 +84,9 @@ func TestLocalInstallVoid(t *testing.T) {
 		}
 		got, _ := os.ReadFile(log)
 		lines := strings.Split(strings.TrimSpace(string(got)), "\n")
-		if cmd[0] != "sh" || len(lines) != 3 || !strings.HasSuffix(lines[0], "/limdm-agent-0.36.0.rc.1_1.x86_64-musl.xbps") ||
-			lines[1] != "install -y -f -R limdm-agent-0.36.0.rc.1_1" || lines[2] != "limdm-agent-0.36.0.rc.1_1.x86_64-musl.xbps" {
+		// xbps itself first: xbps refuses installs while a newer xbps is indexed
+		if cmd[0] != "sh" || len(lines) != 4 || strings.TrimSpace(lines[0]) != "install -yu xbps" || !strings.HasSuffix(lines[1], "/limdm-agent-0.36.0.rc.1_1.x86_64-musl.xbps") ||
+			lines[2] != "install -y -f -R limdm-agent-0.36.0.rc.1_1" || lines[3] != "limdm-agent-0.36.0.rc.1_1.x86_64-musl.xbps" {
 			t.Fatalf("rc %s: %q", rc, lines)
 		}
 		// the temporary repository is gone, the downloaded package stays

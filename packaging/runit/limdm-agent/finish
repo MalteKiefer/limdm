@@ -1,0 +1,6 @@
+#!/bin/sh
+# runsv runs this after every exit of the agent and starts it again once
+# it ended: a crash (exit code other than 0, or -1 for a signal) waits 10
+# seconds first, as RestartSec=10 in the systemd unit, so a broken update
+# or configuration does not restart it every second and flood the log.
+[ "${1:-0}" = 0 ] || exec sleep 10
