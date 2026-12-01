@@ -200,3 +200,22 @@ func TestLoadStateBackup(t *testing.T) {
 		t.Fatalf("the damaged file must stay for inspection: %q %v", b, err)
 	}
 }
+
+// Without an update run, maintenance must not start the next full cycle:
+// that kick made every cycle start the next one at once (0.31.0).
+func TestMaintenanceIdleNoKick(t *testing.T) {
+	a := &Agent{kick: make(chan struct{}, 1), log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	a.startMaintenance(time.Now())
+	deadline := time.Now().Add(2 * time.Second)
+	for a.maintaining.Load() && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	if a.maintaining.Load() {
+		t.Fatal("maintenance did not finish")
+	}
+	select {
+	case <-a.kick:
+		t.Fatal("idle maintenance kicked a new check in")
+	default:
+	}
+}

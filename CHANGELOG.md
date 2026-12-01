@@ -4,6 +4,11 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.31.1 (2026-12-01)
+
+### Fixed
+- Since 0.31.0 every full cycle woke the next one at once, so agents converged and checked in every few seconds (about one CPU core, constant firewall and package manager queries, frequent state writes, load on the server). Maintenance now starts a new full cycle only after an update run actually took place.
+
 ## 0.31.0 (2026-12-01)
 
 This release fixes the findings of a live audit of the agent on a Manjaro GNOME device (enrollment and check in, software, hardening and compliance, network, remote management, inventory and logs, packaging and lifecycle). Every finding was confirmed by an independent review before it was fixed. Sign in (PAM and SSO) was not part of this audit.
