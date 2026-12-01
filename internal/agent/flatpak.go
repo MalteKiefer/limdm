@@ -51,8 +51,7 @@ func flatpakCmd(user *api.Account, timeout time.Duration, args ...string) (strin
 		cred := &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}
 		return runAs(cred, env, timeout, "flatpak", append([]string{"--user"}, args...)...)
 	}
-	argv := append([]string{"-u", user.Name, "--", "env"}, env...)
-	return run(timeout, "runuser", append(append(argv, "flatpak", "--user"), args...)...)
+	return runuserFallback(timeout, user.Name, strconv.Itoa(user.UID), env, "flatpak", append([]string{"--user"}, args...)...)
 }
 
 func flatpakInventory(accts []api.Account) ([]api.FlatpakApp, []api.FlatpakRemoteInfo) {

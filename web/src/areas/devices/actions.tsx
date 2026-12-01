@@ -27,7 +27,7 @@ import { useState, type ReactNode } from 'react'
 import { useCan } from '../../api/me'
 import { Field } from '../../components/form'
 import { errorText } from '../../components/states'
-import { toast } from '../../components/toast'
+import { copyText, toast } from '../../components/toast'
 import { Modal, type MenuEntry } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { cx } from '../../lib/cx'
@@ -650,7 +650,7 @@ function RecoveryDialog({ uuid, path, target, onClose }: { uuid: string; path: s
         <p className="rounded-lg bg-surface-2 p-3 text-center font-mono text-title tracking-wide break-all select-all" aria-label={t('devices.rec.key')}>
           {res.key}
         </p>
-        <button type="button" className="btn w-fit" onClick={() => void navigator.clipboard?.writeText(res.key ?? '').then(() => toast(t('devices.copied')))}>
+        <button type="button" className="btn w-fit" onClick={() => void copyText(res.key ?? '', t('devices.copied'), t('common.copyFailed'))}>
           {t('devices.copy')}
         </button>
         <p className="text-meta text-muted">{t('devices.rec.keyHelp')}</p>

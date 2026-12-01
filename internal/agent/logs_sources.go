@@ -556,7 +556,8 @@ func readFileFrom(f *os.File, unit string, cur fileCursor, final bool) ([]api.Lo
 
 // lineTime reads the event time a file line starts with: ISO 8601 with or
 // without zone (dnf, dpkg, zypper, most daemons), pacman's [ISO 8601] or
-// the syslog form "Dec  1 06:08:45" (local time, the year guessed). Lines
+// the syslog form "Dec  1 06:08:45" (local time, the year guessed), the
+// ctime form "Tue Dec  1 06:08:45 2026" or auditd's msg=audit(epoch). Lines
 // without one, or with one more than a day ahead, get now, the read time.
 func lineTime(msg string, now time.Time) time.Time {
 	s := strings.TrimPrefix(msg, "[")
@@ -575,6 +576,22 @@ func lineTime(msg string, now time.Time) time.Time {
 			return plausible(t, now)
 		}
 		return now
+	}
+	// auditd: type=AVC msg=audit(1796130602.250:4): epoch seconds
+	if i := strings.Index(s, " msg=audit("); strings.HasPrefix(s, "type=") && i > 0 && i < 64 {
+		sec, _, ok := strings.Cut(s[i+len(" msg=audit("):], ":")
+		whole, frac, _ := strings.Cut(sec, ".")
+		if n, err := strconv.ParseInt(whole, 10, 64); ok && err == nil {
+			f, _ := strconv.Atoi((frac + "000")[:3])
+			return plausible(time.Unix(n, int64(f)*int64(time.Millisecond)), now)
+		}
+		return now
+	}
+	// the ctime form "Tue Dec  1 14:24:42 2026" (Snapper and others)
+	if len(s) >= 24 {
+		if t, err := time.ParseInLocation(time.ANSIC, s[:24], time.Local); err == nil {
+			return plausible(t, now)
+		}
 	}
 	if len(s) >= 15 {
 		if t, err := time.ParseInLocation(time.Stamp, s[:15], time.Local); err == nil {

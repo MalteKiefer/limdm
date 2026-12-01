@@ -144,10 +144,11 @@ var catalog = []check{
 		Run:  runFirewall, Fix: fixFirewall},
 	{ID: "mac.enabled", Title: "Mandatory access control is enabled (AppArmor/SELinux)", Level: 1,
 		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiMAC), l("A.8.7", "A.8.9"), "1.3.1.1 Ensure AppArmor is installed", "1.3.1.2 Ensure AppArmor is enabled in the bootloader configuration",
-			"1.3.1.3 Ensure all AppArmor Profiles are in enforce or complain mode"),
+			"1.3.1.3 Ensure all AppArmor Profiles are in enforce or complain mode",
+			"1.3.1.2 Ensure SELinux is not disabled in bootloader configuration", "1.3.1.3 Ensure SELinux policy is configured", "1.3.1.4 Ensure the SELinux mode is not disabled"),
 		Run: runMACEnabled},
 	{ID: "mac.enforcing", Title: "Mandatory access control is enforcing", Level: 2,
-		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiMAC), l("A.8.7", "A.8.9"), "1.3.1.4 Ensure all AppArmor profiles are enforcing"),
+		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiMAC), l("A.8.7", "A.8.9"), "1.3.1.4 Ensure all AppArmor profiles are enforcing", "1.3.1.5 Ensure the SELinux mode is enforcing"),
 		Run:  runMACEnforcing},
 	{ID: "disk.recovery", Title: "Disk encryption recovery keys are escrowed", Level: 1,
 		Refs: refs(l(bsiCrypto), l("A.8.24", "A.8.13")),
@@ -164,6 +165,9 @@ var catalog = []check{
 	{ID: "boot.secureboot", Title: "Secure Boot is enabled", Level: 2,
 		Refs: refs(l(bsiClient), l("A.8.1", "A.8.9")),
 		Run:  runSecureBoot},
+	{ID: "boot.snapshots", Title: "Boot menu offers no snapshot without the agent", Level: 2,
+		Refs: refs(l(bsiClient, bsiLinux), l("A.8.9", "A.8.19")),
+		Run:  runBootSnapshots}, // boot_snapshot.go, report only
 	{ID: "firmware.hsi", Title: "Firmware meets the fwupd Host Security ID level 1", Level: 2,
 		Refs: refs(l(bsiClient), l("A.8.8", "A.8.9")),
 		Run:  runFirmwareHSI},
@@ -268,6 +272,10 @@ var catalog = []check{
 	{ID: "ssh.client_crypto", Title: "SSH client offers no weak algorithms and hashes known hosts", Level: 2,
 		Refs: refs(l(bsiLinux, bsiCrypto, bsiCryptoAlgo), l("A.8.24")),
 		Run:  runSSHClientCrypto, Fix: fixSSHClientCrypto},
+	// reported only: dropping SHA1 system wide can break old repository keys and TLS peers
+	{ID: "crypto.policy", Title: "System crypto policy excludes SHA1", Level: 2,
+		Refs: refs(l(bsiCrypto, bsiCryptoAlgo), l("A.8.24"), "1.6.1 Ensure system wide crypto policy is not legacy"),
+		Run:  runCryptoPolicy},
 	{ID: "ssh.strict", Title: "SSH allows keys only and no forwarding", Level: 2, Group: "sshd",
 		// the single options instead of DisableForwarding: OpenSSH before 8.4 (RHEL 8) rejects it
 		KV: map[string]string{"passwordauthentication": "no", "kbdinteractiveauthentication": "no", "allowtcpforwarding": "no",
@@ -299,6 +307,13 @@ var catalog = []check{
 	{ID: "accounts.tmout", Title: "Idle shells end after at most 15 minutes", Level: 2,
 		Refs: refs(l(bsiLinux, bsiClient), l("A.8.1", "A.8.5"), "5.4.3.2 Ensure default user shell timeout is configured"),
 		Run:  runTmout, Fix: fixTmout},
+	// reported only: restricting su or locking root can lock admins out
+	{ID: "accounts.su", Title: "Access to su is restricted (pam_wheel)", Level: 1,
+		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.7 Ensure access to the su command is restricted"),
+		Run:  runSuRestricted},
+	{ID: "accounts.shared_root", Title: "No shared root password grants admin rights", Level: 1,
+		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.5.16", "A.5.17", "A.8.2")),
+		Run:  runSharedRoot},
 	{ID: "accounts.faillock", Title: "Failed logins lock the account (pam_faillock)", Level: 1,
 		Refs: refs(l(bsiIAM, bsiPasswords), l("A.5.17", "A.8.5"), "5.3.2.2 Ensure pam_faillock module is enabled", "5.3.3.1.1 Ensure password failed attempts lockout is configured",
 			"5.3.3.1.2 Ensure password unlock time is configured"),
@@ -606,6 +621,12 @@ func runModprobe(kv map[string]string) (string, string) {
 	return pass, ""
 }
 
+// modprobeHardening sorts before every vendor file: modprobe uses the
+// first install command it reads, and openSUSE ships
+// /usr/lib/modprobe.d/60-blacklist_fs-<fs>.conf whose install line loads
+// the module anyway.
+const modprobeHardening = "/etc/modprobe.d/00-limdm-hardening.conf"
+
 func fixModprobe(a *Agent) error {
 	kv := a.groupKV("modprobe")
 	var b strings.Builder
@@ -613,7 +634,10 @@ func fixModprobe(a *Agent) error {
 	for _, m := range sortedKeys(kv) {
 		fmt.Fprintf(&b, "install %s /bin/false\nblacklist %s\n", m, m)
 	}
-	if _, err := writeIfChanged("/etc/modprobe.d/60-limdm-hardening.conf", b.String(), 0o644); err != nil {
+	if _, err := writeIfChanged(modprobeHardening, b.String(), 0o644); err != nil {
+		return err
+	}
+	if _, err := writeOrRemove("/etc/modprobe.d/60-limdm-hardening.conf", "", 0o644); err != nil { // name before 0.35
 		return err
 	}
 	var errs []error
@@ -623,6 +647,11 @@ func fixModprobe(a *Agent) error {
 				errs = append(errs, fmt.Errorf("%s in use, unloads after reboot", m))
 			}
 		}
+	}
+	// another install line that sorts even earlier still wins: say so
+	// instead of reporting a remediation that changed nothing
+	if st, d := runModprobe(kv); st == fail && strings.Contains(d, "loadable") {
+		errs = append(errs, fmt.Errorf("modprobe still resolves another install command (%s), check modprobe -c", d))
 	}
 	return errors.Join(errs...)
 }
@@ -693,6 +722,9 @@ func sshdHostKeyArgs() ([]string, func()) {
 func sshdEffective(bin string) (map[string]map[string]string, error) {
 	specs := []string{""}
 	users := append([]string{"root"}, peopleAccounts()...)
+	if !sshdHasMatch(bin) { // no Match block: every connection gets the global values
+		users = nil
+	}
 	for i, u := range users[:min(len(users), 6)] {
 		addrs := []string{"203.0.113.1"}
 		if i < 2 { // Match Address blocks for local networks: root and the first person
@@ -702,30 +734,18 @@ func sshdEffective(bin string) (map[string]map[string]string, error) {
 			specs = append(specs, "user="+u+",host=client.invalid,addr="+addr+",laddr=127.0.0.1,lport=22")
 		}
 	}
-	// sshd -T needs a host key; a server that never started (Fedora
-	// Workstation, Arch, Alpine) has none yet, so a throwaway key stands in
-	extra, cleanup := sshdHostKeyArgs()
-	defer cleanup()
+	outs, err := sshdDumps(bin, specs) // sshd_cache.go
+	if err != nil {
+		return nil, err
+	}
 	res := map[string]map[string]string{}
-	for _, spec := range specs {
-		args := append([]string{"-T"}, extra...)
-		if spec != "" {
-			args = append(args, "-C", spec)
-		}
-		out, err := sh(bin, args...)
-		if err != nil {
-			if spec == "" {
-				return nil, fmt.Errorf("sshd -T: %w", err)
-			}
-			continue // an older sshd without -C support: the global evaluation stands
-		}
-		got := parseSSHConfigDump(out)
+	for spec, out := range outs {
 		label := ""
 		if spec != "" { // user and client address: each Match context is its own entry
 			parts := strings.Split(spec, ",")
 			label = " for " + strings.TrimPrefix(parts[0], "user=") + " from " + strings.TrimPrefix(parts[2], "addr=")
 		}
-		res[label] = got
+		res[label] = parseSSHConfigDump(out)
 	}
 	return res, nil
 }
@@ -787,6 +807,9 @@ func runSSHCrypto(a *Agent) (string, string) {
 		return fail, err.Error()
 	}
 	if bad := weakSSH(evals, sshHostKeys()); len(bad) > 0 {
+		if hasCmd("update-crypto-policies") { // the policy back end sets them, see crypto.policy
+			bad = append(bad, "the system crypto policy may set these (see crypto.policy)")
+		}
 		return fail, strings.Join(bad, "; ")
 	}
 	return pass, ""
@@ -798,8 +821,11 @@ const sshCryptoDropin = "/etc/ssh/sshd_config.d/02-limdm-crypto.conf"
 // host keys are reported, not replaced (clients would see a new key).
 func fixSSHCrypto(a *Agent) error {
 	bin := sshdBinary()
-	if bin == "" || !strings.Contains(readFile("/etc/ssh/sshd_config"), "sshd_config.d/*.conf") {
+	if bin == "" {
 		return nil
+	}
+	if err := sshdDropinsActive(); err != nil {
+		return err
 	}
 	algs, err := sshStrongAlgs()
 	if err != nil {
@@ -863,8 +889,8 @@ func fixSSHD(a *Agent) error {
 	if bin == "" {
 		return nil
 	}
-	if !strings.Contains(readFile("/etc/ssh/sshd_config"), "sshd_config.d/*.conf") {
-		return errors.New("sshd_config does not include sshd_config.d")
+	if err := sshdDropinsActive(); err != nil {
+		return err
 	}
 	kv := a.groupKV("sshd")
 	known := sshdKnownKeys(bin)
@@ -1142,6 +1168,7 @@ func firewalldOpenZones() []string {
 		}
 	}
 	var open []string
+	physicalZones := map[string]bool{}
 	for _, z := range order {
 		physical := z == def
 		for _, i := range ifaces[z] {
@@ -1150,6 +1177,7 @@ func firewalldOpenZones() []string {
 		if !physical {
 			continue
 		}
+		physicalZones[z] = true
 		info, err := sh("firewall-cmd", "--info-zone="+z)
 		if err != nil {
 			continue
@@ -1157,6 +1185,10 @@ func firewalldOpenZones() []string {
 		for _, why := range firewalldZoneExposure(info) {
 			open = append(open, z+" "+why)
 		}
+	}
+	// policies (firewalld 0.9 and newer) run before the zones
+	if pols, err := sh("firewall-cmd", "--list-all-policies"); err == nil {
+		open = append(open, firewalldPolicyExposure(pols, physicalZones)...)
 	}
 	return open
 }
@@ -1235,6 +1267,9 @@ func runMACEnabled(a *Agent) (string, string) {
 		return pass, "AppArmor enabled"
 	}
 	if exists("/sys/fs/selinux/enforce") {
+		if gaps := selinuxHostGaps(false); len(gaps) > 0 {
+			return fail, "SELinux enabled, but " + strings.Join(gaps, ", ")
+		}
 		return pass, "SELinux enabled"
 	}
 	// reported only: the agent neither installs AppArmor nor edits the
@@ -1251,10 +1286,13 @@ func runMACEnabled(a *Agent) (string, string) {
 
 func runMACEnforcing(a *Agent) (string, string) {
 	if exists("/sys/fs/selinux/enforce") {
-		if readTrim("/sys/fs/selinux/enforce") == "1" {
-			return pass, "SELinux enforcing"
+		if readTrim("/sys/fs/selinux/enforce") != "1" {
+			return fail, "SELinux permissive"
 		}
-		return fail, "SELinux permissive"
+		if gaps := selinuxHostGaps(true); len(gaps) > 0 {
+			return fail, "SELinux enforcing, but " + strings.Join(gaps, ", ")
+		}
+		return pass, "SELinux enforcing"
 	}
 	if readTrim("/sys/module/apparmor/parameters/enabled") == "Y" {
 		if exists(apparmorProfiles) {
@@ -1806,6 +1844,10 @@ func fixSudoLog(a *Agent) error {
 	content := sudoLimdmFor(rs)
 	tmp := f + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o440); err != nil { //nolint:gosec // sudoers mode, readable by root only
+		return err
+	}
+	if err := os.Chmod(tmp, 0o440); err != nil { //nolint:gosec // sudoers mode; the agent's 0077 umask leaves 0400, which visudo -c rejects
+		os.Remove(tmp)
 		return err
 	}
 	if _, err := sh("visudo", "-c", "-f", tmp); err != nil {

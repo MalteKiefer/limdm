@@ -461,6 +461,9 @@ msgstr "Los volúmenes LUKS están vinculados al TPM"
 msgid "File systems have free space and are writable"
 msgstr "Los sistemas de archivos tienen espacio libre y admiten escritura"
 
+msgid "Boot menu offers no snapshot without the agent"
+msgstr "El menú de arranque no ofrece instantáneas sin el agente"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "El control de acceso obligatorio está habilitado (AppArmor/SELinux)"
@@ -729,6 +732,15 @@ msgstr "La umask predeterminada es 027 o más estricta"
 msgid "Idle shells end after at most 15 minutes"
 msgstr "Las shells inactivas terminan tras 15 minutos como máximo"
 
+msgid "Access to su is restricted (pam_wheel)"
+msgstr "El acceso a su está restringido (pam_wheel)"
+
+msgid "No shared root password grants admin rights"
+msgstr "Ninguna contraseña de root compartida otorga derechos de administrador"
+
+msgid "System crypto policy excludes SHA1"
+msgstr "La política criptográfica del sistema excluye SHA1"
+
 msgid "Failed logins lock the account (pam_faillock)"
 msgstr "Los inicios de sesión fallidos bloquean la cuenta (pam_faillock)"
 
@@ -863,3 +875,51 @@ msgstr "desactivado"
 
 msgid "allowed"
 msgstr "permitidos"
+
+msgid "not encrypted: "
+msgstr "no cifrado: "
+
+msgid "encrypted: "
+msgstr "cifrado: "
+
+msgid "missing: "
+msgstr "falta: "
+
+msgid "not enforced: "
+msgstr "no aplicado: "
+
+msgid "empty password: "
+msgstr "contraseña vacía: "
+
+msgid "other UID 0 accounts: "
+msgstr "otras cuentas con UID 0: "
+
+msgid "unapproved admins in "
+msgstr "administradores no aprobados en "
+
+msgid "unapproved admins: "
+msgstr "administradores no aprobados: "
+
+msgid "no recovery key escrowed for "
+msgstr "no hay clave de recuperación custodiada para "
+
+msgid "update status unknown: "
+msgstr "estado de actualización desconocido: "
+
+msgid "osquery is not packaged for "
+msgstr "osquery no está empaquetado para "
+
+msgid "GRUB password set in "
+msgstr "Contraseña de GRUB establecida en "
+
+msgid "documented exception (risk accepted)"
+msgstr "excepción documentada (riesgo aceptado)"
+
+msgid "neither AppArmor nor SELinux enabled, kernel security modules: "
+msgstr "ni AppArmor ni SELinux activados, módulos de seguridad del kernel: "
+
+msgid "not synchronised: "
+msgstr "no sincronizado: "
+
+msgid "clock offset to the server: "
+msgstr "desfase del reloj con el servidor: "

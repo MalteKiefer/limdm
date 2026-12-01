@@ -4,6 +4,74 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.35.0 (2026-12-01)
+
+This release fixes the findings of a fifth live audit of the agent (0.34.0), on openSUSE Tumbleweed GNOME: installation and the osquery repository, zypper patching, hardening with vendor configs in /usr/etc and SELinux, network, console and end user experience, observability and local attack surface. Every finding was confirmed by an independent review. Sign in (PAM and SSO) was not part of this audit.
+
+### Security
+- New report only compliance check boot.snapshots flags devices booted from a btrfs snapshot that is not the default subvolume.
+- boot.snapshots also fails when the boot menu offers snapper snapshots taken before the agent was installed, which would boot the device unmanaged.
+- packages.signatures now reads zypp.conf and its drop-ins on openSUSE, so turning off gpgcheck globally makes the check fail instead of reporting PASS.
+- packages.signatures honours pkg_gpgcheck and repo_gpgcheck from zypp.conf, dnf.conf and the repo files.
+- Notifications, X11 screen lock queries, per user Flatpak commands and polkit probes now run in a scope in the user's slice with a minimal environment, outside the agent's cgroup. A session bus address from the user's environment is used only when it is a unix socket, so autolaunch: and unixexec: no longer start user chosen programs.
+- For users mapped to a confined SELinux user, programs the agent starts in their session (desktop helper fallback, dialogs, lockers, notifications) now run in that user's SELinux context instead of the agent's system_u context.
+
+### Added
+- limdm-server stops cleanly during package upgrades: TimeoutStopSec=400 covers the longest LIMDM_DRAIN_SECONDS, requests get 60 s instead of 15 s to finish, and a reached deadline is logged as a warning instead of a failed stop.
+- After a transient systemd-run error the agent tries again for two minutes before it starts the desktop helper directly, so the helper normally runs supervised by the user's service manager and in the user's SELinux context.
+- Devices on openSUSE Tumbleweed, Slowroll and MicroOS now appear in the console's list of devices without CVE data instead of looking free of vulnerabilities.
+- The diagnostics bundle now shows the agent's memory from its cgroup (also on openSUSE without memory accounting), zypper log errors and the snapper snapshot list.
+- New report only L2 check crypto.policy reports a system crypto policy that still allows SHA1 on Fedora, RHEL and openSUSE.
+- DNS declarations now also apply on openSUSE Leap 15 and SLES 15 systems managed by wicked: the agent sets the netconfig static servers and search list, and restores the previous values when the declaration is removed.
+- Log shipping now reads the event time from auditd lines (msg=audit(epoch)) and from lines in ctime form such as snapper.log, instead of stamping them with the read time.
+- The integrity check now reports packaged agent files whose mode, owner or group changed (rpm). It also reports /etc/limdm, /var/lib/limdm and /run/limdm when they are not root owned directories or have wider permissions than expected.
+
+### Fixed
+- The osquery repository on openSUSE and SLES verifies only package signatures (repo_gpgcheck=0, pkg_gpgcheck=1), because osquery publishes no signed repomd.xml. install.sh and install-agent.sh now install the agent even when osquery cannot be installed.
+- The agent rpm no longer pulls the dnf stack onto openSUSE (Fedora only recommends are conditional on dnf), and the install scripts detect SUSE by os-release even when a dnf binary is present.
+- The agent rewrites the limdm-osquery zypper repository so it refreshes again, which unblocks zypper dup and PackageKit on Tumbleweed.
+- The Add device page names all supported package managers, says osquery is installed only where a repository exists, and calls tokens enrollment tokens instead of one time tokens.
+- openSUSE: the agent no longer asks zypper for the AppIndicator extension, which openSUSE does not package, and installs missing tools one by one after a failed batch, so notify-send gets installed and the hourly failing install with its repository refresh stops.
+- The Add device page no longer scrolls sideways: the install command wraps and the side column stays visible at every width.
+- Desktop notifications (remote shell start, device lock, restart warning, messages from IT) fall back to a D-Bus call through gdbus when notify-send is missing, so users are informed on systems without libnotify tools.
+- When the desktop has no tray host (for example GNOME without the AppIndicator extension on openSUSE), the LiMDM helper tells the user once and offers to open the LiMDM app.
+- 'limdm checks' and the desktop app show the check status and known detail texts in the user's language, and zypper errors appear as plain messages instead of raw XML.
+- The German console now addresses admins formally (Sie) throughout, and the translation check rejects informal forms.
+- Copy buttons for tokens, temporary credentials and recovery keys show an error when the browser denies clipboard access, and the token text is selected for a manual copy.
+- The recovery key reminder is retried hourly instead of every agent cycle when no notification can be delivered.
+- On openSUSE Tumbleweed and Slowroll, the pending update list now comes from a dry run of the distribution upgrade instead of the invalid `zypper list-updates --dup`, so updates.security and updates.security_age report real results again.
+- The pending update inventory on Tumbleweed and Slowroll lists the packages the next dup would upgrade, install (new kernels) or change vendor for.
+- The software catalog now detects and installs Firefox, Thunderbird, FreeCAD, Nextcloud and the Wireshark GUI under their openSUSE package names.
+- After a snapper rollback of /etc/limdm, the agent restores its newer device certificate from /var/lib/limdm, so the device keeps its identity instead of getting 403 until it is re-enrolled.
+- On transactional SUSE systems (MicroOS, Aeon, Kalpa, SL Micro), update runs now report 'unsupported' and package installs give a clear error instead of zypper failures.
+- The repository inventory shows the effective signature state of rpm repositories, so openSUSE repos no longer appear unsigned while their check is global.
+- modules.filesystems is fixed on openSUSE, where vendor install lines used to win over the LiMDM file.
+- sudo declarations no longer fail on openSUSE because of the read only vendor /usr/etc/sudoers. LiMDM's own 60-limdm drop-in gets mode 0440 again, and the restore of the previous sudo files works on these hosts.
+- New recovery keys use Argon2id on volumes that already use Argon2, and disk.kdf ignores PBKDF2 slots of systemd TPM2, FIDO2 and PKCS#11 tokens.
+- Shell profile checks (umask, TMOUT) also read the /usr/etc vendor profiles when /etc has none.
+- SSH server and client remediations (ssh.baseline, ssh.crypto, ssh.strict, ssh.client_crypto) now work on openSUSE Tumbleweed, Leap 16 and SLE 16, where the main files live in /usr/etc/ssh. ssh.crypto now reports an error instead of staying FAIL silently, and ssh.perms also checks the vendor sshd configuration.
+- A declared SSH Port or ListenAddress no longer locks SSH out. The agent labels the port ssh_port_t under SELinux, opens it in firewalld or ufw, checks after the reload that sshd listens on it, and puts the previous configuration back if it does not.
+- The SSH client crypto check now evaluates only the system wide client configuration, never root's own ~/.ssh/config, including on openSUSE where ssh_config lives in /usr/etc/ssh.
+- NTP declarations now work with chrony on openSUSE and other systems that read /etc/chrony.d, not only with Debian's /etc/chrony/sources.d or systemd-timesyncd.
+- Volume inventory no longer lists Snapper's .snapshots subvolume and checks encryption only once per device, which removes about 30 redundant process launches per cycle on openSUSE btrfs installs.
+- The agent caches sshd -T results while the SSH server configuration is unchanged and skips the per user Match probes when no Match block exists. This removes about 29 sshd runs per check cycle.
+- The desktop helper and dialogs start in the user's service manager also where systemd-run --machine fails from the agent (seen on openSUSE Tumbleweed): the agent retries through the user's own session bus before it falls back to starting them directly.
+
+### Changed
+- **Breaking**: Agent self updates and the install scripts on openSUSE and SLES no longer install new Recommends such as firewalld (zypper --no-recommends), as on Debian and Ubuntu.
+- **Breaking**: the install command on the Add device page no longer exports LIMDM_TOKEN into the admin's shell. It assigns the token for sudo only and starts with a space, so bash keeps the line, token included, out of the shell history.
+- **Breaking**: Security update runs on openSUSE Leap and SLES now install patches that suggest a reboot (kernel, glibc) and mark the run as failed if security patches are still pending afterwards.
+- **Breaking**: OS update runs on every distribution (not only Debian and Ubuntu) are now deferred while a laptop runs on battery and retried later in the window.
+- **Breaking**: A zypper update whose package script failed (exit 107) is now reported as installed with warnings, with the failed scripts named, and the automatic reboot waits for a clean run.
+- **Breaking**: Kernel module blacklists now live in /etc/modprobe.d/00-limdm-hardening.conf and 00-limdm-custom.conf. The old 60 and 70 files are removed, so they take effect on openSUSE, and the remediation reports an error when a module stays loadable.
+- **Breaking**: accounts.aging and accounts.umask read the openSUSE vendor /usr/etc/login.defs and the login.defs.d drop-ins, so accounts.aging on Tumbleweed now reports FAIL instead of NA.
+- **Breaking**: mac.enabled and mac.enforcing check the SELinux mode for the next boot (/etc/selinux/config, kernel command line) and permissive domains, so a change that only applies after reboot no longer passes.
+- **Breaking**: New report only checks accounts.su (su restricted by pam_wheel) and accounts.shared_root (openSUSE root password as a shared admin secret). A later Defaults !targetpw is now evaluated, so ALL rules count as admin rights.
+- **Breaking**: On openSUSE, declared CA certificates now also reach Firefox and other NSS programs: the agent installs p11-kit-nss-trust in place of mozilla-nss-certs while certificates are declared.
+- **Breaking**: The firewall.active check now also fails for active firewalld policies that let unsolicited traffic from the network reach the host (target ACCEPT, wide port ranges, whole protocols, or open rich rules).
+- **Breaking**: The account inventory now also marks users as admin when sudoers names them directly, when sudoers grants an admin group they belong to through their primary group, or, for local users, when they are in a root equivalent group (docker and similar) or have doas rules. Before, only members of sudo, wheel and admin counted, so accounts like a sudoers NOPASSWD user on openSUSE now appear as admin and stay in the minimized inventory.
+- **Breaking**: The tamper check accepts the package removal's release.conf drop in only while an uninstall release from the console is valid. Without a release it reports the drop in and deletes it, so the stop protection of the agent and watchdog can no longer be lifted silently.
+
 ## 0.34.0 (2026-12-01)
 
 This release fixes the findings of a fourth live audit of the agent (0.33.0) on Ubuntu 26.10 GNOME: regressions of 0.33.0, the agent to server protocol, data integrity between device and console, robustness, privacy, operations and end user experience, and a deep security review of root operations. Every finding was confirmed by an independent review. Sign in (PAM and SSO) was not part of this audit.

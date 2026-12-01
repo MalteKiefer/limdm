@@ -90,6 +90,7 @@ func runTray() {
 		t.about.Disable()
 		go t.loop()
 		go reminders()
+		go trayHostHint()
 	}, func() {})
 }
 

@@ -98,6 +98,7 @@ export default {
   'common.points': 'б.',
   'common.asChart': 'Диаграммой',
   'common.asTable': 'Таблицей',
+  'common.copyFailed': 'Не удалось скопировать, выделите и скопируйте вручную.',
 
   'time.justNow': 'только что',
   'time.minutes': {

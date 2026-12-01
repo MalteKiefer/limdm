@@ -188,10 +188,11 @@ func sudoersMentions(name string, groups ...string) []string {
 		names = append(names, "#"+u.Uid)
 	}
 	all := sudoersAll()
-	targetpw := false
-	for _, f := range all {
-		targetpw = targetpw || sudoersTargetPW(readFile(f))
+	texts := make([]string, len(all))
+	for i, f := range all {
+		texts[i] = readFile(f)
 	}
+	targetpw := sudoersTargetPW(texts...)
 	var files []string
 	for _, f := range all {
 		if t := readFile(f); sudoersNames(t, names, groups...) || !targetpw && sudoersAllUsers(t) {
@@ -246,20 +247,28 @@ func sudoersAllUsers(text string) bool {
 
 // sudoersTargetPW: sudo asks for the root or target user's password instead
 // of the user's own (Defaults targetpw, rootpw or runaspw), so a rule for
-// ALL users does not make them admins.
-func sudoersTargetPW(text string) bool {
-	for _, l := range strings.Split(text, "\n") {
-		f := strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' })
-		if len(f) < 2 || f[0] != "Defaults" {
-			continue
-		}
-		for _, w := range f[1:] {
-			if w == "targetpw" || w == "rootpw" || w == "runaspw" {
-				return true
+// ALL users does not make them admins. texts are the sudoers files in the
+// order sudo reads them: the last global Defaults of a flag wins, so a
+// later "Defaults !targetpw" turns it off again.
+func sudoersTargetPW(texts ...string) bool {
+	on := map[string]bool{}
+	for _, text := range texts {
+		for _, l := range strings.Split(text, "\n") {
+			f := strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' || r == ',' })
+			if len(f) < 2 || f[0] != "Defaults" {
+				continue
+			}
+			for _, w := range f[1:] {
+				switch w {
+				case "targetpw", "rootpw", "runaspw":
+					on[w] = true
+				case "!targetpw", "!rootpw", "!runaspw":
+					on[w[1:]] = false
+				}
 			}
 		}
 	}
-	return false
+	return on["targetpw"] || on["rootpw"] || on["runaspw"]
 }
 
 // sudoersNames reports whether a sudoers text names one of names (in a

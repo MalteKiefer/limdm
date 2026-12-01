@@ -8,7 +8,7 @@ export const de = {
   'workloads.updated': 'Zuletzt geändert {at}',
   'workloads.error': 'Nicht lesbar: {error}',
   'workloads.truncated': 'Mehr als 200 Einträge einer Art: die Liste ist gekürzt.',
-  'workloads.policyOff': 'Die Richtlinie des Geräts erlaubt keine Aktionen. Schalte im Blueprint unter Agent die Option Container und VMs steuern ein.',
+  'workloads.policyOff': 'Die Richtlinie des Geräts erlaubt keine Aktionen. Schalten Sie im Blueprint unter Agent die Option Container und VMs steuern ein.',
   'workloads.name': 'Name',
   'workloads.image': 'Image oder Vorlage',
   'workloads.state': 'Zustand',

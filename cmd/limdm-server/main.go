@@ -138,14 +138,27 @@ func serve(log *slog.Logger) error {
 		srv.Drain(cfg.DrainDelay)
 	case err = <-errc:
 	}
-	sctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	// shutdownTimeout plus the longest drain (300 s) and the shell wait
+	// (10 s) stays below TimeoutStopSec in limdm-server.service
+	sctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
-	err = errors.Join(err, admin.Shutdown(sctx), agent.Shutdown(sctx))
+	sdErr := errors.Join(admin.Shutdown(sctx), agent.Shutdown(sctx))
+	if errors.Is(sdErr, context.DeadlineExceeded) {
+		// requests still running (a slow package download): cut them, the
+		// agents retry; this is a normal stop, not a failure
+		log.Warn("shutdown deadline reached, closing open connections", "timeout", shutdownTimeout)
+		_, _ = admin.Close(), agent.Close()
+		sdErr = nil
+	}
+	err = errors.Join(err, sdErr)
 	if err == nil || errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}
 	return err
 }
+
+// shutdownTimeout bounds how long a stop waits for running requests.
+const shutdownTimeout = 60 * time.Second
 
 // certReloader serves the admin certificate and loads it again when the
 // certificate or key file changes. A pair that does not load (cert and key

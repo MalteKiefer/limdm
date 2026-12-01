@@ -93,6 +93,7 @@ export default {
   'common.points': 'pts',
   'common.asChart': 'En graphique',
   'common.asTable': 'En tableau',
+  'common.copyFailed': 'Copie impossible, sélectionnez et copiez manuellement.',
 
   'time.justNow': 'à l’instant',
   'time.minutes': { one: 'il y a {count} min', other: 'il y a {count} min' },

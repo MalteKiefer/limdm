@@ -175,3 +175,56 @@ func ufwExposure(added string) []string {
 	}
 	return why
 }
+
+// firewalldPolicyExposure applies firewalldZoneExposure to the active
+// policies (firewall-cmd --list-all-policies) that take traffic to the
+// host (egress zone HOST) from anywhere (ingress ANY) or from a zone that
+// faces the network (physical).
+func firewalldPolicyExposure(out string, physical map[string]bool) []string {
+	var why []string
+	flush := func(name string, block []string) {
+		if name == "" {
+			return
+		}
+		var ingress, egress []string
+		for _, l := range block {
+			k, v, _ := strings.Cut(strings.TrimSpace(l), ":")
+			switch k {
+			case "ingress-zones":
+				ingress = strings.Fields(v)
+			case "egress-zones":
+				egress = strings.Fields(v)
+			}
+		}
+		toHost, fromNet := false, false
+		for _, z := range egress {
+			toHost = toHost || z == "HOST"
+		}
+		for _, z := range ingress {
+			fromNet = fromNet || z == "ANY" || physical[z]
+		}
+		if !toHost || !fromNet {
+			return
+		}
+		for _, w := range firewalldZoneExposure(strings.Join(block, "\n")) {
+			why = append(why, "policy "+name+" "+w)
+		}
+	}
+	name, active := "", false
+	var block []string
+	for _, l := range strings.Split(out, "\n") {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") {
+			if active {
+				flush(name, block)
+			}
+			f := strings.Fields(t)
+			name, active, block = f[0], strings.Contains(t, "(active)"), nil
+			continue
+		}
+		block = append(block, l)
+	}
+	if active {
+		flush(name, block)
+	}
+	return why
+}

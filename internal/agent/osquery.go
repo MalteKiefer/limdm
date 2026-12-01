@@ -81,8 +81,9 @@ func (h *host) ensureOsqueryRepo() error {
 			return err
 		}
 		_, dir := h.repoDirs()
-		repo := managedHeader + "[limdm-osquery]\nname=osquery\nbaseurl=" + osqueryRepoURL + "/rpm/$basearch/\n" +
-			"enabled=1\ngpgcheck=1\ngpgkey=file://" + key + "\n"
+		// osquery signs its rpms but not repomd.xml: zypper needs repo_gpgcheck=0
+		// or the repository fails every refresh and blocks zypper dup
+		_, _, _, repo := h.repoFiles("limdm-", api.Repository{Name: "osquery", URL: osqueryRepoURL + "/rpm/$basearch/", KeyFile: key})
 		changed, err := writeIfChanged(dir+"/limdm-osquery.repo", repo, 0o644)
 		if err != nil {
 			return err
@@ -408,27 +409,44 @@ func nativeVolumes() []api.Volume {
 		return nil
 	}
 	seen := map[string]bool{}
+	// btrfs subvolumes (Snapper's layout mounts one file system eight times)
+	// share the device: probe encryption and lsblk once per device
+	methods, kinds := map[string]string{}, map[string]string{}
 	var vols []api.Volume
 	for _, f := range res.FS {
 		dev := f.Source
 		if i := strings.Index(dev, "["); i > 0 { // btrfs subvolume
 			dev = dev[:i]
 		}
-		if !localFS[f.FSType] || seen[f.Target] || strings.HasPrefix(f.Target, "/snap/") {
+		if !localFS[f.FSType] || seen[f.Target] || strings.HasPrefix(f.Target, "/snap/") || snapshotMount(f.Target) {
 			continue
 		}
 		seen[f.Target] = true
-		method := volumeEncryption(dev, f.FSType, f.Target)
+		method, ok := methods[dev+" "+f.FSType]
+		if !ok {
+			method = volumeEncryption(dev, f.FSType, f.Target)
+			methods[dev+" "+f.FSType] = method
+		}
 		v := api.Volume{Device: dev, Mount: f.Target, FS: f.FSType, Encrypted: method != "", Encryption: method}
 		v.SizeGB, v.FreeGB = volumeGB(f.Size, f.Avail)
 		if strings.HasPrefix(dev, "/dev/") {
-			out, _ := sh("lsblk", "-nsPo", "RM,TRAN,PARTTYPE", dev)
+			out, ok := kinds[dev]
+			if !ok {
+				out, _ = sh("lsblk", "-nsPo", "RM,TRAN,PARTTYPE", dev)
+				kinds[dev] = out
+			}
 			v.Role, v.Removable = volumeKind(f.Target, f.FSType, out)
 		}
 		vols = append(vols, v)
 	}
 	sort.Slice(vols, func(i, j int) bool { return vols[i].Mount < vols[j].Mount })
 	return vols
+}
+
+// snapshotMount: Snapper's .snapshots subvolume (openSUSE, also below a
+// separate /home), a read only view of the file system above it.
+func snapshotMount(target string) bool {
+	return strings.HasSuffix(target, "/.snapshots") || strings.Contains(target, "/.snapshots/")
 }
 
 // espType is the GPT partition type of the EFI system partition.

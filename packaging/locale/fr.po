@@ -461,6 +461,9 @@ msgstr "Les volumes LUKS sont liés au TPM"
 msgid "File systems have free space and are writable"
 msgstr "Les systèmes de fichiers ont de l'espace libre et sont accessibles en écriture"
 
+msgid "Boot menu offers no snapshot without the agent"
+msgstr "Le menu de démarrage ne propose aucun instantané sans l'agent"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "Le contrôle d’accès obligatoire est activé (AppArmor/SELinux)"
@@ -729,6 +732,15 @@ msgstr "Le umask par défaut est 027 ou plus strict"
 msgid "Idle shells end after at most 15 minutes"
 msgstr "Les shells inactifs se terminent après 15 minutes au plus"
 
+msgid "Access to su is restricted (pam_wheel)"
+msgstr "L’accès à su est restreint (pam_wheel)"
+
+msgid "No shared root password grants admin rights"
+msgstr "Aucun mot de passe root partagé n’accorde de droits d’administration"
+
+msgid "System crypto policy excludes SHA1"
+msgstr "La politique cryptographique du système exclut SHA1"
+
 msgid "Failed logins lock the account (pam_faillock)"
 msgstr "Les échecs de connexion verrouillent le compte (pam_faillock)"
 
@@ -863,3 +875,51 @@ msgstr "désactivé"
 
 msgid "allowed"
 msgstr "autorisés"
+
+msgid "not encrypted: "
+msgstr "non chiffré : "
+
+msgid "encrypted: "
+msgstr "chiffré : "
+
+msgid "missing: "
+msgstr "manquant : "
+
+msgid "not enforced: "
+msgstr "non appliqué : "
+
+msgid "empty password: "
+msgstr "mot de passe vide : "
+
+msgid "other UID 0 accounts: "
+msgstr "autres comptes UID 0 : "
+
+msgid "unapproved admins in "
+msgstr "admins non approuvés dans "
+
+msgid "unapproved admins: "
+msgstr "admins non approuvés : "
+
+msgid "no recovery key escrowed for "
+msgstr "aucune clé de récupération en séquestre pour "
+
+msgid "update status unknown: "
+msgstr "état des mises à jour inconnu : "
+
+msgid "osquery is not packaged for "
+msgstr "osquery n'est pas empaqueté pour "
+
+msgid "GRUB password set in "
+msgstr "Mot de passe GRUB défini dans "
+
+msgid "documented exception (risk accepted)"
+msgstr "exception documentée (risque accepté)"
+
+msgid "neither AppArmor nor SELinux enabled, kernel security modules: "
+msgstr "ni AppArmor ni SELinux n'est activé, modules de sécurité du noyau : "
+
+msgid "not synchronised: "
+msgstr "non synchronisé : "
+
+msgid "clock offset to the server: "
+msgstr "décalage d'horloge avec le serveur : "

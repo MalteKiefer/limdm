@@ -30,14 +30,11 @@ func (a *Agent) sshCheckKV(c check) map[string]string {
 
 // sshdGlobal is the global sshd -T evaluation, keys lower case.
 func sshdGlobal(bin string) (map[string]string, error) {
-	_ = os.MkdirAll("/run/sshd", 0o755) //nolint:gosec // sshd privilege separation dir
-	keyArgs, cleanup := sshdHostKeyArgs()
-	defer cleanup()
-	out, err := sh(bin, append([]string{"-T"}, keyArgs...)...)
+	outs, err := sshdDumps(bin, []string{""}) // sshd_cache.go
 	if err != nil {
-		return nil, fmt.Errorf("sshd -T: %w", err)
+		return nil, err
 	}
-	return parseSSHConfigDump(out), nil
+	return parseSSHConfigDump(outs[""]), nil
 }
 
 // sshdKnownKeys are the options this sshd prints, nil when unknown.
@@ -123,18 +120,16 @@ func sshStrongAlgs() (string, error) {
 
 // ssh keeps the first value it reads, so the drop-in sorts before the
 // distribution ones (20-systemd-ssh-proxy.conf, 50-redhat.conf).
-var (
-	sshClientConfig = "/etc/ssh/ssh_config"
-	sshClientDropin = "/etc/ssh/ssh_config.d/01-limdm.conf"
-)
+var sshClientDropin = "/etc/ssh/ssh_config.d/01-limdm.conf"
 
-// sshClientDump evaluates the system wide client configuration only, not root's ~/.ssh/config.
+// sshClientDump evaluates the system wide client configuration only, not
+// root's ~/.ssh/config: without any system file, the built in defaults.
 func sshClientDump() (map[string]string, error) {
-	args := []string{"-G", "localhost"}
-	if exists(sshClientConfig) {
-		args = []string{"-G", "-F", sshClientConfig, "localhost"}
+	conf := sshClientMainConfig()
+	if !exists(conf) {
+		conf = "/dev/null"
 	}
-	out, err := sh("ssh", args...)
+	out, err := sh("ssh", "-G", "-F", conf, "localhost")
 	if err != nil {
 		return nil, fmt.Errorf("ssh -G: %w", err)
 	}
@@ -168,8 +163,8 @@ func fixSSHClientCrypto(a *Agent) error {
 	if !hasCmd("ssh") {
 		return nil
 	}
-	if !strings.Contains(readFile(sshClientConfig), "ssh_config.d/") {
-		return errors.New(sshClientConfig + " does not include ssh_config.d")
+	if conf := sshClientMainConfig(); !includesDropins(readFile(conf), "ssh_config.d") {
+		return errors.New(conf + " does not include /etc/ssh/ssh_config.d")
 	}
 	algs, err := sshStrongAlgs()
 	if err != nil {

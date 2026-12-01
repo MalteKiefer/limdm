@@ -58,11 +58,8 @@ func graphicalEnv(uid, audit string) []string {
 		if vars["WAYLAND_DISPLAY"] == "" && vars["DISPLAY"] == "" {
 			continue
 		}
-		bus := vars["DBUS_SESSION_BUS_ADDRESS"] // a session's own bus (dbus-launch) wins over the user bus
-		if bus == "" || strings.ContainsAny(bus, "\x00\n") {
-			bus = "unix:path=/run/user/" + uid + "/bus"
-		}
-		env := []string{"XDG_RUNTIME_DIR=/run/user/" + uid, "DBUS_SESSION_BUS_ADDRESS=" + bus}
+		// a session's own bus (dbus-launch) wins over the user bus
+		env := []string{"XDG_RUNTIME_DIR=/run/user/" + uid, "DBUS_SESSION_BUS_ADDRESS=" + sessionBus(vars["DBUS_SESSION_BUS_ADDRESS"], uid)}
 		for _, k := range sessionVars {
 			if v := vars[k]; v != "" && !strings.ContainsAny(v, "\x00\n") {
 				env = append(env, k+"="+v)
@@ -99,13 +96,13 @@ func startWithInput(life time.Duration, stdin io.Reader, name string, env []stri
 	if err != nil {
 		return nil, err
 	}
-	argv, unit := sessionArgv(u.Username, u.Uid, systemd() && hasCmd("systemd-run"), time.Now(), env, prog, args...)
+	argv, unit := sessionArgv(u.Username, u.Uid, systemd() && hasCmd("systemd-run"), time.Now(), env, userLabel(u.Uid), prog, args...)
 	ctx, cancel := context.Background(), context.CancelFunc(func() {})
 	if life > 0 {
 		ctx, cancel = context.WithTimeout(ctx, life)
 	}
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
+	cmd.Env = []string{userPath}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	cmd.Cancel = func() error {
 		if unit != "" {
@@ -123,9 +120,14 @@ func startWithInput(life time.Duration, stdin io.Reader, name string, env []stri
 }
 
 // sessionArgv is the command startWithInput runs: runuser with env, inside
-// a scope in user-<uid>.slice when scope is true. unit is that scope.
-func sessionArgv(name, uid string, scope bool, now time.Time, env []string, prog string, args ...string) (argv []string, unit string) {
+// a scope in user-<uid>.slice when scope is true. unit is that scope. A
+// label (userLabel) runs prog in the user's SELinux context: runuser -u
+// opens no pam_selinux session.
+func sessionArgv(name, uid string, scope bool, now time.Time, env []string, label, prog string, args ...string) (argv []string, unit string) {
 	argv = append([]string{"runuser", "-u", name, "--", "env"}, env...)
+	if label != "" {
+		argv = append(argv, "runcon", label)
+	}
 	argv = append(append(argv, prog), args...)
 	if !scope {
 		return argv, ""
@@ -310,19 +312,19 @@ func (a *Agent) notifyUsers(urgency, title, body string, args ...any) bool {
 // the language of each session; body is formatted with args.
 func notifyAs(company, urgency, title, body string, args ...any) bool {
 	sent := false
+	icon := ""
+	if _, err := os.Stat(brandingLogo); err == nil {
+		icon = brandingLogo
+	}
+	haveNotifySend := hasCmd("notify-send")
 	for _, s := range graphicalSessions() {
 		lang := locale.FromEnv(s.env)
 		// run sets LC_ALL=C, which garbles non ASCII text; the texts are
 		// translated already, notify-send only needs a UTF-8 locale
 		env := append([]string{"LC_ALL=C.UTF-8"}, s.env...)
 		// desktop-entry: GNOME files the notification under the LiMDM app
-		cmd := []string{"--urgency=" + urgency, "--app-name=" + company, desktopEntryHint}
-		if _, err := os.Stat(brandingLogo); err == nil {
-			cmd = append(cmd, "--icon="+brandingLogo)
-		}
-		// "--": a text starting with "-" is no option of notify-send
-		cmd = append(cmd, "--", locale.T(lang, title), locale.T(lang, body, args...))
-		if _, err := runInSession(15*time.Second, s.user, s.uid, env, "notify-send", cmd...); err == nil {
+		prog, cmd := notifyCommand(haveNotifySend, company, urgency, icon, locale.T(lang, title), locale.T(lang, body, args...))
+		if _, err := runInSession(15*time.Second, s.user, s.uid, env, prog, cmd...); err == nil {
 			sent = true
 		}
 	}
@@ -434,14 +436,18 @@ func (a *Agent) ensureHelpers() {
 		}
 		// in the user's own service manager: outside the agent's cgroup (an
 		// agent restart must not end it) and with its log in the user journal
-		argv := managerArgv(s.user, "limdm-desktop-session", s.env, 0, "/usr/bin/limdm-desktop")
-		if _, err := run(30*time.Second, argv[0], argv[1:]...); err != nil {
+		if err := runInManager(s.user, "limdm-desktop-session", s.env, 0, "/usr/bin/limdm-desktop"); err != nil {
+			if helperRetry(s.uid, hasCmd("systemd-run")) {
+				a.log.Warn("starting the desktop helper with systemd-run failed, trying again in a minute", "user", s.user, "err", err)
+				continue
+			}
 			a.log.Warn("starting the desktop helper with systemd-run failed, starting it directly", "user", s.user, "err", err)
 			if _, err := startInSession(0, s.user, s.env, "/usr/bin/limdm-desktop"); err != nil {
 				a.log.Warn("starting the desktop helper failed", "user", s.user, "err", err)
 				continue
 			}
 		}
+		delete(helperFails, s.uid)
 		a.log.Info("started the desktop helper", "user", s.user)
 	}
 }
@@ -462,12 +468,32 @@ func managerArgv(user, unit string, env []string, life time.Duration, prog strin
 	return append(append(argv, prog), args...)
 }
 
+// runInManager starts prog in the user's service manager. systemd-run
+// --machine=user@.host fails from the agent on some hosts (seen on
+// openSUSE Tumbleweed: "Transport endpoint is not connected"); the same
+// request through the user's own session bus, as that user, then still
+// reaches the user manager.
+func runInManager(user, unit string, env []string, life time.Duration, prog string, args ...string) error {
+	argv := managerArgv(user, unit, env, life, prog, args...)
+	_, err := run(30*time.Second, argv[0], argv[1:]...)
+	if err == nil {
+		return nil
+	}
+	own := []string{"runuser", "-u", user, "--", "env"}
+	own = append(own, env...)
+	own = append(own, "systemd-run", "--user")
+	own = append(own, argv[3:]...) // without --user --machine
+	if _, err2 := run(30*time.Second, own[0], own[1:]...); err2 == nil {
+		return nil
+	}
+	return err
+}
+
 // launchInManager starts a dialog in the user's service manager and does
 // not wait for it; without systemd it falls back to launchInSession.
 func launchInManager(user, unit string, env []string, prog string, args ...string) error {
 	if hasCmd("systemd-run") {
-		argv := managerArgv(user, unit, env, time.Hour, prog, args...)
-		if _, err := run(30*time.Second, argv[0], argv[1:]...); err == nil {
+		if err := runInManager(user, unit, env, time.Hour, prog, args...); err == nil {
 			return nil
 		}
 	}

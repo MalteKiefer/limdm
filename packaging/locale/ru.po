@@ -463,6 +463,9 @@ msgstr "Тома LUKS привязаны к TPM"
 msgid "File systems have free space and are writable"
 msgstr "Файловые системы имеют свободное место и доступны для записи"
 
+msgid "Boot menu offers no snapshot without the agent"
+msgstr "Меню загрузки не предлагает снимков без агента"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "Мандатное управление доступом включено (AppArmor/SELinux)"
@@ -732,6 +735,15 @@ msgstr "umask по умолчанию 027 или строже"
 msgid "Idle shells end after at most 15 minutes"
 msgstr "Неактивные оболочки завершаются не позднее чем через 15 минут"
 
+msgid "Access to su is restricted (pam_wheel)"
+msgstr "Доступ к su ограничен (pam_wheel)"
+
+msgid "No shared root password grants admin rights"
+msgstr "Общий пароль root не даёт прав администратора"
+
+msgid "System crypto policy excludes SHA1"
+msgstr "Системная криптополитика исключает SHA1"
+
 msgid "Failed logins lock the account (pam_faillock)"
 msgstr "Неудачные входы блокируют учётную запись (pam_faillock)"
 
@@ -866,3 +878,51 @@ msgstr "выключено"
 
 msgid "allowed"
 msgstr "разрешены"
+
+msgid "not encrypted: "
+msgstr "не зашифровано: "
+
+msgid "encrypted: "
+msgstr "зашифровано: "
+
+msgid "missing: "
+msgstr "отсутствует: "
+
+msgid "not enforced: "
+msgstr "не применяется принудительно: "
+
+msgid "empty password: "
+msgstr "пустой пароль: "
+
+msgid "other UID 0 accounts: "
+msgstr "другие учётные записи с UID 0: "
+
+msgid "unapproved admins in "
+msgstr "неодобренные администраторы в "
+
+msgid "unapproved admins: "
+msgstr "неодобренные администраторы: "
+
+msgid "no recovery key escrowed for "
+msgstr "не депонирован ключ восстановления для "
+
+msgid "update status unknown: "
+msgstr "статус обновлений неизвестен: "
+
+msgid "osquery is not packaged for "
+msgstr "osquery не поставляется пакетом для "
+
+msgid "GRUB password set in "
+msgstr "Пароль GRUB задан в "
+
+msgid "documented exception (risk accepted)"
+msgstr "задокументированное исключение (риск принят)"
+
+msgid "neither AppArmor nor SELinux enabled, kernel security modules: "
+msgstr "ни AppArmor, ни SELinux не включены, модули безопасности ядра: "
+
+msgid "not synchronised: "
+msgstr "не синхронизировано: "
+
+msgid "clock offset to the server: "
+msgstr "расхождение часов с сервером: "

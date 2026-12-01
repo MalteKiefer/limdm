@@ -93,12 +93,17 @@ func TestOverridesOf(t *testing.T) {
 		{"proxy drop in elsewhere", watchdogService, "", []string{proxyUnit}, 1},
 		{"release with other content", watchdogTimer, "", []string{"/run/systemd/system/limdm-watchdog.timer.d/release.conf"}, 1},
 	} {
-		if got := overridesOf(c.unit, "packaged", c.frag, c.dropins, read); len(got) != c.want {
+		if got := overridesOf(c.unit, "packaged", c.frag, c.dropins, true, read); len(got) != c.want {
 			t.Errorf("%s: %q", c.name, got)
 		}
 	}
+	// without a release from the console the packaged release drop in is
+	// only a way to lift the stop protection
+	if got := overridesOf(agentUnit, "packaged", pkg, []string{release, proxyUnit}, false, read); len(got) != 1 {
+		t.Errorf("release.conf without release: %q", got)
+	}
 	files[release] = "[Service]\nExecStart=\nExecStart=/usr/bin/sleep infinity\n"
-	if got := overridesOf(agentUnit, "packaged", pkg, []string{release}, read); len(got) != 1 {
+	if got := overridesOf(agentUnit, "packaged", pkg, []string{release}, true, read); len(got) != 1 {
 		t.Errorf("release.conf with ExecStart: %q", got)
 	}
 }

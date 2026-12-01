@@ -742,7 +742,7 @@ func (a *Agent) wipeErase(info api.WipeInfo, plan []diskErase) {
 		wipeSleep(5 * time.Second)
 	}
 	if best { // the device key last: without it the agent cannot report any more
-		for _, args := range [][]string{{"rm", "-f", "--", identityFile}, {"fstrim", "-av"}, {"sync"}} {
+		for _, args := range [][]string{{"rm", "-f", "--", identityFile, identityBackup}, {"fstrim", "-av"}, {"sync"}} {
 			if _, err := wipeRun(30*time.Minute, args[0], args[1:]...); err != nil {
 				a.log.Warn("wipe", "cmd", strings.Join(args, " "), "err", err)
 			}

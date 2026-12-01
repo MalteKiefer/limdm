@@ -78,7 +78,24 @@ func familyPackages(src api.AppSource, family string) []string {
 	if family == "debian" {
 		return strings.Fields(src.Debian)
 	}
-	return strings.Fields(src.Fedora) // rpm names; SUSE mostly uses the same ones
+	names := strings.Fields(src.Fedora) // rpm names; SUSE mostly uses the same ones
+	if family == "suse" {
+		for i, n := range names {
+			if s := suseNames[n]; s != "" {
+				names[i] = s
+			}
+		}
+	}
+	return names
+}
+
+// suseNames are the catalog's Fedora package names that openSUSE names
+// differently. rpm -q knows package names only, not what they provide
+// (MozillaFirefox provides firefox), so the installed state needs the
+// SUSE name too. wireshark is only the command line part there.
+var suseNames = map[string]string{
+	"firefox": "MozillaFirefox", "thunderbird": "MozillaThunderbird", "freecad": "FreeCAD",
+	"nextcloud-client": "nextcloud-desktop", "wireshark": "wireshark-ui-qt",
 }
 
 // installedFlatpaks are the Flatpak IDs installed system wide or for any user.

@@ -7,7 +7,6 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -237,11 +236,13 @@ func runIPv6RA(*Agent) (string, string) {
 // ---- account defaults ----
 
 // shellProfiles are the files login and interactive shells read for the
-// umask and TMOUT.
+// umask and TMOUT, with the openSUSE vendor copies in /usr/etc.
 func shellProfiles() []string {
-	files, _ := filepath.Glob("/etc/profile.d/*.sh")
-	slices.Sort(files)
-	return append([]string{"/etc/profile", "/etc/bashrc", "/etc/bash.bashrc"}, files...)
+	var files []string
+	for _, m := range []string{"profile", "bashrc", "bash.bashrc"} {
+		files = append(files, vendorConf(m, "", "")...)
+	}
+	return append(files, vendorConf("", "profile.d", ".sh")...)
 }
 
 // loginDefs parses /etc/login.defs, the last value of a key wins.
@@ -281,12 +282,12 @@ func agingGaps(defs map[string]string) []string {
 // the accounts of the desktop login too, whose expired password would
 // force a change at the next login.
 func runAging(a *Agent) (string, string) {
-	c := readFile("/etc/login.defs")
-	if c == "" {
-		return na, "no /etc/login.defs"
+	defs, files := loginDefsMerged()
+	if len(files) == 0 {
+		return na, "no login.defs"
 	}
-	if gaps := agingGaps(loginDefs(c)); len(gaps) > 0 {
-		return fail, strings.Join(gaps, ", ") + " in /etc/login.defs"
+	if gaps := agingGaps(defs); len(gaps) > 0 {
+		return fail, strings.Join(gaps, ", ") + " in " + strings.Join(files, ", ")
 	}
 	return pass, "applies to accounts created from now on"
 }
@@ -301,13 +302,13 @@ func umaskStrict(s string) bool {
 }
 
 // umaskGaps lists the default umask settings weaker than 027: UMASK of
-// login.defs (pam_umask, useradd) and every umask line of the shell
-// profiles (files maps path to content).
-func umaskGaps(defs map[string]string, files map[string]string) (gaps []string, found bool) {
+// login.defs (pam_umask, useradd; defsFiles name where it comes from) and
+// every umask line of the shell profiles (files maps path to content).
+func umaskGaps(defs map[string]string, defsFiles []string, files map[string]string) (gaps []string, found bool) {
 	if v, ok := defs["UMASK"]; ok {
 		found = true
 		if !umaskStrict(v) {
-			gaps = append(gaps, "UMASK "+v+" in /etc/login.defs")
+			gaps = append(gaps, "UMASK "+v+" in "+strings.Join(defsFiles, ", "))
 		}
 	}
 	for _, f := range sortedKeys(files) {
@@ -335,7 +336,8 @@ func readAll(paths []string) map[string]string {
 // every file users, admins and deploy scripts create, which can break
 // services on servers.
 func runUmask(a *Agent) (string, string) {
-	gaps, found := umaskGaps(loginDefs(readFile("/etc/login.defs")), readAll(shellProfiles()))
+	defs, defsFiles := loginDefsMerged()
+	gaps, found := umaskGaps(defs, defsFiles, readAll(shellProfiles()))
 	switch {
 	case len(gaps) > 0:
 		return fail, strings.Join(gaps, ", ") + " (want 027 or stricter)"

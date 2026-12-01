@@ -33,11 +33,24 @@ func purgeDisabledFeeds(ctx context.Context, db *pgxpool.Pool, enabled []string)
 	})
 }
 
+// noCVESource: the rolling SUSE releases (Tumbleweed, Slowroll, MicroOS
+// and its desktops) have neither a CVE feed here nor patches with CVE IDs:
+// their updates come by distribution upgrade, so nothing names their CVEs.
+// ponytail: listed as uncovered until a SUSE OVAL or OSV feed is imported.
+func noCVESource(osID string) bool {
+	switch osID {
+	case "opensuse-tumbleweed", "opensuse-slowroll", "opensuse-microos", "opensuse-aeon", "opensuse-kalpa":
+		return true
+	}
+	return false
+}
+
 // cveUncovered lists (up to 500) the devices in scope whose distribution a
 // CVE feed tracks but which have no current data: the feed is switched off,
 // never imported, older than cveStale or lacks their release. They show no
 // findings without being checked. Devices of other distributions (dnf,
-// zypper) name CVEs through their pending updates and are not listed.
+// zypper) name CVEs through their pending updates and are not listed,
+// except the rolling SUSE releases (noCVESource).
 func (s *Server) cveUncovered(ctx context.Context, sess session) ([]vulnDeviceRef, error) {
 	scope, args := scopeCond(sess, 0)
 	type dev struct {
@@ -66,6 +79,12 @@ func (s *Server) cveUncovered(ctx context.Context, sess session) ([]vulnDeviceRe
 	for _, d := range devs {
 		distro, release, _, tracked := cveRelease(d.OSID, d.Version, d.Like, d.Base)
 		if !tracked {
+			if noCVESource(d.OSID) {
+				out = append(out, vulnDeviceRef{ID: d.ID, Hostname: d.Hostname})
+				if len(out) >= 500 {
+					break
+				}
+			}
 			continue
 		}
 		key := [2]string{distro, release}

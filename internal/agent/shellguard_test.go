@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -12,15 +13,72 @@ import (
 // user's slice around runuser; without systemd plain runuser.
 func TestSessionArgv(t *testing.T) {
 	now := time.Unix(0, 42)
-	argv, unit := sessionArgv("anna", "1000", true, now, []string{"DISPLAY=:0"}, "/usr/bin/limdm-desktop", "--message-stdin")
+	argv, unit := sessionArgv("anna", "1000", true, now, []string{"DISPLAY=:0"}, "", "/usr/bin/limdm-desktop", "--message-stdin")
 	want := []string{"systemd-run", "--scope", "--quiet", "--collect", "--unit=limdm-user-1000-42.scope", "--slice=user-1000.slice", "--",
 		"runuser", "-u", "anna", "--", "env", "DISPLAY=:0", "/usr/bin/limdm-desktop", "--message-stdin"}
 	if unit != "limdm-user-1000-42.scope" || !slices.Equal(argv, want) {
 		t.Fatalf("got %q %q", unit, argv)
 	}
-	argv, unit = sessionArgv("anna", "1000", false, now, nil, "swaylock")
+	argv, unit = sessionArgv("anna", "1000", false, now, nil, "", "swaylock")
 	if unit != "" || !slices.Equal(argv, []string{"runuser", "-u", "anna", "--", "env", "swaylock"}) {
 		t.Fatalf("got %q %q", unit, argv)
+	}
+	// a confined user's program runs in the user's SELinux context
+	argv, _ = sessionArgv("anna", "1000", false, now, []string{"-i"}, "user_u:user_r:user_t:s0", "swaylock")
+	if !slices.Equal(argv, []string{"runuser", "-u", "anna", "--", "env", "-i", "runcon", "user_u:user_r:user_t:s0", "swaylock"}) {
+		t.Fatalf("label: %q", argv)
+	}
+}
+
+// runAs puts a user's program into a scope in the user's slice, dropping
+// to the user only after systemd-run created it.
+func TestUserScopeArgs(t *testing.T) {
+	cred := &syscall.Credential{Uid: 1000, Gid: 100}
+	got := userScopeArgs("limdm-user-1000-1.scope", cred, "", "notify-send", []string{"hi"})
+	want := []string{"--scope", "--quiet", "--collect", "--unit=limdm-user-1000-1.scope", "--slice=user-1000.slice", "--uid=1000", "--gid=100", "--", "notify-send", "hi"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("got %q", got)
+	}
+	got = userScopeArgs("u.scope", cred, "staff_u:staff_r:staff_t:s0", "xset", nil)
+	if !slices.Equal(got[len(got)-3:], []string{"runcon", "staff_u:staff_r:staff_t:s0", "xset"}) {
+		t.Fatalf("label: %q", got)
+	}
+}
+
+// Only unix socket addresses of the user's session bus pass; autolaunch
+// and unixexec would start a program the user chose.
+func TestSessionBus(t *testing.T) {
+	def := "unix:path=/run/user/1000/bus"
+	for bus, want := range map[string]string{
+		"":                                  def,
+		"unix:path=/tmp/dbus-x,guid=ab":     "unix:path=/tmp/dbus-x,guid=ab",
+		"unix:abstract=/tmp/dbus-y":         "unix:abstract=/tmp/dbus-y",
+		"autolaunch:":                       def,
+		"unixexec:path=/home/anna/evil":     def,
+		"unix:path=/tmp/a;autolaunch:":      def,
+		"tcp:host=127.0.0.1,port=1":         def,
+		"unix:path=/run/user/1000/bus\nX=1": def,
+	} {
+		if got := sessionBus(bus, "1000"); got != want {
+			t.Errorf("%q: got %q", bus, got)
+		}
+	}
+}
+
+// Only confined SELinux users get a label; unconfined and system contexts
+// leave the program as it is.
+func TestConfinedLabel(t *testing.T) {
+	for label, want := range map[string]string{
+		"user_u:user_r:user_t:s0\x00":                   "user_u:user_r:user_t:s0",
+		"staff_u:staff_r:staff_t:s0-s0:c0.c1023\n":      "staff_u:staff_r:staff_t:s0-s0:c0.c1023",
+		"unconfined_u:unconfined_r:unconfined_t:s0\x00": "",
+		"system_u:system_r:unconfined_service_t:s0":     "",
+		"":       "",
+		"kernel": "",
+	} {
+		if got := confinedLabel(label); got != want {
+			t.Errorf("%q: got %q", label, got)
+		}
 	}
 }
 

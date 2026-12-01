@@ -94,7 +94,7 @@ func (a *Agent) release(keepLocks bool) error {
 			errs = append(errs, dconfUpdate(true, false))
 		}
 	}
-	errs = append(errs, a.applyNetwork(nil), os.RemoveAll(netDir), a.applyProxy(nil), applyDNS(nil), applyNTP(nil), a.applyPrinters(nil))
+	errs = append(errs, a.applyNetwork(nil), os.RemoveAll(netDir), a.applyProxy(nil), a.applyDNS(nil), applyNTP(nil), a.applyPrinters(nil))
 	a.removeUndeclared(nil) // the managed files still as LiMDM wrote them
 	if filters, _ := filepath.Glob("/etc/flatpak/limdm-*.filter"); len(filters) > 0 && hasCmd("flatpak") {
 		accts, _ := nssAccounts()

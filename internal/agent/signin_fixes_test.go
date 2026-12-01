@@ -54,6 +54,12 @@ func TestSudoersPrivilegeSpecs(t *testing.T) {
 	if !sudoersTargetPW("Defaults targetpw\n") || sudoersTargetPW("Defaults:%wheel !targetpw\n") {
 		t.Error("targetpw")
 	}
+	// the last global Defaults wins: a later !targetpw makes ALL ALL rules admin rules
+	if sudoersTargetPW("Defaults targetpw\nALL ALL=(ALL) ALL\n", "Defaults !targetpw\n") ||
+		!sudoersTargetPW("Defaults targetpw\n", "Defaults:%wheel !targetpw\n") ||
+		!sudoersTargetPW("Defaults targetpw, rootpw\n", "Defaults !targetpw\n") {
+		t.Error("targetpw order")
+	}
 	files, dirs := sudoersIncludes("@include /etc/sudoers.local\n#include extra\n@includedir /etc/sudoers.d\n# include nothing\n", "/etc/sudoers")
 	if !slices.Equal(files, []string{"/etc/sudoers.local", "/etc/extra"}) || !slices.Equal(dirs, []string{"/etc/sudoers.d"}) {
 		t.Errorf("includes %v %v", files, dirs)

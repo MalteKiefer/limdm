@@ -461,6 +461,9 @@ msgstr "LUKS Volumes sind an das TPM gebunden"
 msgid "File systems have free space and are writable"
 msgstr "Dateisysteme haben freien Platz und sind beschreibbar"
 
+msgid "Boot menu offers no snapshot without the agent"
+msgstr "Das Bootmenü bietet keinen Snapshot ohne den Agenten an"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "Mandatory Access Control ist aktiv (AppArmor/SELinux)"
@@ -729,6 +732,15 @@ msgstr "Die Standard umask ist 027 oder strenger"
 msgid "Idle shells end after at most 15 minutes"
 msgstr "Inaktive Shells enden nach höchstens 15 Minuten"
 
+msgid "Access to su is restricted (pam_wheel)"
+msgstr "Der Zugriff auf su ist eingeschränkt (pam_wheel)"
+
+msgid "No shared root password grants admin rights"
+msgstr "Kein gemeinsames root Passwort vergibt Adminrechte"
+
+msgid "System crypto policy excludes SHA1"
+msgstr "Die systemweite Kryptorichtlinie schließt SHA1 aus"
+
 msgid "Failed logins lock the account (pam_faillock)"
 msgstr "Fehlgeschlagene Anmeldungen sperren das Konto (pam_faillock)"
 
@@ -863,3 +875,51 @@ msgstr "aus"
 
 msgid "allowed"
 msgstr "erlaubt"
+
+msgid "not encrypted: "
+msgstr "nicht verschlüsselt: "
+
+msgid "encrypted: "
+msgstr "verschlüsselt: "
+
+msgid "missing: "
+msgstr "fehlt: "
+
+msgid "not enforced: "
+msgstr "nicht erzwungen: "
+
+msgid "empty password: "
+msgstr "leeres Passwort: "
+
+msgid "other UID 0 accounts: "
+msgstr "weitere Konten mit UID 0: "
+
+msgid "unapproved admins in "
+msgstr "nicht freigegebene Admins in "
+
+msgid "unapproved admins: "
+msgstr "nicht freigegebene Admins: "
+
+msgid "no recovery key escrowed for "
+msgstr "kein Wiederherstellungsschlüssel hinterlegt für "
+
+msgid "update status unknown: "
+msgstr "Update Status unbekannt: "
+
+msgid "osquery is not packaged for "
+msgstr "osquery gibt es nicht als Paket für "
+
+msgid "GRUB password set in "
+msgstr "GRUB Passwort gesetzt in "
+
+msgid "documented exception (risk accepted)"
+msgstr "dokumentierte Ausnahme (Risiko akzeptiert)"
+
+msgid "neither AppArmor nor SELinux enabled, kernel security modules: "
+msgstr "weder AppArmor noch SELinux aktiv, Sicherheitsmodule des Kernels: "
+
+msgid "not synchronised: "
+msgstr "nicht synchronisiert: "
+
+msgid "clock offset to the server: "
+msgstr "Zeitabweichung zum Server: "

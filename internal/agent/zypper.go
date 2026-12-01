@@ -14,8 +14,9 @@ import (
 )
 
 // SUSE family: openSUSE Leap, Tumbleweed, SLES and SLED, all with zypper.
-// Transactional systems (MicroOS, SL Micro) are not supported: their root
-// file system is read only and needs transactional-update.
+// Transactional systems (MicroOS, Aeon, Kalpa, SL Micro) are not supported:
+// their root file system is read only and needs transactional-update;
+// update runs and installs report them as unsupported (transactional).
 
 const (
 	zypperRebootNeeded  = 102 // ZYPPER_EXIT_INF_REBOOT_NEEDED: success, reboot required
@@ -41,6 +42,13 @@ func exitCode(err error) int {
 // updated itself and stopped; the command then runs a second time. 102,
 // 103, 106 and 107 are successful outcomes (zypperOK).
 func zypper(timeout time.Duration, args ...string) (string, error) {
+	out, _, err := zypperCode(timeout, args...)
+	return out, err
+}
+
+// zypperCode is zypper with the exit code, for the callers that tell the
+// successful outcomes apart (107: a package script failed).
+func zypperCode(timeout time.Duration, args ...string) (string, int, error) {
 	full := append([]string{"--non-interactive"}, args...)
 	out, err := run(timeout, "zypper", full...)
 	if exitCode(err) == zypperRestartNeeded {
@@ -48,10 +56,11 @@ func zypper(timeout time.Duration, args ...string) (string, error) {
 		more, err = run(timeout, "zypper", full...)
 		out += more
 	}
-	if zypperOK(exitCode(err)) {
+	code := exitCode(err)
+	if zypperOK(code) {
 		err = nil
 	}
-	return out, err
+	return out, code, plainZypperError(err)
 }
 
 // zypperOK: exit codes of a command that did its work. 106 and 107 are
@@ -73,13 +82,14 @@ func zypperInstallArgs(pkgs []string) []string {
 
 // zypperUpgradeArgs: security patches only, or every update. Rolling
 // releases always do a distribution upgrade (zypper dup), as zypper update
-// is not supported there.
+// is not supported there. Without --with-interactive a non interactive run
+// skips the patches that suggest a reboot (kernel, glibc) and still exits 0.
 func zypperUpgradeArgs(securityOnly, rolling bool) []string {
 	switch {
 	case rolling:
 		return []string{"dup", "--auto-agree-with-licenses"}
 	case securityOnly:
-		return []string{"patch", "--category", "security", "--auto-agree-with-licenses"}
+		return []string{"patch", "--with-interactive", "--category", "security", "--auto-agree-with-licenses"}
 	}
 	return []string{"update", "--auto-agree-with-licenses"}
 }
@@ -88,6 +98,9 @@ func zypperUpgradeArgs(securityOnly, rolling bool) []string {
 // apt with one dead repository (aptPartial), the other repositories still
 // serve; the refresh is tried again next time.
 func (h *host) zypperInstall(pkgs []string) error {
+	if h.transactional() {
+		return errTransactional
+	}
 	if h.aptStale.Swap(false) { // new or changed sources: fetch their metadata first
 		if _, err := zypper(10*time.Minute, "refresh"); err != nil {
 			h.aptStale.Store(true)
@@ -105,7 +118,10 @@ func (h *host) zypperUpgrade(securityOnly bool, pkgs []string) (string, error) {
 	if out, err := zypper(10*time.Minute, "refresh"); err != nil {
 		note = "zypper refresh failed, continuing with the cached metadata: " + lastLines(out, 2) + "\n"
 	}
-	out, err := zypper(2*time.Hour, append(zypperUpgradeArgs(securityOnly, h.rolling()), pkgs...)...)
+	out, code, err := zypperCode(2*time.Hour, append(zypperUpgradeArgs(securityOnly, h.rolling()), pkgs...)...)
+	if code == zypperScriptFailed {
+		out += "\n" + zypperScriptNote(out)
+	}
 	return note + out, err
 }
 

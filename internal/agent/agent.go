@@ -112,6 +112,7 @@ type State struct {
 	FallbackDNS         bool                      `json:"fallback_dns,omitempty"` // server allows the DNS over HTTPS fallback
 	DNFProxy            string                    `json:"dnf_proxy,omitempty"`    // proxy= value LiMDM wrote to dnf.conf (dnf4)
 	SUSEProxy           *sysconfigOwned           `json:"suse_proxy,omitempty"`   // keys LiMDM manages in /etc/sysconfig/proxy
+	SUSEDNS             *sysconfigOwned           `json:"suse_dns,omitempty"`     // keys LiMDM manages in /etc/sysconfig/network/config
 	Held                []string                  `json:"held,omitempty"`         // packages LiMDM put on apt hold
 	DNFExclude          string                    `json:"dnf_exclude,omitempty"`  // excludepkgs= value LiMDM wrote to dnf.conf
 	PacmanIgnore        string                    `json:"pacman_ignore,omitempty"`
@@ -580,6 +581,11 @@ func New(log *slog.Logger) (*Agent, error) {
 	a.state = loadState(log, stateFile, stateBackup)
 	if cfgErr != nil {
 		a.event("agent configuration unusable, running from its backup: %v", cfgErr)
+	}
+	if restored, err := syncIdentityBackup(identityFile, identityBackup); restored { // boot_snapshot.go
+		a.event("device certificate restored from %s: /etc/limdm was rolled back (snapshot)", identityBackup)
+	} else if err != nil {
+		log.Error("identity backup", "err", err)
 	}
 	a.clockSkew.Store(int64(a.state.ClockSkew)) // command age checks right after a restart
 	// enrolled again (other server, new device ID): the previous server's
@@ -1551,6 +1557,9 @@ func (a *Agent) renewIdentity(ctx context.Context) {
 	if _, err := writeIfChanged(identityFile, string(keyPEM)+resp.Cert, 0o600); err != nil {
 		a.event("storing renewed certificate failed: %v", err)
 		return
+	}
+	if _, err := syncIdentityBackup(identityFile, identityBackup); err != nil {
+		a.log.Error("identity backup", "err", err)
 	}
 	a.client.CloseIdleConnections()
 	a.renewNow = false

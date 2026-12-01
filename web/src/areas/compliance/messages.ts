@@ -134,7 +134,7 @@ export const de = {
   'compliance.exc.form.owner': 'Risikoverantwortlich',
   'compliance.exc.form.approver': 'Freigegeben von',
   'compliance.exc.form.approverHelp': 'Die Person, die das Risiko akzeptiert hat',
-  'compliance.exc.form.approverFourEyes': 'Vier Augen Freigabe ist an: Das muss eine andere Person sein als du.',
+  'compliance.exc.form.approverFourEyes': 'Vier Augen Freigabe ist an: Das muss eine andere Person sein als Sie.',
   'compliance.exc.form.expires': 'Gültig bis',
   'compliance.exc.form.expiresHelp': 'Ein Datum in den nächsten drei Jahren; die Ausnahme gilt bis einschließlich zu diesem Tag.',
   'compliance.exc.form.submit': 'Ausnahme anlegen',
@@ -144,7 +144,7 @@ export const de = {
   'compliance.exc.err.reason': '1 bis 1000 Zeichen',
   'compliance.exc.err.owner': '1 bis 200 Zeichen',
   'compliance.exc.err.approver': '1 bis 200 Zeichen',
-  'compliance.exc.err.self': 'Vier Augen Freigabe ist an: Du kannst dein eigenes Risiko nicht freigeben.',
+  'compliance.exc.err.self': 'Vier Augen Freigabe ist an: Sie können Ihr eigenes Risiko nicht freigeben.',
   'compliance.exc.err.expires': 'Ein Datum ab heute und höchstens drei Jahre in der Zukunft',
 
   'compliance.hist.title': 'Compliance Verlauf',

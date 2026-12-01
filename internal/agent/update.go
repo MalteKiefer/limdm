@@ -256,8 +256,8 @@ func localInstall(family, pkg string) []string {
 		return []string{"pacman", "-U", "--noconfirm", pkg}
 	case "alpine":
 		return []string{"apk", "add", "--allow-untrusted", "--no-interactive", pkg}
-	case "suse": // zypper refuses unsigned local rpms otherwise
-		return []string{"zypper", "--non-interactive", "install", "--force", "--allow-unsigned-rpm", pkg}
+	case "suse": // zypper refuses unsigned local rpms otherwise; no Recommends as with apt
+		return []string{"zypper", "--non-interactive", "install", "--force", "--allow-unsigned-rpm", "--no-recommends", pkg}
 	}
 	// dnf reinstall refuses a version that is not installed, install one
 	// older than the installed (an artifact rolled back)

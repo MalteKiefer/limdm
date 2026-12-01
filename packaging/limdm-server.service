@@ -9,6 +9,9 @@ EnvironmentFile=/etc/limdm-server/server.env
 ExecStart=/usr/bin/limdm-server serve
 Restart=always
 RestartSec=5
+# LIMDM_DRAIN_SECONDS (up to 300 s), the shell wait (10 s) and the shutdown
+# deadline (60 s) must finish before systemd kills the server
+TimeoutStopSec=400
 User=limdm
 Group=limdm
 StateDirectory=limdm-server

@@ -7,21 +7,28 @@ import { useCan } from '../../api/me'
 import { BlueprintSelect } from '../../components/blueprintselect'
 import { Field } from '../../components/form'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
-import { toast } from '../../components/toast'
+import { copyText, toast } from '../../components/toast'
 import { Card, Modal, PageHeader } from '../../components/ui'
 import { useT } from '../../i18n'
 import { dateTime, fmt } from '../../i18n/format'
 import { useEnrollment, useTokenCreate, useTokenRevoke } from './api'
 import { enrollConf, installCommand } from './enrolltext'
 
+// The command wraps: one long line would widen the page, and the admin sees
+// all of it. When copying fails the text gets selected for a manual copy.
 function CopyBlock({ id, text, label }: { id: string; text: string; label: string }) {
   const t = useT()
+  const copy = async () => {
+    if (await copyText(text, t('devices.copied'), t('common.copyFailed'))) return
+    const pre = document.getElementById(id)
+    if (pre) window.getSelection()?.selectAllChildren(pre)
+  }
   return (
     <div className="flex items-start gap-2">
-      <pre id={id} aria-label={label} className="min-w-0 flex-1 overflow-x-auto rounded-md bg-surface-2 p-3 font-mono text-meta">
+      <pre id={id} aria-label={label} className="min-w-0 flex-1 rounded-md bg-surface-2 p-3 font-mono text-meta whitespace-pre-wrap break-all">
         {text}
       </pre>
-      <button type="button" className="btn shrink-0" aria-label={t('devices.copyWhat', { what: label })} onClick={() => void navigator.clipboard?.writeText(text).then(() => toast(t('devices.copied')))}>
+      <button type="button" className="btn shrink-0" aria-label={t('devices.copyWhat', { what: label })} onClick={() => void copy()}>
         <Copy size={14} aria-hidden /> {t('devices.copy')}
       </button>
     </div>
@@ -62,8 +69,8 @@ export function EnrollPage() {
           <CopyBlock id="tok-created" text={token} label={t('devices.enroll.token')} />
         </div>
       )}
-      <div className="grid gap-[var(--gap)] xl:grid-cols-[1fr_380px]">
-        <div className="flex flex-col gap-[var(--gap)]">
+      <div className="grid grid-cols-1 gap-[var(--gap)] xl:grid-cols-[minmax(0,1fr)_380px]">
+        <div className="flex min-w-0 flex-col gap-[var(--gap)]">
           <Card title={t('devices.enroll.single')} sub={t('devices.enroll.singleSub', { repo: i.release_repo })} id="en-single">
             <CopyBlock id="tok-install" text={installCommand(i.public_url, shown)} label={t('devices.enroll.single')} />
           </Card>

@@ -491,17 +491,23 @@ func zypperDistroRepo(alias, url string) bool {
 }
 
 func (h *host) zypperPending() ([]api.PendingUpdate, error) {
-	args := []string{"--xmlout", "list-updates"}
 	if h.rolling() {
-		args = append(args, "--dup")
+		// list-updates has no --dup and follows the update policy, not the
+		// distribution upgrade a run does: the dry run of that upgrade is
+		// the list (zypper_dup.go). Rolling releases have no patches.
+		out, err := zypper(10*time.Minute, append([]string{"--xmlout"}, zypperDupPreviewArgs...)...)
+		if err != nil {
+			return nil, err
+		}
+		return parseZypperDup(out)
 	}
-	out, err := zypper(10*time.Minute, args...)
+	out, err := zypper(10*time.Minute, "--xmlout", "list-updates")
 	if err != nil {
 		return nil, err
 	}
 	list, err := parseZypperUpdates(out)
-	if err != nil || h.rolling() {
-		return list, err // rolling release: no patches
+	if err != nil {
+		return list, err
 	}
 	out, err = zypper(10*time.Minute, "--xmlout", "list-patches", "--category", "security")
 	if err != nil {

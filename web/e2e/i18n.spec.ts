@@ -16,7 +16,7 @@ const keys = [join(src, 'i18n', 'core.ts'), ...readdirSync(join(src, 'areas')).m
   return [...s.slice(0, s.indexOf('export const en')).matchAll(/^\s*'([a-z][\w.-]*\.[\w.-]+)':/gm)].map((m) => m[1])
 })
 
-const pages = ['/app/', '/app/inbox', '/app/devices', '/app/devices/e2e-i18n', '/app/devices/e2e-i18n?tab=activity', '/app/compliance', '/app/config', '/app/updates', '/app/vulnerabilities', '/app/logs', '/app/activity', '/app/reports', '/app/settings', '/app/settings?s=notifications', '/app/profile', '/app/help']
+const pages = ['/app/', '/app/inbox', '/app/devices', '/app/devices/e2e-i18n', '/app/devices/e2e-i18n?tab=activity', '/app/devices/enroll', '/app/compliance', '/app/config', '/app/updates', '/app/vulnerabilities', '/app/logs', '/app/activity', '/app/reports', '/app/settings', '/app/settings?s=notifications', '/app/profile', '/app/help']
 
 // what each language shows for the seeded agent event and check (internal/server/i18n_*.go)
 const expected = {

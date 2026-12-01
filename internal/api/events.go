@@ -75,6 +75,7 @@ var EventFormats = map[string]string{
 	"firewall_nftables_table_inet_limdm_loaded":        "firewall: nftables table inet limdm loaded",
 	"granted_admin_to":                                 "granted admin to %s",
 	"hostname_changed_from_to_source":                  "hostname changed from %s to %s (source %s)",
+	"identity_restored_from_backup":                    "device certificate restored from %s: /etc/limdm was rolled back (snapshot)",
 	"imported_openvpn_profile":                         "imported OpenVPN profile %s",
 	"installed_flatpak":                                "installed %s (Flatpak %s)",
 	"installed_packages":                               "installed %s (packages %s)",
