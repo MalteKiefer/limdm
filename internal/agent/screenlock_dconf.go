@@ -81,9 +81,11 @@ func dconfProfileOverrides(sessions []graphicalSession) []string {
 		if err != nil || found[name] || u.HomeDir == "" {
 			continue
 		}
+		// the user owns these files: read below the home only, no FIFO or device
 		files, _ := filepath.Glob(filepath.Join(u.HomeDir, ".config/environment.d/*.conf"))
 		for _, f := range append(files, filepath.Join(u.HomeDir, ".pam_environment")) {
-			if setsDconfProfile(readFile(f)) {
+			rel, err := filepath.Rel(u.HomeDir, f)
+			if err == nil && setsDconfProfile(readUserFile(u.HomeDir, rel, int(uid))) {
 				found[name] = true
 				break
 			}

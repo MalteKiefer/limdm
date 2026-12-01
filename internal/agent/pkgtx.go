@@ -65,6 +65,14 @@ func txUnitArgs(unit, logFile string, env []string, name string, args []string) 
 	a := []string{"--unit=" + unit, "--wait", "--collect", "--quiet", "--property=KillMode=mixed",
 		"--property=StandardOutput=file:" + logFile, "--property=StandardError=inherit",
 		"--setenv=DEBIAN_FRONTEND=noninteractive", "--setenv=LC_ALL=C", "--setenv=ZYPP_LOCK_TIMEOUT=300"}
+	// a transient unit gets PID 1's environment, not the agent's: the
+	// declared proxy (applyProxy) has to be passed on for flatpak, pacman,
+	// apk and zypper
+	for _, k := range []string{"http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		if v := os.Getenv(k); v != "" {
+			a = append(a, "--setenv="+k+"="+v)
+		}
+	}
 	for _, e := range env {
 		a = append(a, "--setenv="+e)
 	}

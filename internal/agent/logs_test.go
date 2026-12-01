@@ -192,7 +192,8 @@ func TestLogSpoolBoundAndShip(t *testing.T) {
 	if left, _ := c.segments(); len(left) != 0 {
 		t.Error("segments left after shipping")
 	}
-	if !ownLine(api.LogLine{Unit: "limdm-agent.service"}) || ownLine(api.LogLine{Unit: "postfix.service"}) {
+	if !ownLine(api.LogLine{Source: api.LogSourceJournald, Unit: "limdm-agent.service", Fields: map[string]string{"_UID": "0", "_EXE": "/usr/bin/limdm-agent"}}) ||
+		ownLine(api.LogLine{Source: api.LogSourceJournald, Unit: "postfix.service", Fields: map[string]string{"_UID": "0", "_EXE": "/usr/lib/postfix/sbin/master"}}) {
 		t.Error("own lines")
 	}
 }

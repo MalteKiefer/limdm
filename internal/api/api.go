@@ -117,7 +117,8 @@ type Updates struct {
 	// after each update run.
 	Autoremove bool `json:"autoremove,omitempty"`
 	// SnapRefresh controls snapd where it exists: "hold" stops automatic
-	// refreshes, "window" moves them into the update window; empty leaves
+	// refreshes (the OS update runs then refresh the snaps in their window
+	// and ring), "window" moves them into the update window; empty leaves
 	// snapd alone.
 	SnapRefresh string `json:"snap_refresh,omitempty"`
 	// Reboot deferral, see RebootDefer.
@@ -750,6 +751,13 @@ type EnrollResponse struct {
 	TPMBound     bool          `json:"tpm_bound,omitempty"` // the server accepted the key as TPM bound
 }
 
+// UbuntuPro is the output of pro status: attached to a subscription and
+// the enabled services (esm-infra, esm-apps, livepatch …).
+type UbuntuPro struct {
+	Attached bool     `json:"attached"`
+	Services []string `json:"services,omitempty"`
+}
+
 // ProxmoxInfo describes a Proxmox VE node.
 type ProxmoxInfo struct {
 	Version string `json:"version"`           // pve-manager version, 8.4.1
@@ -804,6 +812,9 @@ type Inventory struct {
 	// host.
 	OSProduct string       `json:"os_product,omitempty"`
 	Proxmox   *ProxmoxInfo `json:"proxmox,omitempty"`
+	// UbuntuPro is the Ubuntu Pro subscription state where the pro client
+	// exists.
+	UbuntuPro *UbuntuPro `json:"ubuntu_pro,omitempty"`
 	// Desktop environment and display manager, empty on servers.
 	Desktop        string              `json:"desktop,omitempty"`
 	DisplayManager string              `json:"display_manager,omitempty"`
@@ -1074,10 +1085,16 @@ type Message struct {
 // recovery keys only when it delivers the command; they are never stored in
 // the command itself.
 type SnapApp struct {
-	Name      string `json:"name"`
-	Version   string `json:"version"`
-	Publisher string `json:"publisher,omitempty"`
-	Notes     string `json:"notes,omitempty"` // base, snapd, classic …
+	Name       string `json:"name"`
+	Version    string `json:"version"`
+	Publisher  string `json:"publisher,omitempty"`
+	Notes      string `json:"notes,omitempty"` // base, snapd, classic …
+	Revision   string `json:"revision,omitempty"`
+	Tracking   string `json:"tracking,omitempty"`   // channel, for example latest/stable
+	Validation string `json:"validation,omitempty"` // verified | starred publisher
+	// a refresh the store offers (snap refresh --list)
+	RefreshVersion  string `json:"refresh_version,omitempty"`
+	RefreshRevision string `json:"refresh_revision,omitempty"`
 }
 
 type AppImage struct {

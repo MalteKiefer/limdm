@@ -4,7 +4,9 @@ import (
 	"cmp"
 	"fmt"
 	"maps"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +27,27 @@ import (
 var securityIdents = []string{"sshd", "sshd-session", "sudo", "su", "login", "systemd-logind", "audit", "auditd",
 	"pkexec", "passwd", "chpasswd", "useradd", "usermod", "userdel", "groupadd", "groupmod", "gpasswd", "unix_chkpwd"}
 
-const reservedBucket = "security lines"
+const (
+	reservedBucket = "security lines"
+	userBucket     = "journald uid "
+)
+
+// securityExe reports a security program run by a user: setuid tools such
+// as sudo, su, pkexec and passwd log with the real uid of the caller, so
+// _UID cannot tell them from the user's logger lines. _EXE is set by
+// journald from the kernel, and only root can place a binary below the
+// system directories, so a security ident from there is trusted.
+func securityExe(exe string) bool {
+	if !slices.Contains(securityIdents, filepath.Base(exe)) || filepath.Clean(exe) != exe {
+		return false
+	}
+	for _, dir := range []string{"/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", "/usr/lib/", "/usr/libexec/", "/usr/lib64/"} {
+		if strings.HasPrefix(exe, dir) {
+			return true
+		}
+	}
+	return false
+}
 
 // logBucket is one token bucket.
 type logBucket struct {
@@ -39,17 +61,27 @@ func bucketKey(l *api.LogLine) string {
 	case api.LogSourceJournald:
 		uid, tr := l.Fields["_UID"], l.Fields["_TRANSPORT"]
 		trusted := uid == "0" || (uid == "" && (tr == "kernel" || tr == "audit" || tr == "driver"))
-		if trusted && (l.Priority <= 4 || slices.Contains(securityIdents, l.Fields["SYSLOG_IDENTIFIER"]) || slices.Contains(securityIdents, l.Fields["_COMM"])) {
+		ident := slices.Contains(securityIdents, l.Fields["SYSLOG_IDENTIFIER"]) || slices.Contains(securityIdents, l.Fields["_COMM"])
+		if (trusted && (l.Priority <= 4 || ident)) || (ident && securityExe(l.Fields["_EXE"])) {
 			return reservedBucket
 		}
 		if !trusted && uid != "" {
-			return "journald uid " + uid
+			return userBucket + uid
 		}
 		return "journald " + l.Unit
 	case api.LogSourceFile:
 		return "file " + l.Unit
 	}
 	return l.Source + " " + l.Unit
+}
+
+// personalLine reports a journal line of a person's session (uid 1000 and
+// up, not nobody): desktop and application messages, shipped only with
+// user_journals. Security lines of users (sudo, su, sshd) ship anyway.
+// ponytail: fixed UID_MIN 1000, read /etc/login.defs if a fleet uses 500.
+func personalLine(l *api.LogLine) bool {
+	uid, err := strconv.Atoi(l.Fields["_UID"])
+	return l.Source == api.LogSourceJournald && err == nil && uid >= 1000 && uid != 65534 && bucketKey(l) != reservedBucket
 }
 
 // take spends one token of the line's bucket. A bucket holds at most one

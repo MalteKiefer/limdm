@@ -49,6 +49,7 @@ type logState struct {
 	Files      map[string]fileCursor `json:"files,omitempty"`
 	Day        string                `json:"day,omitempty"`
 	DayBytes   int64                 `json:"day_bytes,omitempty"`
+	UserBytes  int64                 `json:"user_bytes,omitempty"` // of DayBytes: lines of non root users
 	Dropped    int64                 `json:"dropped,omitempty"`
 }
 
@@ -167,14 +168,22 @@ func (c *logCollector) keep(l *api.LogLine) bool {
 	rate, mb, _, _ := c.cfg.Limits()
 	now := c.now()
 	if day := now.UTC().Format(time.DateOnly); day != c.st.Day {
-		c.st.Day, c.st.DayBytes = day, 0
+		c.st.Day, c.st.DayBytes, c.st.UserBytes = day, 0, 0
+	}
+	if len(l.Message) > api.LogMessageBytes {
+		l.Message = truncate(l.Message, api.LogMessageBytes)
 	}
 	size := int64(len(l.Message) + len(l.Unit))
 	for k, v := range l.Fields {
 		size += int64(len(k) + len(v))
 	}
 	key := bucketKey(l)
-	if (key != reservedBucket && c.st.DayBytes+size > int64(mb)<<20) || !c.take(key, rate, now) {
+	quota := int64(mb) << 20
+	user := strings.HasPrefix(key, userBucket)
+	// lines of non root users may fill at most half of the daily quota, so
+	// a user flooding logger cannot stop file, container and root lines
+	overQuota := key != reservedBucket && (c.st.DayBytes+size > quota || (user && c.st.UserBytes+size > quota/2))
+	if overQuota || !c.take(key, rate, now) {
 		c.st.Dropped++
 		if c.dropBy == nil {
 			c.dropBy = map[string]int64{}
@@ -183,8 +192,8 @@ func (c *logCollector) keep(l *api.LogLine) bool {
 		return false
 	}
 	c.st.DayBytes += size
-	if len(l.Message) > api.LogMessageBytes {
-		l.Message = truncate(l.Message, api.LogMessageBytes)
+	if user {
+		c.st.UserBytes += size
 	}
 	l.Message = c.maskText(l.Message)
 	for k, v := range l.Fields {
@@ -488,7 +497,9 @@ func (c *logCollector) collect() error {
 			c.st.Journal = ""
 		}
 		if err == nil {
-			lines = slices.DeleteFunc(lines, func(l api.LogLine) bool { return ownLine(l) || matchAny(c.cfg.ExcludeUnits, l.Unit) })
+			lines = slices.DeleteFunc(lines, func(l api.LogLine) bool {
+				return ownLine(l) || matchAny(c.cfg.ExcludeUnits, l.Unit) || (!c.cfg.UserJournals && personalLine(&l))
+			})
 			if c.add(lines) == nil {
 				c.st.Journal = cur
 			}
@@ -505,11 +516,14 @@ func (c *logCollector) collect() error {
 
 // ownLine reports lines of LiMDM itself, which are never shipped: the
 // agent must not ship the lines its own shipping writes. A journal line
-// counts only when root wrote it (the trusted _UID): any user can tag a
-// line limdm-agent with logger and would hide it from shipping.
+// counts only when the agent binary wrote it as root (_UID and _EXE are set
+// by journald): any user can tag a line limdm-agent with logger, and the
+// scripts and support shell sessions the agent starts run in limdm units
+// but their lines are the audit trail of admin actions and must ship.
 func ownLine(l api.LogLine) bool {
 	if l.Source == api.LogSourceJournald {
-		return l.Fields["_UID"] == "0" && (strings.HasPrefix(l.Unit, "limdm") || l.Fields["SYSLOG_IDENTIFIER"] == "limdm-agent")
+		exe := strings.TrimSuffix(l.Fields["_EXE"], " (deleted)") // the binary was replaced by an update
+		return l.Fields["_UID"] == "0" && filepath.Base(exe) == "limdm-agent"
 	}
 	return strings.HasPrefix(l.Unit, "limdm") || strings.HasPrefix(l.Unit, "/var/log/limdm")
 }

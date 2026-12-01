@@ -378,6 +378,9 @@ class Window(Adw.ApplicationWindow):
         elif st.get("last_error"):
             icon, title, desc, css = "network-offline-symbolic", _("No Connection to the Server"), \
                 st["last_error"], "warning"
+        elif st.get("stale"):
+            icon, title, desc, css = "emblem-synchronizing-symbolic", _("Status May Be Outdated"), \
+                _("The agent has not reached the server for a long time. Contact IT if this persists."), "warning"
         elif failing:
             icon, title, css = "dialog-warning-symbolic", _("Action Needed"), "warning"
             desc = ngettext("%d check failing", "%d checks failing", len(failing)) % len(failing)

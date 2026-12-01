@@ -37,7 +37,9 @@ import (
 // on a device handed over: the NetworkManager profiles with their secrets
 // (Wi-Fi PSK, EAP passwords, WireGuard and OpenVPN keys, the EAP-TLS device
 // key), the proxy, DNS and NTP drop ins, the managed files and printer
-// queues. Packages from uploaded artifacts stay like catalog apps.
+// queues. Packages from uploaded artifacts stay like catalog apps. The
+// distribution's own updates come back: unattended-upgrades runs daily
+// again and snapd loses LiMDM's refresh hold or timer.
 func Release() error {
 	h, err := detectHost()
 	if err != nil {
@@ -74,6 +76,9 @@ func (a *Agent) release(keepLocks bool) error {
 		errs = append(errs, releaseHoldsLater(h.family, a.state.Held))
 	}
 	a.applyStoreLock(false)
+	// the distribution's own updates take over again: unattended-upgrades
+	// runs daily, snapd refreshes without LiMDM's hold or timer
+	errs = append(errs, a.applyDistroAutoUpgrade(api.Updates{}), a.applySnapRefresh(api.Updates{}))
 	errs = append(errs, applySudo(nil), applyPolkit(nil), a.syncAuthorizedKeys(nil), a.applyCertificates(nil))
 	if !keepLocks {
 		errs = append(errs, releaseDeviceLock(a.state.UserLocked), setLockdown(false))

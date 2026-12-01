@@ -74,7 +74,7 @@ const reportWait = 30 * time.Second
 // it needs the console release (or a retired device), or force. The current
 // server is told before the identity is replaced.
 func CheckReenroll(force bool) error {
-	if !Enrolled() || retiredRelease() {
+	if !enrolledDevice() || retiredRelease() {
 		return nil
 	}
 	switch {

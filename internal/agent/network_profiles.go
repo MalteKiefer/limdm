@@ -84,8 +84,13 @@ func (a *Agent) applyNetwork(profiles []api.NetworkProfile) error {
 		}
 		desired[file] = renderKeyfile(p, env)
 	}
+	// netplan copies first: deleting one may take the keyfile with it,
+	// which the sync then writes again
+	dropped, err := dropNetplanCopies(nmConns())
+	errs = append(errs, err)
 	changed, err := syncManagedMode(nmDir, "limdm-", ".nmconnection", 0o600, desired, keep...)
 	errs = append(errs, err)
+	changed = changed || dropped
 	_, err = syncManagedMode(netDir, "wg-", ".key", 0o600, wgKeys)
 	errs = append(errs, err)
 	if changed {
@@ -115,12 +120,15 @@ var openvpnPluginPkg = dependency{debian: "network-manager-openvpn", fedora: "Ne
 	arch: "networkmanager-openvpn", alpine: "networkmanager-openvpn"}
 
 // applyOpenVPN imports .ovpn files with nmcli. The file is kept (0600) in the
-// agent's state directory; a changed file or a missing connection imports it
-// again. The connection id is limdm-<name>.
+// agent's state directory; a changed file, a missing connection or
+// duplicates import it again. The connection id is limdm-<name>; it is
+// tracked over nmcli, since Ubuntu stores imports in netplan, not as a
+// keyfile.
 func (a *Agent) applyOpenVPN(vpns []api.NetworkProfile) error {
-	desired := map[string]string{}
+	desired, declared := map[string]string{}, map[string]bool{}
 	for _, p := range vpns {
 		desired["limdm-"+p.Name+".ovpn"] = strings.ReplaceAll(p.OpenVPN.Content, "\r", "")
+		declared["limdm-"+p.Name] = true
 	}
 	var errs []error
 	if len(vpns) > 0 && !openvpnPlugin() {
@@ -133,30 +141,44 @@ func (a *Agent) applyOpenVPN(vpns []api.NetworkProfile) error {
 			vpns = nil
 		}
 	}
+	have := map[string][]string{} // connection id: UUIDs
+	for _, c := range nmConns() {
+		if c.Type == "vpn" && strings.HasPrefix(c.Name, "limdm-") {
+			have[c.Name] = append(have[c.Name], c.UUID)
+		}
+	}
+	for id, uuids := range have {
+		if !declared[id] {
+			for _, u := range uuids {
+				errs = append(errs, nmDelete(u))
+			}
+		}
+	}
 	for _, p := range vpns {
 		id := "limdm-" + p.Name
-		side, kf := filepath.Join(netDir, id+".ovpn"), filepath.Join(nmDir, id+".nmconnection")
+		side := filepath.Join(netDir, id+".ovpn")
 		changed, err := writeIfChanged(side, desired[id+".ovpn"], 0o600)
-		if err != nil || (!changed && exists(kf)) {
+		if err != nil || (!changed && len(have[id]) == 1) {
 			errs = append(errs, err)
 			continue
 		}
-		if err := os.Remove(kf); err == nil {
-			_, _ = run(30*time.Second, "nmcli", "connection", "reload")
+		for _, u := range have[id] {
+			errs = append(errs, nmDelete(u))
 		}
-		if out, err := run(time.Minute, "nmcli", "connection", "import", "type", "openvpn", "file", side); err != nil {
+		out, err := run(time.Minute, "nmcli", "connection", "import", "type", "openvpn", "file", side)
+		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: import: %w: %s", p.Name, err, strings.TrimSpace(out)))
 			continue
 		}
-		if !exists(kf) {
-			errs = append(errs, fmt.Errorf("%s: the imported connection is not stored as %s (NetworkManager 1.20 or newer is required)", p.Name, kf))
-			continue
+		ref := []string{"id", id}
+		if m := importedUUID.FindStringSubmatch(out); m != nil {
+			ref = []string{"uuid", m[1]}
 		}
-		_, _ = run(30*time.Second, "nmcli", "connection", "modify", id, "connection.autoconnect", "no")
+		_, _ = run(30*time.Second, "nmcli", append(append([]string{"connection", "modify"}, ref...), "connection.autoconnect", "no")...)
 		a.event("imported OpenVPN profile %s", p.Name)
 	}
 	_, err := syncManagedMode(netDir, "limdm-", ".ovpn", 0o600, desired)
-	return errors.Join(append(errs, err, cleanOVPNCerts(ovpnCertDir, nmConnDir))...)
+	return errors.Join(append(errs, err, cleanOVPNCerts(ovpnCertDir, ovpnRefs...))...)
 }
 
 // ovpnCertDir is where the OpenVPN plugin writes the inline keys and
@@ -165,21 +187,24 @@ func (a *Agent) applyOpenVPN(vpns []api.NetworkProfile) error {
 // path keeps the SELinux label (home_cert_t) openvpn may read.
 var ovpnCertDir = "/root/.cert/nm-openvpn"
 
-// nmConnDir is nmDir, a variable for tests.
-var nmConnDir = nmDir
+// ovpnRefs are where connections referencing those files are stored:
+// keyfiles, and on Ubuntu netplan with its rendered copies.
+var ovpnRefs = []string{nmDir + "/*.nmconnection", "/run/NetworkManager/system-connections/*.nmconnection", "/etc/netplan/*.yaml"}
 
 // cleanOVPNCerts removes the files LiMDM imports left in certDir that no
 // connection references any more: those of removed profiles and those a
 // newer .ovpn no longer has.
-func cleanOVPNCerts(certDir, connDir string) error {
+func cleanOVPNCerts(certDir string, refs ...string) error {
 	files, _ := filepath.Glob(filepath.Join(certDir, "limdm-*"))
 	if len(files) == 0 {
 		return nil
 	}
-	keyfiles, _ := filepath.Glob(filepath.Join(connDir, "*.nmconnection"))
 	var used strings.Builder
-	for _, k := range keyfiles {
-		used.WriteString(readFile(k))
+	for _, g := range refs {
+		matches, _ := filepath.Glob(g)
+		for _, k := range matches {
+			used.WriteString(readFile(k))
+		}
 	}
 	var errs []error
 	for _, f := range files {

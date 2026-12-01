@@ -87,6 +87,10 @@ type DesktopStatus struct {
 	QueuedEvents  int           `json:"queued_events"`
 	QueuedResults int           `json:"queued_results"`
 	RemoteShell   string        `json:"remote_shell,omitempty"` // running support session: who, user, since
+	// Stale: no check in for three intervals although no error was recorded
+	// (a hung cycle, a dead connection); CycleSince: start of the running cycle
+	Stale      bool       `json:"stale,omitempty"`
+	CycleSince *time.Time `json:"cycle_since,omitempty"`
 }
 
 // DesktopSystem is the device as the last inventory saw it.
@@ -414,13 +418,21 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 		return
 	}
 	c.SetDeadline(time.Now().Add(2 * time.Minute)) // cryptsetup with argon2 takes a few seconds
-	local, other, present := userSessions(uid)
+	var req DesktopRequest
+	reqErr := json.Unmarshal(line, &req)
+	// reading ops (the tray polls info every 15 seconds) may use an older
+	// look at the sessions; ops that change something or read the journal
+	// look again
+	maxAge := readSessionAge
+	if reqErr != nil || req.Logs || slices.Contains(desktopChangingOps, req.Op) {
+		maxAge = 2 * time.Second
+	}
+	local, other, present := userSessions(uid, maxAge)
 	if !local {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed"})
 		return
 	}
-	var req DesktopRequest
-	if err := json.Unmarshal(line, &req); err != nil {
+	if reqErr != nil {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "bad request"})
 		return
 	}
@@ -464,6 +476,11 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		st := info.Status
 		st.RemoteShell = d.a.shellInfo() // live, not from the last cycle
 		st.Locked, st.LostMode, st.Wiped = exists(nologinFile), inLostMode(), wiped
+		st.Stale = staleStatus(st.LastCheckin, st.CheckinEvery, time.Now())
+		if c := cycleStart.Load(); c != nil {
+			since := *c
+			st.CycleSince = &since
+		}
 		resp := DesktopResponse{Company: info.Company, Logo: info.Logo, Need: need, Status: &st, Profiles: info.Profiles, Certs: info.Certs}
 		// the journal names users, hosts and errors: only at the device
 		// itself, and for root, who reads it with journalctl anyway
@@ -554,18 +571,20 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 			d.lastSync = time.Now()
 		}
 		d.mu.Unlock()
-		if recent {
-			// a check in is pending already, which is what the caller asked
-			// for: not an error, also when another user asked for it
-			return DesktopResponse{OK: true}
+		if !recent {
+			// a quick check in: commands and new declarations arrive at once (new
+			// declarations start a full cycle on their own), while any local user
+			// cannot make the root agent converge every 30 seconds; a full cycle
+			// still runs once the last one is older than the check in interval
+			select {
+			case d.a.quick <- struct{}{}:
+			default: // a check in is already pending
+			}
 		}
-		// a quick check in: commands and new declarations arrive at once (new
-		// declarations start a full cycle on their own), while any local user
-		// cannot make the root agent converge every 30 seconds; a full cycle
-		// still runs once the last one is older than the check in interval
-		select {
-		case d.a.quick <- struct{}{}:
-		default: // a check in is already pending
+		// a pending check in is what the caller asked for, also when another
+		// user asked for it; but not behind a cycle that runs for minutes
+		if c := cycleStart.Load(); c != nil && time.Since(*c) > 2*time.Minute {
+			return DesktopResponse{Error: "the agent is still busy with a running task, the sync follows when it ends"}
 		}
 		return DesktopResponse{OK: true}
 	case "escrow":
@@ -659,21 +678,21 @@ func queueEscrow(k pendingKey) error {
 // than its systemd user manager (other: SSH, cron). logind reports every
 // seatless session as active, so the seat is what proves a person at the
 // device. present: one of those seat sessions is not locked.
-func userSessions(uid uint32) (local, other, present bool) {
+func userSessions(uid uint32, maxAge time.Duration) (local, other, present bool) {
 	if uid == 0 {
 		return true, false, false
 	}
 	sessCache.Lock()
 	defer sessCache.Unlock()
-	if e, ok := sessCache.m[uid]; ok && time.Since(e.at) < 2*time.Second {
+	if e, ok := sessCache.m[uid]; ok && time.Since(e.at) < maxAge {
 		return e.local, e.other, e.present
 	}
 	local, other, present = readUserSessions(uid)
 	if sessCache.m == nil {
 		sessCache.m = map[uint32]sessEntry{}
 	}
-	for u, e := range sessCache.m { // bounded by the uids that connected in the last seconds
-		if time.Since(e.at) >= 2*time.Second {
+	for u, e := range sessCache.m { // bounded by the uids that connected recently
+		if time.Since(e.at) >= readSessionAge {
 			delete(sessCache.m, u)
 		}
 	}
@@ -686,9 +705,15 @@ type sessEntry struct {
 	at                    time.Time
 }
 
-// sessCache keeps userSessions for 2 seconds: a burst of socket requests
-// costs one round of loginctl calls per uid, not one per request. The lock
-// also runs the rounds of all uids one at a time.
+// readSessionAge: how long reading ops reuse userSessions. Longer than the
+// tray's refresh, so an idle tray costs one round of loginctl calls every
+// other refresh.
+const readSessionAge = 40 * time.Second
+
+// sessCache keeps userSessions (2 seconds for changing ops, readSessionAge
+// for the others): a burst of socket requests costs one round of loginctl
+// calls per uid, not one per request. The lock also runs the rounds of all
+// uids one at a time.
 var sessCache struct {
 	sync.Mutex
 	m map[uint32]sessEntry
@@ -705,18 +730,33 @@ func readUserSessions(uid uint32) (local, other, present bool) {
 	if err != nil {
 		return false, false, false
 	}
+	var ids []string
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Fields(l)
-		if len(f) < 2 || f[1] != itoa(uid) || !sessionIDRe.MatchString(f[0]) {
-			continue
+		if len(f) >= 2 && f[1] == itoa(uid) && sessionIDRe.MatchString(f[0]) {
+			ids = append(ids, f[0])
 		}
-		props, err := sh("loginctl", "show-session", f[0], "-p", "Active", "-p", "Remote", "-p", "Seat", "-p", "Class", "-p", "Service", "-p", "LockedHint")
-		if err != nil {
-			continue
+	}
+	if len(ids) == 0 {
+		return false, false, false
+	}
+	// all sessions in one call; a session that closed meanwhile fails it,
+	// then one call each
+	props := []string{"-p", "Active", "-p", "Remote", "-p", "Seat", "-p", "Class", "-p", "Service", "-p", "LockedHint"}
+	var blocks []string
+	if all, err := sh("loginctl", append(append([]string{"show-session"}, ids...), props...)...); err == nil {
+		blocks = strings.Split(strings.TrimSpace(all), "\n\n")
+	} else {
+		for _, id := range ids {
+			if one, err := sh("loginctl", append([]string{"show-session", id}, props...)...); err == nil {
+				blocks = append(blocks, one)
+			}
 		}
-		l, o := sessionKind(props)
+	}
+	for _, b := range blocks {
+		l, o := sessionKind(b)
 		local, other = local || l, other || o
-		present = present || l && !strings.Contains(props, "LockedHint=yes")
+		present = present || l && !strings.Contains(b, "LockedHint=yes")
 	}
 	return local, other, present
 }

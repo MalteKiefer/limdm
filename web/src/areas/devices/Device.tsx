@@ -177,6 +177,11 @@ function Header({ d, target, menu, open }: { d: DeviceDetail; target: Target; me
             {inv.proxmox.cluster ? t('devices.pve.cluster', { node: inv.proxmox.node, cluster: inv.proxmox.cluster }) : t('devices.pve.standalone', { node: inv.proxmox.node })}
           </Fact>
         )}
+        {inv.ubuntu_pro && (
+          <Fact label={t('devices.fact.pro')}>
+            {inv.ubuntu_pro.attached ? inv.ubuntu_pro.services?.join(', ') || t('devices.pro.attached') : t('devices.pro.notAttached')}
+          </Fact>
+        )}
       </dl>
     </header>
   )

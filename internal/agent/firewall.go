@@ -34,8 +34,10 @@ var errUnrendered = errors.New("template could not be rendered on the server (se
 const egressPolicy = "limdm-egress"
 
 // egressBase is what outbound deny always allows besides the LiMDM server:
-// DNS, DHCP (v4 and v6) and NTP (certificates need the right time).
-var egressBase = []fwRule{{Out: true, Port: "53/udp"}, {Out: true, Port: "53/tcp"}, {Out: true, Port: "67/udp"}, {Out: true, Port: "547/udp"}, {Out: true, Port: "123/udp"}}
+// DNS, DHCP (v4 and v6) and NTP (certificates need the right time), with
+// the key exchange of NTS (4460/tcp) that Ubuntu's chrony pools use.
+var egressBase = []fwRule{{Out: true, Port: "53/udp"}, {Out: true, Port: "53/tcp"}, {Out: true, Port: "67/udp"}, {Out: true, Port: "547/udp"},
+	{Out: true, Port: "123/udp"}, {Out: true, Port: "4460/tcp"}}
 
 func or1(l []string) []string {
 	if len(l) == 0 {

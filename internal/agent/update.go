@@ -167,6 +167,13 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	if ready, err := a.fetchUpdate(ctx, u.Version, file, pkg, want); !ready {
 		return err // downloading in the background, or its failure
 	}
+	// fresh package lists: a release with a new or newer dependency fails on
+	// stale ones. A failed refresh still tries the install with the old lists.
+	a.host.pkgMu.Lock()
+	if err := a.host.aptUpdate(); err != nil {
+		a.log.Warn("apt-get update before the agent update", "err", err)
+	}
+	a.host.pkgMu.Unlock()
 	// keep the running binary for the watchdog's rollback
 	exe, err := os.Executable()
 	if err != nil {
@@ -229,7 +236,10 @@ func localInstall(family, pkg string) []string {
 	switch family {
 	case "debian":
 		// wait for unattended-upgrades instead of failing at once on the dpkg lock
-		return []string{"apt-get", "install", "--reinstall", "-y", "-q", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades", pkg}
+		// no Recommends: a new one would change system policy (PAM, firewall)
+		// on every device outside the update window; the agent installs what
+		// it needs itself (deps.go, installFor)
+		return []string{"apt-get", "install", "--reinstall", "-y", "-q", "--no-install-recommends", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades", pkg}
 	case "arch":
 		return []string{"pacman", "-U", "--noconfirm", pkg}
 	case "alpine":

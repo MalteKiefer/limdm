@@ -47,6 +47,9 @@ func coreDumpGaps() []string {
 	if coreHardLimit(confs) != "0" {
 		gaps = append(gaps, "hard core limit is not 0")
 	}
+	if g := corePatternGap(readTrim(procSys + "/kernel/core_pattern")); g != "" {
+		gaps = append(gaps, g)
+	}
 	if systemd() {
 		dropins, _ := filepath.Glob("/etc/systemd/coredump.conf.d/*.conf")
 		slices.Sort(dropins)
@@ -61,6 +64,54 @@ func coreDumpGaps() []string {
 		}
 	}
 	return gaps
+}
+
+// corePatternGap: a core_pattern pipe hands every crash to a helper that
+// ignores the hard limit, apport (CIS Ubuntu 1.5.5) or abrt write the full
+// core dump to disk. systemd-coredump is covered by its Storage setting.
+func corePatternGap(pattern string) string {
+	helper, ok := strings.CutPrefix(pattern, "|")
+	if !ok {
+		return ""
+	}
+	f := strings.Fields(helper)
+	if len(f) == 0 || strings.Contains(f[0], "systemd-coredump") {
+		return ""
+	}
+	return "core_pattern pipes core dumps to " + filepath.Base(f[0])
+}
+
+const apportDefault = "/etc/default/apport"
+
+// apportDisabled is /etc/default/apport with enabled=0.
+func apportDisabled(s string) string {
+	re := regexp.MustCompile(`(?m)^\s*enabled\s*=.*$`)
+	if re.MatchString(s) {
+		return re.ReplaceAllString(s, "enabled=0")
+	}
+	return strings.TrimSuffix(s, "\n") + "\nenabled=0\n"
+}
+
+// disableApport turns off Ubuntu's crash reporting: apport --stop on
+// service stop restores the plain core_pattern. Other pipe helpers are
+// reported only.
+func disableApport() error {
+	if !strings.Contains(readTrim(procSys+"/kernel/core_pattern"), "apport") {
+		return nil
+	}
+	var err error
+	if exists(apportDefault) {
+		_, err = writeIfChanged(apportDefault, apportDisabled(readFile(apportDefault)), 0o644)
+	}
+	for _, u := range []string{"apport.service", "whoopsie.service", "apport-autoreport.path"} {
+		if systemd() && unitStatus(u).file != "" {
+			err = errors.Join(err, svc("disable-now", u))
+		}
+	}
+	if strings.Contains(readTrim(procSys+"/kernel/core_pattern"), "apport") {
+		err = errors.Join(err, os.WriteFile(procSys+"/kernel/core_pattern", []byte("core\n"), 0o644)) //nolint:gosec // procfs
+	}
+	return err
 }
 
 // ---- sudo ----
@@ -102,11 +153,12 @@ var (
 	sudoTimeout  = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*\btimestamp_timeout\s*=\s*(-?\d+)`)
 )
 
-// localSudoers maps the sudoers files sudo reads to their content, without
-// the rules a policy declares (70-limdm-*): those are the allowed entries.
+// localSudoers maps the sudoers files sudo and sudo-rs read (following
+// their includes) to their content, without the rules a policy declares
+// (70-limdm-*): those are the allowed entries.
 func localSudoers() map[string]string {
-	m := map[string]string{"/etc/sudoers": readFile("/etc/sudoers")}
-	for _, f := range sudoersFiles() {
+	m := map[string]string{}
+	for _, f := range sudoersWalk(sudoersMains()...) {
 		if !strings.HasPrefix(filepath.Base(f), "70-limdm-") {
 			m[f] = readFile(f)
 		}
@@ -138,7 +190,11 @@ func runSudoAuth(a *Agent) (string, string) {
 	if !hasCmd("sudo") && !exists("/etc/sudoers") {
 		return na, "sudo not installed"
 	}
-	if bad := sudoAuthIssues(localSudoers()); len(bad) > 0 {
+	bad := sudoAuthIssues(localSudoers())
+	if g := sudoersRSGap(); g != "" {
+		bad = append(bad, g)
+	}
+	if len(bad) > 0 {
 		return fail, strings.Join(bad, ", ")
 	}
 	return pass, ""

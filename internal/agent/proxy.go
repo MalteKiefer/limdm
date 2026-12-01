@@ -104,9 +104,10 @@ func proxyVars(p *api.Proxy) map[string]string {
 }
 
 // applyProxy writes the proxy for login shells, user sessions, apt, dnf4 and
-// dnf5, and the agent's own unit; it sets the variables in the agent's
-// environment too, so pacman, apk, flatpak and every other tool the agent
-// runs inherit them right away. Removing the declaration cleans all up.
+// dnf5, snapd, and the agent's own unit; it sets the variables in the
+// agent's environment too, so every tool the agent runs inherits them right
+// away (package transactions in systemd-run units get them from
+// txUnitArgs). Removing the declaration cleans all up.
 func (a *Agent) applyProxy(p *api.Proxy) error {
 	var profile, envd, unit, apt, dnf, dnfProxy string
 	vars := map[string]string{}
@@ -181,7 +182,7 @@ func (a *Agent) applyProxy(p *api.Proxy) error {
 		}
 		declaredProxy.Store(&q)
 	}
-	return errors.Join(e1, e2, e3, e4, applyProxyDconf(p))
+	return errors.Join(e1, e2, e3, e4, applyProxyDconf(p), applySnapProxy(p))
 }
 
 // GNOME and the browsers that follow its system proxy (Chromium, Firefox

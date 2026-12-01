@@ -42,6 +42,28 @@ func TestLogRateLimitPerSource(t *testing.T) {
 	if bucketKey(line("1000", "sshd", 3)) != "journald uid 1000" || bucketKey(line("0", "sudo", 6)) != reservedBucket || bucketKey(line("0", "x", 4)) != reservedBucket {
 		t.Error("bucket keys")
 	}
+	// setuid tools log with the caller's uid: trusted by the kernel set _EXE
+	exe := func(uid, ident, exe string) *api.LogLine {
+		l := line(uid, ident, 6)
+		l.Fields["_EXE"] = exe
+		return l
+	}
+	for _, tc := range []struct {
+		l    *api.LogLine
+		want string
+	}{
+		{exe("1000", "sudo", "/usr/lib/cargo/bin/sudo"), reservedBucket}, // sudo-rs on Ubuntu
+		{exe("1000", "sudo", "/usr/bin/sudo"), reservedBucket},
+		{exe("1000", "pkexec", "/usr/bin/pkexec"), reservedBucket},
+		{exe("1000", "sudo", "/usr/bin/logger"), "journald uid 1000"}, // logger -t sudo
+		{exe("1000", "sudo", "/home/u/sudo"), "journald uid 1000"},    // an own binary named sudo
+		{exe("1000", "sudo", "/usr/bin/../../home/u/sudo"), "journald uid 1000"},
+		{exe("1000", "gnome-shell", "/usr/bin/gnome-shell"), "journald uid 1000"},
+	} {
+		if got := bucketKey(tc.l); got != tc.want {
+			t.Errorf("bucketKey(%v) = %q", tc.l.Fields, got)
+		}
+	}
 	if r := c.dropReport(); r != "journald uid 1000: 140" || c.dropReport() != "" {
 		t.Errorf("report %q", r)
 	}

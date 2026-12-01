@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -417,10 +418,28 @@ func applySSHCustom(opts map[string]string) error {
 		}
 		return err
 	}
+	// Ubuntu 22.10 and newer listen through ssh.socket: its generator
+	// turns Port and ListenAddress into the socket's addresses at
+	// daemon-reload; sshd holds the old sockets until it restarts too
+	// (KillMode=process keeps the sessions)
+	if sshListenChanged(string(old), content) && unitActive("ssh.socket") {
+		if _, err := sh("systemctl", "daemon-reload"); err != nil {
+			return err
+		}
+		_, err := sh("systemctl", "restart", "ssh.socket", "ssh.service")
+		return err
+	}
 	for _, unit := range []string{"ssh", "sshd"} {
 		_ = svc("reload-or-restart", unit)
 	}
 	return nil
+}
+
+var sshListenOpt = regexp.MustCompile(`(?im)^(port|listenaddress)\s.*$`)
+
+// sshListenChanged: the Port or ListenAddress lines of two sshd drop-ins differ.
+func sshListenChanged(old, cur string) bool {
+	return !slices.Equal(sshListenOpt.FindAllString(old, -1), sshListenOpt.FindAllString(cur, -1))
 }
 
 func applyBanner(b *api.Banner) error {
@@ -521,8 +540,13 @@ func applyNTP(n *api.NTP) error {
 	chrony := "/etc/chrony/sources.d/limdm.sources"
 	if n == nil {
 		_, e1 := writeOrRemove(timesyncd, "", 0o644)
-		_, e2 := writeOrRemove(chrony, "", 0o644)
-		return errors.Join(e1, e2)
+		removed, e2 := writeOrRemove(chrony, "", 0o644)
+		restored, e3 := chronyPools(ubuntuPools, true)
+		var e4 error
+		if (removed || restored) && hasCmd("chronyc") {
+			_, e4 = sh("chronyc", "reload", "sources")
+		}
+		return errors.Join(e1, e2, e3, e4)
 	}
 	switch {
 	case unitActive("systemd-timesyncd"):
@@ -535,17 +559,44 @@ func applyNTP(n *api.NTP) error {
 	case exists("/etc/chrony/sources.d"):
 		var b strings.Builder
 		b.WriteString(managedHeader)
+		// prefer: chrony selects these over DHCP and distribution sources
 		for _, s := range n.Servers {
-			fmt.Fprintf(&b, "server %s iburst\n", s)
+			fmt.Fprintf(&b, "server %s iburst prefer\n", s)
 		}
 		changed, err := writeIfChanged(chrony, b.String(), 0o644)
-		if err != nil || !changed {
+		if err != nil {
+			return err
+		}
+		// Ubuntu's NTS pools are marked prefer too: they stay off while
+		// time servers are declared
+		off, err := chronyPools(ubuntuPools, false)
+		if err != nil || !changed && !off {
 			return err
 		}
 		_, err = sh("chronyc", "reload", "sources")
 		return err
 	}
 	return errors.New("no supported time service (systemd-timesyncd, or chrony with /etc/chrony/sources.d)")
+}
+
+// ubuntuPools is the chrony source file Ubuntu's chrony package keeps with
+// ucf; a variable for tests.
+var ubuntuPools = "/etc/chrony/sources.d/ubuntu-ntp-pools.sources"
+
+// chronyPools switches a chrony source file off by renaming it (chrony
+// reads *.sources only) or back on, and reports whether anything moved. A
+// file the package recreated while switched off wins over the old copy.
+func chronyPools(file string, on bool) (bool, error) {
+	parked := file + ".limdm-off"
+	switch {
+	case !on && exists(file):
+		return true, os.Rename(file, parked)
+	case on && exists(parked) && exists(file):
+		return false, os.Remove(parked)
+	case on && exists(parked):
+		return true, os.Rename(parked, file)
+	}
+	return false, nil
 }
 
 func (a *Agent) applyFlatpak(f *api.Flatpak) error {

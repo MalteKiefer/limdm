@@ -1153,10 +1153,23 @@ func TestPollWait(t *testing.T) {
 }
 
 func TestParseSnapList(t *testing.T) {
-	out := "Name      Version   Rev    Tracking       Publisher   Notes\ncore22    20240111  1122   latest/stable  canonical✓  base\nfirefox   125.0     4173   latest/stable  mozilla*    -\n"
+	out := "Name      Version   Rev    Tracking       Herausgeber   Hinweise\ncore22    20240111  1122   latest/stable  canonical**  base\n" +
+		"firefox   125.0     4173   latest/edge    mozilla*    -\nhello     1.0       7      1/stable/…     someone     -\n"
 	got := parseSnapList(out)
-	if len(got) != 2 || got[0].Notes != "base" || got[1].Name != "firefox" || got[1].Publisher != "mozilla" || got[1].Notes != "" {
+	want := []api.SnapApp{
+		{Name: "core22", Version: "20240111", Revision: "1122", Tracking: "latest/stable", Publisher: "canonical", Validation: "verified", Notes: "base"},
+		{Name: "firefox", Version: "125.0", Revision: "4173", Tracking: "latest/edge", Publisher: "mozilla", Validation: "starred"},
+		{Name: "hello", Version: "1.0", Revision: "7", Tracking: "1/stable/…", Publisher: "someone"},
+	}
+	if !slices.Equal(got, want) {
 		t.Fatalf("%+v", got)
+	}
+	// snap refresh --list: the fourth column is the size
+	if r := parseSnapList("Name Version Rev Size Publisher Notes\nfirefox 161.0-1 9269 290MB mozilla** -\n"); len(r) != 1 || r[0].Version != "161.0-1" || r[0].Revision != "9269" {
+		t.Fatalf("%+v", r)
+	}
+	if r := parseSnapList("All snaps up to date.\n"); r != nil {
+		t.Fatalf("%+v", r)
 	}
 }
 

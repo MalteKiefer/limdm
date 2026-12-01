@@ -144,6 +144,15 @@ msgstr "Este dispositivo fue borrado por TI y se reinicia o se apaga ahora."
 msgid "No Connection to the Server"
 msgstr "Sin conexión con el servidor"
 
+msgid "Status May Be Outdated"
+msgstr "El estado puede estar desactualizado"
+
+msgid "The agent has not reached the server for a long time. Contact IT if this persists."
+msgstr "El agente no ha contactado con el servidor desde hace mucho tiempo. Contacte con TI si continúa."
+
+msgid "the agent is still busy with a running task, the sync follows when it ends"
+msgstr "el agente sigue ocupado con una tarea en curso, la sincronización seguirá al terminar"
+
 msgid "Action Needed"
 msgstr "Acción necesaria"
 

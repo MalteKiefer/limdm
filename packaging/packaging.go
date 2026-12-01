@@ -18,4 +18,6 @@ var (
 	CheckReleaseScript string
 	//go:embed limdm-agent-remove.hook
 	RemoveHook string
+	//go:embed agent-preremove.sh
+	PreRemoveScript string
 )

@@ -319,3 +319,29 @@ func TestCVEManjaroKernel(t *testing.T) {
 		t.Fatalf("matches: %q %v", got, err)
 	}
 }
+
+// Only the running kernel's ABI packages are matched on Debian and Ubuntu.
+func TestOtherKernelABI(t *testing.T) {
+	for _, c := range []struct {
+		name, running string
+		want          bool
+	}{
+		{"linux-modules-7.3.0-9-generic", "7.3.0-11-generic", true},
+		{"linux-headers-7.3.0-9", "7.3.0-11-generic", true},
+		{"linux-image-unsigned-7.3.0-9-generic", "7.3.0-11-generic", true},
+		{"linux-modules-7.3.0-11-generic", "7.3.0-11-generic", false},
+		{"linux-headers-7.3.0-11", "7.3.0-11-generic", false},
+		{"linux-image-6.1.0-18-amd64", "6.1.0-21-amd64", true},
+		{"linux-image-6.12.38+deb13-amd64", "6.12.41+deb13-amd64", true},
+		{"linux-image-6.12.41+deb13-amd64", "6.12.41+deb13-amd64", false},
+		{"linux-libc-dev", "7.3.0-11-generic", false},
+		{"linux-firmware", "7.3.0-11-generic", false},
+		{"linux-image-generic-hwe-24.04", "6.8.0-40-generic", false},
+		{"linux-modules-7.3.0-9-generic", "", false},
+		{"openssl", "7.3.0-11-generic", false},
+	} {
+		if got := otherKernelABI(c.name, c.running); got != c.want {
+			t.Errorf("%s on %s: %v", c.name, c.running, got)
+		}
+	}
+}

@@ -35,6 +35,9 @@ type Logging struct {
 	Units        []string `json:"units,omitempty"`
 	ExcludeUnits []string `json:"exclude_units,omitempty"`
 	MinPriority  string   `json:"min_priority,omitempty"` // emerg ... debug, default info
+	// also the lines of user sessions (uid 1000 and up); off by default for
+	// privacy, the security lines of users (sudo, su, sshd) ship anyway
+	UserJournals bool `json:"user_journals,omitempty"`
 	// containers of Docker and Podman: by name (* as wildcard), label
 	// (key=value) or compose project; without any include all of them
 	Containers        bool     `json:"containers"`

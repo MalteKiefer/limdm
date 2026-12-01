@@ -100,6 +100,7 @@ func (a *Agent) collectDiagnostics() string {
 		{"system errors (previous boot, last 300 lines)", journal("-b", "-1", "-p", "err", "-n", "300"), 40 << 10},
 		{"failed units", []string{"systemctl", "--failed", "--no-pager", "--plain"}, 8 << 10},
 		{"disk space", []string{"df", "-h"}, 16 << 10},
+		{"snap changes", []string{"snap", "changes"}, 8 << 10},
 		// agent state: restarts, a frozen unit, the watchdog timer, the
 		// clock (certificates and TLS fail on a wrong one) and the size of
 		// the state directory and log spool
@@ -120,7 +121,8 @@ func (a *Agent) collectDiagnostics() string {
 	fmt.Fprintf(&b, "\n===== agent state (last cycle) =====\n%s\n", tail(redact(a.cycleState()), 32<<10))
 	// the package manager's own log; and the log shipping state (cursors,
 	// daily volume, dropped lines)
-	for _, f := range []string{"/var/log/pacman.log", "/var/log/dpkg.log", "/var/log/apt/history.log", "/var/log/dnf5.log", "/var/log/dnf.log",
+	for _, f := range []string{"/var/log/pacman.log", "/var/log/dpkg.log", "/var/log/apt/history.log", "/var/log/apt/term.log",
+		"/var/log/unattended-upgrades/unattended-upgrades.log", "/var/log/dnf5.log", "/var/log/dnf.log",
 		"/var/log/zypp/history", "/var/log/apk.log", logDir + "/state.json"} {
 		if s := readTail(f, maxFileSection); s != "" {
 			fmt.Fprintf(&b, "\n===== %s =====\n%s\n", f, redact(s))

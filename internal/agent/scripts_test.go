@@ -13,7 +13,8 @@ func TestRunScriptResult(t *testing.T) {
 	t.Cleanup(func() { scriptDir = old })
 	scriptDir = t.TempDir()
 	res, err := runScript("echo \"hello $TARGET\"\necho oops >&2\nexit 3\n", map[string]string{"TARGET": "world; rm -rf /"}, 1)
-	if err == nil || res.ExitCode != 3 || strings.TrimSpace(res.Stdout) != "hello world; rm -rf /" || strings.TrimSpace(res.Stderr) != "oops" {
+	if err == nil || res.ExitCode != 3 || strings.TrimSpace(res.Stdout) != "hello world; rm -rf /" || !strings.HasPrefix(res.Stderr, "oops\n") { // a hint follows where /bin/sh is not bash
+
 		t.Fatalf("%v %+v", err, res)
 	}
 	if res.End.Before(res.Start) {

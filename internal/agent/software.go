@@ -27,10 +27,25 @@ func snapInventory() []api.SnapApp {
 	if err != nil {
 		return nil
 	}
-	return parseSnapList(out)
+	snaps := parseSnapList(out)
+	// pending refreshes ask the store: a failure (offline) leaves them empty
+	if out, err := run(30*time.Second, "snap", "refresh", "--list", "--unicode=never", "--color=never"); err == nil {
+		pending := parseSnapList(out)
+		for i := range snaps {
+			for _, p := range pending {
+				if p.Name == snaps[i].Name {
+					snaps[i].RefreshVersion, snaps[i].RefreshRevision = p.Version, p.Revision
+				}
+			}
+		}
+	}
+	return snaps
 }
 
-// parseSnapList reads "Name Version Rev Tracking Publisher Notes".
+// parseSnapList reads "Name Version Rev Tracking Publisher Notes" of snap
+// list and "Name Version Rev Size Publisher Notes" of snap refresh --list
+// (the header is localized and skipped). Under --unicode=never a verified
+// publisher ends in "**", a starred one in "*".
 func parseSnapList(out string) []api.SnapApp {
 	var res []api.SnapApp
 	for i, l := range strings.Split(strings.TrimSpace(out), "\n") {
@@ -38,7 +53,13 @@ func parseSnapList(out string) []api.SnapApp {
 		if i == 0 || len(f) < 5 {
 			continue
 		}
-		s := api.SnapApp{Name: f[0], Version: f[1], Publisher: strings.TrimSuffix(f[4], "*")}
+		s := api.SnapApp{Name: f[0], Version: f[1], Revision: f[2], Tracking: f[3], Publisher: strings.TrimRight(f[4], "*✓✪")}
+		switch {
+		case strings.HasSuffix(f[4], "**"), strings.HasSuffix(f[4], "✓"):
+			s.Validation = "verified"
+		case strings.HasSuffix(f[4], "*"), strings.HasSuffix(f[4], "✪"):
+			s.Validation = "starred"
+		}
 		if len(f) > 5 && f[5] != "-" {
 			s.Notes = f[5]
 		}

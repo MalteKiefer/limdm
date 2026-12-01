@@ -47,20 +47,25 @@ func TestLogKeepMasksLikeDiagnostics(t *testing.T) {
 	}
 }
 
-// A journal line counts as LiMDM's own only when root wrote it: any user
-// can tag a line limdm-agent with logger.
+// A journal line counts as LiMDM's own only when the agent binary wrote it
+// as root: any user can tag a line limdm-agent with logger, and scripts
+// and support shells run in limdm units but must ship.
 func TestOwnLineTrustsUID(t *testing.T) {
-	j := func(unit, ident, uid string) api.LogLine {
-		return api.LogLine{Source: api.LogSourceJournald, Unit: unit, Fields: map[string]string{"SYSLOG_IDENTIFIER": ident, "_UID": uid}}
+	j := func(unit, ident, uid, exe string) api.LogLine {
+		return api.LogLine{Source: api.LogSourceJournald, Unit: unit, Fields: map[string]string{"SYSLOG_IDENTIFIER": ident, "_UID": uid, "_EXE": exe}}
 	}
 	for _, tc := range []struct {
 		l    api.LogLine
 		want bool
 	}{
-		{j("limdm-agent.service", "limdm-agent", "0"), true},
-		{j("limdm-agent", "limdm-agent", "1000"), false},     // logger -t limdm-agent as a user
-		{j("session-3.scope", "limdm-agent", "1000"), false}, // same, inside a login session
-		{j("sshd.service", "sshd", "0"), false},
+		{j("limdm-agent.service", "limdm-agent", "0", "/usr/bin/limdm-agent"), true},
+		{j("limdm-agent.service", "limdm-agent", "0", "/usr/bin/limdm-agent (deleted)"), true}, // after an update
+		{j("limdm-agent", "limdm-agent", "1000", "/usr/bin/logger"), false},                    // logger -t limdm-agent as a user
+		{j("session-3.scope", "limdm-agent", "1000", "/usr/bin/logger"), false},                // same, inside a login session
+		{j("limdm-agent.service", "useradd", "0", "/usr/sbin/useradd"), false},                 // a remote script
+		{j("limdm-agent.service", "limdm-agent", "0", "/usr/bin/systemd-cat"), false},          // a script tagging its output
+		{j("limdm-shell-ab12.scope", "runuser", "0", "/usr/sbin/runuser"), false},              // the support shell
+		{j("sshd.service", "sshd", "0", "/usr/sbin/sshd"), false},
 		{api.LogLine{Source: api.LogSourceFile, Unit: "/var/log/limdm/agent.log"}, true},
 	} {
 		if got := ownLine(tc.l); got != tc.want {
@@ -154,7 +159,7 @@ func TestJournaldStorageAllDirs(t *testing.T) {
 }
 
 func TestSudoLimdmContentNoWrap(t *testing.T) {
-	if !sudoNoWrap.MatchString(sudoLimdmContent) || !sudoUsePTY.MatchString(sudoLimdmContent) || !sudoLogfile.MatchString(sudoLimdmContent) {
+	if !sudoNoWrap.MatchString(sudoLimdmFor(false)) || !sudoUsePTY.MatchString(sudoLimdmFor(false)) || !sudoLogfile.MatchString(sudoLimdmFor(false)) {
 		t.Fatal("managed sudoers file incomplete")
 	}
 	if sudoNoWrap.MatchString(managedHeader + "Defaults use_pty\nDefaults logfile=\"/var/log/sudo.log\"\n") {

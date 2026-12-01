@@ -201,39 +201,10 @@ func sudoersMentions(name string, groups ...string) []string {
 	return files
 }
 
-// sudoersAll lists the sudoers files sudo reads: the main file (openSUSE
-// may keep it in /usr/etc), what it includes, and /etc/sudoers.d.
+// sudoersAll lists the sudoers files any sudo may read: the main files
+// (sudoersMains), what they include, and /etc/sudoers.d.
 func sudoersAll() []string {
-	var out []string
-	var walk func(f string, depth int)
-	walk = func(f string, depth int) {
-		if depth > 8 || slices.Contains(out, f) || !exists(f) {
-			return
-		}
-		out = append(out, f)
-		files, dirs := sudoersIncludes(readFile(f), f)
-		for _, d := range dirs {
-			m, _ := filepath.Glob(filepath.Join(d, "*"))
-			for _, g := range m {
-				// sudo skips names with a dot or ending in ~
-				if b := filepath.Base(g); !strings.Contains(b, ".") && !strings.HasSuffix(b, "~") {
-					files = append(files, g)
-				}
-			}
-		}
-		for _, inc := range files {
-			walk(inc, depth+1)
-		}
-	}
-	main := "/etc/sudoers"
-	if !exists(main) && exists("/usr/etc/sudoers") {
-		main = "/usr/etc/sudoers"
-	}
-	walk(main, 0)
-	for _, f := range sudoersFiles() {
-		walk(f, 1)
-	}
-	return out
+	return sudoersWalk(append(sudoersMains(), sudoersFiles()...)...)
 }
 
 // sudoersIncludes are the files (@include, #include) and directories

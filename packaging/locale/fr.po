@@ -144,6 +144,15 @@ msgstr "Cet appareil a été effacé par le service informatique et redémarre o
 msgid "No Connection to the Server"
 msgstr "Aucune connexion au serveur"
 
+msgid "Status May Be Outdated"
+msgstr "L'état est peut-être obsolète"
+
+msgid "The agent has not reached the server for a long time. Contact IT if this persists."
+msgstr "L'agent n'a pas joint le serveur depuis longtemps. Contactez le service informatique si cela persiste."
+
+msgid "the agent is still busy with a running task, the sync follows when it ends"
+msgstr "l'agent est encore occupé par une tâche en cours, la synchronisation suivra ensuite"
+
 msgid "Action Needed"
 msgstr "Action requise"
 

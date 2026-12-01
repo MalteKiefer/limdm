@@ -805,6 +805,15 @@ func (h *host) removeGuard(pkgs, confirmed []string) ([]string, error) {
 func (h *host) upgrade(securityOnly bool) (string, error) {
 	h.pkgMu.Lock()
 	defer h.pkgMu.Unlock()
+	out, err := h.upgradeLocked(securityOnly)
+	if err == nil && securityOnly {
+		more, oerr := h.upgradeOsqueryLocked()
+		out, err = out+more, oerr
+	}
+	return out, err
+}
+
+func (h *host) upgradeLocked(securityOnly bool) (string, error) {
 	h.pending = pendingCache{}
 	switch h.family { // rolling releases have no separate security channel: always everything
 	case "arch":
@@ -967,7 +976,8 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 		MachineID: readTrim("/etc/machine-id"), OSID: h.ID, OSVersion: h.Version, OSName: h.Name,
 		OSLike: h.Like, OSBaseCodename: h.BaseCodename,
 		Kernel: readTrim("/proc/sys/kernel/osrelease"), Arch: runtime.GOARCH,
-		Vendor: cleanDMI(readTrim("/sys/class/dmi/id/sys_vendor")), Model: cleanDMI(readTrim("/sys/class/dmi/id/product_name")),
+		Vendor: cleanDMI(readTrim("/sys/class/dmi/id/sys_vendor")),
+		Model:  dmiModel(readTrim("/sys/class/dmi/id/sys_vendor"), readTrim("/sys/class/dmi/id/product_name"), readTrim("/sys/class/dmi/id/product_version")),
 		Serial: cleanDMI(readTrim("/sys/class/dmi/id/product_serial")),
 	}
 	if inv.Model == "" { // ARM boards (Raspberry Pi …) describe themselves in the device tree
@@ -978,6 +988,7 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 	}
 	inv.Hostname, _ = os.Hostname()
 	inv.OSProduct, inv.Proxmox = proxmoxInventory()
+	inv.UbuntuPro = ubuntuPro() // ubuntu_pro.go
 	sc := bufio.NewScanner(strings.NewReader(readFile("/proc/cpuinfo")))
 	for sc.Scan() { // x86 has "model name"; ARM kernels "Hardware", "Model" or "CPU part"
 		if k, v, ok := strings.Cut(sc.Text(), ":"); ok {

@@ -50,10 +50,30 @@ release_access() {
         done
     fi
 }
-release=/var/lib/limdm/uninstall-allowed
-if [ ! -f /etc/limdm/device.pem ] || { [ -f /var/lib/limdm/retired ] && limdm-agent retired-release >/dev/null 2>&1; }; then
+# the distribution's own updates must not stay off without LiMDM
+# ("limdm-agent release" does the same; this covers a failed release):
+# unattended-upgrades runs daily again, snapd drops LiMDM's hold or timer
+release_updates() {
+    rm -f /etc/apt/apt.conf.d/99-limdm-no-auto-upgrade
+    command -v snap >/dev/null 2>&1 && [ -f /var/lib/limdm/state.json ] || return 0
+    if grep -q '"snap_refresh":"hold"' /var/lib/limdm/state.json; then
+        snap refresh --unhold >/dev/null 2>&1 || true
+    elif grep -q '"snap_refresh":"timer=' /var/lib/limdm/state.json; then
+        snap unset system refresh.timer >/dev/null 2>&1 || true
+    fi
+}
+# the agent checks the release: the signed console command, not a file date;
+# an enrolled device whose key was moved away still needs it
+check=1
+if command -v limdm-agent >/dev/null 2>&1; then
+    check=0
+    limdm-agent removal-check >/dev/null 2>&1 || check=$?
+elif ! [ -f /etc/limdm/device.pem ] && ! [ -f /etc/limdm/agent.json ]; then
+    check=0
+fi
+if [ "$check" -eq 0 ]; then
     : # never enrolled, or retired by IT: no release needed, no server to tell
-elif [ ! -f "$release" ] || [ $(( $(date +%s) - $(stat -c %Y "$release") )) -gt 3600 ]; then
+elif [ "$check" -ne 3 ]; then
     limdm-agent tamper-report "package removal attempted without release from the console" >/dev/null 2>&1 || true
     if command -v pacman >/dev/null 2>&1; then
         # pacman ignores the exit code of this hook; limdm-agent-remove.hook
@@ -74,6 +94,7 @@ if ! [ -d /run/systemd/system ] && command -v rc-service >/dev/null 2>&1; then
     LIMDM_PACKAGE_RELEASE=1 limdm-agent release || true
     restore_pam
     release_access
+    release_updates
     rm -f /var/lib/limdm/pam.installed
     exit 0
 fi
@@ -106,4 +127,5 @@ if [ -f /var/lib/limdm/authselect.prev ] && command -v authselect >/dev/null 2>&
 fi
 restore_pam
 release_access
+release_updates
 rm -f /var/lib/limdm/pam.installed
