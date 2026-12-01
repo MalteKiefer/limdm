@@ -74,6 +74,9 @@ export const de = {
   'vulns.empty.action': 'CVE Daten einschalten',
   'vulns.clean.title': 'Keine bekannten Schwachstellen',
   'vulns.clean.body': 'Kein Gerät meldet ein Paket mit einer bekannten, behobenen CVE.',
+  'vulns.noData.title': 'Geräte ohne aktuelle CVE Daten: {count}',
+  'vulns.noData.body':
+    'Der Feed ihrer Distribution ist ausgeschaltet, noch nicht geladen oder älter als 7 Tage. Diese Geräte zeigen keine Funde, ohne geprüft zu sein: {hosts}',
   'vulns.detail.severity': 'Schweregrad',
   'vulns.detail.cvss': 'CVSS Basiswert',
   'vulns.detail.vector': 'CVSS Vektor',
@@ -193,6 +196,9 @@ export const en: Record<keyof typeof de, Msg> = {
   'vulns.empty.action': 'Switch on CVE data',
   'vulns.clean.title': 'No known vulnerabilities',
   'vulns.clean.body': 'No device reports a package with a known, fixed CVE.',
+  'vulns.noData.title': 'Devices without current CVE data: {count}',
+  'vulns.noData.body':
+    'The feed of their distribution is switched off, not imported yet or older than 7 days. These devices show no findings without being checked: {hosts}',
   'vulns.detail.severity': 'Severity',
   'vulns.detail.cvss': 'CVSS base score',
   'vulns.detail.vector': 'CVSS vector',

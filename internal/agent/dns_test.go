@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"net"
 	"os"
 	"testing"
@@ -18,6 +19,16 @@ func TestParseDoH(t *testing.T) {
 	}
 	if _, _, err := parseDoH([]byte(`{"Status":3}`)); err == nil {
 		t.Fatal("NXDOMAIN accepted")
+	}
+}
+
+// Only a failed name resolution falls back to the public resolvers, not a
+// server that refuses or does not answer.
+func TestResolveFailed(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: os.NewSyscallError("connect", errors.New("connection refused"))}
+	notFound := &net.OpError{Op: "dial", Net: "tcp", Err: &net.DNSError{Err: "no such host", Name: "mdm.example.com", IsNotFound: true}}
+	if resolveFailed(refused) || resolveFailed(context.DeadlineExceeded) || !resolveFailed(notFound) {
+		t.Fatal("resolveFailed")
 	}
 }
 

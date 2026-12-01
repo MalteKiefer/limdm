@@ -49,7 +49,8 @@ type logState struct {
 	Files      map[string]fileCursor `json:"files,omitempty"`
 	Day        string                `json:"day,omitempty"`
 	DayBytes   int64                 `json:"day_bytes,omitempty"`
-	UserBytes  int64                 `json:"user_bytes,omitempty"` // of DayBytes: lines of non root users
+	UserBytes  int64                 `json:"user_bytes,omitempty"`     // of DayBytes: lines of non root users
+	UserSec    int64                 `json:"user_sec_bytes,omitempty"` // of DayBytes: security lines of non root users
 	Dropped    int64                 `json:"dropped,omitempty"`
 }
 
@@ -66,6 +67,7 @@ type logCollector struct {
 	include  []*regexp.Regexp
 	exclude  []*regexp.Regexp
 	mask     []maskRule
+	noNet    bool // privacy.network_info off: network locations masked
 	st       logState
 	buckets  map[string]*logBucket // rate limit per source (logs_limit.go)
 	window   time.Duration         // burst of the current pass
@@ -168,7 +170,7 @@ func (c *logCollector) keep(l *api.LogLine) bool {
 	rate, mb, _, _ := c.cfg.Limits()
 	now := c.now()
 	if day := now.UTC().Format(time.DateOnly); day != c.st.Day {
-		c.st.Day, c.st.DayBytes, c.st.UserBytes = day, 0, 0
+		c.st.Day, c.st.DayBytes, c.st.UserBytes, c.st.UserSec = day, 0, 0, 0
 	}
 	if len(l.Message) > api.LogMessageBytes {
 		l.Message = truncate(l.Message, api.LogMessageBytes)
@@ -182,7 +184,10 @@ func (c *logCollector) keep(l *api.LogLine) bool {
 	user := strings.HasPrefix(key, userBucket)
 	// lines of non root users may fill at most half of the daily quota, so
 	// a user flooding logger cannot stop file, container and root lines
-	overQuota := key != reservedBucket && (c.st.DayBytes+size > quota || (user && c.st.UserBytes+size > quota/2))
+	// their sudo and su lines get their own quarter, past the daily quota
+	userSec := strings.HasPrefix(key, userSecurityBucket)
+	overQuota := (userSec && c.st.UserSec+size > quota/4) ||
+		(!userSec && key != reservedBucket && (c.st.DayBytes+size > quota || (user && c.st.UserBytes+size > quota/2)))
 	if overQuota || !c.take(key, rate, now) {
 		c.st.Dropped++
 		if c.dropBy == nil {
@@ -195,9 +200,18 @@ func (c *logCollector) keep(l *api.LogLine) bool {
 	if user {
 		c.st.UserBytes += size
 	}
+	if userSec {
+		c.st.UserSec += size
+	}
 	l.Message = c.maskText(l.Message)
 	for k, v := range l.Fields {
 		l.Fields[k] = c.maskText(v)
+	}
+	if c.noNet { // logs_privacy.go
+		l.Message = maskNetwork(l.Message, key != reservedBucket)
+		for k, v := range l.Fields {
+			l.Fields[k] = maskNetwork(v, key != reservedBucket)
+		}
 	}
 	return true
 }
@@ -438,7 +452,9 @@ func (a *Agent) logLoop(ctx context.Context) {
 		case <-time.After(wait):
 		}
 		wait = logEvery
-		cfg := a.policy().Extra.Logging
+		pol := a.policy()
+		cfg := pol.Extra.Logging
+		c.noNet = !pol.Privacy.NetworkInfo
 		if cfg == nil || !cfg.Enabled || a.retired.Load() {
 			c.reset()
 			continue
@@ -451,8 +467,12 @@ func (a *Agent) logLoop(ctx context.Context) {
 			a.log.Warn("log collection", "err", err)
 			continue
 		}
-		if err := c.collect(); err != nil {
-			a.log.Warn("log collection", "err", err)
+		var cerr error
+		if perr := a.survive("log collection", func() { cerr = c.collect() }); perr != nil {
+			cerr = perr
+		}
+		if cerr != nil {
+			a.log.Warn("log collection", "err", cerr)
 		}
 		if time.Since(dropReported) >= time.Hour { // per source, at most hourly
 			if r := c.dropReport(); r != "" {

@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 )
 
 // tcp+tls verifies the collector against the configured CA and frames the
@@ -76,11 +77,11 @@ func TestDeviceEventsCommitOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	slow := &auditTx{Tx: mustBegin(t, db)}
-	if _, err := s.storeEvents(ctx, slow, "d1", []string{"slow event"}); err != nil {
+	if _, err := s.storeEvents(ctx, slow, "d1", []string{"slow event"}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	fast := &auditTx{Tx: mustBegin(t, db)}
-	if _, err := s.storeEvents(ctx, fast, "d2", []string{"fast event"}); err != nil {
+	if _, err := s.storeEvents(ctx, fast, "d2", []string{"fast event"}, time.Time{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := fast.Commit(ctx); err != nil {

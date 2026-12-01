@@ -105,12 +105,12 @@ func TestFilesRejectsDangerousTargets(t *testing.T) {
 
 func TestPrivacyDefault(t *testing.T) {
 	p, _ := Compose(nil)
-	if !p.Privacy.NetworkInfo || !p.Privacy.LoggedInUsers {
-		t.Fatal("without a privacy declaration everything is collected")
+	if p.Privacy.NetworkInfo || p.Privacy.LoggedInUsers {
+		t.Fatal("without a privacy declaration nothing personal is collected")
 	}
-	p, _ = Compose([]Declaration{{Identifier: "p", Type: TypePrivacy, Payload: []byte(`{"network_info":false}`)}})
-	if p.Privacy.NetworkInfo || !p.Privacy.LoggedInUsers {
-		t.Fatalf("declaration switches only network_info off: %+v", p.Privacy)
+	p, _ = Compose([]Declaration{{Identifier: "p", Type: TypePrivacy, Payload: []byte(`{"network_info":true}`)}})
+	if !p.Privacy.NetworkInfo || p.Privacy.LoggedInUsers {
+		t.Fatalf("declaration switches only network_info on: %+v", p.Privacy)
 	}
 }
 
@@ -205,13 +205,13 @@ func TestUserAndSoftwareCommands(t *testing.T) {
 		}
 	}
 	for _, r := range []SoftwareRemove{{Kind: "package", Name: "vlc"}, {Kind: "snap", Name: "firefox"}, {Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "system"},
-		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "anna"}, {Kind: "appimage", Name: "/home/anna/Applications/Obsidian.AppImage"},
+		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "anna"}, {Kind: "appimage", Name: "/home/anna/Applications/Obsidian.AppImage"}, {Kind: "appimage", Name: "~/Obsidian.AppImage"}, {Kind: "appimage", Name: "/var/home/anna/x.AppImage"},
 		{Kind: "package", Name: "evince", Also: []string{"gnome-core", "libevince4"}}} {
 		if err := r.Validate(); err != nil {
 			t.Errorf("%+v: %v", r, err)
 		}
 	}
-	for _, r := range []SoftwareRemove{{Kind: "package", Name: "-rf /"}, {Kind: "appimage", Name: "/etc/passwd"}, {Kind: "appimage", Name: "/home/anna/../../etc/x.AppImage"},
+	for _, r := range []SoftwareRemove{{Kind: "package", Name: "-rf /"}, {Kind: "appimage", Name: "/etc/passwd"}, {Kind: "appimage", Name: "/home/anna/../../etc/x.AppImage"}, {Kind: "appimage", Name: "~/a/x.AppImage"},
 		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "../root"}, {Kind: "rpm", Name: "vlc"},
 		{Kind: "package", Name: "evince", Also: []string{"-y"}}, {Kind: "snap", Name: "firefox", Also: []string{"x"}}} {
 		if r.Validate() == nil {

@@ -161,6 +161,7 @@ type Agent struct {
 	sentFwHash                  string    // firewall inventory (firewall_inventory.go)
 	failedUpdate                string    // release version whose update already failed, reported once
 	busy                        backoff   // the server asked to come back later (503, 429)
+	downloadBusy                backoff   // the download limiter asked to come back later: delays the next update download only
 	checkinFailures             int       // failed check ins in a row (checkinWait)
 	osqueryTried                time.Time // last osquery install attempt
 	syncNow                     bool
@@ -560,24 +561,12 @@ func forgetServerState() error {
 }
 
 func New(log *slog.Logger) (*Agent, error) {
-	var cfg Config
-	b, err := os.ReadFile(configFile)
-	if err != nil {
+	if _, err := os.Stat(configFile); err != nil {
 		return nil, fmt.Errorf("not enrolled (%w); run: limdm-agent enroll --server URL --fingerprint FP --token TOKEN", err)
 	}
-	if err := json.Unmarshal(b, &cfg); err != nil {
-		return nil, err
-	}
-	if err := validServerURL(cfg.Server); err != nil {
-		return nil, err
-	}
-	caPEM, err := os.ReadFile(caFile)
-	if err != nil {
-		return nil, err
-	}
-	tc, err := pinnedTLS(caPEM, cfg.Server)
-	if err != nil {
-		return nil, err
+	cfg, tc, cfgErr := loadConfigBackup(log, configFile, caFile)
+	if cfg == nil {
+		return nil, cfgErr
 	}
 	h, err := detectHost()
 	if err != nil {
@@ -586,9 +575,12 @@ func New(log *slog.Logger) (*Agent, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	a := &Agent{cfg: cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1),
+	a := &Agent{cfg: *cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1),
 		pollNow: make(chan struct{}, 1)}
 	a.state = loadState(log, stateFile, stateBackup)
+	if cfgErr != nil {
+		a.event("agent configuration unusable, running from its backup: %v", cfgErr)
+	}
 	a.clockSkew.Store(int64(a.state.ClockSkew)) // command age checks right after a restart
 	// enrolled again (other server, new device ID): the previous server's
 	// command key, command IDs and unsent results do not apply any more.
@@ -705,7 +697,7 @@ func (a *Agent) event(format string, args ...any) {
 	if repeat {
 		return
 	}
-	a.addEvent(now.UTC().Format(time.RFC3339) + " " + msg)
+	a.addEvent(a.serverNow().UTC().Format(time.RFC3339) + " " + msg) // the server keys retention and order on it
 }
 
 // addEvent queues one line for the next check in (bounded while offline).
@@ -803,7 +795,7 @@ func (a *Agent) Run(ctx context.Context) error {
 			}
 			continue
 		}
-		a.cycle(ctx, quick)
+		_ = a.survive("cycle", func() { a.cycle(ctx, quick) })
 		// a quick check in that ran commands reports their results at once
 		if quick && a.checkinFailures == 0 && len(a.state.Results) > 0 {
 			continue
@@ -954,13 +946,15 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	if quick {
 		status = *a.lastStatus
 	} else {
+		a.clampFutureTimes(time.Now())
 		status = a.collectStatus(ctx)
 		a.lastStatus, a.lastFullAt = &status, time.Now()
 	}
 	statusHash := statusHashOf(status)
 	req := api.CheckinRequest{AgentVersion: Version, Arch: runtime.GOARCH, DeclarationsToken: a.state.DeclToken,
 		StatusHash: statusHash, Results: a.state.Results, Events: a.pendingEvents(), Metrics: metrics(), BrandingHash: a.state.BrandingHash,
-		UpdateResult: a.state.UpdateResult, ScriptResults: a.state.ScriptResults, CommandKey: a.state.CommandKey}
+		UpdateResult: a.state.UpdateResult, ScriptResults: a.state.ScriptResults, CommandKey: a.state.CommandKey, Proxied: proxiedTo(a.cfg.Server)}
+	req.Results = resultsBatch(req.Results)
 	if b, err := os.ReadFile(caFile); err == nil {
 		sum := sha256.Sum256(b)
 		req.CAHash = hex.EncodeToString(sum[:])
@@ -976,7 +970,7 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	a.evMu.Unlock()
 	// an invalid key would make the server reject every check in
 	a.state.PendingKeys = slices.DeleteFunc(a.state.PendingKeys, func(k pendingKey) bool { return !k.Valid() })
-	sentKeys := slices.Clone(a.state.PendingKeys)
+	sentKeys := slices.Clone(a.state.PendingKeys[:min(len(a.state.PendingKeys), maxSentKeys)])
 	for _, k := range sentKeys {
 		req.RecoveryKeys = append(req.RecoveryKeys, k.RecoveryKey)
 	}
@@ -1013,6 +1007,9 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 		if errors.Is(err, errRejected) {
 			a.renewRejected(ctx)
 		}
+		if errors.Is(err, errMalformed) {
+			a.quarantineCheckin(req, err)
+		}
 		a.log.Error("checkin failed, enforcing stored declarations", "err", err)
 		a.lastError = err.Error()
 		a.enforceOffline(false)
@@ -1027,22 +1024,10 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	a.lastCheckin, a.lastError = &now, ""
 	a.enforceOffline(true)
 	a.publishDesktop() // contact and offline lock state, before commands and updates run
-	// drop only what was sent: entries added meanwhile (unlock events, desktop) stay
-	a.state.Results = a.state.Results[len(req.Results):]
+	a.dropSent(req)
 	if len(a.state.Results) == 0 && exists(wipedFile) {
 		a.wipeSent.Store(true)
 	}
-	a.state.ScriptResults = a.state.ScriptResults[len(req.ScriptResults):]
-	a.evMu.Lock()
-	// by content, not by count: a full queue drops its oldest routine line
-	// while the check in runs, so the sent lines are no longer a prefix
-	for _, sent := range req.Events {
-		if i := slices.Index(a.state.Events, sent); i >= 0 {
-			a.state.Events = slices.Delete(a.state.Events, i, i+1)
-		}
-	}
-	a.state.AppRequests = a.state.AppRequests[len(req.AppRequests):]
-	a.evMu.Unlock()
 	if len(sentKeys) > 0 {
 		a.escrowConfirmed(sentKeys)
 	}
@@ -1105,10 +1090,12 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	}
 	a.renewNow, a.renewNetNow = a.renewNow || resp.RenewCert, a.renewNetNow || resp.RenewNetworkCert
 	a.runCommands(resp.Commands)
-	if u := resp.AgentUpdate; u != nil && u.Version != a.failedUpdate {
+	// full download slots say nothing about check ins: the poll and the
+	// check in (lock, wipe) keep their pace, only the download waits
+	if u := resp.AgentUpdate; u != nil && u.Version != a.failedUpdate && a.downloadBusy.wait(0) <= 0 {
 		var busy busyError
 		if err := a.installUpdate(ctx, *u); errors.As(err, &busy) {
-			a.busy.note(err) // the server limits parallel downloads: offered again later
+			a.downloadBusy.note(err) // the server limits parallel downloads: offered again later
 			a.log.Info("agent update deferred", "version", u.Version, "err", err)
 		} else if err != nil {
 			a.event("agent update to %s failed: %v", u.Version, err)
@@ -1384,10 +1371,13 @@ func (a *Agent) post(ctx context.Context, path string, in, out any) error {
 			return err
 		}
 		if resp.StatusCode == http.StatusGone {
-			return fmt.Errorf("%w: %w", errRetired, apiError(path, resp))
+			return fmt.Errorf("%w: %w", retiredError{resp.Header.Get(api.RetiredHeader)}, apiError(path, resp))
 		}
 		if resp.StatusCode == http.StatusUnauthorized {
 			return fmt.Errorf("%w: %w", errRejected, apiError(path, resp))
+		}
+		if resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusRequestEntityTooLarge {
+			return fmt.Errorf("%w: %w", errMalformed, apiError(path, resp))
 		}
 		return apiError(path, resp)
 	}
@@ -1776,9 +1766,9 @@ func (a *Agent) runCommands(cmds []api.Command) {
 			(!slowCommand(c.Type) || !a.slowRepeat(c)) {
 			// recorded with its creation time (older states: the run time),
 			// so a reused ID after a database restore is a new command
-			// ran before, but its result never arrived (for example a reboot "now")
+			// started before, but its result never arrived
 			if !slowCommand(c.Type) && !slices.ContainsFunc(a.state.Results, func(r api.CommandResult) bool { return r.ID == c.ID }) {
-				a.state.Results = append(a.state.Results, api.CommandResult{ID: c.ID, OK: true, Output: "executed; the device restarted before the result was sent"})
+				a.state.Results = append(a.state.Results, interruptedResult(c))
 			}
 			continue
 		}
@@ -1787,7 +1777,16 @@ func (a *Agent) runCommands(cmds []api.Command) {
 		if c.CreatedAt.IsZero() {
 			a.state.DoneCommands[c.ID] = time.Now()
 		}
-		a.saveState()
+		if err := saveMarker(a); err != nil {
+			a.log.Error("save state", "err", err)
+			if replayUnsafe(c.Type) {
+				// the marker lives only in memory: after a restart the
+				// command would run again (a reboot loop on a read-only /var)
+				a.event("command %d (%s) refused: %v", c.ID, c.Type, fmt.Errorf("state not saved: %w", err))
+				a.state.Results = append(a.state.Results, api.CommandResult{ID: c.ID, Output: "not executed: state not persisted (disk full or read-only): " + err.Error()})
+				continue
+			}
+		}
 		if err := a.verifyCommand(c); err != nil {
 			a.event("command %d (%s) refused: %v", c.ID, c.Type, err)
 			a.state.Results = append(a.state.Results, api.CommandResult{ID: c.ID, Output: "not executed: " + err.Error()})
@@ -1800,7 +1799,8 @@ func (a *Agent) runCommands(cmds []api.Command) {
 		if slowCommand(c.Type) {
 			run = a.runSlow // no worker or a full queue
 		}
-		a.recordResult(c.Type, run(c), time.Now().Round(0))
+		a.recordResult(c.Type, a.runSafe(run, c), time.Now().Round(0))
+		a.saveState() // a result in the state means it finished (interruptedResult)
 		a.syncNow = true
 		a.publishDesktop() // lock, unlock, lost, message: the tray shows it now, not at the end of the cycle
 		if c.Type == "workload_action" {

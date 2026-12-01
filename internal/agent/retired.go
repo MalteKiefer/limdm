@@ -14,7 +14,9 @@ import (
 const retiredMarker = stateDir + "/retired"
 
 // retiredRelease: IT retired this device, so removing the agent needs no
-// console release. The marker alone does not count: the state must say so.
+// console release. The marker alone does not count: the state must say so,
+// and the marker must hold the server's signed retirement (retiredError),
+// which a retired flag written into the state by hand lacks.
 // RetiredRelease is retiredRelease for the package scripts: a marker the
 // state does not back is someone's attempt to skip the console release, and
 // IT hears about it.
@@ -23,13 +25,17 @@ func RetiredRelease() bool {
 		return true
 	}
 	if exists(retiredMarker) {
-		_ = TamperReportWait("retired marker without a retired state: package removal without release attempted", 30*time.Second)
+		_ = TamperReportWait("retired marker without a retired state or signed retirement: package removal without release attempted", 30*time.Second)
 	}
 	return false
 }
 
 func retiredRelease() bool {
-	return exists(retiredMarker) && stateRetired(readFile(stateFile))
+	if !exists(retiredMarker) {
+		return false
+	}
+	state := readFile(stateFile)
+	return stateRetired(state) && retiredProofValid(readFile(retiredMarker), state, markedDeviceID(), time.Now())
 }
 
 // stateRetired reads the retired flag of a saved state.

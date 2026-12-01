@@ -91,7 +91,8 @@ func missingPackages(family string, desktopPresent, kde bool, has func(string) b
 	return pkgs
 }
 
-// ensureDependencies installs missing tools, at most once a day.
+// ensureDependencies installs missing tools, at most once a day (hourly
+// after a failure).
 func (a *Agent) ensureDependencies() {
 	if time.Since(depsChecked) < 24*time.Hour {
 		return
@@ -104,6 +105,8 @@ func (a *Agent) ensureDependencies() {
 	}
 	if err := a.host.install(pkgs...); err != nil {
 		a.event("installing missing tools %v failed: %v", pkgs, err)
+		// no network at boot or a busy package manager: again in an hour
+		depsChecked = time.Now().Add(-23 * time.Hour)
 		return
 	}
 	a.event("installed missing tools %v", pkgs)

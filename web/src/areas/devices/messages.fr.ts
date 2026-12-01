@@ -481,7 +481,7 @@ export default {
   'devices.inv.removable': 'support amovible',
   'devices.inv.usage': 'Utilisation',
   'devices.inv.usageVal': '{used} sur {size} Go',
-  'devices.net.noInfo': 'Aucune adresse signalée. Un élément de confidentialité avec network_info à false les désactive.',
+  'devices.net.noInfo': 'Aucune adresse signalée. L’agent ne les remonte que si un élément de confidentialité met network_info à true.',
   'devices.net.public': 'Adresse publique',
   'devices.net.publicSub': 'Adresse de la dernière synchronisation, telle que vue par le serveur',
   'devices.net.address': 'Adresse',

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"os"
@@ -16,8 +17,12 @@ import (
 )
 
 // Tray icon (StatusNotifierItem over D-Bus): sway with waybar, KDE Plasma,
-// Xfce, Cinnamon, Ubuntu's GNOME and GNOME with the AppIndicator extension
-// show it. Without a tray host the helper still runs its reminders.
+// Xfce, Cinnamon, and GNOME (Ubuntu's included) while the AppIndicator
+// extension is enabled show it. Without a tray host the helper still runs
+// its reminders.
+
+// desktopEntryHint ties notifications to limdm.desktop.
+const desktopEntryHint = "--hint=string:desktop-entry:limdm"
 
 type tray struct {
 	header, status, checkin                                 *systray.MenuItem
@@ -25,6 +30,35 @@ type tray struct {
 	sso                                                     *systray.MenuItem
 	ssoNotified                                             time.Time
 	last                                                    agent.DesktopResponse
+	// what the tray shows: every setter call emits a D-Bus signal the
+	// tray host answers with property reads, so only changes are sent
+	icon    []byte
+	tooltip string
+	titles  map[*systray.MenuItem]string
+}
+
+func (t *tray) setIcon(icon []byte) {
+	if !bytes.Equal(t.icon, icon) {
+		t.icon = icon
+		systray.SetIcon(icon)
+	}
+}
+
+func (t *tray) setTooltip(s string) {
+	if t.tooltip != s {
+		t.tooltip = s
+		systray.SetTooltip(s)
+	}
+}
+
+func (t *tray) setTitle(m *systray.MenuItem, s string) {
+	if t.titles == nil {
+		t.titles = map[*systray.MenuItem]string{}
+	}
+	if old, ok := t.titles[m]; !ok || old != s {
+		t.titles[m] = s
+		m.SetTitle(s)
+	}
 }
 
 // Menu after the GNOME HIG for status menus: who manages the device and its
@@ -32,7 +66,7 @@ type tray struct {
 func runTray() {
 	systray.Run(func() {
 		t := &tray{}
-		systray.SetIcon(iconWarn)
+		t.setIcon(iconWarn)
 		systray.SetTitle("LiMDM")
 		t.header = systray.AddMenuItem("LiMDM", "")
 		t.header.Disable()
@@ -93,7 +127,7 @@ func (t *tray) loop() {
 			later = time.After(20 * time.Second)
 		case <-t.recovery.ClickedCh:
 			go func(last agent.DesktopResponse) {
-				if _, err := prompt(); err != nil {
+				if _, err := prompt(false); err != nil {
 					dialogsFor(last).message(tr("Recovery Key"), err.Error(), true)
 				}
 			}(t.last)
@@ -112,19 +146,19 @@ const refreshEvery = 15 * time.Second
 func (t *tray) refresh() {
 	resp, err := call(agent.DesktopRequest{Op: "info"})
 	if err != nil || resp.Status == nil {
-		systray.SetIcon(iconBad)
-		systray.SetTooltip(tr("LiMDM agent not reachable"))
-		t.status.SetTitle("✕ " + tr("Agent not reachable"))
-		t.checkin.SetTitle("")
-		t.about.SetTitle(tr("Agent version unknown"))
+		t.setIcon(iconBad)
+		t.setTooltip(tr("LiMDM agent not reachable"))
+		t.setTitle(t.status, "✕ "+tr("Agent not reachable"))
+		t.setTitle(t.checkin, "")
+		t.setTitle(t.about, tr("Agent version unknown"))
 		return
 	}
 	t.last = resp
 	st := resp.Status
 	if resp.Company != "" {
-		t.header.SetTitle(fmt.Sprintf(tr("Managed by %s"), resp.Company))
+		t.setTitle(t.header, fmt.Sprintf(tr("Managed by %s"), resp.Company))
 	}
-	t.about.SetTitle(fmt.Sprintf(tr("LiMDM agent %s"), st.Version))
+	t.setTitle(t.about, fmt.Sprintf(tr("LiMDM agent %s"), st.Version))
 	icon, mark, line := iconOK, "✓ ", tr("Device is compliant")
 	switch {
 	case st.Wiped:
@@ -140,13 +174,13 @@ func (t *tray) refresh() {
 	case len(st.Failing) > 0:
 		icon, mark, line = iconWarn, "! ", trn(len(st.Failing), "%d check failing", "%d checks failing")
 	}
-	systray.SetIcon(icon)
-	systray.SetTooltip(resp.Company + ": " + line + " · " + tr("LiMDM agent %s", st.Version))
-	t.status.SetTitle(mark + line)
+	t.setIcon(icon)
+	t.setTooltip(resp.Company + ": " + line + " · " + tr("LiMDM agent %s", st.Version))
+	t.setTitle(t.status, mark+line)
 	if st.LastCheckin != nil {
-		t.checkin.SetTitle(tr("Last sync %s", st.LastCheckin.Local().Format("15:04")))
+		t.setTitle(t.checkin, tr("Last sync %s", st.LastCheckin.Local().Format("15:04")))
 	} else {
-		t.checkin.SetTitle(tr("Not synced yet"))
+		t.setTitle(t.checkin, tr("Not synced yet"))
 	}
 	if len(resp.Need) > 0 {
 		t.recovery.Show()
@@ -266,17 +300,24 @@ func openApp(page string, last agent.DesktopResponse, fallback func(agent.Deskto
 // reminders asks for what the device needs from the user: shortly after
 // login and within a minute of the agent reporting a volume without a
 // recovery key, the passphrase dialog opens by itself. Closing it only
-// postpones it by repromptAfter, until the key is escrowed.
+// postpones it (repromptAfter, longer each time), until the key is escrowed
+// or the user said they do not know the passphrase.
 func reminders() {
 	time.Sleep(30 * time.Second) // let the session settle after login
+	closed := 0
 	for {
-		shown, err := prompt()
+		shown, err := prompt(true)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "limdm-desktop:", err)
 		}
-		if shown {
-			time.Sleep(repromptAfter)
-		} else {
+		switch {
+		case shown:
+			time.Sleep(repromptDelay(closed))
+			closed++
+		case err == nil:
+			closed = 0 // nothing needed (any more)
+			time.Sleep(time.Minute)
+		default:
 			time.Sleep(time.Minute)
 		}
 	}
@@ -303,11 +344,11 @@ func (t *tray) refreshSSO() {
 	// AppIndicator extension), where the menu entry is invisible
 	go func(last agent.DesktopResponse) {
 		began := time.Now()
-		out, err := exec.CommandContext(ctx, "notify-send", "--app-name=LiMDM", "--urgency=normal",
+		out, err := exec.CommandContext(ctx, "notify-send", "--app-name=LiMDM", "--urgency=normal", desktopEntryHint,
 			"--action=confirm="+tr("Confirm Company Account…"), tr("Company Account"), body).Output()
 		switch {
 		case err != nil && time.Since(began) < 5*time.Second: // libnotify before 0.7.9 has no --action
-			_ = exec.CommandContext(ctx, "notify-send", "--app-name=LiMDM", "--urgency=normal", tr("Company Account"), body).Run()
+			_ = exec.CommandContext(ctx, "notify-send", "--app-name=LiMDM", "--urgency=normal", desktopEntryHint, tr("Company Account"), body).Run()
 		case err == nil && strings.TrimSpace(string(out)) == "confirm":
 			confirmAccount(last)
 		}

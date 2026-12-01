@@ -46,6 +46,14 @@ func TestEnrollWithBackoff(t *testing.T) {
 	}
 }
 
+func TestWantsHelp(t *testing.T) {
+	for args, want := range map[string]bool{"help": true, "enroll -h": true, "check --help": true, "run": false, "enroll --server x": false} {
+		if got := wantsHelp(strings.Fields(args)); got != want {
+			t.Errorf("%q: %v", args, got)
+		}
+	}
+}
+
 func TestReadToken(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(file, []byte("  lmt_file \nsecond line\n"), 0o600); err != nil {

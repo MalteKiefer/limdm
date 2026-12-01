@@ -908,7 +908,7 @@ function Accounts({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
                   <>
                     <Badge tone={a.admin ? 'warn' : 'off'}>{t(a.admin ? 'devices.acc.admin' : 'devices.acc.user')}</Badge>{' '}
                     {a.password_state === 'none' && <Badge tone="bad">{t('devices.acc.pwdNone')}</Badge>}
-                    {a.admin && a.password_state === 'usable' && <Badge tone="warn">{t('devices.acc.pwdUsable')}</Badge>}
+                    {a.admin && (a.password_state === 'usable' || a.password_state === 'password_expired') &&<Badge tone="warn">{t('devices.acc.pwdUsable')}</Badge>}
                   </>,
                   a.last_login ? (
                     <span title={a.last_login}>

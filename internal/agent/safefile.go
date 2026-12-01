@@ -171,6 +171,25 @@ func removeNoFollow(path, sum string) error {
 	return unix.Unlinkat(int(dir.Fd()), base, 0)
 }
 
+// removeRegularNoFollow unlinks path when it is a regular file, reached
+// without following a symlink in any component.
+func removeRegularNoFollow(path string) error {
+	dir, err := openDirNoFollow(filepath.Dir(path), false)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	base := filepath.Base(path)
+	var st unix.Stat_t
+	if err := unix.Fstatat(int(dir.Fd()), base, &st, unix.AT_SYMLINK_NOFOLLOW); err != nil {
+		return err
+	}
+	if st.Mode&unix.S_IFMT != unix.S_IFREG {
+		return errors.New("not a regular file")
+	}
+	return unix.Unlinkat(int(dir.Fd()), base, 0)
+}
+
 func contentSum(b []byte) string {
 	s := sha256.Sum256(b)
 	return hex.EncodeToString(s[:])

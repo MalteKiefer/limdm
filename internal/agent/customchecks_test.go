@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -66,8 +67,18 @@ func TestEvalQuery(t *testing.T) {
 	if _, d := evalQuery(secret, api.QueryTest{Expect: "no_rows"}); strings.Contains(d, "AKIA") {
 		t.Errorf("no_rows detail leaks the row: %s", d)
 	}
-	if _, d := evalQuery(secret, api.QueryTest{Expect: "compare", Column: "result", Op: "eq", Value: "x"}); len(d) > 120 {
-		t.Errorf("compare detail not bounded: %d bytes", len(d))
+	if _, d := evalQuery(secret, api.QueryTest{Expect: "compare", Column: "result", Op: "eq", Value: "x"}); strings.Contains(d, "AKIA") {
+		t.Errorf("compare detail leaks the observed value: %s", d)
+	}
+	// network tables only while network_info is allowed
+	for _, c := range []struct {
+		net  bool
+		want bool
+	}{{true, true}, {false, false}} {
+		got := slices.Contains(customQueryTables(api.Privacy{NetworkInfo: c.net}), "interface_addresses")
+		if got != c.want || !slices.Contains(customQueryTables(api.Privacy{}), "users") {
+			t.Errorf("network_info=%v: interface_addresses enabled %v", c.net, got)
+		}
 	}
 }
 
@@ -110,6 +121,9 @@ func TestEvalFileAndCustomPolicy(t *testing.T) {
 	got := map[string]string{}
 	for _, r := range a.evaluateCustom() {
 		got[r.ID] = r.Status
+		if r.ID == "custom.excepted" && !strings.HasPrefix(r.Detail, "documented exception (risk accepted), currently fail: ") {
+			t.Errorf("excepted check without its real outcome: %q", r.Detail)
+		}
 		if r.Severity != "high" {
 			t.Errorf("%s: severity %q", r.ID, r.Severity)
 		}

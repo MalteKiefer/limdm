@@ -492,9 +492,16 @@ func TestCommandsRunOnce(t *testing.T) {
 	created := time.Now().Add(-time.Minute)
 	a.state.DoneCommands = map[int64]time.Time{7: time.Now()}
 	a.runCommands([]api.Command{{ID: 7, Type: "sync", CreatedAt: created}})
-	if len(a.state.Results) != 1 || a.state.Results[0].ID != 7 || !strings.Contains(a.state.Results[0].Output, "restarted") {
-		t.Fatalf("redelivered command must be answered, not rerun: %+v", a.state.Results)
+	if len(a.state.Results) != 1 || a.state.Results[0].ID != 7 || !strings.Contains(a.state.Results[0].Output, "restarted") || a.state.Results[0].OK {
+		t.Fatalf("redelivered command must be answered as interrupted, not rerun: %+v", a.state.Results)
 	}
+	// only a reboot or shutdown ends by restarting the agent on purpose
+	a.state.DoneCommands[8] = time.Now()
+	a.runCommands([]api.Command{{ID: 8, Type: "reboot", CreatedAt: created}})
+	if r := a.state.Results[len(a.state.Results)-1]; r.ID != 8 || !r.OK {
+		t.Fatalf("interrupted reboot: %+v", r)
+	}
+	a.state.Results = a.state.Results[:1]
 	a.runCommands([]api.Command{{ID: 7, Type: "sync", CreatedAt: created}})
 	if len(a.state.Results) != 1 {
 		t.Fatalf("pending result duplicated: %+v", a.state.Results)
@@ -582,7 +589,7 @@ func TestDesktopRateLimitParallel(t *testing.T) {
 	addKeyFn = func(string, string, string) error {
 		calls.Add(1)
 		time.Sleep(20 * time.Millisecond)
-		return errors.New("wrong")
+		return errPassphraseRejected
 	}
 	defer func() { addKeyFn = luksAddKey }()
 	a := &Agent{kick: make(chan struct{}, 1)}

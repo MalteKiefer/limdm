@@ -641,17 +641,46 @@ func withKeyFiles(keys []string, fn func(files []string) error) error {
 	return fn(files)
 }
 
-// luksAddKey adds newKey using unlock and verifies the new key opens the header.
+// errPassphraseRejected: cryptsetup refused the unlocking passphrase (exit
+// code 2, "No key available with this passphrase"), unlike a full header,
+// missing memory or a busy device.
+var errPassphraseRejected = errors.New("passphrase not accepted")
+
+// luksAddKey adds newKey using unlock and verifies the new key opens the
+// header. When the check fails, the new key slot is killed again: nobody
+// holds its key, and every retry would add another one.
 func luksAddKey(dev, unlock, newKey string) error {
 	return withKeyFiles([]string{unlock, newKey}, func(f []string) error {
+		before, beforeErr := activeSlots(dev)
 		if out, err := sh("cryptsetup", "luksAddKey", "--batch-mode", "--key-file", f[0], dev, f[1]); err != nil {
+			if exitCode(err) == 2 {
+				return errPassphraseRejected
+			}
 			return fmt.Errorf("cryptsetup luksAddKey: %s", lastLines(out, 2))
 		}
 		if out, err := sh("cryptsetup", "open", "--test-passphrase", "--key-file", f[1], dev); err != nil {
-			return fmt.Errorf("new key does not open %s: %s", dev, lastLines(out, 2))
+			err = fmt.Errorf("new key does not open %s: %s", dev, lastLines(out, 2))
+			after, afterErr := activeSlots(dev)
+			if added := newSlots(before, after); beforeErr == nil && afterErr == nil && len(added) == 1 {
+				if out, kerr := sh("cryptsetup", "luksKillSlot", "--batch-mode", "--key-file", f[0], dev, strconv.Itoa(added[0])); kerr != nil {
+					err = fmt.Errorf("%w; removing its key slot %d failed: %s", err, added[0], lastLines(out, 1))
+				}
+			}
+			return err
 		}
 		return nil
 	})
+}
+
+// newSlots lists the slots in after that are not in before.
+func newSlots(before, after []int) []int {
+	var added []int
+	for _, n := range after {
+		if !slices.Contains(before, n) {
+			added = append(added, n)
+		}
+	}
+	return added
 }
 
 // luksKeyOpens: key opens a key slot of dev.

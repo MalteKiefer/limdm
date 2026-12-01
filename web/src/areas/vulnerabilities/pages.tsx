@@ -69,6 +69,12 @@ export function VulnerabilitiesPage() {
           </button>
         }
       />
+      {sum?.no_data?.length ? (
+        <div role="status" className="flex flex-col gap-1 rounded-lg border border-warn/30 bg-warn-soft px-4 py-2.5 text-body">
+          <strong>{t('vulns.noData.title', { count: fmt(sum.no_data.length) })}</strong>
+          <span>{t('vulns.noData.body', { hosts: sum.no_data.map((d) => d.hostname || d.id).join(', ') })}</span>
+        </div>
+      ) : null}
       {summary.error ? (
         <ErrorState error={summary.error} onRetry={() => void summary.refetch()} />
       ) : !sum ? (

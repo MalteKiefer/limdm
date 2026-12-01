@@ -38,6 +38,10 @@ import (
 
 const rollbackLimit = 3
 
+// updateVoterAge is how long before a release a device must have enrolled
+// for its failure report to count toward blocking the release.
+const updateVoterAge = "7 days"
+
 // rolloutWindow spreads a new release over the fleet, so it does not reach
 // every device in the same minute (downloads, check ins with results, audit
 // entries).
@@ -226,10 +230,16 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 		return nil
 	}
 	// failures of devices still in use; the threshold grows with the
-	// devices that got it
+	// devices that got it. Only devices enrolled well before the release
+	// count: the reports are the devices' word, and a few enrollments made
+	// for it (a leaked enrollment token) must not block a release fleet wide.
+	// The others still roll back on their own and notify the admins.
+	// ponytail: an attacker with old enrollments can still block; corroborate with watchdog events if that is seen.
 	var n, tried int
 	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE update_state IN ('rolled_back','failed')), count(*)
-		FROM devices WHERE update_version=$1 AND update_state <> '' AND NOT retired`, res.To).Scan(&n, &tried); err != nil {
+		FROM devices WHERE update_version=$1 AND update_state <> '' AND NOT retired
+		AND enrolled_at < (SELECT fetched_at FROM agent_releases WHERE version=$1) - $2::interval`,
+		res.To, updateVoterAge).Scan(&n, &tried); err != nil {
 		return err
 	}
 	if n < max(rollbackLimit, tried/20) {

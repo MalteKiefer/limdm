@@ -236,6 +236,7 @@ type DNS struct {
 
 type NTP struct {
 	Servers []string `json:"servers"`
+	NTS     bool     `json:"nts,omitempty"` // authenticate the servers with Network Time Security (chrony)
 }
 
 type Proxy struct {

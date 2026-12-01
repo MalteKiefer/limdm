@@ -481,7 +481,7 @@ export default {
   'devices.inv.removable': 'soporte extraíble',
   'devices.inv.usage': 'Uso',
   'devices.inv.usageVal': '{used} de {size} GB',
-  'devices.net.noInfo': 'No se han informado direcciones. Un elemento de privacidad con network_info false las desactiva.',
+  'devices.net.noInfo': 'No se han informado direcciones. El agente las notifica solo si un elemento de privacidad pone network_info en true.',
   'devices.net.public': 'Dirección pública',
   'devices.net.publicSub': 'Dirección de la última sincronización, tal como la vio el servidor',
   'devices.net.address': 'Dirección',

@@ -410,29 +410,40 @@ func applySSHCustom(opts map[string]string) error {
 	if err != nil || !changed {
 		return err
 	}
-	if _, err := sh(bin, "-t"); err != nil {
+	restore := func() error {
 		if readErr == nil {
-			err = errors.Join(err, os.WriteFile(f, old, 0o600)) //nolint:gosec // constant path, restoring the previous file
-		} else {
-			err = errors.Join(err, os.Remove(f))
+			return os.WriteFile(f, old, 0o600) //nolint:gosec // constant path, restoring the previous file
 		}
-		return err
+		return os.Remove(f)
+	}
+	if _, err := sh(bin, "-t"); err != nil {
+		return errors.Join(err, restore())
 	}
 	// Ubuntu 22.10 and newer listen through ssh.socket: its generator
 	// turns Port and ListenAddress into the socket's addresses at
 	// daemon-reload; sshd holds the old sockets until it restarts too
-	// (KillMode=process keeps the sessions)
+	// (KillMode=process keeps the sessions). A socket that cannot bind the
+	// new address gets the previous drop in back, so sshd stays reachable
+	// and the next cycle writes and restarts again.
 	if sshListenChanged(string(old), content) && unitActive("ssh.socket") {
-		if _, err := sh("systemctl", "daemon-reload"); err != nil {
-			return err
+		err := restartSSHSocket()
+		if err != nil {
+			err = errors.Join(err, restore(), restartSSHSocket())
 		}
-		_, err := sh("systemctl", "restart", "ssh.socket", "ssh.service")
 		return err
 	}
 	for _, unit := range []string{"ssh", "sshd"} {
 		_ = svc("reload-or-restart", unit)
 	}
 	return nil
+}
+
+func restartSSHSocket() error {
+	if _, err := sh("systemctl", "daemon-reload"); err != nil {
+		return err
+	}
+	_, err := sh("systemctl", "restart", "ssh.socket", "ssh.service")
+	return err
 }
 
 var sshListenOpt = regexp.MustCompile(`(?im)^(port|listenaddress)\s.*$`)
@@ -551,17 +562,24 @@ func applyNTP(n *api.NTP) error {
 	switch {
 	case unitActive("systemd-timesyncd"):
 		changed, err := writeIfChanged(timesyncd, managedHeader+"[Time]\nNTP="+strings.Join(n.Servers, " ")+"\n", 0o644)
-		if err != nil || !changed {
-			return err
+		if err == nil && changed {
+			err = svc("restart", "systemd-timesyncd")
 		}
-		err = svc("restart", "systemd-timesyncd")
+		if err == nil && n.NTS {
+			err = errors.New("NTS needs chrony: systemd-timesyncd syncs these servers without authentication")
+		}
 		return err
 	case exists("/etc/chrony/sources.d"):
 		var b strings.Builder
 		b.WriteString(managedHeader)
-		// prefer: chrony selects these over DHCP and distribution sources
+		// prefer: chrony selects these over DHCP and distribution sources;
+		// nts keeps the time authenticated like Ubuntu's pools it replaces
+		opts := "iburst prefer"
+		if n.NTS {
+			opts = "iburst nts prefer"
+		}
 		for _, s := range n.Servers {
-			fmt.Fprintf(&b, "server %s iburst prefer\n", s)
+			fmt.Fprintf(&b, "server %s %s\n", s, opts)
 		}
 		changed, err := writeIfChanged(chrony, b.String(), 0o644)
 		if err != nil {

@@ -20,7 +20,7 @@ import (
 var shadowFile = "/etc/shadow"
 
 func annotateAccountAudit(accts []api.Account, priv api.Privacy) {
-	shadow := parseShadow(readFile(shadowFile))
+	shadow := parseShadow(readFile(shadowFile), time.Now().Unix()/86400)
 	var logins map[string]lastLogin
 	for _, c := range []string{"lastlog2", "lastlog"} {
 		if hasCmd(c) {
@@ -42,33 +42,57 @@ func annotateAccountAudit(accts []api.Account, priv api.Privacy) {
 			a.PasswordState, a.PasswordChanged = s[0], s[1]
 		}
 		if l, ok := logins[a.Name]; ok {
-			a.LastLogin = &l.at
+			at := l.at
 			if priv.LoggedInUsers {
 				a.LastLoginFrom = l.from
+			} else {
+				// the month is enough for dormant account evidence (CIS 5.4);
+				// exact times would log when each person works
+				at = time.Date(at.UTC().Year(), at.UTC().Month(), 1, 0, 0, 0, 0, time.UTC)
 			}
+			a.LastLogin = &at
 		}
 	}
 }
 
-// parseShadow maps a user to its password state (usable, locked or none)
-// and the date of the last change.
-func parseShadow(s string) map[string][2]string {
+// parseShadow maps a user to its password state and the date of the last
+// change. The states follow pam_unix: expired (the account expired, or the
+// password expired longer than the inactive days ago), none, locked,
+// password_expired (the next login must change it) and usable. today is in
+// days since the epoch, as /etc/shadow counts.
+func parseShadow(s string, today int64) map[string][2]string {
 	out := map[string][2]string{}
 	for _, line := range strings.Split(s, "\n") {
 		f := strings.Split(line, ":")
 		if len(f) < 3 || f[0] == "" {
 			continue
 		}
+		field := func(i int) int64 {
+			if i >= len(f) {
+				return -1
+			}
+			v, err := strconv.ParseInt(f[i], 10, 64)
+			if err != nil {
+				return -1
+			}
+			return v
+		}
+		lastChange, maxDays, inactive, expire := field(2), field(4), field(6), field(7)
 		state := "usable"
 		switch {
+		case expire >= 0 && today >= expire,
+			lastChange > 0 && maxDays >= 0 && inactive >= 0 && today-lastChange > maxDays+inactive:
+			state = "expired"
 		case f[1] == "":
 			state = "none"
 		case strings.HasPrefix(f[1], "!"), strings.HasPrefix(f[1], "*"):
 			state = "locked"
+		case lastChange == 0, lastChange > 0 && maxDays >= 0 && today-lastChange > maxDays:
+			state = "password_expired"
 		}
 		changed := ""
-		if d, err := strconv.Atoi(f[2]); err == nil && d > 0 {
-			changed = time.Unix(int64(d)*86400, 0).UTC().Format(time.DateOnly)
+		if lastChange > 0 {
+			changed = time.Unix(lastChange*86400, 0).UTC().Format(time.DateOnly)
 		}
 		out[f[0]] = [2]string{state, changed}
 	}

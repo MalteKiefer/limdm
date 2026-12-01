@@ -75,6 +75,9 @@ export default {
   'vulns.empty.action': 'Activar datos CVE',
   'vulns.clean.title': 'No hay vulnerabilidades conocidas',
   'vulns.clean.body': 'Ningún dispositivo informa un paquete con una CVE conocida y corregida.',
+  'vulns.noData.title': 'Dispositivos sin datos CVE actuales: {count}',
+  'vulns.noData.body':
+    'El feed de su distribución está desactivado, aún no se ha importado o tiene más de 7 días. Estos dispositivos no muestran hallazgos sin haber sido comprobados: {hosts}',
   'vulns.detail.severity': 'Gravedad',
   'vulns.detail.cvss': 'Puntuación base CVSS',
   'vulns.detail.vector': 'Vector CVSS',

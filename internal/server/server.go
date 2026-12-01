@@ -737,9 +737,14 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			s.failAPI(w, err) // a database outage is not a revoked certificate
 			return
-		case err == nil && retired:
+		case err == nil && retired, err != nil && s.deviceDeleted(r.Context(), id):
 			// 410: the agent releases its management and stops checking in
-			// (agent retire); older agents treat it like the 403 before
+			// (agent retire); older agents treat it like the 403 before.
+			// A retired device deleted since gets it too: it may have been
+			// offline at the retirement
+			if p := s.retiredProof(id); p != "" {
+				w.Header().Set(api.RetiredHeader, p)
+			}
 			problem(w, http.StatusGone, "certificate revoked")
 			return
 		case err == nil && serial == current:
@@ -1024,13 +1029,14 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 		// a desktop user of this device was suspended or deleted in the directory
 		// and the last check in did not lock it yet (users_disabled: no
 		// timestamps, a directory sync commits long after it wrote), or an
-		// admin changed the list since then (users_seq: microseconds of the
-		// database clock): the device applies it at once
+		// admin changed the list since the last check in read it
+		// (users_seq_sent): the device applies it at once. A list whose
+		// signature is invalid is not delivered (users_sig_bad), so a check
+		// in would change nothing
 		if err := s.db.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM devices d WHERE d.id=$1 AND d.last_seen IS NOT NULL
-			AND d.users_seq > (extract(epoch from d.last_seen) * 1000000)::bigint)
+			SELECT 1 FROM devices d WHERE d.id=$1 AND d.last_seen IS NOT NULL AND d.users_seq > d.users_seq_sent)
 			OR EXISTS (SELECT 1 FROM devices d, jsonb_array_elements(d.users) u
-			WHERE d.id=$1 AND d.last_seen IS NOT NULL AND NOT (u->>'username' = ANY(d.users_disabled)) AND `+
+			WHERE d.id=$1 AND d.last_seen IS NOT NULL AND NOT d.users_sig_bad AND NOT (u->>'username' = ANY(d.users_disabled)) AND `+
 			inactiveEntrySQL("lower(u->>'email')", "d.users_bind->>lower(u->>'email')")+`)`, id).Scan(&pending); err != nil {
 			s.failAPI(w, err)
 			return
@@ -1118,7 +1124,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	tx := &auditTx{Tx: dbTx}
 	// one check in per device at a time: a retry or a poll triggered check in
 	// running in parallel would otherwise overwrite this one's results
-	if _, err := tx.Exec(ctx, `SELECT 1 FROM devices WHERE id=$1 FOR UPDATE`, id); err != nil {
+	// prevSeen bounds the device times of the events, all queued since then
+	var prevSeen time.Time
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(last_seen, enrolled_at) FROM devices WHERE id=$1 FOR UPDATE`, id).Scan(&prevSeen); err != nil {
 		s.failAPI(w, err)
 		return
 	}
@@ -1128,7 +1136,10 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	var usersSeq int64
 	var relocate bool
 	ip := remoteIP(r)
-	// a private address has no location: the place of an earlier public one goes
+	if req.Proxied && ip != "" {
+		ip += " (proxy)" // the proxy's egress: shown as such, never located
+	}
+	// a private or proxy address has no location: the place of an earlier public one goes
 	err = tx.QueryRow(ctx, `UPDATE devices SET agent_version=$2, last_seen=now(), external_ip=$3, geo=CASE WHEN $4 THEN geo END WHERE id=$1
 		RETURNING users, users_sig, users_seq, status_hash, packages_hash, $4 AND geo->>'ip' IS DISTINCT FROM $3 AND (geo_at IS NULL OR geo_at < now() - interval '1 hour')`,
 		id, truncate(req.AgentVersion, 32), ip, publicAddr(ip)).Scan(&users, &usersSig, &usersSeq, &statusHash, &pkgHash, &relocate)
@@ -1140,6 +1151,12 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		if err := recordCheckChanges(ctx, tx, id, st.Checks, st.CatalogVersion); err != nil {
 			s.failAPI(w, err)
 			return
+		}
+		if ev, err := identityChange(ctx, tx, id, st.Inventory); err != nil { // device_identity.go
+			s.failAPI(w, err)
+			return
+		} else if ev != "" {
+			req.Events = append([]string{ev}, req.Events...)
 		}
 		if _, err := tx.Exec(ctx, `UPDATE devices SET hostname=$2, inventory=$3, checks=$4, decl_status=$5, failing=$6, status_hash=$7, catalog_version=$8 WHERE id=$1`,
 			id, truncate(st.Inventory.Hostname, 255), jsonb(st.Inventory), jsonb(st.Checks), jsonb(st.Declarations), countFailing(st.Checks), truncate(req.StatusHash, 128),
@@ -1194,6 +1211,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	var notices []notice // sent after the commit
 	var refused []api.CommandResult
 	var wiped bool
+	accepted := map[int64]bool{} // results recorded now, not resent ones of finished commands
 	// each result is an UPDATE and an audit entry under the global audit
 	// lock: a device has never more than a few commands open
 	req.Results = req.Results[:min(len(req.Results), 500)]
@@ -1213,6 +1231,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			s.failAPI(w, err)
 			return
 		}
+		accepted[res.ID] = true
 		if typ == "shell" && !res.OK {
 			refused = append(refused, res) // after the commit: it needs its own connection
 		}
@@ -1243,15 +1262,21 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := storeDiagnostics(ctx, tx, id, req.Results); err != nil {
+	if err := dropReplayed(ctx, tx, id, &req); err != nil {
 		s.failAPI(w, err)
 		return
 	}
-	if err := storeScriptResults(ctx, tx, id, req); err != nil {
+	stored := req
+	stored.Results = sentResults(req.Results, accepted)
+	if err := storeDiagnostics(ctx, tx, id, stored.Results); err != nil {
 		s.failAPI(w, err)
 		return
 	}
-	tamperEvent, err := s.storeEvents(ctx, tx, id, req.Events)
+	if err := storeScriptResults(ctx, tx, id, stored); err != nil {
+		s.failAPI(w, err)
+		return
+	}
+	tamperEvent, err := s.storeEvents(ctx, tx, id, req.Events, prevSeen)
 	if err != nil {
 		s.failAPI(w, err)
 		return
@@ -1328,6 +1353,12 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		// agents get none (fail closed, they lock the listed accounts)
 		s.log.Error("device user list signature invalid, list not delivered", "device", id)
 		resp.Users = nil
+	}
+	// what this check in evaluated, for the poll
+	if _, err := tx.Exec(ctx, `UPDATE devices SET users_seq_sent=$2, users_sig_bad=$3 WHERE id=$1
+		AND (users_seq_sent <> $2 OR users_sig_bad <> $3)`, id, usersSeq, !usersOK); err != nil {
+		s.failAPI(w, err)
+		return
 	}
 	// people deactivated in the directory (SCIM, Google) lose their device accounts:
 	// the agent locks accounts that are no longer listed
@@ -1666,20 +1697,17 @@ func (s *Server) consoleFilter(next http.Handler) http.Handler {
 }
 
 // storeEvents saves the device's event lines; tamper reports also go to the
-// chained audit log and come back as a webhook event.
-func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events []string) (*webhookEvent, error) {
+// chained audit log and come back as a webhook event. since is the previous
+// check in: device times are clamped to it and now (events_clock.go).
+func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events []string, since time.Time) (*webhookEvent, error) {
 	var tamper, evText []string
 	var evAt []time.Time
+	now := time.Now().UTC()
 	for i, ev := range events {
 		if i >= 500 {
 			break
 		}
-		at, msg := time.Now().UTC(), ev
-		if ts, rest, ok := strings.Cut(ev, " "); ok {
-			if t, err := time.Parse(time.RFC3339, ts); err == nil {
-				at, msg = t, rest
-			}
-		}
+		at, msg := eventTime(ev, now, since)
 		// only the event itself, not text inside it (script output names
 		// anything): "<time> tamper: <message>"
 		if rest, ok := strings.CutPrefix(msg, "tamper: "); ok { // security relevant: chained audit log

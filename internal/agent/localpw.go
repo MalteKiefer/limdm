@@ -336,6 +336,11 @@ func (a *Agent) enforceOffline(contact bool) {
 	}
 	now := time.Now().UTC().Round(0)
 	back := clockBehind(now, a.state.LastContact, a.state.ClockSeen)
+	if back && !a.state.OfflineLocked && bootGrace() {
+		// right after boot with an unsynchronized clock: a reset RTC, not
+		// tampering. The lock follows once the grace ends or sync stays off.
+		back = false
+	}
 	if contact || a.state.LastContact.IsZero() {
 		a.state.LastContact = now // zero: first start with this feature, do not lock right away
 		a.state.ClockSeen, back = now, false

@@ -20,7 +20,10 @@ import (
 // Trusted security lines (root, the kernel or audit, priority warning or
 // higher or written by sshd, sudo, su, login and the like) have a reserved
 // bucket and ignore the daily volume quota, so a user flooding logger can
-// neither suppress nor crowd out failed logins and sudo records.
+// neither suppress nor crowd out failed logins and sudo records. Security
+// lines a user's own sudo or su writes get one reserved bucket per _UID and
+// a quarter of the daily quota: running sudo in a loop only spends that
+// user's budget, never root's sshd, su and audit lines.
 
 // securityIdents are the programs whose journal lines are always security
 // relevant (SYSLOG_IDENTIFIER or _COMM).
@@ -29,7 +32,9 @@ var securityIdents = []string{"sshd", "sshd-session", "sudo", "su", "login", "sy
 
 const (
 	reservedBucket = "security lines"
-	userBucket     = "journald uid "
+	// userSecurityBucket+_UID: security lines of a user's setuid tools
+	userSecurityBucket = reservedBucket + " uid "
+	userBucket         = "journald uid "
 )
 
 // securityExe reports a security program run by a user: setuid tools such
@@ -62,8 +67,11 @@ func bucketKey(l *api.LogLine) string {
 		uid, tr := l.Fields["_UID"], l.Fields["_TRANSPORT"]
 		trusted := uid == "0" || (uid == "" && (tr == "kernel" || tr == "audit" || tr == "driver"))
 		ident := slices.Contains(securityIdents, l.Fields["SYSLOG_IDENTIFIER"]) || slices.Contains(securityIdents, l.Fields["_COMM"])
-		if (trusted && (l.Priority <= 4 || ident)) || (ident && securityExe(l.Fields["_EXE"])) {
+		if trusted && (l.Priority <= 4 || ident) {
 			return reservedBucket
+		}
+		if ident && securityExe(l.Fields["_EXE"]) {
+			return userSecurityBucket + uid
 		}
 		if !trusted && uid != "" {
 			return userBucket + uid
@@ -81,7 +89,7 @@ func bucketKey(l *api.LogLine) string {
 // ponytail: fixed UID_MIN 1000, read /etc/login.defs if a fleet uses 500.
 func personalLine(l *api.LogLine) bool {
 	uid, err := strconv.Atoi(l.Fields["_UID"])
-	return l.Source == api.LogSourceJournald && err == nil && uid >= 1000 && uid != 65534 && bucketKey(l) != reservedBucket
+	return l.Source == api.LogSourceJournald && err == nil && uid >= 1000 && uid != 65534 && !strings.HasPrefix(bucketKey(l), reservedBucket)
 }
 
 // take spends one token of the line's bucket. A bucket holds at most one

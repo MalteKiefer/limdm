@@ -30,7 +30,10 @@ var vpnClients = []struct {
 	{"ProtonVPN", nil, regexp.MustCompile(`^proton\d*$|^pvpn`)},
 	{"ZeroTier", []string{"zerotier-one.service"}, regexp.MustCompile(`^zt[a-z0-9]+$`)},
 	{"Nebula", []string{"nebula.service"}, regexp.MustCompile(`^nebula\d*$`)},
-	{"OpenVPN", []string{"openvpn.service"}, nil},
+	// openvpn.service of Debian and Ubuntu is an umbrella (ExecStart=/bin/true)
+	// that is active without any tunnel: OpenVPN counts by its instances
+	// (openvpn@, openvpn-client@, openvpn-server@), NetworkManager and tun.
+	{"OpenVPN", nil, nil},
 	{"strongSwan (IPsec)", []string{"strongswan.service", "strongswan-starter.service", "ipsec.service"}, nil},
 	{"WireGuard", nil, nil}, // wg-quick units and plain wireguard interfaces, see below
 }
@@ -81,6 +84,9 @@ func network(priv api.Privacy) (nics []api.NIC, dns []api.DNSConfig, routes []ap
 		}
 		if n.VPN == "" && n.Kind == "wireguard" {
 			n.VPN = "WireGuard"
+		}
+		if n.VPN == "" && n.Kind == "tun" && tunLayer3(readFile("/sys/class/net/"+ifc.Name+"/tun_flags")) {
+			n.VPN = "VPN" // OpenVPN, OpenConnect and others; tap devices of VMs stay out
 		}
 		if priv.NetworkInfo {
 			if as, err := ifc.Addrs(); err == nil {
@@ -133,6 +139,7 @@ func vpnInventory(nics []api.NIC) []api.VPN {
 			out = append(out, api.VPN{Name: name, Service: f[0], Active: f[2] == "active", Interface: iface})
 		}
 	}
+	out = append(out, nmVPNs(nmActive(), nmIPIface)...)
 	// running interfaces of known kinds without a unit (manual wg-quick up, NetworkManager)
 	for _, n := range nics {
 		if n.VPN == "" || slices.ContainsFunc(out, func(v api.VPN) bool { return v.Interface == n.Name }) {
@@ -265,7 +272,8 @@ func routeTable() []api.Route {
 
 // nssAccounts lists users and groups as NSS resolves them (getent), so accounts
 // from sssd, LDAP, winbind, systemd-homed or DynamicUser appear next to the
-// local files. Services that disable enumeration only show known entries.
+// local files. Services that disable enumeration only show known entries;
+// directory accounts count only with admin rights or a home on this device.
 func nssAccounts() ([]api.Account, []api.Group) {
 	accountDB, err := run(30*time.Second, "getent", "passwd")
 	if err != nil || accountDB == "" {
@@ -275,7 +283,8 @@ func nssAccounts() ([]api.Account, []api.Group) {
 	if err != nil || group == "" {
 		group = readFile("/etc/group")
 	}
-	return parseAccounts(accountDB, group, readFile("/etc/passwd"), readFile("/etc/group"))
+	users, groups := parseAccounts(accountDB, group, readFile("/etc/passwd"), readFile("/etc/group"))
+	return minimizeAccounts(users, groups, homeListed()) // inventory_privacy.go
 }
 
 // parseAccounts merges NSS output with the local files to mark the source.

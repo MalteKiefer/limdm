@@ -29,7 +29,7 @@ export type Inventory = Partial<{
   disks: { name: string; model: string; size_gb: number; type: string; health?: { critical_warning: number; percent_used: number; avail_spare: number; media_errors: number } }[]
   batteries?: { name: string; model?: string; health_pct?: number; cycle_count?: number }[]
   volumes: { device: string; mount: string; fs: string; size_gb: number; free_gb: number; encrypted: boolean; encryption?: string; role?: string; removable?: boolean }[]
-  accounts: { name: string; uid: number; gid?: number; home?: string; gecos?: string; source?: string; system?: boolean; shell?: string; admin: boolean; sso?: boolean; last_sso?: string; pwd_locked?: boolean; removed?: boolean; password_state?: 'usable' | 'locked' | 'none'; password_changed?: string; last_login?: string; last_login_from?: string }[]
+  accounts: { name: string; uid: number; gid?: number; home?: string; gecos?: string; source?: string; system?: boolean; shell?: string; admin: boolean; sso?: boolean; last_sso?: string; pwd_locked?: boolean; removed?: boolean; password_state?: 'usable' | 'password_expired' | 'locked' | 'none' | 'expired'; password_changed?: string; last_login?: string; last_login_from?: string }[]
   repos: { type: string; name: string; url: string; suites: string; components: string; enabled: boolean; signed: boolean; check?: 'pinned' | 'global' | 'metadata' | 'none'; file: string }[]
   flatpaks: { id: string; name?: string; version?: string; branch?: string; origin?: string; installation: string }[]
   flatpak_remotes: { name: string; url: string; title?: string; installation: string; disabled?: boolean }[]

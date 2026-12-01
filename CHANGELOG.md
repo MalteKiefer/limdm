@@ -4,6 +4,85 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.34.0 (2026-12-01)
+
+This release fixes the findings of a fourth live audit of the agent (0.33.0) on Ubuntu 26.10 GNOME: regressions of 0.33.0, the agent to server protocol, data integrity between device and console, robustness, privacy, operations and end user experience, and a deep security review of root operations. Every finding was confirmed by an independent review. Sign in (PAM and SSO) was not part of this audit.
+
+### Security
+- The watchdog now detects an agent moved into a child cgroup or out of its unit (where it could be frozen or limited unseen), kills it for a clean restart and reports the tampering.
+- A local user running sudo in a loop can no longer crowd root sshd, su and audit lines out of the reserved log bucket: user sudo and su lines now have their own per user bucket, capped at a quarter of the daily log volume.
+- Device event times are now corrected by the agent's known clock skew and kept by the server between the previous check in and now. A wrong or tampered device clock can no longer reorder the timeline, dodge retention or backdate a tamper release claim.
+- A journal entry larger than the 8 MiB read window no longer stops journald log shipping for good: the agent ships a placeholder line with the sender's uid and command and moves on.
+- User programs the agent starts in a desktop session (messages, lock screen fallbacks, the desktop helper fallback) now run in a scope in the user's slice, not in the agent's service cgroup. They no longer get the agent's environment, and the desktop app runs Python isolated, without user site packages.
+- Removing an AppImage no longer follows symlinked directories in its path, so a swapped directory cannot redirect the removal outside the user's home.
+
+### Added
+- The watchdog now also restores cpu.idle, cpu.weight and memory.swap.max written directly into the agent's cgroup and reports the change.
+- The time servers declaration gains an NTS option, so declared chrony servers can stay authenticated instead of replacing Ubuntu's NTS pools with plain NTP.
+- New report only compliance check storage.free flags nearly full or read only /, /var, /boot and /boot/efi file systems.
+- A panic in a desktop request, a log pass, a cycle or a command no longer crashes the root agent: it is logged with its stack, raised as an event, and the command is answered as failed.
+- The agent keeps backups of agent.json and ca.crt and starts from them, with an event, when the files are damaged, instead of restarting in a loop.
+- Excepted compliance checks are still evaluated (never remediated), and their detail shows the current real outcome as audit evidence.
+- The AppImage inventory finds homes through the account database (including /var/home) and, without logged_in_users, reports files in homes without their private directory path.
+- CIS evidence outside Ubuntu 24.04 now labels the benchmark as the closest edition, mapped by title, instead of claiming the Ubuntu 24.04 benchmark.
+- The opt in DNS over HTTPS fallback now runs only when the system resolver cannot resolve the server name, not when the server refuses or times out.
+- `limdm privacy` and a new Privacy page in the desktop app show what the device reports to IT (signed in users, IP addresses, log shipping and user session journals, custom checks) and what IT may do on it (remote scripts, remote support shell, containers and VMs, lock and wipe); `limdm info` now also says whether a remote support shell is allowed.
+- The recovery key reminder now waits longer each time it is closed (10 minutes, 1 hour, then daily) and offers an 'I do not know it' answer that informs IT and stops the reminders for that disk.
+- At startup the agent deletes script files that a remote script left in /var/lib/limdm when the agent was stopped during the run.
+
+### Fixed
+- A failed ssh.socket restart after a Port or ListenAddress change now restores the previous SSH configuration so sshd stays reachable, and the change is retried on the next cycle.
+- The osquery repository is restored before each osquery upgrade, so a release upgrade that switched it off no longer leaves osquery on its old version; backup and disabled source files no longer count as an osquery source.
+- Agent notifications and X screensaver queries no longer open runuser PAM sessions, so the shipped admin trail is no longer filled with the agent's own session lines.
+- A retired device that is deleted while offline now still receives 410 Gone, so its agent releases management instead of later locking its owner out with the offline lock.
+- An unreadable escrowed recovery key no longer makes every check in of a lost device fail with 500; the key is skipped and audited, and the lost mode command is delivered with the remaining keys.
+- Check ins are now idempotent: a check in resent after a lost answer no longer duplicates script results, device events, tamper alerts, webhooks or audit entries, and a device can no longer attach output to an already finished script command.
+- A check in that the server refuses as malformed or too large no longer blocks the device forever: the agent sets the offending queues aside locally, keeps sending command outcomes, and splits large result backlogs over several check ins.
+- A busy agent download slot during a rollout no longer pauses the device's poll and check in; only the next update download waits, so lock, lost mode and wipe stay fast.
+- A device whose user list signature is invalid, or whose database clock jumped back, no longer checks in every 10 seconds and runs into rate limiting.
+- The VPN inventory no longer reports OpenVPN as active on Debian and Ubuntu just because the openvpn package's umbrella unit is running.
+- The VPN inventory now lists active NetworkManager VPN and WireGuard connections, including LiMDM's own OpenVPN profiles, together with their tunnel interface.
+- The snap inventory now shows the full tracking channel (for example latest/stable/ubuntu-26.10) instead of a shortened "latest/stable/…".
+- The agent now asks the Snap Store for pending snap refreshes at most every 6 hours instead of at every check in.
+- The account inventory now reports expired accounts as "expired" and expired passwords as "password_expired" instead of "usable".
+- The last login and its source host in the console are now at most an hour old, and a login from a new source host shows up at the next check in.
+- The Level 1 check accounts.sudo_auth is renamed to "sudo reauthentication is not disabled, expires within 15 minutes", because it never claimed that NOPASSWD rules are absent (that is accounts.sudo_nopasswd at Level 2).
+- Update run and pending reboot times recorded while the clock was ahead are reset with an event, so patching and updates.security no longer stall until real time catches up.
+- Packages left unpacked or half configured by an interrupted dpkg run now appear in the inventory and CVE matching. The agent repairs them in its own unit, so an agent restart cannot cut the repair off.
+- A full disk no longer turns a healthy agent update into a rollback, and a rollback that failed is reported as failed instead of as restored.
+- Agent restarts no longer run apt-get update again when the package lists were refreshed within the last hour.
+- A failed install of missing agent tools (notifications, dialogs, auditctl) is retried after an hour instead of a day.
+- While privacy.network_info is off, shipped logs mask Wi-Fi SSIDs, BSSIDs and IP addresses, except in security lines.
+- While privacy.logged_in_users is off, the inventory reports last logins by month only, omits full names and home paths of personal accounts, and lists AppImages in homes as ~/file name without owner.
+- The diagnostics bundle no longer includes journal lines from user sessions, unless the logging item ships user journals.
+- The account inventory lists local accounts, admins and directory accounts with a home on the device only, so an enumerating LDAP or AD directory no longer puts every employee into each status.
+- Disk recovery key creation from the desktop now tells a wrong passphrase apart from other cryptsetup failures, reports those failures to IT as events and removes a key slot it added when the key could not be verified or stored, so retries no longer leave orphan key slots.
+- After a package upgrade the agent stops desktop helpers that still run the old binary and starts the new version within two minutes, so tray, reminder and sign in fixes reach running sessions without a logout.
+- The tray icon only sends icon, tooltip and menu updates when something changed, which ends the gnome-shell AppIndicator stack traces logged every 15 seconds.
+- `limdm recovery-key` over SSH now refuses before asking for the disk passphrase, and `limdm info` in a remote session says to run it at the device itself.
+- LiMDM windows and dialogs now group with the LiMDM launcher on Wayland, and its notifications are filed under LiMDM in the desktop's notification settings.
+- CLI polish: `limdm log -n` errors are shown once and translated, `limdm-agent help` works without root, `limdm info` no longer shows the internal declaration token, and enrollment only suggests enabling the service when it is not enabled yet.
+- German texts in the CLI, tray and app now use 'Synchronisation' consistently instead of mixing it with 'Check in'.
+- The terminal of a remote support shell now belongs to the shell account (mode 0620, group tty), so screen, pinentry, write and other tools that reopen the terminal work.
+
+### Changed
+- **Breaking**: Removing the agent from a retired device now needs the server's signed retirement proof, which servers send with their 410 answer from this release on (older retired devices pick it up within 24 h). An enrollment record kept outside /etc/limdm and /var/lib/limdm also stops deleting both directories, or the command key in state.json, from passing for a never enrolled device or allowing an unsigned uninstall release.
+- **Breaking**: The post update reboot can no longer be pushed out by replacing it with a far future or different shutdown, and a cancel noticed late (suspend, stopped agent) is still rescheduled until the device has restarted.
+- **Breaking**: An uninstall release now counts only within two hours of its creation in the console (previously 24 hours), so a saved copy cannot be reused later. A release delivered later must be issued again.
+- **Breaking**: Automatic blocking of an agent release now only counts failure reports from devices enrolled at least 7 days before the release appeared, so newly enrolled devices cannot block releases fleet wide.
+- **Breaking**: Commands interrupted by an agent restart (wipe, user password, package and other synchronous commands) are now reported as failed with an unknown state instead of succeeded; only reboot, shutdown and an already started wipe are reported as done.
+- **Breaking**: Switching off a CVE feed now deletes its imported data. The vulnerabilities page warns about devices that have no current CVE data (feed off, never imported or older than 7 days) instead of showing them as clean.
+- **Breaking**: For devices that reach the server through a proxy, the console now marks the public address as the proxy's ("(proxy)") and no longer geolocates it.
+- **Breaking**: A check in that reports a machine ID or serial different from the enrolled one is now recorded as a tamper event (audit, device flag, notification), so cloned identities and swapped boards no longer go unnoticed.
+- **Breaking**: Reboot, shutdown, script and shell commands are refused with a clear result when the agent cannot save its state (full or read only /var), so they can no longer repeat after a restart.
+- **Breaking**: The offline lock no longer fires in the first 10 minutes after boot, before time sync, when the hardware clock lost its time. After that grace a clock that is still behind locks as before.
+- **Breaking**: Custom compliance queries can no longer read the osquery tables file, hash, processes, last, logged_in_users and user_ssh_keys, network tables work only while privacy.network_info is on, a failed compare no longer reports the observed value, and with four eyes on, a custom check item with a query needs a second admin.
+- **Breaking**: Without a com.limdm.privacy item, agents no longer report IP addresses, routes, DNS, signed in users, login sources and account full names. Assign a privacy item with network_info and logged_in_users set to true to keep the previous inventory.
+- **Breaking**: A message sent to a device where nobody is signed in to a graphical session no longer fails. The command succeeds as queued and the message is shown at the next login within 7 days. Users can read the last 10 messages again with `limdm messages`.
+- **Breaking**: `limdm-desktop` no longer accepts `--message` and `--message-title`; messages from IT use `--message-stdin` only, so their text never appears in the process list.
+- **Breaking**: The remote shell refuses accounts that a polkit rule lets run pkexec, manage systemd units or install packages without a password, unless root shells are allowed. Members of the shadow and empower groups now count as root equivalent, also in the admin membership compliance check and for helpdesk user commands.
+- **Breaking**: The desktop app shows the agent's journal lines only to root and members of adm, systemd-journal or wheel, the groups journald lets read them. Other local users see that the logs are withheld.
+
 ## 0.33.0 (2026-12-01)
 
 This release fixes the findings of a third live audit of the agent (0.32.0), this time on Ubuntu 26.10 GNOME: installation and enrollment, software and snaps, hardening with sudo-rs, network with netplan, remote management, observability and local attack surface. Every finding was confirmed by an independent review. Sign in (PAM and SSO) was not part of this audit.

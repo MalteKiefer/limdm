@@ -52,7 +52,7 @@ func (a *Agent) startSlow(ctx context.Context) {
 			case <-ctx.Done():
 				return
 			case c := <-q:
-				r := a.runSlow(c)
+				r := a.runSafe(a.runSlow, c)
 				a.slow.mu.Lock()
 				delete(a.slow.pending, c.ID)
 				a.slow.done = append(a.slow.done, slowResult{c.Type, r, time.Now().Round(0)})
@@ -175,4 +175,17 @@ func (s *slowRunner) saveStartedLocked() {
 		return
 	}
 	_, _ = writeIfChanged(slowStartedFile, string(b), 0o600)
+}
+
+// interruptedResult answers a command that started before an agent restart
+// and has no result in the state. Its result is saved as soon as it ends, so
+// it was killed while it ran (watchdog, OOM, a crash). Only a reboot or a
+// shutdown ends that way on purpose, and a wipe that wrote its marker did
+// its work; anything else is reported as failed with an unknown state,
+// never as done.
+func interruptedResult(c api.Command) api.CommandResult {
+	if c.Type == "reboot" || c.Type == "shutdown" || c.Type == "wipe" && exists(wipedFile) {
+		return api.CommandResult{ID: c.ID, OK: true, Output: "executed; the device restarted before the result was sent"}
+	}
+	return api.CommandResult{ID: c.ID, Output: "interrupted: the agent restarted while the command ran, its state is unknown; send the command again if needed"}
 }

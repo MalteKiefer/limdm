@@ -458,6 +458,9 @@ msgstr "El registro del kernel y los punteros están restringidos"
 msgid "LUKS volumes are bound to the TPM"
 msgstr "Los volúmenes LUKS están vinculados al TPM"
 
+msgid "File systems have free space and are writable"
+msgstr "Los sistemas de archivos tienen espacio libre y admiten escritura"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "El control de acceso obligatorio está habilitado (AppArmor/SELinux)"
@@ -738,8 +741,8 @@ msgstr "Los archivos de cuentas y grupos tienen permisos seguros"
 msgid "GDM shows a login banner"
 msgstr "GDM muestra un aviso de inicio de sesión"
 
-msgid "sudo always authenticates and re-authenticates within 15 minutes"
-msgstr "sudo siempre autentica y vuelve a autenticar en un máximo de 15 minutos"
+msgid "sudo reauthentication is not disabled, expires within 15 minutes"
+msgstr "La reautenticación de sudo no está desactivada globalmente y caduca en un máximo de 15 minutos"
 
 msgid "sudo rules require a password"
 msgstr "Las reglas de sudo exigen una contraseña"
@@ -785,3 +788,78 @@ msgstr "ya hay una confirmación en curso"
 
 msgid "too many connections, try again"
 msgstr "demasiadas conexiones, inténtelo de nuevo"
+
+msgid "could not create the recovery key, IT was informed"
+msgstr "no se pudo crear la clave de recuperación, se informó a TI"
+
+msgid "What IT sees"
+msgstr "Qué ve TI"
+
+msgid "Device and software"
+msgstr "Dispositivo y software"
+
+msgid "hardware, system, installed software, compliance state"
+msgstr "hardware, sistema, software instalado, estado de cumplimiento"
+
+msgid "Signed in users"
+msgstr "Usuarios conectados"
+
+msgid "IP addresses"
+msgstr "Direcciones IP"
+
+msgid "reported"
+msgstr "informado"
+
+msgid "not reported"
+msgstr "no informado"
+
+msgid "system journal"
+msgstr "diario del sistema"
+
+msgid "containers"
+msgstr "contenedores"
+
+msgid "log files: %s"
+msgstr "archivos de registro: %s"
+
+msgid "Log shipping"
+msgstr "Envío de registros"
+
+msgid "User session journals"
+msgstr "Diarios de las sesiones de usuario"
+
+msgid "shipped"
+msgstr "se envían"
+
+msgid "not shipped, only security lines such as sudo and SSH logins"
+msgstr "no se envían, solo las líneas de seguridad como sudo y los inicios de sesión SSH"
+
+msgid "Custom checks"
+msgstr "Comprobaciones propias"
+
+msgid "What IT can do"
+msgstr "Qué puede hacer TI"
+
+msgid "Remote scripts"
+msgstr "Scripts remotos"
+
+msgid "Remote support shell"
+msgstr "Shell de soporte remoto"
+
+msgid "Containers and VMs"
+msgstr "Contenedores y VM"
+
+msgid "start, stop and restart"
+msgstr "iniciar, detener y reiniciar"
+
+msgid "Lock, lost mode and wipe"
+msgstr "Bloqueo, modo perdido y borrado"
+
+msgid "always possible"
+msgstr "siempre posible"
+
+msgid "off"
+msgstr "desactivado"
+
+msgid "allowed"
+msgstr "permitidos"

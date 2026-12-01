@@ -12,11 +12,11 @@ func TestValidateOsquerySQL(t *testing.T) {
 		"select name, version, release from rpm_packages where name = 'openssl';",
 		"WITH a AS (SELECT uid FROM users) SELECT count(*) AS n FROM a",
 		"SELECT replace(path, '/', '-') AS p FROM mounts",
-		"SELECT * FROM file WHERE path = '/tmp/insert; drop'", // keywords and ; inside a literal
-		"SELECT \"update\" FROM users",                        // quoted identifier
+		"SELECT * FROM mounts WHERE path = '/tmp/insert; drop'", // keywords and ; inside a literal
+		"SELECT \"update\" FROM users",                          // quoted identifier
 		"SELECT * FROM \"users\" u JOIN [groups] g ON u.gid = g.gid, `mounts`",
 		"SELECT * FROM main.users WHERE uid IN (SELECT uid FROM user_groups)",
-		"SELECT * FROM (SELECT * FROM users) AS s, (processes)",
+		"SELECT * FROM (SELECT * FROM users) AS s, (mounts)",
 		"WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n LIMIT 3) SELECT x FROM n",
 		"SELECT 'curl' AS name, 'ä' FROM users", // names and unicode inside a literal
 		"SELECT * FROM users WHERE uid IN user_groups",
@@ -75,6 +75,13 @@ func TestValidateOsquerySQL(t *testing.T) {
 		"SELECT 1 FROM users /* x",
 		"SELECT * FROM",
 		"SELECT 1 FROM users\x7f",
+		// personal data: home file names, command lines, logins, user keys
+		"SELECT filename FROM file WHERE directory = '/home/u'",
+		"SELECT md5 FROM hash WHERE path = '/home/u/x'",
+		"SELECT count(*) FROM processes WHERE cmdline LIKE '%x%'",
+		"SELECT host FROM last",
+		"SELECT * FROM logged_in_users",
+		"SELECT * FROM user_ssh_keys",
 	}
 	for _, q := range bad {
 		if ValidateOsquerySQL(q) == nil {

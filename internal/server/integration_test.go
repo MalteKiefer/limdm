@@ -1252,6 +1252,15 @@ func TestRecoveryEscrow(t *testing.T) {
 		len(cmds[0].Keys) != 1 || !cmds[0].Keys[0].Valid() || len(cmds[1].Keys) != 0 {
 		t.Fatalf("lost mode keys beside the signed payload: %v %s %d", err, cmds[0].Payload, len(cmds[0].Keys))
 	}
+	// a key no session key opens is left out: the check in must not fail
+	cmds = []api.Command{{ID: 1, Type: "lost", Payload: `{"message":"call +49 1"}`}}
+	tx, _ = db.Begin(ctx)
+	tx.Exec(ctx, `INSERT INTO recovery_keys(device_id, uuid, device_path, sealed, escrowed_at) VALUES ('d1', 'broken', '/dev/x', '\x00', now())`)
+	err = s.attachRecoveryKeys(ctx, tx, "d1", cmds)
+	tx.Rollback(ctx)
+	if err != nil || len(cmds[0].Keys) != 1 || cmds[0].Keys[0].UUID != k.UUID {
+		t.Fatalf("unreadable key not skipped: %v %d", err, len(cmds[0].Keys))
+	}
 	// commands are signed with the command key over what was created
 	tx, _ = db.Begin(ctx)
 	if _, err := s.insertCommand(ctx, tx, "d1", "lock", "", "admin@firma.de"); err != nil {
@@ -1467,6 +1476,7 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatal("requested update not offered")
 	}
 	db.Exec(ctx, `UPDATE agent_releases SET fetched_at=now() - interval '7 hours'`)
+	db.Exec(ctx, `UPDATE devices SET enrolled_at=now() - interval '30 days'`) // failures count from devices older than the release
 	for _, id := range []string{"d1", "d3"} {
 		if u := offer(id); u == nil || u.Version != "1.1.0" {
 			t.Fatalf("due update not offered to %s: %+v", id, u)

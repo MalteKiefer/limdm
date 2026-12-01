@@ -89,15 +89,52 @@ func readJournal(cursor string, units []string, prio int) ([]api.LogLine, string
 	for _, u := range units {
 		args = append(args, "-u", u)
 	}
-	out, _, err := runLogCmd("journalctl", args, 8<<20)
+	out, _, err := runLogCmd("journalctl", args, journalReadMax)
 	if err != nil {
 		return nil, "", err // collect restarts at the end when the cursor was rejected
 	}
 	lines, cur := parseJournal(out)
+	if cur == "" && len(out) >= journalReadMax {
+		return skipHugeEntry(args)
+	}
 	if cur == "" {
 		cur = cursor
 	}
 	return lines, cur, nil
+}
+
+// journalReadMax bounds one journal read.
+const journalReadMax = 8 << 20
+
+// skipHugeEntry handles a first entry that alone does not fit the read
+// window (journald takes native entries of many MiB from any local user):
+// without this the cursor would never move again. It reads the entry once
+// more without MESSAGE and without --all, so every field is short, and
+// ships a stub line in its place.
+func skipHugeEntry(args []string) ([]api.LogLine, string, error) {
+	small := make([]string, 0, len(args))
+	for _, a := range args {
+		switch {
+		case a == "--all":
+		case strings.HasPrefix(a, "--output-fields="):
+			small = append(small, "--output-fields="+strings.Join(append([]string{"PRIORITY", "_SYSTEMD_UNIT", "_HOSTNAME"}, journalFields...), ","))
+		default:
+			small = append(small, a)
+		}
+	}
+	out, _, err := runLogCmd("journalctl", small, 1<<20)
+	if err != nil {
+		return nil, "", err
+	}
+	lines, cur := parseJournal(out)
+	if len(lines) == 0 {
+		return nil, "", fmt.Errorf("journal entry over %d bytes, its cursor cannot be read", journalReadMax)
+	}
+	l := lines[0]
+	l.Message = fmt.Sprintf("limdm: journal entry over %d bytes skipped (uid %s, comm %s)", journalReadMax, cmpOr(l.Fields["_UID"], "?"), cmpOr(l.Fields["_COMM"], "?"))
+	l.Priority = min(l.Priority, 4)
+	_ = cur
+	return []api.LogLine{l}, l.Cursor, nil
 }
 
 // journalFields are the journal fields kept with a line.

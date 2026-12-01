@@ -52,9 +52,9 @@ func TestLogRateLimitPerSource(t *testing.T) {
 		l    *api.LogLine
 		want string
 	}{
-		{exe("1000", "sudo", "/usr/lib/cargo/bin/sudo"), reservedBucket}, // sudo-rs on Ubuntu
-		{exe("1000", "sudo", "/usr/bin/sudo"), reservedBucket},
-		{exe("1000", "pkexec", "/usr/bin/pkexec"), reservedBucket},
+		{exe("1000", "sudo", "/usr/lib/cargo/bin/sudo"), "security lines uid 1000"}, // sudo-rs on Ubuntu
+		{exe("1000", "sudo", "/usr/bin/sudo"), "security lines uid 1000"},
+		{exe("1000", "pkexec", "/usr/bin/pkexec"), "security lines uid 1000"},
 		{exe("1000", "sudo", "/usr/bin/logger"), "journald uid 1000"}, // logger -t sudo
 		{exe("1000", "sudo", "/home/u/sudo"), "journald uid 1000"},    // an own binary named sudo
 		{exe("1000", "sudo", "/usr/bin/../../home/u/sudo"), "journald uid 1000"},
@@ -76,6 +76,13 @@ func TestLogRateLimitPerSource(t *testing.T) {
 	}
 	if kept != 20 {
 		t.Errorf("after 10 s kept %d", kept)
+	}
+	// a user's sudo loop spends that user's security bucket, not root's
+	for range 200 {
+		c.keep(exe("1000", "sudo", "/usr/bin/sudo"))
+	}
+	if !c.keep(line("0", "sshd", 6)) {
+		t.Error("user sudo lines crowded out root sshd lines")
 	}
 }
 
@@ -114,9 +121,17 @@ func TestDiagnosticsCycleState(t *testing.T) {
 }
 
 func TestAccountAuditParsers(t *testing.T) {
-	sh := parseShadow("root:$y$j9T$abc:20423:0:99999:7:::\np37:!$y$x:20000::::::\nnopw::0::::::\nsvc:*:19000::::::\n")
+	sh := parseShadow("root:$y$j9T$abc:20423:0:99999:7:::\np37:!$y$x:20000::::::\nnopw::0::::::\nsvc:*:19000::::::\n"+
+		"gone:$y$x:20000:0:99999:7::1:\nleft:$y$x:20000:0:99999:7::20500:\nold:$y$x:20000:0:90:7:::\nidle:$y$x:20000:0:90:7:30::\nnew:$y$x:0:0:99999:7:::\n", 20500)
 	if sh["root"] != [2]string{"usable", "2025-12-01"} || sh["p37"][0] != "locked" || sh["nopw"] != [2]string{"none", ""} || sh["svc"][0] != "locked" {
 		t.Errorf("shadow %v", sh)
+	}
+	// usermod --expiredate 1, an expiry reached today, an aged password,
+	// one past its inactive days and one that must change at the next login
+	for user, want := range map[string]string{"gone": "expired", "left": "expired", "old": "password_expired", "idle": "expired", "new": "password_expired"} {
+		if sh[user][0] != want {
+			t.Errorf("%s: %q, want %q", user, sh[user][0], want)
+		}
 	}
 	ll := parseLastlog("Username         Port     From                                       Latest \n" +
 		"limdm-support    ssh      192.168.0.91                               Tue Dec  1 07:07:02 +0100 2026\n" +

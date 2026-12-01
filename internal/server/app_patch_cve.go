@@ -917,6 +917,9 @@ func (s *Server) cveLoop(ctx context.Context) {
 		s.log.Error("cve match", "err", err)
 	}
 	for {
+		if err := purgeDisabledFeeds(ctx, s.db, s.settings().CVEFeeds.enabled()); err != nil { // cve_coverage.go
+			s.log.Error("cve feeds", "err", err)
+		}
 		if len(s.settings().CVEFeeds.enabled()) > 0 {
 			if due, err := s.cveFeedsDue(ctx); err != nil {
 				s.log.Error("cve feeds", "err", err)

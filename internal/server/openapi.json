@@ -21083,6 +21083,21 @@
                 }
               }
             }
+          },
+          "no_data": {
+            "type": "array",
+            "description": "up to 500 devices of a tracked distribution without current CVE data (feed off, never imported, older than 7 days or without their release)",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "hostname": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       },

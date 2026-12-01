@@ -48,6 +48,15 @@ func TestStatusHashIgnoresSmallChanges(t *testing.T) {
 			t.Fatalf("real change not noticed: %+v", other.Inventory)
 		}
 	}
+	login := func(at time.Time, from string) string {
+		return statusHashOf(api.Status{Inventory: api.Inventory{Accounts: []api.Account{{Name: "p37", LastLogin: &at, LastLoginFrom: from}}}})
+	}
+	if login(sso, "10.0.0.1") != login(sso.Add(20*time.Minute), "10.0.0.1") {
+		t.Fatal("a login in the same hour resends the inventory")
+	}
+	if login(sso, "10.0.0.1") == login(sso.Add(2*time.Hour), "10.0.0.1") || login(sso, "10.0.0.1") == login(sso, "10.0.0.2") {
+		t.Fatal("a later login or a new source host is not sent")
+	}
 	s := st(201, sso, "pc")
 	statusHashOf(s)
 	if s.Inventory.Volumes[0].FreeGB != 201 {

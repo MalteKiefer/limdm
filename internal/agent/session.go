@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"os/user"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -87,15 +89,30 @@ func startInSession(life time.Duration, user string, env []string, prog string, 
 
 // startWithInput is startInSession with stdin: texts that must not show in
 // the process list (ps, /proc/PID/cmdline) go there instead of into argv.
-func startWithInput(life time.Duration, stdin io.Reader, user string, env []string, prog string, args ...string) (*os.Process, error) {
-	argv := append([]string{"-u", user, "--", "env"}, env...)
-	argv = append(argv, prog)
+// With systemd the program runs in a scope below the user's slice, not in
+// the agent's cgroup: what it starts cannot use up the agent's task or
+// memory budget. It gets none of the agent's environment (NOTIFY_SOCKET,
+// INVOCATION_ID), only PATH and env. When life ends, the whole scope and
+// process group is killed, not only runuser.
+func startWithInput(life time.Duration, stdin io.Reader, name string, env []string, prog string, args ...string) (*os.Process, error) {
+	u, err := user.Lookup(name)
+	if err != nil {
+		return nil, err
+	}
+	argv, unit := sessionArgv(u.Username, u.Uid, systemd() && hasCmd("systemd-run"), time.Now(), env, prog, args...)
 	ctx, cancel := context.Background(), context.CancelFunc(func() {})
 	if life > 0 {
 		ctx, cancel = context.WithTimeout(ctx, life)
 	}
-	cmd := exec.CommandContext(ctx, "runuser", append(argv, args...)...)
+	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+	cmd.Env = []string{"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error {
+		if unit != "" {
+			killUnit(unit, "SIGKILL")
+		}
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+	}
 	cmd.Stdin = stdin
 	if err := cmd.Start(); err != nil {
 		cancel()
@@ -103,6 +120,18 @@ func startWithInput(life time.Duration, stdin io.Reader, user string, env []stri
 	}
 	go func() { _ = cmd.Wait(); cancel() }()
 	return cmd.Process, nil
+}
+
+// sessionArgv is the command startWithInput runs: runuser with env, inside
+// a scope in user-<uid>.slice when scope is true. unit is that scope.
+func sessionArgv(name, uid string, scope bool, now time.Time, env []string, prog string, args ...string) (argv []string, unit string) {
+	argv = append([]string{"runuser", "-u", name, "--", "env"}, env...)
+	argv = append(append(argv, prog), args...)
+	if !scope {
+		return argv, ""
+	}
+	unit = fmt.Sprintf("limdm-user-%s-%d.scope", uid, now.UnixNano())
+	return append([]string{"systemd-run", "--scope", "--quiet", "--collect", "--unit=" + unit, "--slice=user-" + uid + ".slice", "--"}, argv...), unit
 }
 
 // company is the branding name for texts on the device.
@@ -261,6 +290,10 @@ func procSessions() []graphicalSession {
 	return res
 }
 
+// desktopEntryHint ties a notification to limdm.desktop, so the desktop
+// lists LiMDM in its notification settings.
+const desktopEntryHint = "--hint=string:desktop-entry:limdm"
+
 // Notification urgencies of notify-send.
 const (
 	urgent = "critical"
@@ -281,14 +314,15 @@ func notifyAs(company, urgency, title, body string, args ...any) bool {
 		lang := locale.FromEnv(s.env)
 		// run sets LC_ALL=C, which garbles non ASCII text; the texts are
 		// translated already, notify-send only needs a UTF-8 locale
-		cmd := append([]string{"-u", s.user, "--", "env", "LC_ALL=C.UTF-8"}, s.env...)
-		cmd = append(cmd, "notify-send", "--urgency="+urgency, "--app-name="+company)
+		env := append([]string{"LC_ALL=C.UTF-8"}, s.env...)
+		// desktop-entry: GNOME files the notification under the LiMDM app
+		cmd := []string{"--urgency=" + urgency, "--app-name=" + company, desktopEntryHint}
 		if _, err := os.Stat(brandingLogo); err == nil {
 			cmd = append(cmd, "--icon="+brandingLogo)
 		}
 		// "--": a text starting with "-" is no option of notify-send
 		cmd = append(cmd, "--", locale.T(lang, title), locale.T(lang, body, args...))
-		if _, err := run(15*time.Second, "runuser", cmd...); err == nil {
+		if _, err := runInSession(15*time.Second, s.user, s.uid, env, "notify-send", cmd...); err == nil {
 			sent = true
 		}
 	}
@@ -296,7 +330,7 @@ func notifyAs(company, urgency, title, body string, args ...any) bool {
 }
 
 // showMessage is the "message" command: a notification and a dialog in every
-// graphical session.
+// graphical session. Without one the message waits for the next login.
 func (a *Agent) showMessage(payload string) (string, error) {
 	var m api.Message
 	if err := json.Unmarshal([]byte(payload), &m); err != nil || strings.TrimSpace(m.Text) == "" {
@@ -304,8 +338,21 @@ func (a *Agent) showMessage(payload string) (string, error) {
 	}
 	sessions := graphicalSessions()
 	if len(sessions) == 0 {
-		return "", errors.New("nobody is signed in to a graphical session")
+		if err := queueMessage(m, time.Now()); err != nil {
+			return "", fmt.Errorf("nobody is signed in to a graphical session, and queueing the message failed: %w", err)
+		}
+		return "nobody is signed in to a graphical session: the message is shown at the next login within 7 days", nil
 	}
+	shown := a.deliverMessage(DesktopMessage{Title: m.Title, Text: m.Text, At: time.Now()}, sessions)
+	if len(shown) == 0 {
+		return "", errors.New("the message dialog could not be started in any session (limdm-desktop missing?); a notification was sent")
+	}
+	return "shown to " + strings.Join(shown, ", "), nil
+}
+
+// deliverMessage opens the message dialog in the sessions and keeps the
+// message in the history once a session showed it.
+func (a *Agent) deliverMessage(m DesktopMessage, sessions []graphicalSession) []string {
 	// the notification only announces the dialog: notify-send takes its
 	// texts in argv, which every local account can read
 	a.notifyUsers(normal, "Message from IT", "IT sent you a message. It opens in a window.")
@@ -317,29 +364,71 @@ func (a *Agent) showMessage(payload string) (string, error) {
 			shown = append(shown, s.user)
 		}
 	}
-	if len(shown) == 0 {
-		return "", errors.New("the message dialog could not be started in any session (limdm-desktop missing?); a notification was sent")
+	if len(shown) > 0 {
+		recordMessage(m)
 	}
-	return "shown to " + strings.Join(shown, ", "), nil
+	return shown
+}
+
+// deliverPending shows the messages that waited for a graphical session.
+func (a *Agent) deliverPending(sessions []graphicalSession) {
+	for _, m := range takePending(time.Now()) {
+		if shown := a.deliverMessage(m, sessions); len(shown) > 0 {
+			a.log.Info("showed a queued message from IT", "users", strings.Join(shown, ", "))
+		} else if err := withMessages(func(s *messageStore) bool { s.Pending = append(s.Pending, m); return true }); err != nil {
+			a.log.Warn("queued message from IT lost", "err", err)
+		}
+	}
+}
+
+// trayHelper reports whether the process in procDir (/proc/PID) is the
+// desktop helper's tray, not one of its message or restart dialogs, and
+// whether it runs a binary a package upgrade has replaced since.
+func trayHelper(procDir string) (tray, stale bool) {
+	comm, err := os.ReadFile(procDir + "/comm")
+	if err != nil || strings.TrimSpace(string(comm)) != "limdm-desktop" {
+		return false, false
+	}
+	cmdline, _ := os.ReadFile(procDir + "/cmdline")
+	args := strings.Split(strings.TrimRight(string(cmdline), "\x00"), "\x00")
+	for _, arg := range args[min(1, len(args)):] {
+		if arg != "--no-tray" && arg != "-no-tray" {
+			return false, false // a dialog the agent started: it ends by itself
+		}
+	}
+	exe, _ := os.Readlink(procDir + "/exe")
+	return true, strings.HasSuffix(exe, " (deleted)")
 }
 
 // ensureHelpers starts the desktop helper (tray) in graphical sessions
 // where it does not run: compositors without XDG autostart and without
-// graphical-session.target. The helper's lock prevents duplicates.
+// graphical-session.target. The helper's lock prevents duplicates. A helper
+// still running the binary of an older package gets SIGTERM; the next call,
+// a minute later, starts the new one once its lock and unit are gone.
 func (a *Agent) ensureHelpers() {
 	running := map[string]bool{}
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
-		comm, err := os.ReadFile(d + "/comm")
-		if err != nil || strings.TrimSpace(string(comm)) != "limdm-desktop" {
+		tray, stale := trayHelper(d)
+		if !tray {
 			continue
 		}
 		var st syscall.Stat_t
-		if syscall.Stat(d, &st) == nil {
-			running[strconv.FormatUint(uint64(st.Uid), 10)] = true
+		if syscall.Stat(d, &st) != nil {
+			continue
+		}
+		running[strconv.FormatUint(uint64(st.Uid), 10)] = true
+		if pid, err := strconv.Atoi(filepath.Base(d)); err == nil && stale {
+			if syscall.Kill(pid, syscall.SIGTERM) == nil {
+				a.log.Info("stopped the desktop helper of an older version", "pid", pid, "uid", st.Uid)
+			}
 		}
 	}
-	for _, s := range graphicalSessions() {
+	sessions := graphicalSessions()
+	if len(sessions) > 0 {
+		defer a.deliverPending(sessions) // after the helpers started
+	}
+	for _, s := range sessions {
 		if running[s.uid] {
 			continue
 		}

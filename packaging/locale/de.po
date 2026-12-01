@@ -175,7 +175,7 @@ msgid "Sync Now"
 msgstr "Jetzt synchronisieren"
 
 msgid "Last sync"
-msgstr "Letzter Check in"
+msgstr "Letzte Synchronisation"
 
 msgid "Needs Your Attention"
 msgstr "Ihre Mithilfe nötig"
@@ -458,6 +458,9 @@ msgstr "Kernel Log und Zeiger sind eingeschränkt"
 msgid "LUKS volumes are bound to the TPM"
 msgstr "LUKS Volumes sind an das TPM gebunden"
 
+msgid "File systems have free space and are writable"
+msgstr "Dateisysteme haben freien Platz und sind beschreibbar"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "Mandatory Access Control ist aktiv (AppArmor/SELinux)"
@@ -592,7 +595,7 @@ msgstr "es läuft keine Fernwartung"
 
 #. error text of the agent
 msgid "a check in was requested less than 30 seconds ago"
-msgstr "ein Check in wurde vor weniger als 30 Sekunden angefordert"
+msgstr "eine Synchronisation wurde vor weniger als 30 Sekunden angefordert"
 
 #. error text of the agent
 msgid "no recovery key needed for this volume"
@@ -738,8 +741,8 @@ msgstr "Konto und Gruppendateien haben sichere Berechtigungen"
 msgid "GDM shows a login banner"
 msgstr "GDM zeigt einen Anmeldehinweis"
 
-msgid "sudo always authenticates and re-authenticates within 15 minutes"
-msgstr "sudo fragt immer nach Authentifizierung und erneut nach spätestens 15 Minuten"
+msgid "sudo reauthentication is not disabled, expires within 15 minutes"
+msgstr "sudo Authentifizierung ist nicht global abgeschaltet und läuft nach spätestens 15 Minuten ab"
 
 msgid "sudo rules require a password"
 msgstr "sudo Regeln verlangen ein Passwort"
@@ -775,7 +778,7 @@ msgid "this app needs no request"
 msgstr "diese App muss nicht angefragt werden"
 
 msgid "too many open requests, wait for the next check in"
-msgstr "zu viele offene Anfragen, warten Sie auf den nächsten Check in"
+msgstr "zu viele offene Anfragen, warten Sie auf die nächste Synchronisation"
 
 msgid "Login failed: %v"
 msgstr "Anmeldung fehlgeschlagen: %v"
@@ -785,3 +788,78 @@ msgstr "eine Bestätigung läuft bereits"
 
 msgid "too many connections, try again"
 msgstr "zu viele Verbindungen, versuchen Sie es erneut"
+
+msgid "could not create the recovery key, IT was informed"
+msgstr "der Wiederherstellungsschlüssel konnte nicht erstellt werden, die IT wurde informiert"
+
+msgid "What IT sees"
+msgstr "Was die IT sieht"
+
+msgid "Device and software"
+msgstr "Gerät und Software"
+
+msgid "hardware, system, installed software, compliance state"
+msgstr "Hardware, System, installierte Software, Compliance Status"
+
+msgid "Signed in users"
+msgstr "Angemeldete Benutzer"
+
+msgid "IP addresses"
+msgstr "IP Adressen"
+
+msgid "reported"
+msgstr "gemeldet"
+
+msgid "not reported"
+msgstr "nicht gemeldet"
+
+msgid "system journal"
+msgstr "Systemjournal"
+
+msgid "containers"
+msgstr "Container"
+
+msgid "log files: %s"
+msgstr "Protokolldateien: %s"
+
+msgid "Log shipping"
+msgstr "Protokollversand"
+
+msgid "User session journals"
+msgstr "Journale der Benutzersitzungen"
+
+msgid "shipped"
+msgstr "werden übertragen"
+
+msgid "not shipped, only security lines such as sudo and SSH logins"
+msgstr "werden nicht übertragen, nur Sicherheitszeilen wie sudo und SSH Anmeldungen"
+
+msgid "Custom checks"
+msgstr "Eigene Prüfungen"
+
+msgid "What IT can do"
+msgstr "Was die IT tun kann"
+
+msgid "Remote scripts"
+msgstr "Entfernte Skripte"
+
+msgid "Remote support shell"
+msgstr "Fernwartung (Shell)"
+
+msgid "Containers and VMs"
+msgstr "Container und VMs"
+
+msgid "start, stop and restart"
+msgstr "starten, stoppen und neu starten"
+
+msgid "Lock, lost mode and wipe"
+msgstr "Sperren, Verlustmodus und Löschen"
+
+msgid "always possible"
+msgstr "immer möglich"
+
+msgid "off"
+msgstr "aus"
+
+msgid "allowed"
+msgstr "erlaubt"

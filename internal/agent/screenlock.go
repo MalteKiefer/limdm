@@ -540,7 +540,7 @@ func idleSessions(seconds int) []idleSession {
 
 // xTimeout reads the X screensaver timeout of a session (seconds, 0 = off).
 func xTimeout(s idleSession) int {
-	out, err := run(10*time.Second, "runuser", append(append([]string{"-u", s.user, "--", "env"}, s.env...), "xset", "q")...)
+	out, err := runInSession(10*time.Second, s.user, s.uid, s.env, "xset", "q")
 	if err != nil {
 		return -1
 	}
@@ -572,7 +572,7 @@ func (a *Agent) ensureIdleLocks() {
 	for _, s := range idleSessions(seconds) {
 		if s.kind == "x11" && hasCmd("xset") && xTimeout(s) != seconds {
 			// xss-lock follows the X screensaver timeout; a user's "xset s off" is undone here
-			_, _ = run(10*time.Second, "runuser", append(append([]string{"-u", s.user, "--", "env"}, s.env...), "xset", "s", strconv.Itoa(seconds), strconv.Itoa(seconds))...)
+			_, _ = runInSession(10*time.Second, s.user, s.uid, s.env, "xset", "s", strconv.Itoa(seconds), strconv.Itoa(seconds))
 		}
 		if s.locked {
 			continue

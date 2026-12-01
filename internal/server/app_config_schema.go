@@ -156,8 +156,8 @@ var schemaHints = map[string]map[string]schemaHint{
 		"offline_grace_hours": h("Offline grace (hours)", "Karenz ohne Serverkontakt (Stunden)").d("Login mode: extra time while the server is unreachable, 0 to 720.", "Anmeldemodus: zusätzliche Zeit ohne Serverkontakt, 0 bis 720.").rng(0, 720).sec("Policy", "Richtlinie"),
 	},
 	api.TypePrivacy: {
-		"network_info":    h("Network details", "Netzwerkdetails").d("Collect IP addresses, routes and DNS.", "IP Adressen, Routen und DNS erfassen."),
-		"logged_in_users": h("Signed in users", "Angemeldete Nutzer").d("Collect the user names of active sessions.", "Benutzernamen aktiver Sitzungen erfassen."),
+		"network_info":    h("Network details", "Netzwerkdetails").d("Collect IP addresses, routes and DNS. Off: shipped logs mask SSIDs, BSSIDs and addresses outside security lines.", "IP Adressen, Routen und DNS erfassen. Aus: versendete Logs maskieren SSIDs, BSSIDs und Adressen außerhalb von Sicherheitszeilen."),
+		"logged_in_users": h("Signed in users", "Angemeldete Nutzer").d("Collect the user names of active sessions, login sources, full names and AppImage paths in homes. Off: last logins only by month.", "Benutzernamen aktiver Sitzungen, Herkunft von Anmeldungen, volle Namen und AppImage Pfade in Homeverzeichnissen erfassen. Aus: letzte Anmeldung nur nach Monat."),
 	},
 	api.TypeRepositories: {
 		"repositories":                   h("Repositories", "Paketquellen"),
@@ -196,6 +196,7 @@ var schemaHints = map[string]map[string]schemaHint{
 	},
 	api.TypeNTP: {
 		"servers": h("Servers", "Server").d("Host names or addresses of time servers.", "Hostnamen oder Adressen der Zeitserver."),
+		"nts":     h("NTS", "NTS").d("Authenticate the time servers with Network Time Security; needs chrony and servers that offer NTS.", "Zeitserver mit Network Time Security authentifizieren; braucht chrony und Server, die NTS anbieten."),
 	},
 	api.TypeProxy: {
 		"http":     h("HTTP proxy", "HTTP Proxy").d("For example http://proxy.example.com:3128.", "Zum Beispiel http://proxy.example.com:3128."),

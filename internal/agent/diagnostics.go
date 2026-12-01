@@ -90,14 +90,15 @@ func (a *Agent) collectDiagnostics() string {
 	journal := func(args ...string) []string {
 		return append([]string{"journalctl"}, append(args, "-o", "short-iso", "--no-pager", "-q")...)
 	}
+	sys := systemJournalMatches(a.policy().Extra.Logging) // diagnostics_privacy.go
 	for _, sec := range []struct {
 		title string
 		argv  []string
 		max   int
 	}{
 		{"agent journal (limdm-agent, limdm-watchdog, last 2000 lines)", journal("-u", agentUnit, "-u", "limdm-watchdog.service", "-n", "2000"), maxSection},
-		{"system warnings and errors (this boot, last 1000 lines)", journal("-b", "-p", "warning", "-n", "1000"), 120 << 10},
-		{"system errors (previous boot, last 300 lines)", journal("-b", "-1", "-p", "err", "-n", "300"), 40 << 10},
+		{"system warnings and errors (this boot, last 1000 lines)", journal(append([]string{"-b", "-p", "warning", "-n", "1000"}, sys...)...), 120 << 10},
+		{"system errors (previous boot, last 300 lines)", journal(append([]string{"-b", "-1", "-p", "err", "-n", "300"}, sys...)...), 40 << 10},
 		{"failed units", []string{"systemctl", "--failed", "--no-pager", "--plain"}, 8 << 10},
 		{"disk space", []string{"df", "-h"}, 16 << 10},
 		{"snap changes", []string{"snap", "changes"}, 8 << 10},

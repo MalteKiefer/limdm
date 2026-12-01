@@ -347,11 +347,17 @@ func pacmanLockHolder(proc string) bool {
 // repairDpkg finishes a dpkg run that was interrupted (killed, power
 // loss), which apt refuses to work after ("dpkg was interrupted"). dpkg
 // keeps the journal of a running transaction in /var/lib/dpkg/updates;
-// while another dpkg runs, its lock makes this fail harmlessly.
+// a run killed between unpack and configure leaves that empty, which
+// dpkg --audit still reports. While another dpkg runs, its lock makes
+// this fail harmlessly.
 func repairDpkg() {
-	if e, _ := os.ReadDir("/var/lib/dpkg/updates"); len(e) > 0 {
-		_, _ = run(30*time.Minute, "dpkg", "--force-confdef", "--force-confold", "--configure", "-a")
+	e, _ := os.ReadDir("/var/lib/dpkg/updates")
+	if len(e) == 0 {
+		if out, _ := run(time.Minute, "dpkg", "--audit"); strings.TrimSpace(out) == "" { // its exit code differs between versions
+			return
+		}
 	}
+	_, _ = run(30*time.Minute, "dpkg", "--force-confdef", "--force-confold", "--configure", "-a")
 }
 
 func sh(name string, args ...string) (string, error) { return run(2*time.Minute, name, args...) }
@@ -486,7 +492,7 @@ func (h *host) nativePackages() ([]api.Package, error) {
 	var pkgs []api.Package
 	for _, line := range strings.Split(out, "\n") {
 		f := strings.Split(line, "\t")
-		if len(f) >= 4 && dpkgInstalled(f[0]) && f[1] != "gpg-pubkey" {
+		if len(f) >= 4 && dpkgOnDisk(f[0]) && f[1] != "gpg-pubkey" {
 			p := api.Package{Name: f[1], Version: f[2], Arch: f[3]}
 			if len(f) > 4 {
 				p.Source = sourceName(p.Name, f[4])
@@ -503,6 +509,13 @@ func (h *host) nativePackages() ([]api.Package, error) {
 // dpkgInstalled reads a dpkg Status-Abbrev: the second letter is the state,
 // the first only the wanted action ("hi" is a held, installed package).
 func dpkgInstalled(abbrev string) bool { return len(abbrev) >= 2 && abbrev[1] == 'i' }
+
+// dpkgOnDisk: the package has its files on disk, also when a dpkg run was
+// cut off (unpacked, half configured, half installed, triggers pending).
+// The inventory and the CVE matching need those too.
+func dpkgOnDisk(abbrev string) bool {
+	return len(abbrev) >= 2 && strings.ContainsRune("iUFHWT", rune(abbrev[1]))
+}
 
 func (h *host) isInstalled(name string) bool {
 	// answered from the cached list while the package database is unchanged
@@ -548,9 +561,19 @@ func (h *host) isInstalled(name string) bool {
 	return err == nil
 }
 
+// aptListsPartial changes with every apt-get update.
+var aptListsPartial = "/var/lib/apt/lists/partial"
+
 func (h *host) aptUpdate() error {
 	if h.family != "debian" {
 		return nil
+	}
+	if h.aptUpdated.IsZero() {
+		// after an agent restart: the last refresh by anyone (the agent,
+		// apt-daily, an admin), so restarts do not fetch the lists again
+		if st, err := os.Stat(aptListsPartial); err == nil && st.ModTime().Before(time.Now()) {
+			h.aptUpdated = st.ModTime()
+		}
 	}
 	if !h.aptStale.Swap(false) && time.Since(h.aptUpdated) < time.Hour {
 		return nil
@@ -827,7 +850,7 @@ func (h *host) upgradeLocked(securityOnly bool) (string, error) {
 		return h.zypperUpgrade(securityOnly, nil)
 	}
 	if h.family == "debian" {
-		h.aptUpdated = time.Time{}
+		h.aptStale.Store(true) // a fresh list for the upgrade
 		if err := h.aptUpdate(); err != nil {
 			return "", err
 		}
@@ -1040,7 +1063,8 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 	annotateAccountAudit(inv.Accounts, priv) // accounts_audit.go
 	inv.Repos = h.repos()
 	inv.Flatpaks, inv.FlatpakRemotes = flatpakInventory(inv.Accounts)
-	inv.Snaps, inv.AppImages = snapInventory(), appImageInventory()
+	inv.Snaps, inv.AppImages = snapInventory(), appImageInventory(inv.Accounts, !priv.LoggedInUsers)
+	scrubAccounts(inv.Accounts, priv) // inventory_privacy.go, after the scans that need the homes
 	inv.Desktop, inv.DisplayManager = desktop()
 	inv.Interfaces, inv.DNS, inv.Routes, inv.VPNs = network(priv)
 	if out, err := run(30*time.Second, "who"); err == nil && priv.LoggedInUsers {

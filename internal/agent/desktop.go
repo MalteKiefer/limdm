@@ -91,6 +91,8 @@ type DesktopStatus struct {
 	// (a hung cycle, a dead connection); CycleSince: start of the running cycle
 	Stale      bool       `json:"stale,omitempty"`
 	CycleSince *time.Time `json:"cycle_since,omitempty"`
+	// Privacy: what the device reports and what IT may do (limdm privacy)
+	Privacy DesktopPrivacy `json:"privacy"`
 }
 
 // DesktopSystem is the device as the last inventory saw it.
@@ -106,7 +108,7 @@ type DesktopSystem struct {
 
 // DesktopRequest and DesktopResponse are the socket protocol (one JSON line each).
 type DesktopRequest struct {
-	Op         string `json:"op"` // status | info | sync | escrow | catalog | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end | sso-status | sso-confirm | pam-auth
+	Op         string `json:"op"` // status | info | sync | escrow | escrow-unknown | catalog | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end | sso-status | sso-confirm | pam-auth
 	App        string `json:"app,omitempty"`
 	Query      string `json:"query,omitempty"`   // search
 	Flatpak    string `json:"flatpak,omitempty"` // app-request-new
@@ -115,7 +117,8 @@ type DesktopRequest struct {
 	Note       string `json:"note,omitempty"`
 	UUID       string `json:"uuid,omitempty"`
 	Passphrase string `json:"passphrase,omitempty"`
-	Logs       bool   `json:"logs,omitempty"` // info: attach the journal lines (two journalctl runs, so only on request)
+	Logs       bool   `json:"logs,omitempty"`     // info: attach the journal lines (two journalctl runs, so only on request)
+	Messages   bool   `json:"messages,omitempty"` // info: attach the latest messages from IT (a file read, so only on request)
 	// Also (app-remove) are the additional packages the user confirmed
 	// after a refusal listed them.
 	Also []string `json:"also,omitempty"`
@@ -151,6 +154,11 @@ type DesktopResponse struct {
 	// LogsWithheld (info with Logs): the journal lines were left out for a
 	// peer in a remote session
 	LogsWithheld bool `json:"logs_withheld,omitempty"`
+	// Messages (info): the latest messages from IT, newest first
+	Messages []DesktopMessage `json:"messages,omitempty"`
+	// Remote (status, info): the peer runs in a remote session, where the
+	// agent refuses escrow; limdm recovery-key stops before the prompt
+	Remote bool `json:"remote,omitempty"`
 }
 
 // SSOStatus tells the desktop app whether the user's company account needs a
@@ -185,8 +193,12 @@ type StoreInfo struct {
 	ReadOnly        bool `json:"read_only"`
 }
 
-// addKeyFn is cryptsetup luksAddKey; tests replace it.
-var addKeyFn = luksAddKey
+// addKeyFn and removeKeyFn are cryptsetup luksAddKey and luksRemoveKey;
+// tests replace them.
+var (
+	addKeyFn    = luksAddKey
+	removeKeyFn = luksRemoveKey
+)
 
 type desktopServer struct {
 	a        *Agent
@@ -312,6 +324,7 @@ func (a *Agent) publishDesktop() {
 		st.Updates, st.UpdateWindow = u.Mode, u.Window // the clients translate the mode
 	}
 	st.Declarations, st.DeclToken, st.ScriptsAllow = len(a.state.Declarations), a.state.DeclToken, a.cfg.AllowScripts
+	st.Privacy = desktopPrivacy(&a.pol, a.cfg)
 	st.DesktopLogin = "off"
 	if a.pol.Login.Enabled {
 		st.DesktopLogin = a.pol.Login.Mode
@@ -375,7 +388,7 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 		}
 		go func() {
 			defer func() { <-slots }()
-			a.desktop.handle(c.(*net.UnixConn))
+			_ = a.survive("desktop request", func() { a.desktop.handle(c.(*net.UnixConn)) })
 		}()
 	}
 }
@@ -384,7 +397,7 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 // a remote session (SSH) is refused them. shell-end is among them: a remote
 // support session is ended by the person at the device, not by anyone who
 // can log in over SSH as that user.
-var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "sso-confirm", "pam-auth", "reboot-defer", "shell-end"}
+var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "escrow-unknown", "sso-confirm", "pam-auth", "reboot-defer", "shell-end"}
 
 // desktopSignInOps keep the strict rule for peers outside a session scope:
 // any remote or seatless session of the user makes them remote. Escrowing a
@@ -445,6 +458,9 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 		return
 	}
 	resp := d.serve(uid, req)
+	if req.Op == "status" || req.Op == "info" {
+		resp.Remote = remoteRequest(cgroup, "escrow", other, present)
+	}
 	req.Passphrase = ""
 	json.NewEncoder(c).Encode(resp)
 }
@@ -482,9 +498,13 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 			st.CycleSince = &since
 		}
 		resp := DesktopResponse{Company: info.Company, Logo: info.Logo, Need: need, Status: &st, Profiles: info.Profiles, Certs: info.Certs}
+		if req.Messages {
+			resp.Messages = messageHistoryList()
+		}
 		// the journal names users, hosts and errors: only at the device
-		// itself, and for root, who reads it with journalctl anyway
-		if req.Logs && (!req.remote || uid == 0) {
+		// itself, and for those journald lets read it anyway (root, adm,
+		// systemd-journal, wheel)
+		if req.Logs && (uid == 0 || !req.remote && journalReader(uid, userGroups)) {
 			resp.Log, resp.LogLines = agentLog(), agentJournal(200)
 		} else if req.Logs {
 			resp.LogsWithheld = true
@@ -587,6 +607,18 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 			return DesktopResponse{Error: "the agent is still busy with a running task, the sync follows when it ends"}
 		}
 		return DesktopResponse{OK: true}
+	case "escrow-unknown":
+		// the user cannot create the key: IT has to, the event tells it
+		i := slices.IndexFunc(need, func(v DesktopVolume) bool { return v.UUID == req.UUID })
+		if i < 0 {
+			return DesktopResponse{Error: "no recovery key needed for this volume"}
+		}
+		name := itoa(uid)
+		if u, err := user.LookupId(name); err == nil {
+			name = u.Username
+		}
+		d.a.event("%s does not know the disk passphrase of %s", name, need[i].Device)
+		return DesktopResponse{OK: true}
 	case "escrow":
 		var vol *DesktopVolume
 		for i := range need {
@@ -622,12 +654,23 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		}()
 		key := api.NewRecoveryKey()
 		if err := addKeyFn(vol.Device, req.Passphrase, key); err != nil {
-			return DesktopResponse{Error: "passphrase not accepted"}
+			if errors.Is(err, errPassphraseRejected) {
+				return DesktopResponse{Error: "passphrase not accepted"}
+			}
+			// keyslots full, no memory for argon2, device busy: retyping
+			// the passphrase does not help, IT needs the reason
+			d.a.event("recovery key for %s from the desktop failed: %v", vol.Device, err)
+			return DesktopResponse{Error: "could not create the recovery key, IT was informed"}
 		}
 		d.mu.Lock()
 		d.failures[uid] = d.failures[uid][:len(d.failures[uid])-1] // succeeded: not a failure
 		d.mu.Unlock()
 		if err := queueEscrow(pendingKey{RecoveryKey: api.RecoveryKey{UUID: vol.UUID, Device: vol.Device, Key: key}}); err != nil {
+			// a key slot nobody holds the key of helps nobody: remove it
+			if rerr := removeKeyFn(vol.Device, key); rerr != nil {
+				err = errors.Join(err, rerr)
+			}
+			d.a.event("recovery key for %s from the desktop not stored: %v", vol.Device, err)
 			return DesktopResponse{Error: "could not store the key, contact IT"}
 		}
 		d.mu.Lock()

@@ -40,6 +40,8 @@ func TestPkgTransaction(t *testing.T) {
 		{"flatpak --user update -y", false},
 		{"flatpak --system remotes", false},
 		{"systemctl restart x", false},
+		{"dpkg --force-confdef --force-confold --configure -a", true},
+		{"dpkg --audit", false},
 	} {
 		f := strings.Fields(c.cmd)
 		if got := pkgTransaction(f[0], f[1:]); got != c.want {
