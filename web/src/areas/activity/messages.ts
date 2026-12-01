@@ -42,7 +42,7 @@ export const de = {
   'activity.stream': 'Zeitleiste',
   'activity.empty': 'Noch nichts aufgezeichnet',
   'activity.noMatch': 'Keine Einträge passen zum Filter',
-  'activity.onlyEvents': 'Deine Rolle sieht die Geräteereignisse, das Audit Log sehen Admins und Auditoren.',
+  'activity.onlyEvents': 'Ihre Rolle sieht die Geräteereignisse, das Audit Log sehen Admins und Auditoren.',
   'activity.older': 'Ältere Einträge laden',
   'activity.palette.audit': 'Audit Log',
 } satisfies Catalog

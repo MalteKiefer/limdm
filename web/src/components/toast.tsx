@@ -24,6 +24,23 @@ export function toast(text: string, tone: ToastItem['tone'] = 'ok') {
   setTimeout(() => dismiss(id), tone === 'error' ? 8000 : 4000)
 }
 
+/** Copies text with a toast either way: a missing clipboard API or a denied
+ * permission must not look like success. Resolves to whether it worked. */
+export function copyText(text: string, done: string, failed: string): Promise<boolean> {
+  const c = typeof navigator === 'undefined' ? undefined : navigator.clipboard
+  const write = c ? c.writeText(text) : Promise.reject(new Error('no clipboard'))
+  return write.then(
+    () => {
+      toast(done)
+      return true
+    },
+    () => {
+      toast(failed, 'error')
+      return false
+    },
+  )
+}
+
 export function Toaster() {
   const t = useT()
   const items = useSyncExternalStore(

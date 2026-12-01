@@ -10,6 +10,8 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -89,5 +91,23 @@ func TestKeygenKeepsExistingKey(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(p); string(b) != "old" {
 		t.Fatalf("key file changed: %q", b)
+	}
+}
+
+// The unit's stop timeout covers the longest drain, the shell wait and the
+// shutdown deadline, or an upgrade restart kills the server mid drain.
+func TestUnitStopTimeoutCoversShutdown(t *testing.T) {
+	b, err := os.ReadFile("../../packaging/limdm-server.service")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var sec int
+	for _, l := range strings.Split(string(b), "\n") {
+		if v, ok := strings.CutPrefix(l, "TimeoutStopSec="); ok {
+			sec, _ = strconv.Atoi(v)
+		}
+	}
+	if need := 300*time.Second + 10*time.Second + shutdownTimeout; time.Duration(sec)*time.Second <= need {
+		t.Fatalf("TimeoutStopSec=%d, need more than %s", sec, need)
 	}
 }

@@ -4,7 +4,9 @@ import (
 	"errors"
 	"os"
 	"reflect"
+	"syscall"
 	"testing"
+	"time"
 )
 
 // Limits written into the agent's cgroup are put back to the unit's values;
@@ -53,11 +55,45 @@ func TestRestoreCgroupLimits(t *testing.T) {
 
 // Changed or missing packaged files count, configuration files do not.
 func TestVerifyIssues(t *testing.T) {
-	out := "??5??????   /usr/bin/limdm-agent\nmissing     /usr/bin/limdm\n??5?????? c /etc/limdm/x.conf\nS.5....T.    /usr/lib/limdm/limdm-watchdog.sh\n.M.......    /usr/bin/limdm-desktop\n\n"
+	out := "??5??????   /usr/bin/limdm-agent\nmissing     /usr/bin/limdm\n??5?????? c /etc/limdm/x.conf\nS.5....T.    /usr/lib/limdm/limdm-watchdog.sh\n.M.......    /usr/bin/limdm-desktop\n" +
+		".....U...    /usr/lib/limdm/limdm-desktop-ui\n......G..    /var/lib/limdm\n.M....... c /etc/xdg/autostart/limdm-desktop.desktop\n.......T.    /usr/bin/limdm-tray\n\n"
 	want := []string{"/usr/bin/limdm-agent differs from the packaged file", "/usr/bin/limdm differs from the packaged file",
-		"/usr/lib/limdm/limdm-watchdog.sh differs from the packaged file"}
+		"/usr/lib/limdm/limdm-watchdog.sh differs from the packaged file", "/usr/bin/limdm-desktop has another mode or owner than packaged",
+		"/usr/lib/limdm/limdm-desktop-ui has another mode or owner than packaged", "/var/lib/limdm has another mode or owner than packaged"}
 	if got := verifyIssues(out); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+type fakeDirInfo struct {
+	mode os.FileMode
+	uid  uint32
+}
+
+func (f fakeDirInfo) Name() string       { return "d" }
+func (f fakeDirInfo) Size() int64        { return 0 }
+func (f fakeDirInfo) Mode() os.FileMode  { return f.mode }
+func (f fakeDirInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeDirInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f fakeDirInfo) Sys() any           { return &syscall.Stat_t{Uid: f.uid} }
+
+// The agent's directories stay root's and closed; a missing one is not
+// reported here.
+func TestDirModeIssues(t *testing.T) {
+	infos := map[string]fakeDirInfo{
+		"/ok": {os.ModeDir | 0o700, 0}, "/run": {os.ModeDir | 0o755, 0}, "/open": {os.ModeDir | 0o777, 0},
+		"/user": {os.ModeDir | 0o700, 1000}, "/link": {os.ModeSymlink | 0o777, 0},
+	}
+	lstat := func(p string) (os.FileInfo, error) {
+		if f, ok := infos[p]; ok {
+			return f, nil
+		}
+		return nil, os.ErrNotExist
+	}
+	dirs := []guardedDir{{"/ok", 0o700}, {"/run", 0o755}, {"/open", 0o755}, {"/user", 0o700}, {"/link", 0o700}, {"/gone", 0o700}}
+	want := []string{"/open has mode 0777, at most 0755 expected", "/user is not owned by root", "/link is not a directory"}
+	if got := dirModeIssues(dirs, lstat); !reflect.DeepEqual(got, want) {
+		t.Errorf("got %q", got)
 	}
 }
 

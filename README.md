@@ -84,9 +84,10 @@ Open `https://<LIMDM_DOMAIN>`, sign in with the printed password and TOTP secret
 enrollment token and install the agent on a device:
 
 ```sh
-export LIMDM_TOKEN=lmt_...; curl -fsSL https://mdm.example.com/install.sh | sudo --preserve-env=LIMDM_TOKEN sh
+ curl -fsSL https://mdm.example.com/install.sh | LIMDM_TOKEN=lmt_... sudo --preserve-env=LIMDM_TOKEN sh
+# the leading space keeps the token out of the shell history (HISTCONTROL ignorespace)
 # without curl (Ubuntu Desktop ships only wget):
-export LIMDM_TOKEN=lmt_...; wget -qO- https://mdm.example.com/install.sh | sudo --preserve-env=LIMDM_TOKEN sh
+ wget -qO- https://mdm.example.com/install.sh | LIMDM_TOKEN=lmt_... sudo --preserve-env=LIMDM_TOKEN sh
 ```
 
 Host installation with deb, rpm, Arch or Alpine packages behind Caddy, OIDC and all options:

@@ -316,7 +316,7 @@ func TestRepoParsers(t *testing.T) {
 		t.Fatalf("deb822: %+v", r)
 	}
 	yum := "[fedora]\nname=Fedora\nmetalink=https://mirrors/x\nenabled=1\ngpgcheck=1\n[beta]\nbaseurl=https://b/\nenabled=0\ngpgcheck=0\n"
-	r = parseYumRepo(yum, "/etc/yum.repos.d/fedora.repo", false)
+	r = parseYumRepo(yum, "/etc/yum.repos.d/fedora.repo", rpmDefaults{})
 	if len(r) != 2 || !r[0].Signed || !r[0].Enabled || r[1].Enabled || r[1].Signed || r[1].URL != "https://b/" {
 		t.Fatalf("yum: %+v", r)
 	}
@@ -327,11 +327,11 @@ func TestRepoParsers(t *testing.T) {
 		}
 		return c
 	}
-	r = parseYumRepo(yum+"[nb]\ngpgcheck=0\nrepo_gpgcheck=1\n[def]\nbaseurl=https://d/\n", "f.repo", true)
+	r = parseYumRepo(yum+"[nb]\ngpgcheck=0\nrepo_gpgcheck=1\n[def]\nbaseurl=https://d/\n", "f.repo", rpmDefaults{gpg: "1"})
 	if c := checks(r); !slices.Equal(c, []string{"global", "none", "metadata", "global"}) {
 		t.Fatalf("rpm checks: %v", c)
 	}
-	if c := checks(parseYumRepo("[def]\nbaseurl=https://d/\n", "f.repo", false)); !slices.Equal(c, []string{"none"}) {
+	if c := checks(parseYumRepo("[def]\nbaseurl=https://d/\n", "f.repo", rpmDefaults{})); !slices.Equal(c, []string{"none"}) {
 		t.Fatalf("dnf default: %v", c)
 	}
 	r = parseAptList(list+"deb [trusted=yes] https://t/ x main\n", "l")
@@ -447,7 +447,7 @@ func TestDisableRepoContent(t *testing.T) {
 		t.Fatalf("deb822: %q %+v", src, r)
 	}
 	repo := disableRepoContent("f.repo", "[a]\nname=a\nbaseurl=https://a/\nenabled=1\n[b]\nbaseurl=https://b/\n")
-	if r := parseYumRepo(repo, "f.repo", false); len(r) != 2 || r[0].Enabled || r[1].Enabled {
+	if r := parseYumRepo(repo, "f.repo", rpmDefaults{}); len(r) != 2 || r[0].Enabled || r[1].Enabled {
 		t.Fatalf("repo: %q %+v", repo, r)
 	}
 }

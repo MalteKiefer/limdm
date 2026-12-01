@@ -10,7 +10,7 @@ import { DiffViewer } from '../../components/diff'
 import { Field } from '../../components/form'
 import { SideSheet, SplitView, TabBar } from '../../components/layout'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
-import { toast } from '../../components/toast'
+import { copyText, toast } from '../../components/toast'
 import { Badge, Modal, PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { ago, dateTime } from '../../i18n/format'
@@ -216,7 +216,7 @@ export function InboxPage() {
         title={t('inbox.credsTitle')}
         description={t('inbox.credsBody')}
         footer={
-          <button type="button" className="btn btn-primary" onClick={() => void navigator.clipboard?.writeText(creds).then(() => toast(t('inbox.copied')))}>
+          <button type="button" className="btn btn-primary" onClick={() => void copyText(creds, t('inbox.copied'), t('common.copyFailed'))}>
             <Copy size={14} aria-hidden /> {t('inbox.copy')}
           </button>
         }

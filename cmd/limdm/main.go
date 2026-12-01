@@ -363,6 +363,21 @@ func sortChecks(list []agent.DesktopCheck) {
 	})
 }
 
+// checkStatus is the status column of limdm checks in the user's language.
+func checkStatus(s string) string {
+	switch s {
+	case "pass":
+		return tr("PASS")
+	case "fail":
+		return tr("FAIL")
+	case "na":
+		return tr("NA")
+	case "excepted":
+		return tr("EXCEPTED")
+	}
+	return strings.ToUpper(s)
+}
+
 func checks(args []string) error {
 	rest, asJSON := jsonFlag(args)
 	strict := slices.Contains(rest, "--strict") || slices.Contains(rest, "-strict")
@@ -388,7 +403,7 @@ func checks(args []string) error {
 			if c.Level > 0 {
 				level = fmt.Sprint(c.Level)
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", strings.ToUpper(c.Status), level, c.ID, tr(c.Title), c.Detail)
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", checkStatus(c.Status), level, c.ID, tr(c.Title), locale.Detail(lang, c.Detail))
 		}
 		err = w.Flush()
 	}

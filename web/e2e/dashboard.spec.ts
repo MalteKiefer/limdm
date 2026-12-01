@@ -53,7 +53,7 @@ test('inbox: reject needs a reason, approve shows the credentials once', async (
     await sheet.getByRole('button', { name: 'Ablehnen' }).click()
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('button', { name: 'Ablehnen' }).click()
-    await expect(dialog.getByText('Sag, warum du ablehnst.')).toBeVisible()
+    await expect(dialog.getByText('Sagen Sie, warum Sie ablehnen.')).toBeVisible()
     await dialog.getByLabel(/Begründung der Entscheidung/).fill('not needed for the test')
     await dialog.getByRole('button', { name: 'Ablehnen' }).click()
     await expect(page.getByText('Abgelehnt').first()).toBeVisible()

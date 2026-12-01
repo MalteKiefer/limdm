@@ -139,7 +139,7 @@ func stdout(t *testing.T, f func() error) string {
 // TestJSONIgnoresLanguage: machine readable output is the same in every
 // language, the table is translated.
 func TestJSONIgnoresLanguage(t *testing.T) {
-	list := []agent.DesktopCheck{{ID: "fw", Level: 1, Title: "Host firewall is active", Status: "fail"}}
+	list := []agent.DesktopCheck{{ID: "fw", Level: 1, Title: "Host firewall is active", Status: "fail", Detail: "missing: nftables"}}
 	fakeAgent(t, func(agent.DesktopRequest) agent.DesktopResponse {
 		return agent.DesktopResponse{Status: &agent.DesktopStatus{CheckList: list}}
 	})
@@ -153,7 +153,8 @@ func TestJSONIgnoresLanguage(t *testing.T) {
 		t.Fatalf("JSON differs by language:\n%s", strings.Join(outs, "\n"))
 	}
 	lang = "de"
-	if table := stdout(t, func() error { return run("checks", nil) }); !strings.Contains(table, "Host Firewall ist aktiv") || !strings.Contains(table, "PRÜFUNG") {
+	if table := stdout(t, func() error { return run("checks", nil) }); !strings.Contains(table, "Host Firewall ist aktiv") || !strings.Contains(table, "PRÜFUNG") ||
+		!strings.Contains(table, "FEHLGESCHLAGEN") || !strings.Contains(table, "fehlt: nftables") {
 		t.Fatalf("table not translated:\n%s", table)
 	}
 }

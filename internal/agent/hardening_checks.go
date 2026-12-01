@@ -321,19 +321,66 @@ func runTmpMounts(a *Agent) (string, string) {
 
 var (
 	luks1Header = regexp.MustCompile(`(?m)^Version:\s+1\s*$`)
-	pbkdf2Slot  = regexp.MustCompile(`(?m)^\s+PBKDF:\s+pbkdf2\b`)
+	dumpSlot    = regexp.MustCompile(`^\s+(\d+):\s+(\S+)`)
 )
 
 // weakKDF names why a luksDump's key slots are not memory hard, "" when
-// every slot uses Argon2.
+// every slot uses Argon2. Slots a systemd-tpm2, -fido2 or -pkcs11 token
+// unlocks are left out: their secret is random and high entropy, so the
+// KDF does not protect it, and systemd-cryptenroll always uses PBKDF2.
 func weakKDF(dump string) string {
-	switch {
-	case luks1Header.MatchString(dump):
+	if luks1Header.MatchString(dump) {
 		return "LUKS1 (PBKDF2)"
-	case pbkdf2Slot.MatchString(dump):
-		return "PBKDF2 key slot"
+	}
+	section, cur, token := "", "", false
+	pbkdf2 := map[string]bool{}
+	tokenSlot := map[string]bool{}
+	for _, l := range strings.Split(dump, "\n") {
+		if l != "" && l[0] != ' ' && l[0] != '\t' {
+			section = strings.TrimSuffix(strings.TrimSpace(l), ":")
+			continue
+		}
+		if m := dumpSlot.FindStringSubmatch(l); m != nil {
+			cur, token = m[1], strings.HasPrefix(m[2], "systemd-")
+			continue
+		}
+		k, v, _ := strings.Cut(strings.TrimSpace(l), ":")
+		switch {
+		case section == "Keyslots" && k == "PBKDF" && strings.TrimSpace(v) == "pbkdf2":
+			pbkdf2[cur] = true
+		case section == "Tokens" && token && strings.HasPrefix(k, "Keyslot"):
+			for _, n := range strings.Fields(v) {
+				tokenSlot[n] = true
+			}
+		case section == "Tokens" && token && k != "" && strings.Trim(k, "0123456789") == "":
+			tokenSlot[k] = true // further slots of a token, one per line
+		}
+	}
+	for s := range pbkdf2 {
+		if !tokenSlot[s] {
+			return "PBKDF2 key slot"
+		}
 	}
 	return ""
+}
+
+var (
+	argon2Line     = regexp.MustCompile(`(?m)^\s+PBKDF:\s+argon2`)
+	grubCryptoLine = regexp.MustCompile(`(?m)^\s*GRUB_ENABLE_CRYPTODISK=["']?(y|yes|true)\b`)
+)
+
+// argon2Slot reports whether a luksDump has an Argon2 key slot.
+func argon2Slot(dump string) bool { return argon2Line.MatchString(dump) }
+
+// grubCryptodisk reports whether GRUB unlocks encrypted disks itself
+// (GRUB reads PBKDF2 key slots only).
+func grubCryptodisk() bool {
+	for _, f := range vendorConf("default/grub", "default/grub.d", ".cfg") {
+		if grubCryptoLine.MatchString(readFile(f)) {
+			return true
+		}
+	}
+	return false
 }
 
 func runDiskKDF(a *Agent) (string, string) {
@@ -464,6 +511,9 @@ func sshModeOK(mode os.FileMode, key bool) bool {
 func sshPermFiles() (conf, keys []string) {
 	conf, _ = filepath.Glob("/etc/ssh/sshd_config.d/*.conf")
 	conf = append([]string{"/etc/ssh/sshd_config"}, conf...)
+	// openSUSE vendor files; absent paths are skipped by the callers
+	vendor, _ := filepath.Glob("/usr/etc/ssh/sshd_config.d/*.conf")
+	conf = append(append(conf, "/usr/etc/ssh/sshd_config"), vendor...)
 	keys, _ = filepath.Glob("/etc/ssh/ssh_host_*_key")
 	return
 }

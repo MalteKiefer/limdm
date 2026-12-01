@@ -461,6 +461,9 @@ msgstr "I volumi LUKS sono vincolati al TPM"
 msgid "File systems have free space and are writable"
 msgstr "I file system hanno spazio libero e sono scrivibili"
 
+msgid "Boot menu offers no snapshot without the agent"
+msgstr "Il menu di avvio non offre snapshot senza l'agente"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "Il controllo di accesso obbligatorio è attivato (AppArmor/SELinux)"
@@ -729,6 +732,15 @@ msgstr "La umask predefinita è 027 o più restrittiva"
 msgid "Idle shells end after at most 15 minutes"
 msgstr "Le shell inattive terminano dopo al massimo 15 minuti"
 
+msgid "Access to su is restricted (pam_wheel)"
+msgstr "L’accesso a su è limitato (pam_wheel)"
+
+msgid "No shared root password grants admin rights"
+msgstr "Nessuna password di root condivisa concede diritti di amministratore"
+
+msgid "System crypto policy excludes SHA1"
+msgstr "La policy crittografica di sistema esclude SHA1"
+
 msgid "Failed logins lock the account (pam_faillock)"
 msgstr "Gli accessi falliti bloccano l'account (pam_faillock)"
 
@@ -863,3 +875,51 @@ msgstr "disattivato"
 
 msgid "allowed"
 msgstr "consentiti"
+
+msgid "not encrypted: "
+msgstr "non cifrato: "
+
+msgid "encrypted: "
+msgstr "cifrato: "
+
+msgid "missing: "
+msgstr "mancante: "
+
+msgid "not enforced: "
+msgstr "non applicato: "
+
+msgid "empty password: "
+msgstr "password vuota: "
+
+msgid "other UID 0 accounts: "
+msgstr "altri account con UID 0: "
+
+msgid "unapproved admins in "
+msgstr "admin non approvati in "
+
+msgid "unapproved admins: "
+msgstr "admin non approvati: "
+
+msgid "no recovery key escrowed for "
+msgstr "nessuna chiave di ripristino depositata per "
+
+msgid "update status unknown: "
+msgstr "stato degli aggiornamenti sconosciuto: "
+
+msgid "osquery is not packaged for "
+msgstr "osquery non è disponibile come pacchetto per "
+
+msgid "GRUB password set in "
+msgstr "Password GRUB impostata in "
+
+msgid "documented exception (risk accepted)"
+msgstr "eccezione documentata (rischio accettato)"
+
+msgid "neither AppArmor nor SELinux enabled, kernel security modules: "
+msgstr "né AppArmor né SELinux sono attivi, moduli di sicurezza del kernel: "
+
+msgid "not synchronised: "
+msgstr "non sincronizzato: "
+
+msgid "clock offset to the server: "
+msgstr "scostamento dell’orologio dal server: "

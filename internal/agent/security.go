@@ -137,7 +137,7 @@ func applySudo(s *api.Sudo) error {
 	if len(desired) == 0 && len(existing) == 0 {
 		return nil
 	}
-	_, baseErr := sh("visudo", "-c", "-q")
+	_, baseErr := visudoCheck()
 	previous := map[string]string{} // name -> content before this run ("" = did not exist)
 	for _, f := range existing {
 		previous[filepath.Base(f)] = readFile(f)
@@ -171,7 +171,7 @@ func applySudo(s *api.Sudo) error {
 	if baseErr != nil {
 		return errors.Join(append(errs, fmt.Errorf("sudo configuration was already invalid before LiMDM changed it: %w", baseErr))...)
 	}
-	if out, err := sh("visudo", "-c", "-q"); err != nil {
+	if out, err := visudoCheck(); err != nil {
 		for name := range desired {
 			if old, ok := previous[name]; ok {
 				_, _ = writeIfChanged(filepath.Join(sudoersDir, name), old, 0o440)
@@ -652,7 +652,13 @@ var errPassphraseRejected = errors.New("passphrase not accepted")
 func luksAddKey(dev, unlock, newKey string) error {
 	return withKeyFiles([]string{unlock, newKey}, func(f []string) error {
 		before, beforeErr := activeSlots(dev)
-		if out, err := sh("cryptsetup", "luksAddKey", "--batch-mode", "--key-file", f[0], dev, f[1]); err != nil {
+		args := []string{"luksAddKey", "--batch-mode", "--key-file", f[0]}
+		if dump, err := sh("cryptsetup", "luksDump", dev); err == nil && argon2Slot(dump) && !grubCryptodisk() {
+			// openSUSE defaults to PBKDF2 for GRUB; a volume that already
+			// has an Argon2 slot is not one GRUB unlocks
+			args = append(args, "--pbkdf", "argon2id")
+		}
+		if out, err := sh("cryptsetup", append(args, dev, f[1])...); err != nil {
 			if exitCode(err) == 2 {
 				return errPassphraseRejected
 			}
@@ -951,8 +957,12 @@ func (a *Agent) notifyEscrow() {
 	}
 	sent := a.notifyUsers(urgent, "Disk recovery key required",
 		"%s needs a recovery key for your disk encryption. A dialog asks for your disk passphrase; the LiMDM app has it on the page Disk Encryption too.", a.company())
-	if sent {
-		a.state.EscrowNotified = time.Now().Round(0)
+	// the attempt counts too: without a notification tool or a session that
+	// takes it, the next try comes in an hour, not every cycle (the helper
+	// opens the dialog by itself anyway)
+	a.state.EscrowNotified = time.Now().Round(0)
+	if !sent {
+		a.state.EscrowNotified = a.state.EscrowNotified.Add(-23 * time.Hour)
 	}
 }
 

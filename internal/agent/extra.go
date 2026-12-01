@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,12 +70,12 @@ func (a *Agent) applyExtra() {
 		run(api.TypeRepositories, a.applyRepositories(x.Repositories))
 		run(api.TypeRepositories, a.applyRepoDisable(x.RepoDisable))
 	}
-	run(api.TypeCertificates, a.applyCertificates(x.Certificates))
+	run(api.TypeCertificates, errors.Join(a.applyCertificates(x.Certificates), a.ensureNSSTrust(len(x.Certificates) > 0)))
 	run(api.TypeSysctl, applySysctlCustom(x.Sysctl))
 	run(api.TypeKernelModules, applyModulesCustom(x.KernelModules))
 	run(api.TypeSSH, applySSHCustom(x.SSH))
 	run(api.TypeBanner, applyBanner(x.Banner))
-	run(api.TypeDNS, applyDNS(x.DNS))
+	run(api.TypeDNS, a.applyDNS(x.DNS))
 	run(api.TypeNTP, applyNTP(x.NTP))
 	run(api.TypeProxy, a.applyProxy(x.Proxy))
 	run(api.TypeFlatpak, a.applyFlatpak(x.Flatpak))
@@ -119,6 +120,9 @@ func (h *host) repoFiles(prefix string, r api.Repository) (keyName, key, srcName
 		check = "gpgcheck=0\nrepo_gpgcheck=1"
 	}
 	if h.family == "suse" {
+		if !r.SignedMetadata {
+			check += "\npkg_gpgcheck=1" // explicit: zypper ties it to gpgcheck otherwise
+		}
 		check += "\nautorefresh=1\ntype=rpm-md"
 	}
 	return keyName, key, prefix + r.Name + ".repo", managedHeader + "[" + prefix + r.Name + "]\nname=" + r.Name + "\nbaseurl=" + r.URL +
@@ -381,7 +385,11 @@ func applyModulesCustom(mods []string) error {
 		}
 		content = b.String()
 	}
-	_, err := writeOrRemove("/etc/modprobe.d/70-limdm-custom.conf", content, 0o644)
+	// 00 sorts before vendor install lines, see modprobeHardening
+	if _, err := writeOrRemove("/etc/modprobe.d/70-limdm-custom.conf", "", 0o644); err != nil { // name before 0.35
+		return err
+	}
+	_, err := writeOrRemove("/etc/modprobe.d/00-limdm-custom.conf", content, 0o644)
 	return err
 }
 
@@ -398,6 +406,9 @@ func applySSHCustom(opts map[string]string) error {
 	const f = "/etc/ssh/sshd_config.d/02-limdm-custom.conf"
 	content := ""
 	if len(opts) > 0 {
+		if err := sshdDropinsActive(); err != nil {
+			return err
+		}
 		var b strings.Builder
 		b.WriteString(managedHeader)
 		for _, k := range sortedKeys(opts) {
@@ -419,23 +430,49 @@ func applySSHCustom(opts map[string]string) error {
 	if _, err := sh(bin, "-t"); err != nil {
 		return errors.Join(err, restore())
 	}
+	listen := sshListenChanged(string(old), content)
+	var ports []int
+	if listen {
+		// SELinux label and firewall first: sshd must be able to bind
+		// and be reached on the new port before it moves there
+		ports = sshdPorts(bin, content)
+		if err := allowSSHPorts(ports); err != nil {
+			return errors.Join(err, restore())
+		}
+	}
 	// Ubuntu 22.10 and newer listen through ssh.socket: its generator
 	// turns Port and ListenAddress into the socket's addresses at
 	// daemon-reload; sshd holds the old sockets until it restarts too
 	// (KillMode=process keeps the sessions). A socket that cannot bind the
 	// new address gets the previous drop in back, so sshd stays reachable
 	// and the next cycle writes and restarts again.
-	if sshListenChanged(string(old), content) && unitActive("ssh.socket") {
+	if listen && unitActive("ssh.socket") {
 		err := restartSSHSocket()
 		if err != nil {
-			err = errors.Join(err, restore(), restartSSHSocket())
+			return errors.Join(err, restore(), restartSSHSocket())
 		}
+		closeOldSSHPorts(string(old), ports)
+		return nil
+	}
+	if err := reloadSSHD(); err != nil || !listen {
 		return err
 	}
-	for _, unit := range []string{"ssh", "sshd"} {
-		_ = svc("reload-or-restart", unit)
+	// a port sshd cannot bind ends it: the previous drop in comes back
+	if err := sshListening(ports); err != nil {
+		return errors.Join(err, restore(), restartSSHD())
 	}
+	closeOldSSHPorts(string(old), ports)
 	return nil
+}
+
+// closeOldSSHPorts closes the firewall ports only the previous drop in
+// declared. The SELinux label stays: it opens nothing by itself.
+func closeOldSSHPorts(old string, now []int) {
+	for _, p := range sshConfPorts(old) {
+		if p != 22 && !slices.Contains(now, p) {
+			_ = sshFirewallPort(strconv.Itoa(p), false)
+		}
+	}
 }
 
 func restartSSHSocket() error {
@@ -515,8 +552,9 @@ func dnsFiles(d *api.DNS) (resolved, nm string) {
 	return resolved, nm
 }
 
-func applyDNS(d *api.DNS) error {
+func (a *Agent) applyDNS(d *api.DNS) error {
 	resolved, nm := "", ""
+	var netconfig map[string]string
 	if d != nil {
 		r, n := dnsFiles(d)
 		switch {
@@ -527,11 +565,16 @@ func applyDNS(d *api.DNS) error {
 				return errors.New("DNSSEC needs systemd-resolved as the system resolver; NetworkManager writes /etc/resolv.conf here")
 			}
 			nm = n
+		case netconfigInUse():
+			if d.DNSSEC {
+				return errors.New("DNSSEC needs systemd-resolved as the system resolver; netconfig writes /etc/resolv.conf here")
+			}
+			netconfig = netconfigDNSValues(d)
 		default:
-			return errors.New("neither systemd-resolved (with /etc/resolv.conf on its stub) nor NetworkManager manages DNS")
+			return errors.New("neither systemd-resolved (with /etc/resolv.conf on its stub), NetworkManager nor wicked with netconfig manages DNS")
 		}
 	}
-	var errs []error
+	errs := []error{a.syncNetconfigDNS(netconfig)}
 	if changed, err := writeOrRemove(resolvedDNSConf, resolved, 0o644); err != nil {
 		errs = append(errs, err)
 	} else if changed {
@@ -557,7 +600,7 @@ func applyNTP(n *api.NTP) error {
 		if (removed || restored) && hasCmd("chronyc") {
 			_, e4 = sh("chronyc", "reload", "sources")
 		}
-		return errors.Join(e1, e2, e3, e4)
+		return errors.Join(e1, e2, e3, e4, applyChronyConfd(nil))
 	}
 	switch {
 	case unitActive("systemd-timesyncd"):
@@ -570,18 +613,7 @@ func applyNTP(n *api.NTP) error {
 		}
 		return err
 	case exists("/etc/chrony/sources.d"):
-		var b strings.Builder
-		b.WriteString(managedHeader)
-		// prefer: chrony selects these over DHCP and distribution sources;
-		// nts keeps the time authenticated like Ubuntu's pools it replaces
-		opts := "iburst prefer"
-		if n.NTS {
-			opts = "iburst nts prefer"
-		}
-		for _, s := range n.Servers {
-			fmt.Fprintf(&b, "server %s %s\n", s, opts)
-		}
-		changed, err := writeIfChanged(chrony, b.String(), 0o644)
+		changed, err := writeIfChanged(chrony, chronyServers(n), 0o644)
 		if err != nil {
 			return err
 		}
@@ -593,8 +625,10 @@ func applyNTP(n *api.NTP) error {
 		}
 		_, err = sh("chronyc", "reload", "sources")
 		return err
+	case chronyReadsConfd():
+		return applyChronyConfd(n)
 	}
-	return errors.New("no supported time service (systemd-timesyncd, or chrony with /etc/chrony/sources.d)")
+	return errors.New("no supported time service (systemd-timesyncd, or chrony with /etc/chrony/sources.d or /etc/chrony.d)")
 }
 
 // ubuntuPools is the chrony source file Ubuntu's chrony package keeps with

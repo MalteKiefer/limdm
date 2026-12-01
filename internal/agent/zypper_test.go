@@ -32,7 +32,7 @@ func TestZypperCommands(t *testing.T) {
 		sec, rolling bool
 		want         string
 	}{
-		{true, false, "patch --category security --auto-agree-with-licenses"},
+		{true, false, "patch --with-interactive --category security --auto-agree-with-licenses"},
 		{false, false, "update --auto-agree-with-licenses"},
 		{true, true, "dup --auto-agree-with-licenses"},
 	} {
@@ -77,6 +77,15 @@ func TestSUSEPackagesAndRepos(t *testing.T) {
 	kn, _, sn, src := h.repoFiles("limdm-", r)
 	if kn != "RPM-GPG-KEY-limdm-vendor" || sn != "limdm-vendor.repo" || !strings.Contains(src, "autorefresh=1\ntype=rpm-md") {
 		t.Fatalf("%s %s\n%s", kn, sn, src)
+	}
+	// osquery publishes no repomd.xml signature: zypper must verify the
+	// packages only, or the repository breaks every refresh
+	_, _, _, src = h.repoFiles("limdm-", api.Repository{Name: "osquery", URL: osqueryRepoURL + "/rpm/$basearch/", KeyFile: "/k"})
+	if !strings.Contains(src, "[limdm-osquery]\n") || !strings.Contains(src, "gpgcheck=1\nrepo_gpgcheck=0\npkg_gpgcheck=1\nautorefresh=1\ntype=rpm-md\ngpgkey=file:///k\n") {
+		t.Fatal(src)
+	}
+	if _, _, _, src = h.repoFiles("limdm-", api.Repository{Name: "s", URL: "u", Key: "K", SignedMetadata: true}); strings.Contains(src, "pkg_gpgcheck") {
+		t.Fatal(src)
 	}
 	if _, dir := h.repoDirs(); dir != "/etc/zypp/repos.d" || h.repoPath("repo-oss.repo") != "/etc/zypp/repos.d/repo-oss.repo" {
 		t.Fatal(dir)

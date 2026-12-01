@@ -93,6 +93,7 @@ export const de = {
   'common.points': 'Pkt.',
   'common.asChart': 'Als Diagramm',
   'common.asTable': 'Als Tabelle',
+  'common.copyFailed': 'Kopieren nicht möglich, bitte markieren und kopieren.',
 
   'time.justNow': 'gerade eben',
   'time.minutes': { one: 'vor {count} Min.', other: 'vor {count} Min.' },
@@ -174,7 +175,7 @@ export const de = {
   'toast.region': 'Meldungen',
   'toast.dismiss': 'Meldung schließen',
   'error.session': 'Die Sitzung ist abgelaufen. Bitte neu anmelden.',
-  'error.forbidden': 'Deine Rolle darf das nicht.',
+  'error.forbidden': 'Ihre Rolle darf das nicht.',
   'error.network': 'Der Server ist nicht erreichbar.',
 
   'result.pass': 'bestanden',
@@ -281,6 +282,7 @@ export const en: Record<keyof typeof de, Msg> = {
   'common.points': 'pts',
   'common.asChart': 'As chart',
   'common.asTable': 'As table',
+  'common.copyFailed': 'Copying failed, please select and copy.',
 
   'time.justNow': 'just now',
   'time.minutes': { one: '{count} min ago', other: '{count} min ago' },

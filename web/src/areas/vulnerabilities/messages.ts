@@ -67,10 +67,10 @@ export const de = {
   'vulns.action.accept': 'Risiko akzeptieren',
   'vulns.action.reopen': 'Wieder öffnen',
   'vulns.none': 'Keine Schwachstellen für diese Filter',
-  'vulns.noneBody': 'Ändere die Filter oder zeige alle Status an.',
+  'vulns.noneBody': 'Ändern Sie die Filter oder zeigen Sie alle Status an.',
   'vulns.empty.title': 'Noch keine Schwachstellendaten',
   'vulns.empty.body':
-    'Fedora, RHEL und SUSE melden CVEs ihrer ausstehenden Sicherheitsupdates von selbst. Für Debian, Ubuntu, Arch und Alpine lädt der Server die Sicherheitsdaten der Distributionen, sobald du sie einschaltest.',
+    'Fedora, RHEL und SUSE melden CVEs ihrer ausstehenden Sicherheitsupdates von selbst. Für Debian, Ubuntu, Arch und Alpine lädt der Server die Sicherheitsdaten der Distributionen, sobald Sie sie einschalten.',
   'vulns.empty.action': 'CVE Daten einschalten',
   'vulns.clean.title': 'Keine bekannten Schwachstellen',
   'vulns.clean.body': 'Kein Gerät meldet ein Paket mit einer bekannten, behobenen CVE.',

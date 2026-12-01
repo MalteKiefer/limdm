@@ -19,7 +19,7 @@ type dependency struct {
 	cmd            string   // program the agent calls, or a file pattern (contains "/")
 	debian, fedora string   // package providing it
 	arch, alpine   string   // where the name differs from Fedora's
-	suse           string   // likewise
+	suse           string   // likewise; noPackage when openSUSE has none
 	desktop        bool     // only on devices with a desktop
 	with           []string // only if one of these programs is installed
 }
@@ -49,9 +49,10 @@ var dependencies = []dependency{
 	// GNOME Shell has no tray: the tray icon of the desktop helper needs the
 	// AppIndicator extension (Ubuntu ships its own copy, which counts too).
 	// Installed only; users enable it, a dconf default for enabled-extensions
-	// would replace the distribution's list (Ubuntu's dock).
+	// would replace the distribution's list (Ubuntu's dock). openSUSE does
+	// not package it: the helper says so with a notification (tray.go).
 	{cmd: "/usr/share/gnome-shell/extensions/*appindicator*/metadata.json", debian: "gnome-shell-extension-appindicator",
-		fedora: "gnome-shell-extension-appindicator", desktop: true, with: []string{"gnome-shell"}},
+		fedora: "gnome-shell-extension-appindicator", desktop: true, with: []string{"gnome-shell"}, suse: noPackage},
 	// idle screen lock for compositors and window managers (screenlock.go)
 	{cmd: "swayidle", debian: "swayidle", fedora: "swayidle", desktop: true, with: waylandCompositors},
 	{cmd: "swaylock", debian: "swaylock", fedora: "swaylock", desktop: true, with: waylandCompositors},
@@ -60,6 +61,9 @@ var dependencies = []dependency{
 	{cmd: "xset", debian: "x11-xserver-utils", fedora: "xset", desktop: true, with: x11WindowManagers, arch: "xorg-xset"},
 	{cmd: "xfce4-screensaver", debian: "xfce4-screensaver", fedora: "xfce4-screensaver", desktop: true, with: []string{"xfce4-session"}},
 }
+
+// noPackage marks a dependency the family does not package: it is skipped.
+const noPackage = "-"
 
 var depsChecked time.Time
 
@@ -78,7 +82,9 @@ func missingPackages(family string, desktopPresent, kde bool, has func(string) b
 		if (d.desktop && !desktopPresent) || has(d.cmd) || (d.with != nil && !slices.ContainsFunc(d.with, has)) {
 			continue
 		}
-		add(d.pkg(family))
+		if p := d.pkg(family); p != "" {
+			add(p)
+		}
 	}
 	// dialogs for the desktop helper: kdialog on KDE Plasma, zenity elsewhere
 	if desktopPresent && !has("zenity") && !has("kdialog") {
@@ -103,13 +109,35 @@ func (a *Agent) ensureDependencies() {
 	if len(pkgs) == 0 {
 		return
 	}
-	if err := a.host.install(pkgs...); err != nil {
+	err := a.host.install(pkgs...)
+	installed := pkgs
+	if err != nil && len(pkgs) > 1 {
+		// one unknown name aborts the whole transaction (zypper exit 104,
+		// apt "unable to locate"): one at a time, the others still install
+		installed = nil
+		var failed []string
+		for _, p := range pkgs {
+			if e := a.host.install(p); e != nil {
+				failed = append(failed, p)
+				err = e
+			} else {
+				installed = append(installed, p)
+			}
+		}
+		if len(installed) > 0 {
+			// the rest is missing from the repositories, not the network:
+			// the next daily round tries it again
+			a.event("installing missing tools %v failed: %v", failed, err)
+			err = nil
+		}
+	}
+	if err != nil {
 		a.event("installing missing tools %v failed: %v", pkgs, err)
 		// no network at boot or a busy package manager: again in an hour
 		depsChecked = time.Now().Add(-23 * time.Hour)
 		return
 	}
-	a.event("installed missing tools %v", pkgs)
+	a.event("installed missing tools %v", installed)
 	forgetWipePlan() // nvme-cli or hdparm may change the wipe method
 }
 
@@ -131,6 +159,9 @@ func (a *Agent) installFor(cmd string) error {
 // installPkg installs the package of d for this host's family.
 func (a *Agent) installPkg(d dependency) error {
 	p := d.pkg(a.host.family)
+	if p == "" {
+		return fmt.Errorf("%s is not installed and %s has no package for it", d.cmd, a.host.family)
+	}
 	if err := a.host.install(p); err != nil {
 		return fmt.Errorf("installing %s: %w", p, err)
 	}
@@ -151,9 +182,12 @@ func present(c string) bool {
 	return err == nil
 }
 
-// pkg is the package providing the dependency on a family.
+// pkg is the package providing the dependency on a family, empty when the
+// family has none.
 func (d dependency) pkg(family string) string {
 	switch {
+	case family == "suse" && d.suse == noPackage:
+		return ""
 	case family == "debian":
 		return d.debian
 	case family == "arch" && d.arch != "":

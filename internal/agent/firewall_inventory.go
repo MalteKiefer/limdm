@@ -676,8 +676,8 @@ func (a *Agent) sshPorts() []int {
 		}
 	}
 	if bin := sshdBinary(); bin != "" {
-		if out, err := sh(bin, "-T"); err == nil {
-			for _, line := range strings.Split(out, "\n") {
+		if outs, err := sshdDumps(bin, []string{""}); err == nil { // sshd_cache.go
+			for _, line := range strings.Split(outs[""], "\n") {
 				if v, ok := strings.CutPrefix(line, "port "); ok {
 					add(v)
 				}

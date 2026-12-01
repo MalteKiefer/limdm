@@ -134,7 +134,8 @@ SRC
     fi
     apt-get update -qq
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q osquery "$pkg"
-elif command -v dnf >/dev/null 2>&1; then
+elif command -v dnf >/dev/null 2>&1 && ! { command -v zypper >/dev/null 2>&1 && grep -qsE '^ID(_LIKE)?=.*suse' /etc/os-release; }; then
+    # SUSE goes to zypper below even when the dnf stack is installed there
     install -d -m 0755 /etc/pki/rpm-gpg
     printf '%s\n' "$key" > /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
     cat > /etc/yum.repos.d/limdm-osquery.repo <<'REPO'
@@ -149,7 +150,8 @@ REPO
     dnf install -y -q osquery "$pkg"
 elif command -v zypper >/dev/null 2>&1; then
     # openSUSE Leap, Tumbleweed, SLES: the osquery rpm repository works with zypper;
-    # the key is imported into rpm first, so zypper does not ask whether to trust it
+    # the key is imported into rpm first, so zypper does not ask whether to trust it;
+    # osquery signs its rpms but not repomd.xml, hence repo_gpgcheck=0
     install -d -m 0755 /etc/pki/rpm-gpg
     printf '%s\n' "$key" > /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
     rpm --import /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
@@ -159,14 +161,19 @@ elif command -v zypper >/dev/null 2>&1; then
 name=osquery
 baseurl=https://pkg.osquerypackages.com/rpm/$basearch/
 enabled=1
+gpgcheck=1
+repo_gpgcheck=0
+pkg_gpgcheck=1
 autorefresh=1
 type=rpm-md
-gpgcheck=1
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
 REPO
-    zypper --non-interactive refresh limdm-osquery
+    # a missing osquery never blocks the agent: the agent retries it hourly.
+    # No Recommends: they would pull a dnf stack and firewalld onto SUSE
+    zypper --non-interactive refresh limdm-osquery && zypper --non-interactive install --no-recommends osquery ||
+        echo "osquery not installed, the agent retries it" >&2
     # the agent package is not signed itself; its checksum comes from the release
-    zypper --non-interactive install --allow-unsigned-rpm osquery "$pkg"
+    zypper --non-interactive install --allow-unsigned-rpm --no-recommends "$pkg"
 elif command -v pacman >/dev/null 2>&1; then
     # Arch, Manjaro: osquery is not packaged, the agent uses its native inventory
     pacman -U --noconfirm "$pkg"

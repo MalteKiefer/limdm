@@ -109,6 +109,7 @@ func (a *Agent) collectDiagnostics() string {
 			"-p", "Id,ActiveState,SubState,Result,NRestarts,FreezerState,ExecMainStartTimestamp,MemoryCurrent,CPUUsageNSec,LastTriggerUSec,NextElapseUSecRealtime"}, 8 << 10},
 		{"clock", []string{"timedatectl", "status"}, 4 << 10},
 		{"agent state size", []string{"du", "-sh", stateDir, logDir}, 4 << 10},
+		{"snapper snapshots (rollback and snapshot boots)", []string{"snapper", "list"}, 16 << 10},
 	} {
 		if !hasCmd(sec.argv[0]) {
 			continue // no systemctl and journalctl on Alpine (OpenRC)
@@ -118,6 +119,14 @@ func (a *Agent) collectDiagnostics() string {
 			out += "\n" + err.Error()
 		}
 		fmt.Fprintf(&b, "\n===== %s =====\n%s\n", sec.title, tail(redact(out), sec.max))
+	}
+	// MemoryCurrent stays "[not set]" without memory accounting (SUSE's
+	// default): the unit's cgroup has the numbers anyway
+	if s := cgroupMemory("/sys/fs/cgroup/system.slice/" + agentUnit); s != "" {
+		fmt.Fprintf(&b, "\n===== agent memory (cgroup) =====\n%s\n", s)
+	}
+	if s := zypperLogErrors(readTail("/var/log/zypper.log", 4<<20)); s != "" {
+		fmt.Fprintf(&b, "\n===== /var/log/zypper.log (errors, last 200) =====\n%s\n", redact(s))
 	}
 	fmt.Fprintf(&b, "\n===== agent state (last cycle) =====\n%s\n", tail(redact(a.cycleState()), 32<<10))
 	// the package manager's own log; and the log shipping state (cursors,
@@ -130,6 +139,32 @@ func (a *Agent) collectDiagnostics() string {
 		}
 	}
 	return tail(b.String(), maxDiagnostics)
+}
+
+// cgroupMemory lists the memory files of a cgroup directory.
+func cgroupMemory(dir string) string {
+	var b strings.Builder
+	for _, f := range []string{"memory.current", "memory.peak", "memory.high", "memory.max", "memory.events"} {
+		if v := readTrim(dir + "/" + f); v != "" {
+			fmt.Fprintf(&b, "%s: %s\n", f, strings.ReplaceAll(v, "\n", ", "))
+		}
+	}
+	return b.String()
+}
+
+// zypperLogErrors keeps the last 200 lines of libzypp's log at level ERR,
+// SEC or INT (<3> to <5>); WAR and below are routine.
+func zypperLogErrors(log string) string {
+	var keep []string
+	for _, l := range strings.Split(log, "\n") {
+		if strings.Contains(l, " <3> ") || strings.Contains(l, " <4> ") || strings.Contains(l, " <5> ") {
+			keep = append(keep, l)
+		}
+	}
+	if len(keep) > 200 {
+		keep = keep[len(keep)-200:]
+	}
+	return strings.Join(keep, "\n")
 }
 
 // readTail is the end of a file (at most n bytes, cut at a line start).

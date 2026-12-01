@@ -85,6 +85,7 @@ export default {
   'common.points': 'pt.',
   'common.asChart': 'Come grafico',
   'common.asTable': 'Come tabella',
+  'common.copyFailed': 'Copia non riuscita, seleziona e copia manualmente.',
   'time.justNow': 'proprio ora',
   'time.minutes': { one: '{count} min fa', other: '{count} min fa' },
   'time.hours': { one: '{count} h fa', other: '{count} h fa' },

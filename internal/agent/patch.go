@@ -109,7 +109,10 @@ func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) (ra
 	}
 	// Schedule once: a new shutdown call would replace and postpone the pending one.
 	// never on Proxmox VE: a reboot stops every guest (https://docs.limdm.com/installation/agent/proxmox/)
-	if inWin && u.Reboot && !onPVE() && !a.rebootPending(now) && a.host.rebootRequired() {
+	a.evMu.Lock()
+	held := rebootHeld(a.state.UpdateRuns) // a failed package script (zypper 107): no automatic reboot
+	a.evMu.Unlock()
+	if inWin && u.Reboot && !held && !onPVE() && !a.rebootPending(now) && a.host.rebootRequired() {
 		if err := a.scheduleReboot(now, u.RebootDefer); err != nil {
 			a.problem(api.TypeUpdates, "reboot after updates: %v", err)
 		}
@@ -148,8 +151,10 @@ func lockFailure(detail string) bool {
 func (a *Agent) runSource(r api.UpdateRule, now time.Time, wave int, allThird bool) api.UpdateRun {
 	run := api.UpdateRun{Source: r.Source, At: now.Round(0), Wave: wave} // wall clock: the monotonic one stops during suspend
 	osRun := r.Source == api.SourceOSSecurity || r.Source == api.SourceOSAll
-	if a.host.family == "debian" && r.Source != api.SourceFlatpak && onBattery() {
-		// unattended-upgrade stops on battery by itself, apt-get would not
+	if r.Source != api.SourceFlatpak && onBattery() {
+		// unattended-upgrade stops on battery by itself; apt-get, dnf,
+		// pacman and a zypper dup of hundreds of packages would not, and an
+		// empty battery in the middle can leave the system unbootable
 		run.Result, run.Detail = "failed", deferredPrefix+"on battery power"
 		a.event("updates (%s): %s", r.Source, run.Detail)
 		return run
@@ -186,11 +191,17 @@ func (a *Agent) runSource(r api.UpdateRule, now time.Time, wave int, allThird bo
 		// unattended-upgrade exits 0 when its local configuration (origins,
 		// Package-Blacklist) or a kept back package skipped the updates: the
 		// run counts only when no security update is left
-		if osRun && a.host.family == "debian" {
+		// SUSE (not rolling): zypper skips patches it takes as interactive
+		// and still exits 0
+		if osRun && (a.host.family == "debian" || a.host.family == "suse" && !a.host.rolling()) {
 			if left := a.host.securityLeft(); len(left) > 0 {
 				run.Result, run.Detail = "failed", truncate(securityLeftDetail(left), 500)
 				a.problem(api.TypeUpdates, "updates (%s): %s", r.Source, run.Detail)
 			}
+		}
+		if note := scriptNote(out); note != "" { // zypper exit 107
+			run.Detail = truncate(note, 500)
+			a.problem(api.TypeUpdates, "updates (%s): %s", r.Source, run.Detail)
 		}
 	}
 	return run
@@ -279,6 +290,8 @@ func (h *host) installSource(r api.UpdateRule, allThird bool) (string, error) {
 	switch {
 	case r.Source == api.SourceFlatpak:
 		return flatpakUpgrade() // without flatpak: nothing to update
+	case h.transactional():
+		return "", errTransactional
 	case r.Source == api.SourceOSSecurity && (h.family != "fedora" || allThird):
 		return h.upgrade(true)
 	case h.family == "arch" || h.family == "alpine" || h.rolling():

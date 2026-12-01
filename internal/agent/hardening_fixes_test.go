@@ -145,6 +145,10 @@ func TestWeakKDF(t *testing.T) {
 		"LUKS header information for /dev/nvme0n1p2\n\nVersion:       \t1\nCipher name:   \taes\n":              "LUKS1 (PBKDF2)",
 		"Version:       \t2\nKeyslots:\n  0: luks2\n\tPBKDF:      argon2id\n":                                   "",
 		"Version:       \t2\nKeyslots:\n  0: luks2\n\tPBKDF:      argon2id\n  1: luks2\n\tPBKDF:      pbkdf2\n": "PBKDF2 key slot",
+		// a TPM2 token slot is random, its PBKDF2 is no gap; the digest is not a key slot
+		"Version:       \t2\nKeyslots:\n  0: luks2\n\tPBKDF:      argon2id\n  1: luks2\n\tPBKDF:      pbkdf2\nTokens:\n  0: systemd-tpm2\n\ttpm2-pcrs:  7\n\tKeyslot:    1\nDigests:\n  0: pbkdf2\n\tHash:       sha256\n": "",
+		"Version:       \t2\nKeyslots:\n  1: luks2\n\tPBKDF:      pbkdf2\n  2: luks2\n\tPBKDF:      pbkdf2\nTokens:\n  0: systemd-fido2\n\tKeyslot:    1\n":                                                                "PBKDF2 key slot",
+		"Version:       \t2\nKeyslots:\n  1: luks2\n\tPBKDF:      pbkdf2\nTokens:\n  0: luks2-keyring\n\tKeyslot:    1\n":                                                                                                  "PBKDF2 key slot",
 	} {
 		if got := weakKDF(dump); got != want {
 			t.Errorf("%q: got %q", dump, got)

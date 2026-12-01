@@ -284,6 +284,7 @@ func nssAccounts() ([]api.Account, []api.Group) {
 		group = readFile("/etc/group")
 	}
 	users, groups := parseAccounts(accountDB, group, readFile("/etc/passwd"), readFile("/etc/group"))
+	markSudoAdmins(users, accountDB, group, sudoersText(sudoersWalk(sudoersMains()...)), func(n string) bool { return privileged(n) != "" })
 	return minimizeAccounts(users, groups, homeListed()) // inventory_privacy.go
 }
 
@@ -338,6 +339,20 @@ func parseAccounts(accountDB, group, localAccounts, localGroup string) ([]api.Ac
 			Source: src, System: uid != 0 && !human, Admin: uid == 0 || admins[f[0]]})
 	}
 	return users, groups
+}
+
+// markSudoAdmins marks the accounts accounts.admins counts as admins too:
+// users sudoers names itself (openSUSE leaves wheel empty and grants per
+// user), members of admin groups sudoers grants also by primary group, and
+// local people with another route to root (docker and the other root
+// equivalent groups, doas). A rule for ALL (openSUSE's targetpw default) names nobody.
+func markSudoAdmins(users []api.Account, accountDB, group, sudoers string, privileged func(string) bool) {
+	sudo := sudoAdmins(accountDB, group, sudoers, "")
+	for i, u := range users {
+		if !u.Admin && (slices.Contains(sudo, u.Name) || u.Source == "local" && !systemID(u.UID) && privileged(u.Name)) {
+			users[i].Admin = true
+		}
+	}
 }
 
 func names(content string) map[string]bool {

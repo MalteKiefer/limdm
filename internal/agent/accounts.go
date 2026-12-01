@@ -32,8 +32,10 @@ func (h *host) repos() []api.Repo {
 	}
 	_, dir := h.repoDirs()
 	files, _ := filepath.Glob(dir + "/*.repo")
-	// gpgcheck when a repo does not set it: zypper checks, dnf as dnf.conf says (off by default)
-	def := h.family == "suse" || truthy(iniKey(readFile("/etc/dnf/dnf.conf"), "gpgcheck"))
+	def := dnfDefaults()
+	if h.family == "suse" {
+		def = zyppDefaults()
+	}
 	var out []api.Repo
 	for _, f := range files {
 		out = append(out, parseYumRepo(readFile(f), f, def)...)
@@ -104,24 +106,27 @@ func parseDeb822(content, file string) []api.Repo {
 	return out
 }
 
-// parseYumRepo reads a .repo file; def is gpgcheck when a repo leaves it out.
-func parseYumRepo(content, file string, def bool) []api.Repo {
+// parseYumRepo reads a .repo file; def holds the [main] signature settings
+// a repo inherits when it leaves them out.
+func parseYumRepo(content, file string, def rpmDefaults) []api.Repo {
 	var out []api.Repo
 	var cur *api.Repo
-	var gpg, repoGpg string
+	var gpg, repoGpg, pkgGpg string
 	flush := func() {
 		if cur != nil {
+			pkg, meta := def.effective(gpg, repoGpg, pkgGpg)
+			cur.Signed = pkg
 			switch {
-			case gpg == "" && def || truthy(gpg):
+			case pkg:
 				cur.Check = "global" // rpm keys are always global
-			case truthy(repoGpg):
+			case meta:
 				cur.Check = "metadata"
 			default:
 				cur.Check = "none"
 			}
 			out = append(out, *cur)
 		}
-		gpg, repoGpg = "", ""
+		gpg, repoGpg, pkgGpg = "", "", ""
 	}
 	for _, line := range strings.Split(content, "\n") {
 		line = strings.TrimSpace(line)
@@ -149,9 +154,10 @@ func parseYumRepo(content, file string, def bool) []api.Repo {
 			}
 		case "gpgcheck":
 			gpg = v
-			cur.Signed = strings.TrimSpace(v) == "1"
 		case "repo_gpgcheck":
 			repoGpg = v
+		case "pkg_gpgcheck":
+			pkgGpg = v
 		}
 	}
 	flush()

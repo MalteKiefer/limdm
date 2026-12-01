@@ -180,17 +180,26 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 			return "", err
 		}
 	}
-	argv0, argv, unit, unitLog := name, args, "", ""
-	if cred == nil && pkgTransaction(name, args) && txUnits() {
+	argv0, argv, unit, unitLog, procCred := name, args, "", "", cred
+	switch {
+	case cred == nil && pkgTransaction(name, args) && txUnits():
 		cleanTxLogs()
 		unit = "limdm-pkg-" + strconv.FormatInt(time.Now().UnixNano(), 36)
 		unitLog = filepath.Join(stateDir, unit+".log")
 		argv0, argv = "systemd-run", txUnitArgs(unit, unitLog, env, name, args)
+	case cred != nil && txUnits():
+		uid := strconv.FormatUint(uint64(cred.Uid), 10)
+		unit = fmt.Sprintf("limdm-user-%s-%d.scope", uid, time.Now().UnixNano())
+		argv0, argv = "systemd-run", userScopeArgs(unit, cred, userLabel(uid), name, args)
+		procCred = &syscall.Credential{} // systemd-run stays root, without supplementary groups
 	}
 	cmd := exec.CommandContext(context.Background(), argv0, argv...) // the timeout is the timer below: SIGTERM first
 	// libzypp waits for its lock like apt's DPkg::Lock::Timeout instead of failing at once
 	cmd.Env = append(append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "ZYPP_LOCK_TIMEOUT=300"), env...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: cred} // the timeout reaches dpkg and other children too
+	if cred != nil { // a user's program gets none of the agent's environment
+		cmd.Env = append([]string{userPath, "LC_ALL=C"}, env...)
+	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: procCred} // the timeout reaches dpkg and other children too
 	// a background child (a script starting a daemon) keeps the output pipe
 	// open; without a bound, Wait would wait for it forever
 	cmd.WaitDelay = 5 * time.Second
@@ -484,7 +493,8 @@ func (h *host) nativePackages() ([]api.Package, error) {
 	if h.family == "debian" {
 		out, err = run(time.Minute, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}\t${Package}\t${Version}\t${Architecture}\t${source:Package}\t${source:Version}\n")
 	} else {
-		out, err = run(time.Minute, "rpm", "-qa", "--qf", "ii \t%{NAME}\t%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\t%|ARCH?{%{ARCH}}|\n")
+		// the source rpm's name is what security advisories (SUSE, Red Hat) list
+		out, err = run(time.Minute, "rpm", "-qa", "--qf", "ii \t%{NAME}\t%|EPOCH?{%{EPOCH}:}|%{VERSION}-%{RELEASE}\t%|ARCH?{%{ARCH}}|\t%|SOURCERPM?{%{SOURCERPM}}|\n")
 	}
 	if err != nil {
 		return nil, err
@@ -495,7 +505,11 @@ func (h *host) nativePackages() ([]api.Package, error) {
 		if len(f) >= 4 && dpkgOnDisk(f[0]) && f[1] != "gpg-pubkey" {
 			p := api.Package{Name: f[1], Version: f[2], Arch: f[3]}
 			if len(f) > 4 {
-				p.Source = sourceName(p.Name, f[4])
+				src := f[4]
+				if h.family != "debian" {
+					src = srpmName(src)
+				}
+				p.Source = sourceName(p.Name, src)
 			}
 			if len(f) > 5 {
 				p.SourceVersion = sourceVersion(p.Version, "", f[5])
@@ -504,6 +518,21 @@ func (h *host) nativePackages() ([]api.Package, error) {
 		}
 	}
 	return pkgs, nil
+}
+
+// srpmName is the package name of a source rpm file name:
+// openssl-3-3.5.3-11.1.src.rpm is openssl-3. "" for anything else.
+func srpmName(srpm string) string {
+	s, ok := strings.CutSuffix(srpm, ".rpm")
+	if i := strings.LastIndexByte(s, '.'); ok && i > 0 {
+		s = s[:i] // .src or .nosrc
+		if i = strings.LastIndexByte(s, '-'); i > 0 {
+			if i = strings.LastIndexByte(s[:i], '-'); i > 0 {
+				return s[:i]
+			}
+		}
+	}
+	return ""
 }
 
 // dpkgInstalled reads a dpkg Status-Abbrev: the second letter is the state,

@@ -136,6 +136,40 @@ def tr_data(text):
     return _(text) if text else text
 
 
+# Check details of the agent followed by device data (DetailPrefixes in
+# internal/locale): the prefix is translated, the data stays.
+DETAIL_PREFIXES = (
+    "not encrypted: ",
+    "encrypted: ",
+    "missing: ",
+    "not enforced: ",
+    "empty password: ",
+    "other UID 0 accounts: ",
+    "unapproved admins in ",
+    "unapproved admins: ",
+    "no recovery key escrowed for ",
+    "update status unknown: ",
+    "osquery is not packaged for ",
+    "GRUB password set in ",
+    "documented exception (risk accepted)",
+    "neither AppArmor nor SELinux enabled, kernel security modules: ",
+    "not synchronised: ",
+    "clock offset to the server: ",
+)
+
+
+def tr_detail(text):
+    """Translate a check detail: a known text, or a known prefix followed by
+    device data; anything else as the agent wrote it."""
+    t = tr_data(text)
+    if t != text:
+        return t
+    for p in DETAIL_PREFIXES:
+        if text.startswith(p):
+            return _(p) + text[len(p):]
+    return text
+
+
 def agent(req, timeout=120):
     """One request on the agent socket: a JSON line out, a JSON line back."""
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
@@ -438,7 +472,7 @@ class Window(Adw.ApplicationWindow):
                 g = groups[s] = Adw.PreferencesGroup(title=names.get(s, s))
                 page.add(g)
             row = Adw.ActionRow(title=GLib.markup_escape_text(tr_data(c.get("title", ""))),
-                                subtitle=GLib.markup_escape_text(c.get("detail", "")), subtitle_lines=3)
+                                subtitle=GLib.markup_escape_text(tr_detail(c.get("detail", ""))), subtitle_lines=3)
             icon, css = icons.get(s, icons["na"])
             img = Gtk.Image(icon_name=icon)
             img.add_css_class(css)

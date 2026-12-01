@@ -174,12 +174,14 @@ nfpms:
         suggests: [zenity, kdialog, libnotify-bin, dconf-cli, flatpak, python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1]
       # one rpm for Fedora and SUSE: hard dependencies only on names both use;
       # iproute, procps-ng and gnupg2 are named iproute2, procps and gpg2 on
-      # SUSE, so they are weak (dnf and zypper install recommends by default)
+      # SUSE, so they are weak (dnf and zypper install recommends by default);
+      # the Fedora names are conditional on dnf, so zypper does not pull a
+      # second package manager stack onto SUSE
       # openssl: the release signature needs OpenSSL 3 (install.sh); SUSE
       # names the package openssl-3, a rich dependency accepts either
       rpm:
         dependencies: [systemd, util-linux, cryptsetup, kmod, "(openssl >= 3 or openssl-3)", nftables, audit, nvme-cli, hdparm]
-        recommends: [osquery, iproute, procps-ng, gnupg2, firewalld, dnf-plugins-core]
+        recommends: [osquery, "(iproute if dnf)", "(procps-ng if dnf)", "(gnupg2 if dnf)", firewalld, "(dnf-plugins-core if dnf)"]
         suggests: [zenity, kdialog, libnotify, dconf, flatpak, python3-gobject, gtk4, libadwaita]
       # osquery is not packaged for Arch and Alpine; the agent uses its native inventory there.
       # nfpm writes no optdepends for pacman or apk: what remediation and declared

@@ -254,7 +254,7 @@ func TestWipeEraseATAFallback(t *testing.T) {
 		"hdparm --user-master u --security-set-pass " + pass + " /dev/sda",
 		"hdparm --user-master u --security-erase-enhanced " + pass + " /dev/sda",
 		"hdparm --user-master u --security-disable " + pass + " /dev/sda",
-		rm, "rm -f -- " + identityFile, "fstrim -av", "sync",
+		rm, "rm -f -- " + identityFile + " " + identityBackup, "fstrim -av", "sync",
 		"systemctl poweroff --force", "systemctl poweroff --force --force", "poweroff -f"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("calls\n%q\nwant\n%q", got, want)

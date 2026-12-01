@@ -157,7 +157,7 @@ func TestUmaskGaps(t *testing.T) {
 		{"", "", 0, false},
 		{"UMASK 077", "umask 002\n", 1, true},
 	} {
-		gaps, found := umaskGaps(loginDefs(tc.defs), map[string]string{"/etc/profile": tc.profile})
+		gaps, found := umaskGaps(loginDefs(tc.defs), []string{"/etc/login.defs"}, map[string]string{"/etc/profile": tc.profile})
 		if len(gaps) != tc.gaps || found != tc.found {
 			t.Errorf("%q %q: %v %v", tc.defs, tc.profile, gaps, found)
 		}

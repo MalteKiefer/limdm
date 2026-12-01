@@ -82,6 +82,21 @@ for (const f of files.filter((x) => !catalogFiles.includes(x) && !x.endsWith('/g
   visit(sf)
 }
 
+// The German console addresses admins formally (Sie), like the agent and the
+// CLI: informal pronouns and verb forms in a German catalog fail.
+const informal = /\b(du|dich|dir|dein(e[mnrs]?)?|kannst|musst|hast|bist|willst|sag)\b/i
+const register = []
+for (const f of catalogFiles) {
+  const src = readFileSync(f, 'utf8')
+  src
+    .slice(0, src.indexOf('export const en'))
+    .split('\n')
+    .forEach((l, i) => {
+      const text = l.replace(/^\s*'[^']*':/, '')
+      if (informal.test(text)) register.push(`${f.replace(root, '')}:${i + 1}: ${l.trim()}`)
+    })
+}
+
 if (process.argv.includes('--report')) {
   const per = {}
   for (const [, f] of catalog) per[f] = (per[f] ?? 0) + 1
@@ -91,4 +106,5 @@ if (process.argv.includes('--report')) {
 if (missing.length) console.error('used but not in a catalog:\n  ' + missing.join('\n  '))
 if (unused.length) console.error('in a catalog but unused:\n  ' + unused.join('\n  '))
 if (hardcoded.length) console.error('hardcoded texts (use t() or mark // i18n-ok):\n  ' + hardcoded.join('\n  '))
-if (missing.length || unused.length || hardcoded.length) process.exit(1)
+if (register.length) console.error('informal German (use Sie):\n  ' + register.join('\n  '))
+if (missing.length || unused.length || hardcoded.length || register.length) process.exit(1)

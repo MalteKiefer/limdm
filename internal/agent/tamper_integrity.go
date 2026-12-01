@@ -1,8 +1,10 @@
 package agent
 
 import (
+	"fmt"
 	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/maltekiefer/limdm/packaging"
@@ -62,7 +64,7 @@ func packageVerify() []string {
 		if _, err := run(30*time.Second, "rpm", "-q", "--quiet", "limdm-agent"); err != nil {
 			return nil
 		}
-		out, _ = run(2*time.Minute, "rpm", "-V", "--nomtime", "--nouser", "--nogroup", "--nomode", "limdm-agent")
+		out, _ = run(2*time.Minute, "rpm", "-V", "--nomtime", "limdm-agent")
 	default:
 		return nil
 	}
@@ -70,7 +72,9 @@ func packageVerify() []string {
 }
 
 // verifyIssues reads "dpkg --verify" or "rpm -V" output: a changed digest
-// (third flag 5) or a missing file, configuration files excepted.
+// (third flag 5) or a missing file, and with rpm a changed mode (M), owner
+// (U) or group (G): a world writable watchdog script or a setuid binary is
+// a way to root. Configuration files are left out.
 func verifyIssues(out string) []string {
 	var issues []string
 	for _, l := range strings.Split(out, "\n") {
@@ -78,8 +82,11 @@ func verifyIssues(out string) []string {
 		if len(f) < 2 || len(f) == 3 && f[1] == "c" {
 			continue
 		}
-		if f[0] == "missing" || len(f[0]) >= 3 && f[0][2] == '5' {
+		switch {
+		case f[0] == "missing" || len(f[0]) >= 3 && f[0][2] == '5':
 			issues = append(issues, f[len(f)-1]+" differs from the packaged file")
+		case len(f[0]) >= 7 && (f[0][1] == 'M' || f[0][5] == 'U' || f[0][6] == 'G'):
+			issues = append(issues, f[len(f)-1]+" has another mode or owner than packaged")
 		}
 	}
 	return issues
@@ -96,11 +103,19 @@ func integrityChanges() []string {
 		return nil
 	}
 	var issues []string
+	// the removal's release drop in counts only while the removal may run
+	// (removal-check, as the package script asks it); otherwise it lifts
+	// the stop protection and goes
+	released := RemovalCheck() != 1
 	for _, u := range guardedUnits {
 		out, _ := run(30*time.Second, "systemctl", "show", "--property=FragmentPath,DropInPaths", u.name)
 		frag, dropins := unitFiles(out)
-		issues = append(issues, overridesOf(u.name, u.content, frag, dropins, readFile)...)
+		issues = append(issues, overridesOf(u.name, u.content, frag, dropins, released, readFile)...)
 	}
+	if !released {
+		removeReleaseDropIns()
+	}
+	issues = append(issues, dirModeIssues(guardedDirs, os.Lstat)...)
 	files := guardedFiles()
 	for _, f := range sortedKeys(files) {
 		if readFile(f) != files[f] {
@@ -127,9 +142,9 @@ func unitFiles(out string) (frag string, dropins []string) {
 
 // overridesOf lists what replaces, changes or extends a packaged unit:
 // a unit file outside the package directories, a packaged file with other
-// content, and drop ins other than the package removal's release and the
-// agent's own proxy environment.
-func overridesOf(unit, want, frag string, dropins []string, read func(string) string) []string {
+// content, and drop ins other than the package removal's release (while
+// released) and the agent's own proxy environment.
+func overridesOf(unit, want, frag string, dropins []string, released bool, read func(string) string) []string {
 	var out []string
 	switch {
 	case frag == "": // not loaded: ensureUnit reports what it cannot start
@@ -140,10 +155,60 @@ func overridesOf(unit, want, frag string, dropins []string, read func(string) st
 	}
 	for _, d := range dropins {
 		switch {
-		case d == "/run/systemd/system/"+unit+".d/release.conf" && read(d) == releaseDropIn:
+		case d == releaseDropInPath(unit) && read(d) == releaseDropIn && released:
+		case d == releaseDropInPath(unit) && read(d) == releaseDropIn:
+			out = append(out, unit+" is overridden by "+d+" without a release from the console, removed")
 		case unit == agentUnit && d == proxyUnit && ownProxyDropIn(read(d)):
 		default:
 			out = append(out, unit+" is overridden by "+d)
+		}
+	}
+	return out
+}
+
+func releaseDropInPath(unit string) string { return "/run/systemd/system/" + unit + ".d/release.conf" }
+
+// removeReleaseDropIns deletes the release drop ins of the guarded units
+// left without a release (written by hand, or by an aborted removal), so
+// the stop protection holds again.
+func removeReleaseDropIns() {
+	removed := false
+	for _, u := range guardedUnits {
+		removed = os.Remove(releaseDropInPath(u.name)) == nil || removed
+	}
+	if removed {
+		_, _ = sh("systemctl", "daemon-reload")
+	}
+}
+
+// guardedDir is an agent directory, owned by root, and its widest mode.
+type guardedDir struct {
+	path string
+	max  os.FileMode
+}
+
+// guardedDirs: /run/limdm holds the socket users reach.
+var guardedDirs = []guardedDir{{configDir, 0o700}, {stateDir, 0o700}, {"/run/limdm", 0o755}}
+
+// dirModeIssues reports guarded directories not owned by root, replaced by
+// something else (a symlink), or with permissions beyond their maximum:
+// dpkg verifies no modes, and a writable state directory lets anyone
+// change what root reads.
+func dirModeIssues(dirs []guardedDir, lstat func(string) (os.FileInfo, error)) []string {
+	var out []string
+	for _, d := range dirs {
+		fi, err := lstat(d.path)
+		if err != nil {
+			continue
+		}
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		switch {
+		case !fi.IsDir():
+			out = append(out, d.path+" is not a directory")
+		case ok && (st.Uid != 0 || st.Gid != 0):
+			out = append(out, d.path+" is not owned by root")
+		case fi.Mode().Perm()&^d.max != 0:
+			out = append(out, fmt.Sprintf("%s has mode %04o, at most %04o expected", d.path, fi.Mode().Perm(), d.max))
 		}
 	}
 	return out

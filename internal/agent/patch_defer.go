@@ -2,6 +2,8 @@ package agent
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -32,15 +34,52 @@ func uuDeferral(out string) string {
 	return ""
 }
 
-// onBattery reports whether the device runs on battery: on_ac_power
-// (powermgmt-base) exits 1 then, 0 on AC and 255 when it cannot tell
-// (servers without power supply information).
+// powerSupplyDir is the kernel's power supply class; replaced in tests.
+var powerSupplyDir = "/sys/class/power_supply"
+
+// onBattery reports whether the device runs on battery: the kernel's power
+// supplies tell on every distribution; else on_ac_power (powermgmt-base,
+// Debian only) exits 1 then, 0 on AC and 255 when it cannot tell (servers
+// without power supply information).
 func onBattery() bool {
+	if bat, ok := sysfsOnBattery(powerSupplyDir); ok {
+		return bat
+	}
 	if !hasCmd("on_ac_power") {
 		return false
 	}
 	_, err := run(10*time.Second, "on_ac_power")
 	return exitCode(err) == 1
+}
+
+// sysfsOnBattery reads /sys/class/power_supply: a Mains or USB supply
+// online means AC; a system battery discharging, or one next to a Mains
+// supply that is offline, means battery. Batteries of mice and keyboards
+// (scope Device) do not count. ok is false when the kernel shows neither
+// (servers, virtual machines).
+func sysfsOnBattery(dir string) (onBattery, ok bool) {
+	entries, _ := os.ReadDir(dir)
+	mainsOff, battery, discharging := false, false, false
+	for _, e := range entries {
+		p := filepath.Join(dir, e.Name())
+		switch typ := readTrim(p + "/type"); typ {
+		case "Mains", "USB":
+			if readTrim(p+"/online") == "1" {
+				return false, true
+			}
+			mainsOff = mainsOff || typ == "Mains"
+		case "Battery":
+			if readTrim(p+"/scope") == "Device" {
+				continue
+			}
+			battery = true
+			discharging = discharging || readTrim(p+"/status") == "Discharging"
+		}
+	}
+	if discharging || battery && mainsOff {
+		return true, true
+	}
+	return false, false
 }
 
 // securityLeft lists the security updates still pending (a fresh list:
@@ -52,7 +91,8 @@ func (h *host) securityLeft() []string {
 	}
 	var left []string
 	for _, p := range list {
-		if p.Security && !p.Patch && p.Source != api.SourceFlatpak {
+		if p.Security && p.Source != api.SourceFlatpak { // SUSE: the needed security patches
+
 			left = append(left, p.Name)
 		}
 	}
@@ -69,6 +109,6 @@ func securityLeftDetail(left []string) string {
 	if len(left) > len(names) {
 		more = fmt.Sprintf(" and %d more", len(left)-len(names))
 	}
-	return fmt.Sprintf("%d security updates still pending after the run (skipped by the local unattended-upgrades configuration, kept back or held): %s%s",
+	return fmt.Sprintf("%d security updates still pending after the run (skipped by the local unattended-upgrades configuration, kept back, held, or a zypper patch that was not installed): %s%s",
 		len(left), strings.Join(names, " "), more)
 }
