@@ -53,7 +53,7 @@ func (a *Agent) flushDriftLocked(now time.Time) {
 		if now.Sub(d.since) < driftReport {
 			continue
 		}
-		a.addEventLocked(now.UTC().Format(time.RFC3339) + " " +
+		a.addEventLocked(now.Add(time.Duration(a.clockSkew.Load())).UTC().Format(time.RFC3339) + " " +
 			fmt.Sprintf("repeated %d times since %s: %s", d.n, d.since.UTC().Format(time.RFC3339), msg))
 		delete(a.drift, msg)
 	}

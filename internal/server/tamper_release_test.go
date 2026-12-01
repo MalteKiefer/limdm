@@ -29,7 +29,8 @@ func TestCheckReleaseClaim(t *testing.T) {
 	}{
 		{"d1", "package removed with release from the console", now, false},
 		{"d1", "package removed with release from the console", now.Add(48 * time.Hour), true},
-		{"d2", "release run by hand with release from the console", now, true}, // never delivered
+		{"d1", "package removed with release from the console", now.Add(3 * time.Hour), true}, // a kept copy, rewritten
+		{"d2", "release run by hand with release from the console", now, true},                // never delivered
 		{"d2", "watchdog: limdm-agent.service was disabled, enabled again", now, false},
 	} {
 		got, err := checkReleaseClaim(ctx, tx, tc.dev, tc.at, tc.msg)

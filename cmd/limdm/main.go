@@ -115,6 +115,16 @@ func run(cmd string, args []string) error {
 			return err
 		}
 		return certificates(args)
+	case "privacy":
+		if err := unknownOption(args); err != nil {
+			return err
+		}
+		return privacy(args)
+	case "messages":
+		if err := unknownOption(args); err != nil {
+			return err
+		}
+		return messages(args)
 	case "log":
 		return logLines(args)
 	case "sync":
@@ -228,7 +238,7 @@ func ago(t time.Time) string {
 
 func info(args []string) error {
 	_, asJSON := jsonFlag(args)
-	resp, err := call(agent.DesktopRequest{Op: "info"})
+	resp, err := call(agent.DesktopRequest{Op: "info", Messages: true})
 	if err != nil {
 		return err
 	}
@@ -264,13 +274,14 @@ func info(args []string) error {
 			fmt.Fprintf(w, "%s\t%s, %s\n", tr("Waiting to send"), trn(st.QueuedEvents, "%d event", "%d events"),
 				trn(st.QueuedResults, "%d command result", "%d command results"))
 		}
-		fmt.Fprintf(w, "%s\t%d (token %s)\n", tr("Declarations"), st.Declarations, st.DeclToken)
+		fmt.Fprintf(w, "%s\t%d\n", tr("Declarations"), st.Declarations) // the token only in --json
 		row(w, tr("Updates"), updatesText(st))
 		if st.LastUpdateRun != nil {
 			fmt.Fprintf(w, "%s\t%s\n", tr("Last update run"), when(st.LastUpdateRun))
 		}
 		fmt.Fprintf(w, "%s\t%s\n", tr("Desktop login"), loginText(st.DesktopLogin))
 		fmt.Fprintf(w, "%s\t%s\n", tr("Remote scripts"), map[bool]string{true: tr("allowed"), false: tr("not allowed")}[st.ScriptsAllow])
+		fmt.Fprintf(w, "%s\t%s\n", tr("Remote support shell"), map[bool]string{true: tr("allowed"), false: tr("not allowed")}[st.Privacy.RemoteShell])
 		if st.RemoteShell != "" {
 			fmt.Fprintf(w, "%s\t%s\n", tr("Remote support"), tr("session running: %s (end it: limdm support end)", st.RemoteShell))
 		}
@@ -301,10 +312,18 @@ func info(args []string) error {
 		fmt.Fprintf(w, "%s\t%s\n", tr("Recovery keys"), trn(st.Escrowed, "%d escrowed", "%d escrowed"))
 	}
 	for _, v := range resp.Need {
-		fmt.Fprintf(w, "%s\t%s\n", tr("Action needed"), tr("recovery key for %s (run: limdm recovery-key)", v.Device))
+		hint := tr("recovery key for %s (run: limdm recovery-key)", v.Device)
+		if resp.Remote { // the agent refuses escrow over SSH
+			hint = tr("recovery key for %s (run limdm recovery-key at the device itself)", v.Device)
+		}
+		fmt.Fprintf(w, "%s\t%s\n", tr("Action needed"), hint)
 	}
 	fmt.Fprintf(w, "%s\t%s\n", tr("Blueprint"), trn(len(resp.Profiles), "%d setting in force (limdm blueprint)", "%d settings in force (limdm blueprint)"))
 	fmt.Fprintf(w, "%s\t%s\n", tr("Certificates"), trn(len(resp.Certs), "%d managed (limdm certificates)", "%d managed (limdm certificates)"))
+	fmt.Fprintf(w, "%s\t%s\n", tr("Privacy"), tr("what IT sees and can do (limdm privacy)"))
+	if n := len(resp.Messages); n > 0 {
+		fmt.Fprintf(w, "%s\t%s\n", tr("Messages from IT"), trn(n, "%d message (limdm messages)", "%d messages (limdm messages)"))
+	}
 	if s, err := call(agent.DesktopRequest{Op: "sso-status"}); err == nil && s.SSO != nil && s.SSO.Managed {
 		fmt.Fprintf(w, "%s\t%s\n", tr("Company account"), ssoLine(s.SSO))
 	}
@@ -441,9 +460,10 @@ func certificates(args []string) error {
 func logLines(args []string) error {
 	rest, asJSON := jsonFlag(args)
 	fs := flag.NewFlagSet("log", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the error is printed once, translated
 	n := fs.Int("n", 50, tr("number of entries"))
-	if err := fs.Parse(rest); err != nil {
-		return err
+	if err := fs.Parse(rest); err != nil || fs.NArg() > 0 {
+		return errors.New(tr("usage: limdm log [-n 50]"))
 	}
 	resp, err := call(agent.DesktopRequest{Op: "info", Logs: true})
 	if err != nil {
@@ -470,6 +490,7 @@ func logLines(args []string) error {
 func software(sub string, args []string) error {
 	rest, asJSON := jsonFlag(args)
 	fs := flag.NewFlagSet("software "+sub, flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // main prints the error once
 	note := fs.String("note", "", tr("a note for IT"))
 	remote := fs.String("remote", "", tr("Flatpak remote of the app (request-new)"))
 	name := fs.String("name", "", tr("display name (request-new)"))
@@ -789,6 +810,9 @@ func recoveryKey() error {
 	if len(resp.Need) == 0 {
 		fmt.Println(tr("no recovery key is needed on this device"))
 		return nil
+	}
+	if resp.Remote { // refuse before the passphrase is typed, not after
+		return errors.New(tr("not allowed from a remote session, use the device itself"))
 	}
 	if !term.IsTerminal(int(os.Stdin.Fd())) {
 		return errors.New(tr("the passphrase is read from a terminal only"))

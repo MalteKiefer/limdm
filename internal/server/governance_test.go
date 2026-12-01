@@ -333,6 +333,10 @@ func TestGovernance(t *testing.T) {
 	if n != 0 {
 		t.Fatal("device not deleted")
 	}
+	// its certificate keeps getting 410: the agent may have been offline
+	if !s.deviceDeleted(ctx, "d2") || s.deviceDeleted(ctx, "d1") {
+		t.Fatal("deleted retired device not remembered")
+	}
 	var delTenant *int64
 	db.QueryRow(ctx, `SELECT tenant_id FROM audit_log WHERE action='device.delete' AND target='d2'`).Scan(&delTenant)
 	if delTenant == nil {

@@ -481,7 +481,7 @@ export default {
   'devices.inv.removable': 'supporto rimovibile',
   'devices.inv.usage': 'Occupazione',
   'devices.inv.usageVal': '{used} di {size} GB',
-  'devices.net.noInfo': 'Nessun indirizzo segnalato. Un elemento privacy con network_info false li disattiva.',
+  'devices.net.noInfo': 'Nessun indirizzo segnalato. L’agent li segnala solo se un elemento privacy imposta network_info a true.',
   'devices.net.public': 'Indirizzo pubblico',
   'devices.net.publicSub': 'Indirizzo dell’ultima sincronizzazione, come lo ha visto il server',
   'devices.net.address': 'Indirizzo',

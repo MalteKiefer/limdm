@@ -38,7 +38,7 @@ type check struct {
 // CatalogVersion identifies the check catalog and its framework mapping. It
 // is reported with every result; raise it whenever a check, its level or a
 // reference changes, so evidence can be tied to the mapping it was made with.
-const CatalogVersion = "2026.12.3"
+const CatalogVersion = "2026.12.4"
 
 // cisBenchmark is the benchmark edition the CIS recommendation numbers refer
 // to. The titles are shared by the Debian and RHEL family benchmarks, whose
@@ -81,6 +81,16 @@ func refs(bsi, iso []string, cis ...string) api.Refs {
 }
 func l(s ...string) []string { return s }
 
+// cisEdition is the benchmark label of a result on this host. The numbers
+// are those of cisBenchmark; on another release or distribution they are
+// the closest edition and the auditor maps the recommendation by title.
+func cisEdition(osID, version string) string {
+	if osID == "ubuntu" && version == "24.04" {
+		return cisBenchmark
+	}
+	return "closest: " + cisBenchmark + ", map by title on " + strings.TrimSpace(osID+" "+version)
+}
+
 var catalog = []check{
 	{ID: "agent.osquery", Title: "osquery inventory source installed", Level: 1,
 		Refs: refs(l(bsiClient), l("A.5.9", "A.8.9")),
@@ -122,6 +132,9 @@ var catalog = []check{
 	{ID: "disk.kdf", Title: "LUKS key slots use a memory hard key derivation (Argon2)", Level: 2,
 		Refs: refs(l(bsiCrypto, bsiCryptoAlgo), l("A.8.24")),
 		Run:  runDiskKDF},
+	{ID: "storage.free", Title: "File systems have free space and are writable", Level: 1,
+		Refs: refs(l(bsiClient), l("A.8.6")),
+		Run:  runStorageFree},
 	{ID: "fs.tmp", Title: "/tmp and /dev/shm are mounted nodev, nosuid, noexec", Level: 1,
 		Refs: refs(l(bsiLinux), l("A.8.9"), "1.1.2.1.1 Ensure /tmp is a separate partition", "1.1.2.1.2-1.1.2.1.4 Ensure nodev, nosuid, noexec option set on /tmp partition",
 			"1.1.2.2.2-1.1.2.2.4 Ensure nodev, nosuid, noexec option set on /dev/shm partition"),
@@ -296,7 +309,7 @@ var catalog = []check{
 	{ID: "files.system_perms", Title: "Account and group files have safe permissions", Level: 1,
 		Refs: refs(l(bsiLinux, bsiIAM), l("A.8.2", "A.8.9"), "7.1.1-7.1.10 Ensure permissions on /etc/passwd, /etc/group, /etc/shadow, /etc/gshadow, their backups, /etc/shells and /etc/security/opasswd are configured"),
 		Run:  runSystemFilePerms, Fix: func(*Agent) error { return fixPerms(systemFilePerms) }},
-	{ID: "accounts.sudo_auth", Title: "sudo always authenticates and re-authenticates within 15 minutes", Level: 1,
+	{ID: "accounts.sudo_auth", Title: "sudo reauthentication is not disabled, expires within 15 minutes", Level: 1,
 		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.5 Ensure re-authentication for privilege escalation is not disabled globally", "5.2.6 Ensure sudo authentication timeout is configured correctly"),
 		Run:  runSudoAuth},
 	{ID: "accounts.sudo_nopasswd", Title: "sudo rules require a password", Level: 2,
@@ -339,12 +352,21 @@ func (a *Agent) evaluate() []api.CheckResult {
 			continue
 		}
 		r := api.CheckResult{ID: c.ID, Title: c.Title, Level: c.Level, Refs: c.Refs}
+		if r.Refs.CISBenchmark != "" {
+			r.Refs.CISBenchmark = cisEdition(a.host.ID, a.host.Version)
+		}
+		c, why := pveAdjust(c, pve)
 		if slices.Contains(p.Exclude, c.ID) {
-			r.Status, r.Detail = "excepted", "excluded by policy (exception)"
+			// evaluated read only, never remediated: the evidence shows
+			// whether the exception is still needed
+			st, detail := na, why
+			if why == "" {
+				st, detail = a.runCheck(c)
+			}
+			r.Status, r.Detail = "excepted", exceptedDetail("excluded by policy (exception)", st, detail)
 			out = append(out, r)
 			continue
 		}
-		c, why := pveAdjust(c, pve)
 		if why != "" {
 			r.Status, r.Detail = na, why
 			out = append(out, r)

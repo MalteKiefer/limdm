@@ -147,6 +147,22 @@ func TestFourEyesArtifacts(t *testing.T) {
 	}
 }
 
+// TestFourEyesCustomQuery: a custom check with an osquery query reads as
+// root on every device; declarative checks save directly.
+func TestFourEyesCustomQuery(t *testing.T) {
+	s := &Server{}
+	s.rt.Store(&runtimeState{set: Settings{FourEyes: true}})
+	for payload, want := range map[string]bool{
+		`{"checks": [{"id": "custom.q", "query": {"sql": "SELECT 1 FROM users", "expect": "rows"}}]}`: true,
+		`{"checks": [{"id": "custom.p", "package": {"name": "telnet", "state": "absent"}}]}`:          false,
+		`not json`: true,
+	} {
+		if got := s.itemNeedsApproval(api.LibraryItem{Type: api.TypeCustomChecks, Payload: []byte(payload)}); got != want {
+			t.Errorf("%s: approval %v, want %v", payload, got, want)
+		}
+	}
+}
+
 // TestFourEyesLogRoots: custom log roots widen what the agent reads as
 // root; without them a logging item saves directly.
 func TestFourEyesLogRoots(t *testing.T) {

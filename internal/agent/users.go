@@ -317,8 +317,10 @@ func doasFiles() []string {
 }
 
 // rootEquivalentGroups reach root without sudo: a container or VM daemon
-// that mounts / for its members, or raw access to the disks.
-var rootEquivalentGroups = []string{"docker", "lxd", "incus-admin", "libvirt", "disk"}
+// that mounts / for its members, raw access to the disks, the password
+// hashes (shadow) or systemd's polkit rule that allows every action to
+// its members (empower).
+var rootEquivalentGroups = []string{"docker", "lxd", "incus-admin", "libvirt", "disk", "shadow", "empower"}
 
 // privileged says why an account can reach root: uid 0, membership in an
 // admin or root equivalent group or a sudoers or doas rule for the account or one of its groups (which

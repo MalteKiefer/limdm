@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"os"
 	"os/user"
 	"path/filepath"
 	"regexp"
@@ -28,14 +27,17 @@ func snapInventory() []api.SnapApp {
 		return nil
 	}
 	snaps := parseSnapList(out)
-	// pending refreshes ask the store: a failure (offline) leaves them empty
-	if out, err := run(30*time.Second, "snap", "refresh", "--list", "--unicode=never", "--color=never"); err == nil {
-		pending := parseSnapList(out)
-		for i := range snaps {
-			for _, p := range pending {
-				if p.Name == snaps[i].Name {
-					snaps[i].RefreshVersion, snaps[i].RefreshRevision = p.Version, p.Revision
-				}
+	// snap list shortens long channels to "1/stable/…": snapd's API has them whole
+	tracking := snapdTracking()
+	pending := snapRefreshes()
+	for i := range snaps {
+		if t := tracking[snaps[i].Name]; t != "" {
+			snaps[i].Tracking = t
+		}
+		for _, p := range pending {
+			// an applied refresh leaves the cached entry behind: same revision
+			if p.Name == snaps[i].Name && p.Revision != snaps[i].Revision {
+				snaps[i].RefreshVersion, snaps[i].RefreshRevision = p.Version, p.Revision
 			}
 		}
 	}
@@ -68,15 +70,61 @@ func parseSnapList(out string) []api.SnapApp {
 	return res
 }
 
-// appImageInventory finds AppImage files where people keep them: below each
-// home (four levels), /opt (three) and /usr/local/bin. Bounded to 200.
-func appImageInventory() []api.AppImage {
+// appImageInventory lists the AppImage files of appImageScan. With private
+// set (privacy.logged_in_users off) a file in a person's home is reported
+// as ~/<file name> without owner: directory names in a home often tell
+// private matters. Removal resolves the short form again (resolveAppImage).
+func appImageInventory(accts []api.Account, private bool) []api.AppImage {
 	var res []api.AppImage
-	roots := map[string]int{"/opt": 3, "/usr/local/bin": 1}
-	homes, _ := filepath.Glob("/home/*")
-	for _, h := range append(homes, "/root") {
-		roots[h] = 4
+	for _, h := range appImageScan(accts) {
+		if private && h.home {
+			h.Path, h.Owner = "~/"+filepath.Base(h.Path), ""
+		}
+		res = append(res, h.AppImage)
 	}
+	return res
+}
+
+// resolveAppImage maps a ~/<file name> of a private inventory back to the
+// one file it stands for.
+func resolveAppImage(name string) (string, error) {
+	if !strings.HasPrefix(name, "~/") {
+		return name, nil
+	}
+	accts, _ := nssAccounts()
+	var match []string
+	for _, h := range appImageScan(accts) {
+		if h.home && "~/"+filepath.Base(h.Path) == name {
+			match = append(match, h.Path)
+		}
+	}
+	if len(match) != 1 {
+		return "", fmt.Errorf("%s matches %d AppImage files in the homes", name, len(match))
+	}
+	return match[0], nil
+}
+
+type appImageHit struct {
+	api.AppImage
+	home bool // below a person's home directory
+}
+
+// appImageScan finds AppImage files where people keep them: below each
+// person's home as passwd names it (four levels, so /var/home and homes
+// outside /home count too), /root (four), /opt (three) and
+// /usr/local/bin. Bounded to 200.
+func appImageScan(accts []api.Account) []appImageHit {
+	var res []appImageHit
+	roots := map[string]int{"/opt": 3, "/usr/local/bin": 1, "/root": 4}
+	homes := map[string]bool{}
+	for _, a := range accts {
+		if h := filepath.Clean(a.Home); !a.System && a.UID >= 1000 && filepath.IsAbs(a.Home) && h != "/" {
+			if _, ok := roots[h]; !ok {
+				roots[h], homes[h] = 4, true
+			}
+		}
+	}
+	seen := map[string]bool{} // a home below another root
 	for root, depth := range roots {
 		base := strings.Count(root, "/")
 		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
@@ -89,20 +137,21 @@ func appImageInventory() []api.AppImage {
 				}
 				return nil
 			}
-			if !strings.HasSuffix(strings.ToLower(d.Name()), ".appimage") || d.Type()&fs.ModeSymlink != 0 {
+			if !strings.HasSuffix(strings.ToLower(d.Name()), ".appimage") || d.Type()&fs.ModeSymlink != 0 || seen[p] {
 				return nil
 			}
 			info, err := d.Info()
 			if err != nil {
 				return nil
 			}
+			seen[p] = true
 			ai := api.AppImage{Path: p, SizeMB: info.Size() >> 20}
 			if st, ok := info.Sys().(*syscall.Stat_t); ok {
 				if u, err := user.LookupId(strconv.FormatUint(uint64(st.Uid), 10)); err == nil {
 					ai.Owner = u.Username
 				}
 			}
-			res = append(res, ai)
+			res = append(res, appImageHit{ai, homes[root]})
 			return nil
 		})
 	}
@@ -153,12 +202,14 @@ func (a *Agent) removeSoftware(payload string) (string, error) {
 			return "", err
 		}
 	case "appimage":
-		info, err := os.Lstat(r.Name)
-		if err != nil || !info.Mode().IsRegular() {
-			return "", errors.New("no such AppImage file")
-		}
-		if err := os.Remove(r.Name); err != nil {
+		path, err := resolveAppImage(r.Name) // reported as named: a ~/ form stays short
+		if err != nil {
 			return "", err
+		}
+		// the path lies below a home its user controls: a directory swapped
+		// for a symlink since the inventory must not redirect root's unlink
+		if err := removeRegularNoFollow(path); err != nil {
+			return "", fmt.Errorf("no such AppImage file: %w", err)
 		}
 	}
 	a.event("removed %s %s on IT's request", r.Kind, r.Name)

@@ -77,6 +77,9 @@ export default {
   'vulns.empty.action': 'Включить данные CVE',
   'vulns.clean.title': 'Известных уязвимостей нет',
   'vulns.clean.body': 'Ни одно устройство не сообщает о пакете с известной исправленной CVE.',
+  'vulns.noData.title': 'Устройства без актуальных данных CVE: {count}',
+  'vulns.noData.body':
+    'Фид их дистрибутива выключен, ещё не загружен или старше 7 дней. Эти устройства не показывают находок, хотя не проверялись: {hosts}',
   'vulns.detail.severity': 'Серьёзность',
   'vulns.detail.cvss': 'Базовая оценка CVSS',
   'vulns.detail.vector': 'Вектор CVSS',

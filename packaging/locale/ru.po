@@ -460,6 +460,9 @@ msgstr "Журнал ядра и указатели ограничены"
 msgid "LUKS volumes are bound to the TPM"
 msgstr "Тома LUKS привязаны к TPM"
 
+msgid "File systems have free space and are writable"
+msgstr "Файловые системы имеют свободное место и доступны для записи"
+
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Mandatory access control is enabled (AppArmor/SELinux)"
 msgstr "Мандатное управление доступом включено (AppArmor/SELinux)"
@@ -741,8 +744,8 @@ msgstr "Файлы учётных записей и групп имеют без
 msgid "GDM shows a login banner"
 msgstr "GDM показывает баннер входа"
 
-msgid "sudo always authenticates and re-authenticates within 15 minutes"
-msgstr "sudo всегда запрашивает аутентификацию и повторяет её не позже чем через 15 минут"
+msgid "sudo reauthentication is not disabled, expires within 15 minutes"
+msgstr "Повторная аутентификация sudo не отключена глобально и истекает не позже чем через 15 минут"
 
 msgid "sudo rules require a password"
 msgstr "Правила sudo требуют пароль"
@@ -788,3 +791,78 @@ msgstr "подтверждение уже выполняется"
 
 msgid "too many connections, try again"
 msgstr "слишком много подключений, попробуйте ещё раз"
+
+msgid "could not create the recovery key, IT was informed"
+msgstr "не удалось создать ключ восстановления, ИТ-отдел уведомлён"
+
+msgid "What IT sees"
+msgstr "Что видит ИТ-отдел"
+
+msgid "Device and software"
+msgstr "Устройство и программы"
+
+msgid "hardware, system, installed software, compliance state"
+msgstr "оборудование, система, установленные программы, состояние соответствия"
+
+msgid "Signed in users"
+msgstr "Вошедшие пользователи"
+
+msgid "IP addresses"
+msgstr "IP-адреса"
+
+msgid "reported"
+msgstr "передаётся"
+
+msgid "not reported"
+msgstr "не передаётся"
+
+msgid "system journal"
+msgstr "системный журнал"
+
+msgid "containers"
+msgstr "контейнеры"
+
+msgid "log files: %s"
+msgstr "файлы журналов: %s"
+
+msgid "Log shipping"
+msgstr "Отправка журналов"
+
+msgid "User session journals"
+msgstr "Журналы пользовательских сеансов"
+
+msgid "shipped"
+msgstr "передаются"
+
+msgid "not shipped, only security lines such as sudo and SSH logins"
+msgstr "не передаются, только строки безопасности, например sudo и входы по SSH"
+
+msgid "Custom checks"
+msgstr "Собственные проверки"
+
+msgid "What IT can do"
+msgstr "Что может делать ИТ-отдел"
+
+msgid "Remote scripts"
+msgstr "Удалённые скрипты"
+
+msgid "Remote support shell"
+msgstr "Оболочка удалённой поддержки"
+
+msgid "Containers and VMs"
+msgstr "Контейнеры и ВМ"
+
+msgid "start, stop and restart"
+msgstr "запуск, остановка и перезапуск"
+
+msgid "Lock, lost mode and wipe"
+msgstr "Блокировка, режим утери и стирание"
+
+msgid "always possible"
+msgstr "всегда возможно"
+
+msgid "off"
+msgstr "выключено"
+
+msgid "allowed"
+msgstr "разрешены"

@@ -5496,6 +5496,11 @@ export interface components {
                 id?: string;
                 hostname?: string;
             }[];
+            /** @description up to 500 devices of a tracked distribution without current CVE data (feed off, never imported, older than 7 days or without their release) */
+            no_data?: {
+                id?: string;
+                hostname?: string;
+            }[];
         };
         CVEAcceptance: {
             id?: number;

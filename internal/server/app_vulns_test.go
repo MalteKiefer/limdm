@@ -196,4 +196,29 @@ func TestVulnerabilities(t *testing.T) {
 	if code != 200 || !strings.Contains(body, `"distro":"ubuntu","enabled":true`) || !strings.Contains(body, `"skipped":true`) || strings.Contains(body, `"distro":"debian","enabled":true,"url":"https://security-tracker.debian.org/tracker/data/json","fetched_at":null,"rows":0,"bytes":0,"error":"","error_at":null,"skipped":true`) {
 		t.Fatalf("feeds: %d %s", code, body)
 	}
+
+	// coverage: the Debian device has no current data until an import is
+	// recorded; the Fedora device names its CVEs itself
+	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities/summary", ``); code != 200 || !strings.Contains(body, `"no_data":[{"id":"d1","hostname":"alpha"}]`) {
+		t.Fatalf("uncovered: %d %s", code, body)
+	}
+	exec(`INSERT INTO cve_feeds(distro, fetched_at) VALUES ('debian', now())`)
+	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities/summary", ``); code != 200 || !strings.Contains(body, `"no_data":[]`) {
+		t.Fatalf("covered: %d %s", code, body)
+	}
+	exec(`UPDATE cve_feeds SET fetched_at = now() - interval '8 days' WHERE distro='debian'`)
+	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities/summary", ``); code != 200 || !strings.Contains(body, `"no_data":[{"id":"d1"`) {
+		t.Fatalf("stale: %d %s", code, body)
+	}
+	// Debian switched off: its data goes, nothing matches it as current
+	if err := purgeDisabledFeeds(ctx, db, []string{"ubuntu"}); err != nil {
+		t.Fatal(err)
+	}
+	var fixes int
+	if err := db.QueryRow(ctx, `SELECT (SELECT count(*) FROM cve_fixes WHERE distro='debian') + (SELECT count(*) FROM cve_feeds WHERE distro='debian')`).Scan(&fixes); err != nil || fixes != 0 {
+		t.Fatalf("debian data kept: %d %v", fixes, err)
+	}
+	if err := purgeDisabledFeeds(ctx, db, nil); err != nil {
+		t.Fatal(err)
+	}
 }

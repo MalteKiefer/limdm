@@ -23,6 +23,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"time"
@@ -83,15 +84,20 @@ type dialogSpec struct {
 	Yes     string      `json:"yes,omitempty"`
 	No      string      `json:"no,omitempty"`
 	Label   string      `json:"label,omitempty"`
+	Other   string      `json:"other,omitempty"` // a third answer (exit code 4)
 	Rows    [][2]string `json:"rows,omitempty"`
 	Pre     string      `json:"pre,omitempty"`
 }
 
-// nativeDialog runs a libadwaita dialog. handled is false when GTK 4 or
-// libadwaita 1.4 is missing (exit code 3); the caller falls back then.
-func (d *dialogs) nativeDialog(spec dialogSpec) (out []byte, accepted, handled bool) {
+// dialogOther is the exit code of a native dialog for its third answer
+// (dialogSpec.Other); 0 is accepted, 1 cancelled, 3 GTK 4 missing.
+const dialogOther = 4
+
+// nativeDialog runs a libadwaita dialog and returns its exit code. handled
+// is false when GTK 4 or libadwaita 1.4 is missing; the caller falls back then.
+func (d *dialogs) nativeDialog(spec dialogSpec) (out []byte, code int, handled bool) {
 	if !d.native {
-		return nil, false, false
+		return nil, 0, false
 	}
 	spec.Title = d.title
 	in, _ := json.Marshal(spec)
@@ -101,12 +107,12 @@ func (d *dialogs) nativeDialog(spec dialogSpec) (out []byte, accepted, handled b
 	var exit *exec.ExitError
 	switch {
 	case err == nil:
-		return bytes.TrimRight(out, "\r\n"), true, true
-	case errors.As(err, &exit) && exit.ExitCode() == 1:
-		return nil, false, true
+		return bytes.TrimRight(out, "\r\n"), 0, true
+	case errors.As(err, &exit) && (exit.ExitCode() == 1 || exit.ExitCode() == dialogOther):
+		return nil, exit.ExitCode(), true
 	}
 	d.native = false
-	return nil, false, false
+	return nil, 0, false
 }
 
 func newDialogs(company, logo string) (*dialogs, error) {
@@ -164,8 +170,8 @@ func (d *dialogs) kdialogArgs(extra ...string) []string {
 const iconDisk = "drive-harddisk-encrypted"
 
 func (d *dialogs) ask(heading, body, yes, no string) bool {
-	if _, ok, handled := d.nativeDialog(dialogSpec{Kind: "ask", Heading: heading, Body: body, Yes: yes, No: no}); handled {
-		return ok
+	if _, code, handled := d.nativeDialog(dialogSpec{Kind: "ask", Heading: heading, Body: body, Yes: yes, No: no}); handled {
+		return code == 0
 	}
 	if d.tool == "" {
 		return false
@@ -236,43 +242,58 @@ func (d *dialogs) sheet(icon, heading, intro string, rows [][2]string, pre strin
 	_ = exec.CommandContext(ctx, d.tool, d.zenityArgs("--info", icon, "--width=480", "--text="+b.String(), "--ok-label="+tr("Close"))...).Run()
 }
 
-// password returns the entered text; the dialog prints it on stdout, never in argv.
-func (d *dialogs) password(heading, body, label, ok string) ([]byte, bool) {
-	if out, accepted, handled := d.nativeDialog(dialogSpec{Kind: "password", Heading: heading, Body: body, Label: label, Yes: ok}); handled {
-		return out, accepted
+// password returns the entered text; the dialog prints it on stdout, never
+// in argv. other (a button label; kdialog has no third button) is the
+// answer besides entering it and cancelling; chosen reports that answer.
+func (d *dialogs) password(heading, body, label, ok, other string) (pw []byte, accepted, chosen bool) {
+	if out, code, handled := d.nativeDialog(dialogSpec{Kind: "password", Heading: heading, Body: body, Label: label, Yes: ok, Other: other}); handled {
+		return out, code == 0, code == dialogOther
 	}
 	if d.tool == "" {
-		return nil, false
+		return nil, false, false
 	}
 	var cmd *exec.Cmd
 	if d.zenity {
-		cmd = exec.CommandContext(ctx, d.tool, d.zenityArgs("--forms", iconDisk, "--text="+d.text(heading, body),
-			"--add-password="+label, "--ok-label="+ok, "--cancel-label="+tr("Cancel"))...)
+		args := []string{"--text=" + d.text(heading, body), "--add-password=" + label, "--ok-label=" + ok, "--cancel-label=" + tr("Cancel")}
+		if other != "" {
+			args = append(args, "--extra-button="+other) // printed on stdout, exit code 1
+		}
+		cmd = exec.CommandContext(ctx, d.tool, d.zenityArgs("--forms", iconDisk, args...)...)
 	} else {
 		cmd = exec.CommandContext(ctx, d.tool, d.kdialogArgs("--password", d.text(heading, body))...)
 	}
 	out, err := cmd.Output()
+	out = bytes.TrimRight(out, "\r\n")
 	if err != nil {
-		return nil, false
+		return nil, false, other != "" && string(out) == other
 	}
-	return bytes.TrimRight(out, "\r\n"), true
+	return out, true, false
 }
 
 // ---- flow ----
 
 // repromptAfter is how long a closed passphrase dialog stays away while the
-// key is still missing.
-const repromptAfter = 10 * time.Minute
+// key is still missing: longer each time it is closed again.
+var repromptAfter = []time.Duration{10 * time.Minute, time.Hour, 24 * time.Hour}
+
+// repromptDelay is the pause after the dialog was closed the n-th time (0 first).
+func repromptDelay(n int) time.Duration {
+	return repromptAfter[min(n, len(repromptAfter)-1)]
+}
 
 // escrow walks the user through every volume that needs a key. It returns
 // false when the user postponed.
 func escrow(st agent.DesktopResponse, d *dialogs, company string) bool {
 	for _, v := range st.Need {
 		for try := 0; ; try++ {
-			pw, ok := d.password(tr("Recovery Key Required"),
+			pw, ok, unknown := d.password(tr("Recovery Key Required"),
 				fmt.Sprintf(tr("%s needs a recovery key for the encrypted disk %s, so access can be restored if the passphrase is ever lost. Your passphrase stays unchanged."), company, v.Device)+
 					"\n\n"+fmt.Sprintf(tr("The passphrase you type when the computer starts, for %s."), v.Device),
-				tr("Passphrase"), tr("Continue"))
+				tr("Passphrase"), tr("Continue"), tr("I Do Not Know It"))
+			if unknown {
+				passphraseUnknown(v, d)
+				break
+			}
 			if !ok {
 				return false
 			}
@@ -317,11 +338,56 @@ func needStatus() (agent.DesktopResponse, error) {
 	return st, err
 }
 
+// passphraseUnknown tells IT that the user cannot create the key for v
+// and stops the reminders for it; the tray and the app still offer it.
+func passphraseUnknown(v agent.DesktopVolume, d *dialogs) {
+	resp, err := call(agent.DesktopRequest{Op: "escrow-unknown", UUID: v.UUID})
+	switch {
+	case err != nil:
+		d.message(tr("Agent Not Reachable"), tr("The LiMDM agent does not respond. Try again later."), true)
+		return
+	case resp.Error != "":
+		d.message(tr("Recovery Key"), tr(resp.Error), true)
+		return
+	}
+	if f := unknownFile(); f != "" {
+		_ = os.MkdirAll(filepath.Dir(f), 0o700)
+		if out, err := os.OpenFile(f, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600); err == nil {
+			fmt.Fprintln(out, v.UUID)
+			out.Close()
+		}
+	}
+	d.message(tr("IT Was Informed"), tr("IT now knows that you do not know the disk passphrase and no longer reminds you. You can still set up the recovery key from the LiMDM menu."), false)
+}
+
+// unknownFile lists the volumes whose passphrase the user does not know.
+func unknownFile() string {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(dir, "limdm", "escrow-unknown")
+}
+
+// withoutUnknown drops the volumes listed in the file.
+func withoutUnknown(need []agent.DesktopVolume, file string) []agent.DesktopVolume {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return need
+	}
+	listed := strings.Fields(string(b))
+	return slices.DeleteFunc(need, func(v agent.DesktopVolume) bool { return slices.Contains(listed, v.UUID) })
+}
+
 // prompt asks for the disk passphrase while a volume lacks a recovery key.
 // It returns false when nothing was shown: no key needed, or the dialog is
-// already open (the prompt lock keeps it to one per user).
-func prompt() (bool, error) {
+// already open (the prompt lock keeps it to one per user). A reminder
+// leaves out the volumes whose passphrase the user does not know.
+func prompt(reminder bool) (bool, error) {
 	st, err := needStatus()
+	if err == nil && reminder {
+		st.Need = withoutUnknown(st.Need, unknownFile())
+	}
 	if err != nil || len(st.Need) == 0 {
 		return false, err
 	}
@@ -339,8 +405,6 @@ func prompt() (bool, error) {
 
 func main() {
 	noTray := flag.Bool("no-tray", false, "only the reminders, no tray icon")
-	msg := flag.String("message", "", "show a message from IT (started by the agent)")
-	msgTitle := flag.String("message-title", "", "title of -message")
 	msgStdin := flag.Bool("message-stdin", false, "show a message from IT read from stdin as JSON (started by the agent)")
 	rebootAt := flag.String("reboot-at", "", "offer to postpone the restart planned at this time (started by the agent)")
 	rebootDefers := flag.Int("reboot-defers", 0, "postponements left")
@@ -352,10 +416,6 @@ func main() {
 			return
 		}
 		showMessage(m.Title, m.Text)
-		return
-	}
-	if *msg != "" {
-		showMessage(*msgTitle, *msg)
 		return
 	}
 	if *rebootAt != "" {

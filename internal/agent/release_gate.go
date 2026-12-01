@@ -1,9 +1,8 @@
 package agent
 
 import (
-	"crypto/ed25519"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"time"
 
@@ -20,6 +19,10 @@ const (
 	// the console's release; 0 means none is needed (never enrolled, retired).
 	removalReleased = 3
 	identityMissing = stateDir + "/identity-missing" // the missing device key last reported
+	// releaseMaxAge bounds a release by its signed creation time, as long
+	// as the console shows it: the arrival time is not signed, so a kept
+	// copy rewritten with a new arrival time reaches no further.
+	releaseMaxAge = 2 * time.Hour
 )
 
 // uninstallGrant is the content of uninstallRelease.
@@ -30,6 +33,9 @@ type uninstallGrant struct {
 
 // allowUninstall is the "allow_uninstall" command: removal is possible for one hour.
 func allowUninstall(c api.Command) (string, error) {
+	if time.Since(c.CreatedAt) > releaseMaxAge {
+		return "", errors.New("the uninstall release is older than two hours; allow the uninstall again in the console")
+	}
 	b, _ := json.Marshal(uninstallGrant{Command: c, Received: time.Now().UTC()})
 	if err := os.WriteFile(uninstallRelease, b, 0o600); err != nil {
 		return "", err
@@ -43,42 +49,26 @@ func uninstallAllowed(now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	var cfg Config
-	_ = json.Unmarshal([]byte(readFile(configFile)), &cfg)
-	ok, _ := grantValid(b, readFile(stateFile), cfg.DeviceID, now)
+	ok, _ := grantValid(b, readFile(stateFile), markedDeviceID(), now)
 	return ok
 }
 
 // grantValid checks a release file against the saved state: an
 // allow_uninstall command signed by the pinned command key (any while no
 // key is pinned, as for every command), received within the hour and
-// created at most a day ago. forged reports a file that is no release at
+// created at most releaseMaxAge ago. forged reports a file that is no release at
 // all, not merely an expired one.
 func grantValid(grant []byte, state, deviceID string, now time.Time) (ok, forged bool) {
 	var g uninstallGrant
 	if json.Unmarshal(grant, &g) != nil || g.Command.Type != "allow_uninstall" {
 		return false, true
 	}
-	var st struct {
-		Key       string    `json:"command_key"`
-		Prev      string    `json:"command_key_prev"`
-		PrevUntil time.Time `json:"command_key_prev_until"`
-	}
-	_ = json.Unmarshal([]byte(state), &st)
-	if st.Key != "" {
-		var keys []ed25519.PublicKey
-		for _, k := range []string{st.Key, st.Prev} {
-			if b, err := hex.DecodeString(k); err == nil && len(b) == ed25519.PublicKeySize && (k == st.Key || now.Before(st.PrevUntil)) {
-				keys = append(keys, b)
-			}
-		}
-		if !signedBy(keys, api.CommandSigned(deviceID, g.Command), g.Command.Signature) {
-			return false, true
-		}
+	if keys, pinned := pinnedKeys(state, deviceID, now); pinned && !signedBy(keys, api.CommandSigned(deviceID, g.Command), g.Command.Signature) {
+		return false, true
 	}
 	// the arrival time is not signed: the signed creation time bounds what
 	// keeping an old release and rewriting it could reach
-	if age := now.Sub(g.Command.CreatedAt); age > 24*time.Hour || age < -time.Hour {
+	if age := now.Sub(g.Command.CreatedAt); age > releaseMaxAge || age < -time.Hour {
 		return false, false
 	}
 	return !now.Before(g.Received.Add(-time.Minute)) && now.Sub(g.Received) <= time.Hour, false
@@ -99,11 +89,12 @@ func (a *Agent) checkUninstallGrant() {
 }
 
 // enrolledDevice: the device was enrolled, also when its key was moved
-// away. Enrolled only sees the key; the gates of removal, release, a new
-// enrollment and the watchdog must not take a missing key for a device
-// that never enrolled.
+// away or /etc/limdm and /var/lib/limdm were deleted (enrollMark). Enrolled
+// only sees the key; the gates of removal, release, a new enrollment and
+// the watchdog must not take a missing key for a device that never
+// enrolled.
 func enrolledDevice() bool {
-	return Enrolled() || exists(configFile) || stateEnrollment(readFile(stateFile))
+	return Enrolled() || exists(configFile) || stateEnrollment(readFile(stateFile)) || exists(enrollMark)
 }
 
 func stateEnrollment(state string) bool {

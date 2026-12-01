@@ -1,8 +1,9 @@
-#!/usr/bin/python3
+#!/usr/bin/python3 -I
 # LiMDM desktop app: a GNOME style window (GTK 4, libadwaita) with the state
 # of this device. It runs as the signed in user and talks only to the local
 # agent socket; nothing here needs privileges. Started from the tray icon
-# (limdm-desktop) or the applications menu.
+# (limdm-desktop) or the applications menu. Python runs isolated (-I): no
+# user site packages (.pth files, usercustomize) and no PYTHON* variables.
 #
 # Exit codes: 0 done, 3 GTK 4 or libadwaita 1.4 missing (the tray then falls
 # back to simple dialogs).
@@ -181,6 +182,7 @@ PAGES = [
     ("certificates", "channel-secure-symbolic", _("Certificates")),
     ("disk", "drive-harddisk-system-symbolic", _("Disk Encryption")),
     ("log", "utilities-terminal-symbolic", _("Agent Log")),
+    ("privacy", "preferences-system-privacy-symbolic", _("Privacy")),
     ("about", "help-about-symbolic", _("About")),
 ]
 
@@ -556,6 +558,46 @@ class Window(Adw.ApplicationWindow):
                                  description=_("IT has not installed any certificates."),
                                  css_classes=["compact"]))
         page.add(g)
+        return page
+
+    def page_privacy(self):
+        """What the device reports to IT and what IT may do, from the policy
+        in force (limdm privacy prints the same)."""
+        st = self.info.get("status")
+        if not st:
+            return self._unreachable()
+        p = st.get("privacy") or {}
+
+        def yes(key, on, off):
+            return on if p.get(key) else off
+
+        page = Adw.PreferencesPage()
+        sees = Adw.PreferencesGroup(title=_("What IT sees"))
+        sees.add(self._row(_("Device and software"), _("hardware, system, installed software, compliance state"), "computer-symbolic"))
+        sees.add(self._row(_("Signed in users"), yes("logged_in_users", _("reported"), _("not reported")), "system-users-symbolic"))
+        sees.add(self._row(_("IP addresses"), yes("network_info", _("reported"), _("not reported")), "network-workgroup-symbolic"))
+        logs = _("off")
+        if p.get("logs"):
+            src = []
+            if p.get("log_journal"):
+                src.append(_("system journal"))
+            if p.get("log_containers"):
+                src.append(_("containers"))
+            if p.get("log_files"):
+                src.append(_("log files: %s") % ", ".join(p["log_files"]))
+            logs = ", ".join(src)
+        sees.add(self._row(_("Log shipping"), logs, "utilities-terminal-symbolic"))
+        if p.get("log_journal"):
+            sees.add(self._row(_("User session journals"), yes("user_journals", _("shipped"),
+                                                            _("not shipped, only security lines such as sudo and SSH logins")), "avatar-default-symbolic"))
+        sees.add(self._row(_("Custom checks"), str(p.get("custom_checks", 0)), "security-high-symbolic"))
+        page.add(sees)
+        can = Adw.PreferencesGroup(title=_("What IT can do"))
+        can.add(self._row(_("Remote scripts"), yes("remote_scripts", _("allowed"), _("not allowed")), "system-run-symbolic"))
+        can.add(self._row(_("Remote support shell"), yes("remote_shell", _("allowed"), _("not allowed")), "utilities-terminal-symbolic"))
+        can.add(self._row(_("Containers and VMs"), yes("workload_control", _("start, stop and restart"), _("not allowed")), "system-run-symbolic"))
+        can.add(self._row(_("Lock, lost mode and wipe"), _("always possible"), "system-lock-screen-symbolic"))
+        page.add(can)
         return page
 
     def page_about(self):
@@ -934,10 +976,13 @@ class Window(Adw.ApplicationWindow):
 
 class DialogApp(Adw.Application):
     """One dialog for the tray helper (limdm-desktop): the spec comes as JSON
-    on stdin, a password goes to stdout. Exit code 0 accept, 1 cancel."""
+    on stdin, a password goes to stdout. Exit code 0 accept, 1 cancel, 4 the
+    third answer (spec "other")."""
 
     def __init__(self, spec):
-        super().__init__(application_id=APP_ID + ".Dialog", flags=Gio.ApplicationFlags.NON_UNIQUE)
+        # the app's own ID: the desktop groups the dialog with the LiMDM
+        # launcher (StartupWMClass); NON_UNIQUE keeps it off the bus name
+        super().__init__(application_id=APP_ID, flags=Gio.ApplicationFlags.NON_UNIQUE)
         self.spec, self.code = spec, 1
 
     def do_activate(self):
@@ -968,6 +1013,8 @@ class DialogApp(Adw.Application):
             dlg.set_extra_child(extra)
         if kind in ("ask", "password"):
             dlg.add_response("cancel", sp.get("no") or _("Cancel"))
+            if sp.get("other"):  # a third answer, exit code 4
+                dlg.add_response("other", sp["other"])
             dlg.add_response("ok", sp.get("yes") or _("OK"))
             dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
             dlg.set_default_response("ok")
@@ -981,6 +1028,8 @@ class DialogApp(Adw.Application):
                 if kind == "password":
                     sys.stdout.write(extra.get_text() + "\n")
                     sys.stdout.flush()
+            elif r == "other":
+                self.code = 4
             self.quit()
 
         dlg.connect("response", respond)

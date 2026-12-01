@@ -2,7 +2,6 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +17,10 @@ import (
 // session key; device and volume are bound as additional data, so a sealed
 // key cannot be moved to another row. Every view is audited and can trigger
 // a rotation on the device.
+
+func init() {
+	auditActions["recovery.unreadable"] = "Recovery key unreadable"
+}
 
 func (s *Server) sealRecovery(deviceID, uuid, key string) ([]byte, error) {
 	a, err := s.aead(infoRecovery)
@@ -213,14 +216,14 @@ func (s *Server) viewRecoveryKey(ctx context.Context, sess session, id, uuid, re
 // attachRecoveryKeys adds the escrowed keys to "lost" commands at delivery:
 // the agent needs them to keep the volumes recoverable while it removes every
 // other key slot. They are sent over mTLS and never stored in the command.
+// A key no session key opens (sealed under a dropped key, a corrupt row) is
+// left out and audited: the lost command still goes out with the others, and
+// the check in that delivers it must not fail.
 func (s *Server) attachRecoveryKeys(ctx context.Context, tx pgx.Tx, deviceID string, cmds []api.Command) error {
-	for i, c := range cmds {
+	for i := range cmds {
+		c := &cmds[i]
 		if c.Type != "lost" {
 			continue
-		}
-		var lm api.LostMode
-		if err := json.Unmarshal([]byte(c.Payload), &lm); err != nil {
-			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT uuid, device_path, sealed FROM recovery_keys WHERE device_id=$1`, deviceID)
 		if err != nil {
@@ -237,9 +240,14 @@ func (s *Server) attachRecoveryKeys(ctx context.Context, tx pgx.Tx, deviceID str
 		for _, k := range keys {
 			plain, err := s.openRecovery(deviceID, k.UUID, k.Sealed)
 			if err != nil {
-				return err
+				s.log.Error("recovery key unreadable, lost mode sent without it", "device", deviceID, "uuid", k.UUID, "err", err)
+				if err := audit(ctx, tx, "system", "recovery.unreadable", deviceID,
+					fmt.Sprintf("command %d: key of volume %s not readable (%v), sent without it", c.ID, k.UUID, err)); err != nil {
+					return err
+				}
+				continue
 			}
-			cmds[i].Keys = append(cmds[i].Keys, api.RecoveryKey{UUID: k.UUID, Device: k.Path, Key: plain})
+			c.Keys = append(c.Keys, api.RecoveryKey{UUID: k.UUID, Device: k.Path, Key: plain})
 		}
 		// the payload stays as signed; the keys travel beside it
 	}

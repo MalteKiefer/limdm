@@ -17,9 +17,8 @@ import (
 
 // Fallback name resolution for the LiMDM server.
 //
-// When the system resolver cannot resolve the server's name, or none of the
-// addresses it returns answers (a broken or hijacked local DNS, a captive
-// resolver, a stale entry), the agent asks Cloudflare and Google over DNS
+// When the system resolver cannot resolve the server's name (a broken local
+// DNS, a captive resolver), the agent asks Cloudflare and Google over DNS
 // over HTTPS, by IP address (no DNS needed to reach them) and with their
 // certificates checked against the system roots. Plain port 53 queries are
 // never used: they can be answered by anyone on the path.
@@ -136,6 +135,14 @@ func resolveDoH(ctx context.Context, host string) ([]string, error) {
 	return nil, fmt.Errorf("fallback DNS for %s: %w", host, errors.Join(errs...))
 }
 
+// resolveFailed: the system resolver could not resolve the name. A refused,
+// timed out or unreachable server is no DNS problem and must not send the
+// server's name to the public resolvers.
+func resolveFailed(err error) bool {
+	var dnsErr *net.DNSError
+	return errors.As(err, &dnsErr)
+}
+
 // fallbackDial dials with the system resolver first and, if that fails,
 // with addresses from the public resolvers. TLS on top still verifies the
 // server's name against the pinned CA.
@@ -143,7 +150,7 @@ func fallbackDial() func(ctx context.Context, network, addr string) (net.Conn, e
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		conn, err := d.DialContext(ctx, network, addr)
-		if err == nil || !fallbackDNS.Load() {
+		if err == nil || !fallbackDNS.Load() || !resolveFailed(err) {
 			return conn, err
 		}
 		host, port, serr := net.SplitHostPort(addr)

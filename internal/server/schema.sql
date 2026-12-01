@@ -1209,3 +1209,32 @@ ALTER TABLE devices ADD COLUMN IF NOT EXISTS users_bind JSONB;
 UPDATE devices SET users_bind = device_users_bind(users, '{}') WHERE users_bind IS NULL;
 ALTER TABLE devices ALTER COLUMN users_bind SET DEFAULT '{}';
 ALTER TABLE devices ALTER COLUMN users_bind SET NOT NULL;
+-- Retired devices that were deleted: their certificates keep getting 410,
+-- so an agent that was offline at the deletion still releases its
+-- management instead of locking its owner out (deviceAuth).
+CREATE TABLE IF NOT EXISTS deleted_devices (
+    id         TEXT PRIMARY KEY,
+    deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE OR REPLACE FUNCTION devices_tombstone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF OLD.retired THEN
+        INSERT INTO deleted_devices(id) VALUES (OLD.id) ON CONFLICT (id) DO NOTHING;
+    END IF;
+    RETURN OLD;
+END $$;
+DROP TRIGGER IF EXISTS devices_tombstone ON devices;
+CREATE TRIGGER devices_tombstone AFTER DELETE ON devices FOR EACH ROW EXECUTE FUNCTION devices_tombstone();
+-- Check in replays: hashes of the recent events and recurring script results
+-- a device delivered, so a resent check in (answer lost after the commit)
+-- does not store them twice (dropReplayed).
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS checkin_seen BYTEA NOT NULL DEFAULT '';
+-- Poll: what the last check in evaluated of the user list, so a condition
+-- a check in cannot clear (an invalid list signature, a database clock that
+-- jumped back) does not make the device check in at every poll.
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS users_sig_bad BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS users_seq_sent BIGINT;
+UPDATE devices SET users_seq_sent = CASE WHEN last_seen IS NOT NULL
+    AND users_seq > (extract(epoch from last_seen) * 1000000)::bigint THEN 0 ELSE users_seq END WHERE users_seq_sent IS NULL;
+ALTER TABLE devices ALTER COLUMN users_seq_sent SET DEFAULT 0;
+ALTER TABLE devices ALTER COLUMN users_seq_sent SET NOT NULL;

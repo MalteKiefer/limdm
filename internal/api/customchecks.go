@@ -99,18 +99,26 @@ var (
 // state for compliance. Tables that reach the network (curl, cloud metadata,
 // prometheus_metrics), carve files, expose process environments or talk to
 // container daemons are not on the list, nor augeas: its lenses read any
-// configuration file, /etc/shadow with the password hashes included.
+// configuration file, /etc/shadow with the password hashes included. Tables
+// with personal data are not on it either: file and hash list home
+// directories, processes carries command lines, last and logged_in_users
+// show who logged in from where, user_ssh_keys holds the users' keys. One
+// pass or fail bit per device and day is enough to read them out over time.
 var OsqueryTables = []string{
 	"apparmor_profiles", "apt_sources", "authorized_keys", "block_devices", "cpu_info",
 	"crontab", "deb_packages", "disk_encryption", "dns_resolvers", "etc_hosts", "etc_protocols",
-	"etc_services", "file", "groups", "hash", "interface_addresses", "interface_details", "iptables",
-	"kernel_info", "kernel_modules", "last", "listening_ports", "logged_in_users", "md_devices",
+	"etc_services", "groups", "interface_addresses", "interface_details", "iptables",
+	"kernel_info", "kernel_modules", "listening_ports", "md_devices",
 	"memory_info", "mounts", "npm_packages", "os_version", "osquery_info", "pci_devices",
-	"platform_info", "portage_packages", "process_open_sockets", "processes", "python_packages",
+	"platform_info", "portage_packages", "process_open_sockets", "python_packages",
 	"routes", "rpm_packages", "secureboot", "selinux_settings", "shadow", "ssh_configs",
 	"startup_items", "sudoers", "suid_bin", "system_controls", "system_info", "systemd_units",
-	"time", "tpm_info", "uptime", "usb_devices", "user_groups", "user_ssh_keys", "users", "yum_sources",
+	"time", "tpm_info", "uptime", "usb_devices", "user_groups", "users", "yum_sources",
 }
+
+// OsqueryNetworkTables hold addresses and peers: the agent registers them
+// only while the privacy declaration allows network_info.
+var OsqueryNetworkTables = []string{"interface_addresses", "interface_details", "process_open_sockets", "routes"}
 
 // OsqueryDeniedTables are also disabled in osqueryi (--disable_tables), a
 // second barrier next to the allowlist.

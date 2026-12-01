@@ -34,14 +34,28 @@ if [ -f "$marker" ] && [ "$age" -gt 900 ] && { [ "$age" -gt 3600 ] || ! installi
     elif [ "$(cat "$alive" 2>/dev/null)" = "$to" ]; then
         # the new agent stays up: it confirms the update once it reaches the server
         rm -f "$suspect"
+    elif ! { printf x > "$state/.watchdog-probe"; } 2>/dev/null; then
+        # a full or read only disk: the missing update-alive says nothing
+        # about the agent (it retries the write), so no judgment yet
+        rm -f "$state/.watchdog-probe"
     elif [ ! -f "$suspect" ]; then
+        rm -f "$state/.watchdog-probe"
         : > "$suspect" # judged again at the next run
     elif [ -x "$saved/limdm-agent" ]; then
+        rm -f "$state/.watchdog-probe"
+        failed=""
         for bin in limdm-agent limdm limdm-desktop; do
             [ -x "$saved/$bin" ] || continue
-            install -m 0755 "$saved/$bin" "/usr/bin/$bin.rollback" && mv -f "/usr/bin/$bin.rollback" "/usr/bin/$bin"
+            if ! { install -m 0755 "$saved/$bin" "/usr/bin/$bin.rollback" && mv -f "/usr/bin/$bin.rollback" "/usr/bin/$bin"; }; then
+                rm -f "/usr/bin/$bin.rollback"
+                failed="$failed $bin"
+            fi
         done
-        printf '{"from":"%s","to":"%s","ok":false,"rolled_back":true,"detail":"agent %s did not stay running; the binaries of %s were restored, the package database still lists %s"}\n' "$from" "$to" "$to" "$from" "$to" > "$state/update-result.json"
+        if [ -z "$failed" ]; then
+            printf '{"from":"%s","to":"%s","ok":false,"rolled_back":true,"detail":"agent %s did not stay running; the binaries of %s were restored, the package database still lists %s"}\n' "$from" "$to" "$to" "$from" "$to" > "$state/update-result.json"
+        else
+            printf '{"from":"%s","to":"%s","ok":false,"detail":"agent %s did not stay running; restoring the binaries of %s failed for:%s"}\n' "$from" "$to" "$to" "$from" "$failed" > "$state/update-result.json"
+        fi
         rm -f "$marker" "$suspect"
         systemctl kill --kill-who=main --signal=SIGTERM limdm-agent.service >/dev/null 2>&1 || systemctl start limdm-agent.service >/dev/null 2>&1 || true
     else

@@ -481,7 +481,7 @@ export default {
   'devices.inv.removable': 'съёмный носитель',
   'devices.inv.usage': 'Занято',
   'devices.inv.usageVal': '{used} из {size} ГБ',
-  'devices.net.noInfo': 'Адреса не сообщены. Их отключает элемент конфиденциальности с network_info false.',
+  'devices.net.noInfo': 'Адреса не сообщены. Агент сообщает их, только если элемент конфиденциальности задаёт network_info true.',
   'devices.net.public': 'Публичный адрес',
   'devices.net.publicSub': 'Адрес последней синхронизации, как его видел сервер',
   'devices.net.address': 'Адрес',

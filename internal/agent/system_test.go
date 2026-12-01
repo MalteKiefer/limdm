@@ -17,6 +17,9 @@ func TestDpkgInstalled(t *testing.T) {
 		if dpkgInstalled(abbrev) != want {
 			t.Errorf("%q: want %v", abbrev, want)
 		}
+		if dpkgOnDisk(abbrev) != (want || abbrev == "iU ") {
+			t.Errorf("%q on disk", abbrev)
+		}
 	}
 }
 

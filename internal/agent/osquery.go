@@ -42,21 +42,36 @@ func (h *host) ensureOsquery() error {
 	if h.family == "arch" || h.family == "alpine" {
 		return errors.New("osquery is not packaged for " + h.family + "; the native inventory is used")
 	}
+	if err := h.ensureOsqueryRepo(); err != nil {
+		return err
+	}
+	return h.install("osquery")
+}
+
+// ensureOsqueryRepo writes the osquery repository with the pinned key. It
+// runs before every osquery upgrade too: a release upgrade (Ubuntu's
+// do-release-upgrade) switches third party sources off, and osquery would
+// stay at its old version for good.
+func (h *host) ensureOsqueryRepo() error {
 	if h.family == "debian" && aptHasOsquerySource("/etc/apt") {
 		// set up already (Fleet, osquery's own docs): a second entry for the
 		// same URI with another Signed-By breaks every apt run
 		h.aptStale.Store(true)
 	} else if h.family == "debian" {
 		const key = "/etc/apt/keyrings/limdm-osquery.asc"
-		if _, err := writeIfChanged(key, osqueryKey, 0o644); err != nil {
+		k, err := writeIfChanged(key, osqueryKey, 0o644)
+		if err != nil {
 			return err
 		}
 		src := managedHeader + "Types: deb\nURIs: " + osqueryRepoURL + "/deb\nSuites: deb\nComponents: main\n" +
 			"Architectures: amd64 arm64\nSigned-By: " + key + "\n"
-		if _, err := writeIfChanged("/etc/apt/sources.list.d/limdm-osquery.sources", src, 0o644); err != nil {
+		s, err := writeIfChanged("/etc/apt/sources.list.d/limdm-osquery.sources", src, 0o644)
+		if err != nil {
 			return err
 		}
-		h.aptStale.Store(true) // pick up the new repository
+		if k || s {
+			h.aptStale.Store(true) // pick up the new repository
+		}
 	} else { // Fedora and SUSE family: the osquery rpm repository works with dnf and zypper
 		const key = "/etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery"
 		if _, err := writeIfChanged(key, osqueryKey, 0o644); err != nil {
@@ -76,18 +91,52 @@ func (h *host) ensureOsquery() error {
 			h.aptStale.Store(true)
 		}
 	}
-	return h.install("osquery")
+	return nil
 }
 
-// aptHasOsquerySource reports whether a source other than LiMDM's own
-// below dir (/etc/apt) already points at the osquery repository.
+// aptHasOsquerySource reports whether an enabled source other than LiMDM's
+// own below dir (/etc/apt) already points at the osquery repository. apt
+// reads only *.list and *.sources: backups (*.save, *.distUpgrade),
+// commented lines and stanzas with "Enabled: no" do not count.
 func aptHasOsquerySource(dir string) bool {
 	files, _ := filepath.Glob(filepath.Join(dir, "sources.list.d", "*"))
 	for _, f := range append(files, filepath.Join(dir, "sources.list")) {
-		if filepath.Base(f) == "limdm-osquery.sources" {
+		base := filepath.Base(f)
+		if base == "limdm-osquery.sources" || !strings.HasSuffix(base, ".list") && !strings.HasSuffix(base, ".sources") {
 			continue
 		}
-		if b, err := os.ReadFile(f); err == nil && strings.Contains(string(b), "pkg.osquerypackages.com") {
+		b, err := os.ReadFile(f)
+		if err == nil && aptSourceHas(string(b), strings.HasSuffix(base, ".sources"), "pkg.osquerypackages.com") {
+			return true
+		}
+	}
+	return false
+}
+
+// aptSourceHas reports an enabled entry of a one line (.list) or deb822
+// (.sources) source file whose text contains uri.
+func aptSourceHas(text string, deb822 bool, uri string) bool {
+	if !deb822 {
+		for _, l := range strings.Split(text, "\n") {
+			if l = strings.TrimSpace(l); !strings.HasPrefix(l, "#") && strings.Contains(l, uri) {
+				return true
+			}
+		}
+		return false
+	}
+	for _, stanza := range strings.Split(strings.ReplaceAll(text, "\r", ""), "\n\n") {
+		found, enabled := false, true
+		for _, l := range strings.Split(stanza, "\n") {
+			l = strings.TrimSpace(l)
+			if strings.HasPrefix(l, "#") {
+				continue
+			}
+			if k, v, ok := strings.Cut(l, ":"); ok && strings.EqualFold(strings.TrimSpace(k), "Enabled") {
+				enabled = !strings.EqualFold(strings.TrimSpace(v), "no")
+			}
+			found = found || strings.Contains(l, uri)
+		}
+		if found && enabled {
 			return true
 		}
 	}
@@ -101,11 +150,17 @@ func aptHasOsquerySource(dir string) bool {
 // tool running as root would stay at its install version. The caller holds
 // pkgMu.
 func (h *host) upgradeOsqueryLocked() (string, error) {
-	if !hasOsquery() {
+	if !hasOsquery() || h.family == "arch" || h.family == "alpine" {
 		return "", nil
+	}
+	if err := h.ensureOsqueryRepo(); err != nil {
+		return "", err
 	}
 	switch h.family {
 	case "debian":
+		if err := h.aptUpdate(); err != nil { // only when the repository came back
+			return "", err
+		}
 		return aptGet(time.Hour, "install", "--only-upgrade", "-y", "-q", "--no-install-recommends",
 			"-o", "DPkg::Lock::Timeout=900", "-o", "Dpkg::Options::=--force-confold", "osquery")
 	case "suse":
@@ -608,7 +663,7 @@ func (h *host) osqueryPackages() ([]api.Package, error) {
 	if !hasOsquery() || (h.family != "debian" && h.family != "fedora" && h.family != "suse") {
 		return nil, errors.New("osquery packages unavailable") // pacman and apk lists come from the native collector
 	}
-	q := "SELECT name, version, arch, source FROM deb_packages WHERE status LIKE '%installed'"
+	q := "SELECT name, version, arch, source FROM deb_packages WHERE status NOT LIKE '%not-installed' AND status NOT LIKE '%config-files'" // unpacked and half configured packages have files on disk too
 	if h.family != "debian" {
 		// with the epoch as rpm compares versions; gpg-pubkey entries are keys, not packages
 		q = "SELECT name, CASE WHEN epoch NOT IN ('', '0') THEN epoch || ':' ELSE '' END || version || '-' || release AS version," +

@@ -29,10 +29,10 @@ func (a *Agent) evaluateCustom() []api.CheckResult {
 			continue
 		}
 		r := api.CheckResult{ID: c.ID, Title: c.Title, Level: c.Level, Refs: c.Refs, Severity: c.Severity}
+		r.Status, r.Detail = a.runCustom(c)
 		if slices.Contains(p.Exclude, c.ID) {
-			r.Status, r.Detail = "excepted", "documented exception (risk accepted)"
-		} else {
-			r.Status, r.Detail = a.runCustom(c)
+			// still evaluated: the evidence shows whether the exception is still needed
+			r.Status, r.Detail = "excepted", exceptedDetail("documented exception (risk accepted)", r.Status, r.Detail)
 		}
 		if r.Status == fail && slices.Contains(p.Advisory, c.ID) {
 			r.Status = "advisory"
@@ -55,7 +55,7 @@ func (a *Agent) runCustom(c api.CustomCheck) (string, string) {
 		// second barrier next to the validator: osqueryi itself registers
 		// only the allowed tables and disables the network ones
 		rows, err := osqWithin(30*time.Second, c.Query.SQL,
-			"--enable_tables="+strings.Join(api.OsqueryTables, ","),
+			"--enable_tables="+strings.Join(customQueryTables(a.pol.Privacy), ","),
 			"--disable_tables="+strings.Join(api.OsqueryDeniedTables, ","))
 		if err != nil {
 			return fail, "query failed: " + truncateText(lastLines(err.Error(), 3), 200)
@@ -96,9 +96,30 @@ func (a *Agent) runCustom(c api.CustomCheck) (string, string) {
 	return fail, "check has no test"
 }
 
+// customQueryTables are the tables osqueryi registers for a custom check:
+// the allowlist without the network tables while the privacy declaration
+// keeps network_info on the device.
+func customQueryTables(priv api.Privacy) []string {
+	if priv.NetworkInfo {
+		return api.OsqueryTables
+	}
+	return slices.DeleteFunc(slices.Clone(api.OsqueryTables), func(t string) bool {
+		return slices.Contains(api.OsqueryNetworkTables, t)
+	})
+}
+
+// exceptedDetail keeps the real outcome of an excepted check next to the
+// exception note, so an auditor sees whether the risk acceptance still holds.
+func exceptedDetail(note, status, detail string) string {
+	if detail == "" {
+		return note + ", currently " + status
+	}
+	return note + ", currently " + status + ": " + detail
+}
+
 // evalQuery decides a query test from osquery's rows. The detail sent to
-// the server carries row counts and, for compare, the compared value
-// (bounded), never whole rows.
+// the server carries row counts and, for compare, the expected value, never
+// an observed value or whole rows.
 func evalQuery(rows []map[string]string, q api.QueryTest) (string, string) {
 	switch q.Expect {
 	case "rows":
@@ -115,13 +136,13 @@ func evalQuery(rows []map[string]string, q api.QueryTest) (string, string) {
 		if len(rows) == 0 {
 			return fail, "no rows to compare"
 		}
-		for _, r := range rows {
+		for i, r := range rows {
 			got, ok := r[q.Column]
 			if !ok {
 				return fail, "column " + q.Column + " not in the result"
 			}
 			if ok, err := compare(got, q.Op, q.Value); err != nil || !ok {
-				return fail, fmt.Sprintf("%s=%q (want %s %q)", q.Column, truncateText(got, 64), q.Op, q.Value)
+				return fail, fmt.Sprintf("row %d of %d: %s is not %s %q", i+1, len(rows), q.Column, q.Op, q.Value)
 			}
 		}
 		return pass, fmt.Sprintf("%d rows match", len(rows))

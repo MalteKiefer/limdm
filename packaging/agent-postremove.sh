@@ -3,5 +3,5 @@
 # rpm erase ($1 = 0) keeps them, like other rpm packages keep modified config.
 set -e
 if [ "$1" = "purge" ]; then
-    rm -rf /etc/limdm /var/lib/limdm /var/cache/limdm
+    rm -rf /etc/limdm /var/lib/limdm /var/cache/limdm /var/lib/limdm-enrollment.json
 fi

@@ -235,3 +235,14 @@ func (s *Server) deleteDevice(ctx context.Context, actor, id, confirm string) er
 		return err
 	})
 }
+
+// deviceDeleted reports whether id is a retired device deleted since
+// (deleted_devices, filled by a trigger). A database error counts as no:
+// the caller answers 403 as for any unknown device.
+func (s *Server) deviceDeleted(ctx context.Context, id string) bool {
+	var gone bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM deleted_devices WHERE id=$1)`, id).Scan(&gone); err != nil {
+		s.log.Error("deleted devices", "err", err)
+	}
+	return gone
+}

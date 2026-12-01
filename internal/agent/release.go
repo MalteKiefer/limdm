@@ -82,6 +82,9 @@ func (a *Agent) release(keepLocks bool) error {
 	errs = append(errs, applySudo(nil), applyPolkit(nil), a.syncAuthorizedKeys(nil), a.applyCertificates(nil))
 	if !keepLocks {
 		errs = append(errs, releaseDeviceLock(a.state.UserLocked), setLockdown(false))
+		if err := os.Remove(enrollMark); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	// dconf: the declared keys (compiles itself), then the screen lock files
 	errs = append(errs, a.applyDconf(nil))
@@ -140,9 +143,7 @@ func (a *Agent) retire(err error) {
 	a.event("device retired by IT: management released, the agent stays idle until the device is enrolled again")
 	a.saveState()
 	// after the state: a marker without a retired state counts as forged
-	if werr := os.WriteFile(retiredMarker, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); werr != nil {
-		a.log.Error("write the retired marker", "err", werr)
-	}
+	a.writeRetiredMarker(err)
 }
 
 // retiredWait idles for retiredProbe and then asks the server whether it
@@ -156,7 +157,11 @@ func (a *Agent) retiredWait(ctx context.Context) bool {
 	var resp api.PollResponse
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	if err := a.post(pctx, "/api/v1/poll", struct{}{}, &resp); err == nil {
+	err := a.post(pctx, "/api/v1/poll", struct{}{}, &resp)
+	if errors.Is(err, errRetired) {
+		a.writeRetiredMarker(err) // a marker from before the server signed it
+	}
+	if err == nil {
 		a.state.Retired = false
 		a.retired.Store(false)
 		_ = os.Remove(retiredMarker)

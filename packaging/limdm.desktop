@@ -18,4 +18,5 @@ Icon=limdm
 Categories=System;Settings;Security;
 Keywords=MDM;compliance;security;encryption;
 StartupNotify=true
+StartupWMClass=io.github.maltekiefer.LiMDM
 Terminal=false

@@ -67,7 +67,16 @@ func TestAgentUpdateBlock(t *testing.T) {
 		db.QueryRow(ctx, `SELECT blocked FROM agent_releases WHERE version='1.1.0'`).Scan(&b)
 		return b
 	}
-	db.Exec(ctx, `UPDATE devices SET update_state='offered', update_version='1.1.0', update_at=now()`)
+	db.Exec(ctx, `UPDATE devices SET update_state='offered', update_version='1.1.0', update_at=now(), enrolled_at=now() - interval '60 days'`)
+	// devices enrolled after the release (a leaked token) report what they like: they do not count
+	db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname, update_state, update_version)
+		VALUES ('n1', 'n1', now(), 'n1', 'offered', '1.1.0'), ('n2', 'n2', now(), 'n2', 'offered', '1.1.0'), ('n3', 'n3', now(), 'n3', 'offered', '1.1.0')`)
+	for _, id := range []string{"n1", "n2", "n3"} {
+		report(id, api.UpdateResult{From: "1.0.0", To: "1.1.0", RolledBack: true})
+	}
+	if blocked() {
+		t.Fatal("blocked by devices enrolled after the release")
+	}
 	// download failures and reports of a version never offered do not count
 	report("d1", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "download x.deb: context deadline exceeded"})
 	report("d2", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: `Get "https://mdm/api": EOF`})

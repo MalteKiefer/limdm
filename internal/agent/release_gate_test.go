@@ -31,8 +31,8 @@ func TestGrantValid(t *testing.T) {
 	}{
 		{"signed, fresh", grant(priv, "dev", "allow_uninstall", now.Add(-time.Minute), now.Add(-10*time.Minute)), state, true, false},
 		{"signed, expired", grant(priv, "dev", "allow_uninstall", now.Add(-2*time.Hour), now.Add(-2*time.Hour)), state, false, false},
-		{"delivered late", grant(priv, "dev", "allow_uninstall", now.Add(-3*time.Hour), now.Add(-time.Minute)), state, true, false},
-		{"kept for a day and rewritten", grant(priv, "dev", "allow_uninstall", now.Add(-25*time.Hour), now), state, false, false},
+		{"delivered late", grant(priv, "dev", "allow_uninstall", now.Add(-90*time.Minute), now.Add(-time.Minute)), state, true, false},
+		{"kept and rewritten", grant(priv, "dev", "allow_uninstall", now.Add(-3*time.Hour), now), state, false, false},
 		{"other key", grant(other, "dev", "allow_uninstall", now, now), state, false, true},
 		{"other device", grant(priv, "dev2", "allow_uninstall", now, now), state, false, true},
 		{"other command", grant(priv, "dev", "unlock", now, now), state, false, true},

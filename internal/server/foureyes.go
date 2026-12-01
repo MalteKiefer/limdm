@@ -45,6 +45,12 @@ func (s *Server) itemNeedsApproval(it api.LibraryItem) bool {
 		var f api.Firewall
 		return json.Unmarshal(it.Payload, &f) != nil || len(f.Remove) > 0
 	}
+	if it.Type == api.TypeCustomChecks { // a query reads as root on every device and reports a bit per row condition
+		var c struct {
+			Checks []api.CustomCheck `json:"checks"`
+		}
+		return json.Unmarshal(it.Payload, &c) != nil || slices.ContainsFunc(c.Checks, func(c api.CustomCheck) bool { return c.Query != nil })
+	}
 	if it.Type != api.TypeFiles {
 		return false
 	}

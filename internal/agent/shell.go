@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"os/user"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -92,8 +93,16 @@ func shellAccount(name string, allowRoot bool) (string, error) {
 		return "", fmt.Errorf("no local account %q", name)
 	}
 	// without AllowRoot no account that reaches root: uid 0 under any name,
-	// admin groups and sudo rules (NOPASSWD included)
-	if why := privileged(u.Username); why != "" && !allowRoot {
+	// admin groups and sudo rules (NOPASSWD included), polkit rules that
+	// grant root equivalent actions without a password
+	if allowRoot {
+		return name, nil
+	}
+	why := privileged(u.Username)
+	if why == "" {
+		why = polkitAdmin(u.Username, polkitProbe(u))
+	}
+	if why != "" {
 		return "", errors.New("root shells are not allowed: " + why)
 	}
 	return name, nil
@@ -126,6 +135,11 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		return err
 	}
 	defer master.Close()
+	// runuser does not hand the terminal to the account like login and
+	// sshd do; screen, pinentry and write reopen it by path
+	if err := ownTTY(slave, account); err != nil {
+		a.log.Warn("handing the terminal to the shell account failed", "account", account, "err", err)
+	}
 	shell := ""
 	if account == supportUser { // its login shell is nologin
 		shell = "/bin/sh"
@@ -318,6 +332,16 @@ func resetShellLeftovers() {
 	}
 	if _, err := user.Lookup(supportUser); err == nil {
 		resetSupportAccount()
+	}
+	removeScriptLeftovers(scriptDir)
+}
+
+// removeScriptLeftovers removes script bodies (they may carry tokens) that
+// a run left behind when its agent process ended before the run did.
+func removeScriptLeftovers(dir string) {
+	left, _ := filepath.Glob(filepath.Join(dir, "script-*"))
+	for _, f := range left {
+		_ = os.Remove(f)
 	}
 }
 

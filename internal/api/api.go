@@ -323,7 +323,8 @@ func (l Login) Grace() time.Duration {
 }
 
 // Privacy controls which personal data leaves the device. Without a privacy
-// declaration everything is collected; a declaration can switch items off.
+// declaration none of it is collected (data protection by default, DSGVO
+// Art. 25(2)); a declaration switches items on.
 type Privacy struct {
 	NetworkInfo   bool `json:"network_info"`    // IP addresses
 	LoggedInUsers bool `json:"logged_in_users"` // usernames of active sessions
@@ -653,7 +654,7 @@ func DeclarationsToken(decls []Declaration) string {
 // Compose builds the effective policy. Invalid declarations are skipped and
 // reported in the returned status.
 func Compose(decls []Declaration) (Policy, []DeclarationStatus) {
-	p := Policy{Privacy: Privacy{NetworkInfo: true, LoggedInUsers: true}}
+	p := Policy{} // privacy items stay off until a declaration switches them on
 	var st []DeclarationStatus
 	for _, d := range decls {
 		s := DeclarationStatus{Identifier: d.Identifier, Type: d.Type, ServerToken: d.Token(), Valid: true, Active: true}
@@ -871,7 +872,8 @@ type Account struct {
 	// Removed: locked because it left the device's desktop user list; only
 	// an admin unlocks it (it becomes a plain local account then).
 	Removed bool `json:"removed,omitempty"`
-	// Local password from /etc/shadow: usable, locked or none, and the
+	// Local password from /etc/shadow: usable, password_expired (must be
+	// changed at the next login), locked, none or expired (the account), and the
 	// date of its last change (YYYY-MM-DD).
 	PasswordState   string `json:"password_state,omitempty"`
 	PasswordChanged string `json:"password_changed,omitempty"`
@@ -1163,8 +1165,9 @@ const (
 )
 
 var (
-	pkgNameRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_:-]{0,127}$`)
-	appImagePathRe = regexp.MustCompile(`^/(home/[^/]+|opt|usr/local/bin|root)/[^\x00\n]*\.(AppImage|appimage)$`)
+	pkgNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.+_:-]{0,127}$`)
+	// ~/<file name>: a file in a home as a private inventory reports it
+	appImagePathRe = regexp.MustCompile(`^(/(home/[^/]+|var/home/[^/]+|opt|usr/local/bin|root)/[^\x00\n]*|~/[^/\x00\n]+)\.(AppImage|appimage)$`)
 )
 
 func (r SoftwareRemove) Validate() error {
@@ -1239,6 +1242,9 @@ type CheckinRequest struct {
 	// NetCertSerial is the serial (hex) of the EAP-TLS certificate the agent
 	// stored; the server revokes the device's other network certificates.
 	NetCertSerial string `json:"net_cert_serial,omitempty"`
+	// Proxied: the agent reaches the server through a proxy, so the peer
+	// address is the proxy's, not the device's public address.
+	Proxied bool `json:"proxied,omitempty"`
 }
 
 // Branding is the company name and PNG logo shown by the desktop helper.

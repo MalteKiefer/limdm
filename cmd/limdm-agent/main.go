@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"os/exec"
 	"os/signal"
 	"strings"
 	"syscall"
@@ -37,6 +38,29 @@ const usage = `usage:
   limdm-agent pam-account         PAM account check of the desktop login (called by pam_exec)
   limdm-agent version`
 
+// wantsHelp: the command is help, or its options ask for it.
+func wantsHelp(args []string) bool {
+	if len(args) > 0 && args[0] == "help" {
+		return true
+	}
+	for _, a := range args {
+		if a == "-h" || a == "-help" || a == "--help" {
+			return true
+		}
+	}
+	return false
+}
+
+// printEnrolled ends an enrollment; the hint to start the agent only where
+// its unit is not enabled yet (the packages enable it).
+func printEnrolled() {
+	if exec.CommandContext(context.Background(), "systemctl", "is-enabled", "--quiet", "limdm-agent").Run() == nil {
+		fmt.Println("enrolled")
+		return
+	}
+	fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		fmt.Fprintln(os.Stderr, usage)
@@ -50,6 +74,10 @@ func main() {
 	}
 	if os.Args[1] == "version" {
 		fmt.Println(agent.Version)
+		return
+	}
+	if wantsHelp(os.Args[1:]) { // help needs no root
+		fmt.Println(usage)
 		return
 	}
 	if os.Geteuid() != 0 {
@@ -75,7 +103,7 @@ func main() {
 		if *conf != "" {
 			if err = agent.EnrollFromConfig(*conf); err == nil {
 				agent.RestartRunning()
-				fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
+				printEnrolled()
 			}
 			break
 		}
@@ -93,7 +121,7 @@ func main() {
 		}
 		if err = agent.Enroll(*server, *token, *fp, *scripts, *shell); err == nil {
 			agent.RestartRunning()
-			fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
+			printEnrolled()
 		}
 	case "run":
 		var out io.Writer = os.Stdout

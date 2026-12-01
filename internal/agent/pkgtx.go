@@ -50,6 +50,8 @@ func pkgTransaction(name string, args []string) bool {
 		return has("install", "in", "update", "up", "patch", "remove", "rm", "dist-upgrade", "dup") && !has("--dry-run", "-D")
 	case "apk":
 		return has("add", "del", "upgrade", "fix") && !has("--simulate", "-s")
+	case "dpkg": // the repair of an interrupted run: an agent restart must not cut it off again
+		return has("--configure", "--install", "-i", "--unpack", "--remove", "-r", "--purge", "-P")
 	case "unattended-upgrade":
 		return !has("--dry-run")
 	case "flatpak": // system installation only: a user's runs with its credentials

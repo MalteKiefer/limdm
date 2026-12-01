@@ -226,6 +226,13 @@ func ensureRunnable() []string {
 		fixed = append(fixed, msg)
 	}
 	if st.cgroup != "" {
+		pidCg := ""
+		if st.pid > 0 {
+			pidCg = procCgroup(readFile("/proc/" + strconv.Itoa(st.pid) + "/cgroup"))
+		}
+		fixed = append(fixed, strayAgent(st.pid, st.cgroup, pidCg, subCgroups("/sys/fs/cgroup"+st.cgroup), func(p, v string) error {
+			return os.WriteFile(p, []byte(v), 0o600)
+		})...)
 		fixed = append(fixed, restoreCgroupLimits(out, "/sys/fs/cgroup"+st.cgroup, readFile, func(p, v string) error {
 			return os.WriteFile(p, []byte(v), 0o600)
 		})...)
@@ -268,6 +275,7 @@ func thawAgent(st agentRun) string {
 // guardWatchdog is the agent's half: it keeps the watchdog timer and service
 // in place and checks what the watchdog cannot check while it is disabled.
 func (a *Agent) guardWatchdog() {
+	a.keepEnrollmentMark() // before checkUninstallGrant reads it
 	fixed := ensureUnit(watchdogTimer, true)
 	if systemd() {
 		fixed = append(fixed, unmaskUnit(watchdogService)...) // static: never enabled, only unmasked

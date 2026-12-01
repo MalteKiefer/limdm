@@ -68,7 +68,11 @@ func (a *Agent) checkUpdateOutcome() {
 		var res api.UpdateResult
 		if json.Unmarshal(b, &res) == nil {
 			a.state.UpdateResult = &res
-			a.event("agent update to %s rolled back to %s", res.To, res.From)
+			if res.RolledBack {
+				a.event("agent update to %s rolled back to %s", res.To, res.From)
+			} else {
+				a.event("agent update to %s failed: %v", res.To, res.Detail)
+			}
 		}
 		os.Remove(updateResult)
 	}
@@ -113,14 +117,22 @@ var rollbackCompanions = []string{"/usr/bin/limdm", "/usr/bin/limdm-desktop"}
 
 // markAlive tells the watchdog script that this version stays up: written
 // after two minutes, so a release that crashes at start or soon after never
-// marks itself alive and is rolled back.
+// marks itself alive and is rolled back. A failed write (a full disk) is
+// tried again every minute: a healthy agent must not be rolled back.
 func (a *Agent) markAlive(ctx context.Context) {
-	select {
-	case <-ctx.Done():
-	case <-time.After(2 * time.Minute):
-		if err := os.WriteFile(updateAlive, []byte(Version), 0o600); err != nil {
-			a.log.Error("update alive marker", "err", err)
+	wait := 2 * time.Minute
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
 		}
+		err := os.WriteFile(updateAlive, []byte(Version), 0o600)
+		if err == nil && readFile(updateAlive) == Version {
+			return
+		}
+		a.log.Error("update alive marker", "err", err)
+		wait = time.Minute
 	}
 }
 

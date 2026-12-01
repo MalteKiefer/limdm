@@ -12,7 +12,9 @@ import (
 )
 
 // Location of a device's public address. The agent port is never behind a
-// proxy, so the TCP peer of a check in is the device's external address. The
+// reverse proxy, so the TCP peer of a check in is the device's external
+// address, unless the agent says it uses a forward proxy (api.CheckinRequest
+// Proxied): that address is marked and not located. The
 // lookup goes to LIMDM_GEOIP_URL (default ipwho.is) only when the address
 // changed and the geolocation setting is on (default off); "off" disables it.
 type Geo struct {

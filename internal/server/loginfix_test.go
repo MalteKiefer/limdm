@@ -155,7 +155,7 @@ func TestLoginServerFixes(t *testing.T) {
 		s.poll(rec, httptest.NewRequest("POST", "/api/v1/poll", nil).WithContext(context.WithValue(ctx, deviceKey, "d1")))
 		return strings.Contains(rec.Body.String(), `"pending":true`)
 	}
-	must(`UPDATE devices SET agent_version='0.29.1', last_seen=now(), users_disabled='{}' WHERE id='d1'`)
+	must(`UPDATE devices SET agent_version='0.29.1', last_seen=now(), users_disabled='{}', users_seq_sent=users_seq WHERE id='d1'`)
 	if pollOf() {
 		t.Fatal("nothing should be pending")
 	}
@@ -164,6 +164,12 @@ func TestLoginServerFixes(t *testing.T) {
 	if !pollOf() {
 		t.Fatal("deactivation missed")
 	}
+	// a list with an invalid signature is not delivered: a check in cannot apply it
+	must(`UPDATE devices SET users_sig_bad=true WHERE id='d1'`)
+	if pollOf() {
+		t.Fatal("an undeliverable list keeps the poll pending")
+	}
+	must(`UPDATE devices SET users_sig_bad=false WHERE id='d1'`)
 	must(`UPDATE devices SET users_disabled='{bob}' WHERE id='d1'`)
 	if pollOf() {
 		t.Fatal("a locked user keeps the poll pending")
