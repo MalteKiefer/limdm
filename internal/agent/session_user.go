@@ -23,8 +23,12 @@ func runInSession(timeout time.Duration, name, uid string, env []string, prog st
 
 // sessionCred is the identity of a non root uid from /etc/passwd.
 func sessionCred(uid string) (*syscall.Credential, string) {
+	// a uid beyond 32 bits would be truncated by getpwuid (4294967299 is 3)
+	if _, err := strconv.ParseUint(uid, 10, 32); err != nil {
+		return nil, ""
+	}
 	u, err := user.LookupId(uid)
-	if err != nil {
+	if err != nil || u.Uid != uid {
 		return nil, ""
 	}
 	id, e1 := strconv.ParseUint(u.Uid, 10, 32)
