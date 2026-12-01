@@ -27,7 +27,7 @@ export type Inventory = Partial<{
   display_manager: string
   disks: { name: string; model: string; size_gb: number; type: string }[]
   volumes: { device: string; mount: string; fs: string; size_gb: number; free_gb: number; encrypted: boolean; encryption?: string; role?: string; removable?: boolean }[]
-  accounts: { name: string; uid: number; gid?: number; home?: string; gecos?: string; source?: string; system?: boolean; shell?: string; admin: boolean; sso?: boolean; last_sso?: string; pwd_locked?: boolean }[]
+  accounts: { name: string; uid: number; gid?: number; home?: string; gecos?: string; source?: string; system?: boolean; shell?: string; admin: boolean; sso?: boolean; last_sso?: string; pwd_locked?: boolean; removed?: boolean }[]
   repos: { type: string; name: string; url: string; suites: string; components: string; enabled: boolean; signed: boolean; check?: 'pinned' | 'global' | 'metadata' | 'none'; file: string }[]
   flatpaks: { id: string; name?: string; version?: string; branch?: string; origin?: string; installation: string }[]
   flatpak_remotes: { name: string; url: string; title?: string; installation: string; disabled?: boolean }[]

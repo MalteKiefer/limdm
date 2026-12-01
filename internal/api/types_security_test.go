@@ -41,6 +41,12 @@ func TestSecurityTypes(t *testing.T) {
 		"polkit yes for all": {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.systemd1.manage-units"],"groups":[],"result":"yes","local_active_only":false}]}`},
 		"machine shell":      {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.machine1.host-shell"],"groups":["dev"],"result":"yes","local_active_only":true}]}`},
 		"systemd prefix":     {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.systemd1.*"],"groups":["dev"],"result":"auth_self","local_active_only":true}]}`},
+		"accounts admin":     {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.accounts.user-administration"],"groups":["staff"],"result":"yes","local_active_only":true}]}`},
+		"libvirt":            {TypePolkit, `{"rules":[{"name":"x","actions":["org.libvirt.unix.*"],"groups":["staff"],"result":"auth_self","local_active_only":true}]}`},
+		"raw disk":           {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.udisks2.modify-device-system"],"groups":["staff"],"result":"yes","local_active_only":true}]}`},
+		"untrusted package":  {TypePolkit, `{"rules":[{"name":"x","actions":["org.freedesktop.packagekit.package-install-untrusted"],"groups":["staff"],"result":"yes","local_active_only":true}]}`},
+		"store lock name":    {TypePolkit, `{"rules":[{"name":"store-readonly","actions":["org.a.b"],"groups":["staff"],"result":"no","local_active_only":false}]}`},
+		"sudo defaults name": {TypeSudo, `{"rules":[{"name":"defaults","principals":["%ops"],"run_as":"","commands":["ALL"],"nopasswd":false}]}`},
 		"grub bad hash":      {TypeBootloader, `{"superuser":"b","password_pbkdf2":"x\nset superusers=\"\"","unrestricted":true}`},
 	}
 	for name, c := range bad {

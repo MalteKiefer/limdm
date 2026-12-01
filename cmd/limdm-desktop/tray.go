@@ -297,19 +297,32 @@ func (t *tray) refreshSSO() {
 	if dl := resp.SSO.Deadline; dl != nil {
 		body += " " + fmt.Sprintf(tr("Without it the password stops working after %s."), dl.Local().Format("2006-01-02 15:04"))
 	}
-	_ = exec.CommandContext(ctx, "notify-send", "--app-name=LiMDM", "--urgency=normal", tr("Company Account"), body).Run()
+	// the action also works without a tray host (GNOME without the
+	// AppIndicator extension), where the menu entry is invisible
+	go func(last agent.DesktopResponse) {
+		began := time.Now()
+		out, err := exec.CommandContext(ctx, "notify-send", "--app-name=LiMDM", "--urgency=normal",
+			"--action=confirm="+tr("Confirm Company Account…"), tr("Company Account"), body).Output()
+		switch {
+		case err != nil && time.Since(began) < 5*time.Second: // libnotify before 0.7.9 has no --action
+			_ = exec.CommandContext(ctx, "notify-send", "--app-name=LiMDM", "--urgency=normal", tr("Company Account"), body).Run()
+		case err == nil && strings.TrimSpace(string(out)) == "confirm":
+			confirmAccount(last)
+		}
+	}(t.last)
 }
 
 // confirmAccount runs the confirmation: the agent starts it, the browser
 // opens the identity provider's page and a dialog shows the code.
 func confirmAccount(last agent.DesktopResponse) {
 	d := dialogsFor(last)
+	start := time.Now().Add(-2 * time.Second) // stored confirmation times may be rounded
 	resp, err := call(agent.DesktopRequest{Op: "sso-confirm"})
 	switch {
 	case err != nil:
 		d.message(tr("Agent Not Reachable"), err.Error(), true)
 		return
-	case resp.Error != "" || resp.SSO == nil || resp.SSO.URI == "":
+	case resp.Error != "" || resp.SSO == nil || !strings.HasPrefix(resp.SSO.URI, "https://"): // xdg-open opens any scheme
 		d.message(tr("Confirmation Not Started"), firstNonEmpty(tr(resp.Error), tr("The identity provider did not answer.")), true)
 		return
 	}
@@ -322,8 +335,10 @@ func confirmAccount(last agent.DesktopResponse) {
 		if err != nil || st.SSO == nil || st.SSO.Running {
 			continue
 		}
-		if st.SSO.Error != "" {
-			d.message(tr("Confirmation Failed"), tr(st.SSO.Error), true)
+		// a flow lost to an agent restart, or a login switched off, also
+		// ends with Running false: only a fresh confirmation time counts
+		if c := st.SSO.Confirmed; st.SSO.Error != "" || !st.SSO.Managed || c == nil || !c.After(start) {
+			d.message(tr("Confirmation Failed"), tr(firstNonEmpty(st.SSO.Error, "not confirmed")), true)
 		} else {
 			d.message(tr("Company Account Confirmed"), tr("Thank you. Nothing else to do."), false)
 		}

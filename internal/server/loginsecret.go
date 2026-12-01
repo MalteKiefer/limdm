@@ -41,6 +41,22 @@ func loginSecret(payload []byte) (map[string]any, string, bool) {
 	return m, v, ok
 }
 
+// loginSecretKey refuses a login payload naming the client secret under
+// another key that decoders still match (CLIENT_SECRET, client_ſecret):
+// it would work on devices but never be sealed.
+func loginSecretKey(typ string, payload []byte) error {
+	if typ != api.TypeLogin {
+		return nil
+	}
+	m, _, _ := loginSecret(payload)
+	for k := range m {
+		if k != "client_secret" && strings.EqualFold(k, "client_secret") {
+			return fmt.Errorf("%q: write the key as client_secret", k)
+		}
+	}
+	return nil
+}
+
 // sealItemSecrets returns the payload with a clear login client secret
 // sealed, and whether it changed.
 func sealItemSecrets(typ string, payload []byte) ([]byte, bool, error) {

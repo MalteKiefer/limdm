@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net"
@@ -156,6 +157,18 @@ type SSOStatus struct {
 	Code      string     `json:"code,omitempty"`
 	Running   bool       `json:"running,omitempty"`
 	Error     string     `json:"error,omitempty"` // of the last confirmation
+	Flow      string     `json:"flow,omitempty"`  // the last confirmation's id
+}
+
+// ssoStatusDue: the desktop app offers a confirmation in the session.
+// Session mode: never confirmed or older than reverify_hours. Login mode:
+// only with a local password, when the next login would need SSO; without
+// one every login runs SSO anyway.
+func ssoStatusDue(p pamPolicy, last time.Time, confirmed, offline bool, now time.Time) bool {
+	if p.Session() {
+		return !confirmed || sessionDue(p, last, now)
+	}
+	return p.LocalPassword && ssoDueAt(p, last, confirmed, offline, now)
 }
 
 // StoreInfo tells the desktop app about the store policy.
@@ -180,11 +193,18 @@ type desktopServer struct {
 }
 
 type ssoFlow struct {
+	id        string // binds the result to the request that started the flow
 	uri, code string
 	running   bool
+	pam       bool // a screen locker's flow: nobody else may use it
 	err       string
 	started   time.Time
+	ready     chan struct{} // closed once the identity provider answered the start (URI and code, or err)
 }
+
+// taken: a new request may not join the running flow f. A screen
+// locker's flow is its own, and a locker never joins another flow.
+func (f *ssoFlow) taken(pam bool) bool { return f != nil && f.running && (pam || f.pam) }
 
 // agentLog returns the latest warnings and errors of the agent and its
 // watchdog from the journal (the user cannot read the system journal).
@@ -431,13 +451,22 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		if err != nil {
 			return DesktopResponse{Error: "unknown user"}
 		}
-		return d.ssoOp(u.Username, req.Op == "sso-confirm", "")
+		return d.ssoOp(u.Username, req.Op == "sso-confirm", "", false)
 	case "pam-auth": // the PAM hook of a screen locker running as the user
 		u, err := user.LookupId(itoa(uid))
 		if err != nil {
 			return DesktopResponse{Error: "unknown user"}
 		}
 		return d.pamAuth(u.Username, req.Passphrase)
+	case "pam-account": // the account phase gate of a screen locker running as the user
+		u, err := user.LookupId(itoa(uid))
+		if err != nil {
+			return DesktopResponse{Error: "unknown user"}
+		}
+		if key := accountRefusal(u.Username, true, time.Now()); key != "" {
+			return DesktopResponse{Error: key}
+		}
+		return DesktopResponse{OK: true}
 	case "app-request-new":
 		name := itoa(uid)
 		if u, err := user.LookupId(name); err == nil {
@@ -655,6 +684,9 @@ func (l *limitedReader) Read(p []byte) (int, error) {
 func (d *desktopServer) pamAuth(name, pw string) DesktopResponse {
 	cfg, _, key, arg, flow := pamCheck(name, pw, time.Now())
 	if key != "" {
+		if ssoRequired(key, flow) {
+			lockForSSO(name)
+		}
 		return DesktopResponse{Error: key, SSO: &SSOStatus{Error: arg}}
 	}
 	if !flow {
@@ -663,16 +695,18 @@ func (d *desktopServer) pamAuth(name, pw string) DesktopResponse {
 	if !cfg.LocalPassword {
 		pw = ""
 	}
-	resp := d.ssoOp(name, true, pw)
+	resp := d.ssoOp(name, true, pw, true)
 	if resp.Error != "" {
+		lockForSSO(name)
 		return DesktopResponse{Error: "Login failed: %v", SSO: &SSOStatus{Error: resp.Error}}
 	}
 	return resp
 }
 
 // ssoOp reports and, with start, runs the SSO confirmation of name; a
-// non-empty localPW is set as the local password once it succeeds.
-func (d *desktopServer) ssoOp(name string, start bool, localPW string) DesktopResponse {
+// non-empty localPW is set as the local password once it succeeds. pam
+// marks a flow of a screen locker: it belongs to that request alone.
+func (d *desktopServer) ssoOp(name string, start bool, localPW string, pam bool) DesktopResponse {
 	email, managed := readUsers()[name]
 	cfg, ok := readPAMPolicy()
 	if !managed || !ok || !cfg.Enabled {
@@ -680,9 +714,10 @@ func (d *desktopServer) ssoOp(name string, start bool, localPW string) DesktopRe
 	}
 	st := &SSOStatus{Managed: true, Email: email}
 	now := time.Now()
-	if t, ok := readSSO()[name]; ok {
+	t, confirmed := readSSO()[name]
+	st.Due = ssoStatusDue(cfg, t, confirmed, serverOffline(cfg, now), now)
+	if confirmed {
 		st.Confirmed = &t
-		st.Due = !cfg.Session() || sessionDue(cfg, t, now)
 		if cfg.Session() {
 			dl := t.Add(time.Duration(cfg.ReverifyHours+cfg.GraceHours) * time.Hour)
 			st.Deadline = &dl
@@ -694,17 +729,28 @@ func (d *desktopServer) ssoOp(name string, start bool, localPW string) DesktopRe
 		d.flows = map[string]*ssoFlow{}
 	}
 	f := d.flows[name]
+	if start && f.taken(pam) {
+		// the password a locker sent and the unlock it waits for must not
+		// ride on a confirmation started elsewhere (tray, CLI, another
+		// process of the user), nor the other way round
+		return DesktopResponse{Error: "a confirmation is already running", SSO: st}
+	}
 	if start && (f == nil || !f.running) {
 		// reserve the flow, then talk to the identity provider without the
 		// lock: the agent's main loop and every socket request share it
-		f = &ssoFlow{running: true, started: now}
+		f = &ssoFlow{running: true, started: now, pam: pam, id: rand.Text(), ready: make(chan struct{})}
 		d.flows[name] = f
 		d.mu.Unlock()
-		ctx, cancel := context.WithTimeout(idpContext(context.Background(), agentProxy), 10*time.Minute)
+		wait := 10 * time.Minute
+		if pam {
+			wait = 5 * time.Minute // as long as the locker's hook waits
+		}
+		ctx, cancel := context.WithTimeout(idpContext(context.Background(), agentProxy), wait)
 		startCtx, stop := context.WithTimeout(ctx, 30*time.Second)
 		flow, err := startDeviceFlow(startCtx, cfg.Login)
 		stop()
 		d.mu.Lock()
+		close(f.ready)
 		if err != nil {
 			cancel()
 			f.running, f.err = false, err.Error()
@@ -729,12 +775,22 @@ func (d *desktopServer) ssoOp(name string, start bool, localPW string) DesktopRe
 			recordAuthEvent(name, email, err)
 			if err == nil {
 				d.a.event("company account of %s confirmed in the session", name)
+			} else if pam {
+				lockForSSO(name) // pam_unix decides next: not with the old password
 			}
 		}()
 	}
+	if f != nil && f.ready != nil {
+		// another caller is still starting the flow: wait for URI and code
+		// (bounded by startDeviceFlow's 30 s) instead of answering an empty code
+		ready := f.ready
+		d.mu.Unlock()
+		<-ready
+		d.mu.Lock()
+	}
 	if f != nil {
-		st.Running, st.Error = f.running, f.err
-		if f.running {
+		st.Flow, st.Running, st.Error = f.id, f.running, f.err
+		if f.running && (!f.pam || pam) { // a locker's code only in the answer to the locker
 			st.URI, st.Code = f.uri, f.code
 		}
 	}

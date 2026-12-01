@@ -86,8 +86,8 @@ func TestRunTimeoutTerminates(t *testing.T) {
 	killGrace = 2 * time.Second
 	defer func() { killGrace = old }()
 	start := time.Now()
-	out, err := run(200*time.Millisecond, "slow")
-	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(out, "term") || time.Since(start) > 4*time.Second {
+	out, err := run(time.Second, "slow") // a second: the shell has set its trap before the timeout under load
+	if err == nil || !strings.Contains(err.Error(), "timed out") || !strings.Contains(out, "term") || time.Since(start) > 5*time.Second {
 		t.Fatalf("%q %v after %v", out, err, time.Since(start))
 	}
 }

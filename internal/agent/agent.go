@@ -100,6 +100,8 @@ type State struct {
 	AppRequests         []api.AppRequest          `json:"app_requests,omitempty"`       // requests not yet sent
 	ApprovedInstalled   map[string]bool           `json:"approved_installed,omitempty"` // available apps seen installed after an approval with install (applyCatalog)
 	LastContact         time.Time                 `json:"last_contact"`
+	ClockSeen           time.Time                 `json:"clock_seen,omitzero"`      // latest time seen (enforceOffline): a clock set back offline is detected
+	DirRemoved          map[string]bool           `json:"dir_removed,omitempty"`    // accounts locked because the directory removed them; helpdesk unlocks refused
 	DoneCommands        map[int64]time.Time       `json:"done_commands,omitempty"`  // executed command IDs: the server redelivers until it has the result
 	RemovePending       map[string]bool           `json:"remove_pending,omitempty"` // removed users whose account lock still has to succeed
 	UserLocked          map[string]bool           `json:"user_locked,omitempty"`    // accounts IT locked with user_lock; the SSO rules leave them locked
@@ -788,6 +790,9 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 	a.collectAuthEvents()
 
 	inv := a.host.inventory(a.pol.Privacy)
+	for i := range inv.Accounts {
+		inv.Accounts[i].Removed = a.state.DirRemoved[inv.Accounts[i].Name]
+	}
 	inv.Certificates = certInfo(a.pol.Extra.Certificates)
 	inv.WireGuardKeys = wireguardKeys(a.pol.Extra.Network)
 	inv.HostnameInfo = a.hostnameInfo(a.pol.Privacy)
@@ -1202,7 +1207,7 @@ func (a *Agent) collectAuthEvents() {
 		return
 	}
 	for _, line := range strings.Split(strings.TrimSpace(string(b)), "\n") {
-		if line != "" {
+		if line = oneLine(line); line != "" {
 			a.addEvent(line)
 		}
 	}

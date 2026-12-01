@@ -5,10 +5,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -178,7 +180,47 @@ func (s *Server) setShared(ctx context.Context, sess session, bps, items []int64
 		if _, err := tx.Exec(ctx, `UPDATE blueprints SET shared = (id = ANY($1)) WHERE tenant_id=1`, bps); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE library_items SET shared = (id = ANY($1)) WHERE tenant_id=1`, items)
+		// libraryItems delivers every item of the default tenant a blueprint
+		// names: an item tenant blueprints use stays shared until they drop it
+		rows, err := tx.Query(ctx, `SELECT b.name, b.tree, t.name FROM blueprints b JOIN tenants t ON t.id=b.tenant_id WHERE b.tenant_id<>1 ORDER BY t.name, b.name`)
+		if err != nil {
+			return err
+		}
+		type tenantBP struct {
+			name, tenant string
+			tree         []api.Node
+		}
+		bpList, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (tenantBP, error) {
+			var b tenantBP
+			var raw []byte
+			if err := row.Scan(&b.name, &raw, &b.tenant); err != nil {
+				return b, err
+			}
+			return b, json.Unmarshal(raw, &b.tree)
+		})
+		if err != nil {
+			return err
+		}
+		rows, err = tx.Query(ctx, `SELECT id FROM library_items WHERE tenant_id=1 AND shared AND NOT (id = ANY($1))`, items)
+		if err != nil {
+			return err
+		}
+		unshared, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return err
+		}
+		var used []string
+		for _, b := range bpList {
+			for _, id := range treeItems(b.tree, nil) {
+				if slices.Contains(unshared, id) {
+					used = append(used, fmt.Sprintf("item %d in %s/%s", id, b.tenant, b.name))
+				}
+			}
+		}
+		if len(used) > 0 {
+			return &userError{http.StatusConflict, "tenant blueprints still use these items: " + strings.Join(used, ", ")}
+		}
+		_, err = tx.Exec(ctx, `UPDATE library_items SET shared = (id = ANY($1)) WHERE tenant_id=1`, items)
 		return err
 	})
 }

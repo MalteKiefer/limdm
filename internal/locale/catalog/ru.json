@@ -194,6 +194,7 @@
  "not allowed from a remote session, use the device itself": "не разрешено из удалённого сеанса, используйте само устройство",
  "not allowed: only users signed in at this device, and root, may ask the agent": "не разрешено: обращаться к агенту могут только пользователи, вошедшие на этом устройстве, и root",
  "not confirmed": "не подтверждено",
+ "a confirmation is already running": "подтверждение уже выполняется",
  "not confirmed yet (limdm sso confirm)": "ещё не подтверждено (limdm sso confirm)",
  "not installed": "не установлено",
  "Not synced yet": "Ещё не синхронизировано",
@@ -215,6 +216,7 @@
   "Отложить на %d минут"
  ],
  "provider does not support the device authorization grant": "поставщик не поддерживает авторизацию устройства (device authorization grant)",
+ "identity provider sent an invalid verification URI or code": "поставщик удостоверений прислал недопустимый адрес проверки или код",
  "ptrace is restricted": "ptrace ограничен",
  "Recovery Key": "Ключ восстановления",
  "recovery key for %s (run: limdm recovery-key)": "ключ восстановления для %s (выполните: limdm recovery-key)",

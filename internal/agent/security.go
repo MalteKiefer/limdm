@@ -49,20 +49,57 @@ func polkitJS(r api.PolkitRule) string {
 		") {\n\t\treturn polkit.Result." + strings.ToUpper(r.Result) + ";\n\t}\n});\n"
 }
 
+// polkitPkla renders one rule for polkit 0.105 (local authority). Without
+// local_active_only the result applies to every session; with it, only
+// ResultActive is set and other sessions keep the action's defaults, like
+// the JavaScript rule.
+func polkitPkla(r api.PolkitRule) string {
+	ids := []string{"unix-user:*"}
+	if len(r.Groups) > 0 {
+		ids = nil
+		for _, g := range r.Groups {
+			ids = append(ids, "unix-group:"+g)
+		}
+	}
+	s := "# " + strings.TrimSpace(managedHeader[2:]) + "\n[LiMDM " + r.Name + "]\nIdentity=" + strings.Join(ids, ";") +
+		"\nAction=" + strings.Join(r.Actions, ";") + "\n"
+	if !r.LocalActiveOnly {
+		s += "ResultAny=" + r.Result + "\nResultInactive=" + r.Result + "\n"
+	}
+	return s + "ResultActive=" + r.Result + "\n"
+}
+
+// pklaDir holds the .pkla files of polkit 0.105 (Ubuntu 22.04, Mint 21,
+// Debian before 12), which ignores JavaScript rules.
+const pklaDir = "/etc/polkit-1/localauthority/50-local.d"
+
 func applyPolkit(rules []api.PolkitRule) error {
-	if _, err := os.Stat(polkitDir); err != nil {
+	legacy := exists(filepath.Dir(pklaDir))
+	if !exists(polkitDir) && !legacy {
 		if len(rules) == 0 {
 			return nil
 		}
 		return errors.New("polkit is not installed")
 	}
-	desired := map[string]string{}
+	desired, pkla := map[string]string{}, map[string]string{}
 	for _, r := range rules {
 		desired["60-limdm-"+r.Name+".rules"] = polkitJS(r)
+		pkla["60-limdm-"+r.Name+".pkla"] = polkitPkla(r)
 	}
-	// the store lock rule shares the prefix and is the catalog's, not the polkit item's
-	_, err := syncManaged(polkitDir, "60-limdm-", ".rules", desired, filepath.Base(storeReadOnly))
-	return err // polkitd picks up changed rule files on its own
+	var errs []error
+	if exists(polkitDir) {
+		// the store lock rule shares the prefix and is the catalog's, not the polkit item's
+		_, err := syncManaged(polkitDir, "60-limdm-", ".rules", desired, filepath.Base(storeReadOnly))
+		errs = append(errs, err)
+	}
+	if legacy {
+		if len(pkla) > 0 {
+			errs = append(errs, mkdirReadable(pklaDir))
+		}
+		_, err := syncManaged(pklaDir, "60-limdm-", ".pkla", pkla, filepath.Base(storeReadOnlyPkla))
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...) // polkitd picks up changed rule files on its own
 }
 
 // ---- sudo ----

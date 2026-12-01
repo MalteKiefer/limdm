@@ -216,7 +216,7 @@ var catalog = []check{
 		Run:  runPWQuality, Fix: fixPWQuality},
 	{ID: "auth.sso", Title: "Desktop login through the central identity provider", Level: 1,
 		Refs: refs(l(bsiIAM), l("A.5.16", "A.8.5")),
-		Run:  runSSO, Fix: func(a *Agent) error { return a.installPAM() }},
+		Run:  runSSO, Fix: func(a *Agent) error { return errors.Join(a.installPAM(), disableAutologin()) }},
 
 	{ID: "time.sync", Title: "Time synchronisation is active", Level: 1,
 		Refs: refs(l(bsiNTP, bsiLog), l("A.8.17"), "2.3.1.1 Ensure a single time synchronization daemon is in use"),
@@ -1020,6 +1020,13 @@ func runAdmins(a *Agent) (string, string) {
 			extra = append(extra, m)
 		}
 	}
+	// every other route to root: other sudoers groups and %#gid, doas,
+	// docker and the other root equivalent groups
+	for _, m := range peopleAccounts() {
+		if !allowed[m] && !slices.Contains(extra, m) && privileged(m) != "" {
+			extra = append(extra, m)
+		}
+	}
 	if len(extra) > 0 {
 		return fail, "unapproved admins: " + strings.Join(extra, ", ")
 	}
@@ -1172,6 +1179,9 @@ func runSSO(a *Agent) (string, string) {
 	}
 	if !pamActive() {
 		return fail, "PAM integration missing"
+	}
+	if on := autologinOn(); len(on) > 0 { // a session without SSO, see applyUsers
+		return fail, "not enforced: automatic login in " + strings.Join(on, ", ")
 	}
 	return pass, fmt.Sprintf("%s, %d users", a.pol.Login.Issuer, len(a.users))
 }

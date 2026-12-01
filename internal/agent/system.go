@@ -713,6 +713,44 @@ func (h *host) adminGroup() string {
 	return "wheel" // Fedora and SUSE family, Arch, Alpine
 }
 
+// adminSudoers grants the wheel group sudo where the distribution does not:
+// openSUSE and Arch ship the %wheel line commented out, openSUSE asks for
+// the root password (targetpw).
+const adminSudoers = "/etc/sudoers.d/50-limdm-admin"
+
+// grantAdmin adds name to the admin group and makes sure sudo grants it.
+func (h *host) grantAdmin(name string) error {
+	g := h.adminGroup()
+	if _, err := sh("usermod", "-aG", g, name); err != nil {
+		return err
+	}
+	if g != "wheel" || !hasCmd("visudo") || exists(adminSudoers) {
+		return nil // Debian grants %sudo itself; without sudo, doas decides (Alpine permits :wheel)
+	}
+	granted := false
+	for _, f := range sudoersAll() {
+		granted = granted || sudoersNames(readFile(f), nil, g)
+	}
+	if granted && h.family != "suse" {
+		return nil
+	}
+	content := managedHeader + "Defaults:%wheel !targetpw\n%wheel ALL=(ALL:ALL) ALL\n"
+	tmp, err := os.CreateTemp("/run", "limdm-sudo-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	_, err = tmp.WriteString(content)
+	if err = errors.Join(err, tmp.Close()); err != nil {
+		return err
+	}
+	if out, err := sh("visudo", "-c", "-q", "-f", tmp.Name()); err != nil {
+		return fmt.Errorf("admin rule for %%wheel rejected by visudo: %s", lastLines(out, 2))
+	}
+	_, err = writeIfChanged(adminSudoers, content, 0o440)
+	return err
+}
+
 // metrics reads memory, root filesystem usage and load for history charts.
 func metrics() *api.Metrics {
 	m := &api.Metrics{}

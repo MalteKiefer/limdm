@@ -123,26 +123,38 @@ func TestSSHValue(t *testing.T) {
 }
 
 func TestCheckIdentity(t *testing.T) {
-	if checkIdentity("https://idp.example", "A@Firma.de", true, "firma.de", "a@firma.de", "firma.de") != nil {
+	id := func(email string, verified bool, hd string) api.IDClaims {
+		return api.IDClaims{Email: email, EmailVerified: verified, HD: hd}
+	}
+	if checkIdentity("https://idp.example", id("A@Firma.de", true, "firma.de"), "a@firma.de", "firma.de") != nil {
 		t.Fatal("valid identity rejected")
 	}
 	for _, c := range [][]string{
 		{"b@firma.de", "firma.de"},  // other user
 		{"a@firma.de.evil", "evil"}, // wrong domain
 	} {
-		if checkIdentity("https://idp.example", c[0], true, c[1], "a@firma.de", "firma.de") == nil {
+		if checkIdentity("https://idp.example", id(c[0], true, c[1]), "a@firma.de", "firma.de") == nil {
 			t.Errorf("%v accepted", c)
 		}
 	}
-	if checkIdentity("https://idp.example", "a@firma.de", false, "firma.de", "a@firma.de", "firma.de") == nil {
+	if checkIdentity("https://idp.example", id("a@firma.de", false, "firma.de"), "a@firma.de", "firma.de") == nil {
 		t.Fatal("unverified email accepted")
 	}
 	// Google: a consumer account with a verified company address has no hd claim
-	if checkIdentity("https://accounts.google.com", "a@firma.de", true, "", "a@firma.de", "firma.de") == nil {
+	if checkIdentity("https://accounts.google.com", id("a@firma.de", true, ""), "a@firma.de", "firma.de") == nil {
 		t.Fatal("Google account without hd accepted")
 	}
-	if checkIdentity("https://accounts.google.com", "a@firma.de", true, "firma.de", "a@firma.de", "firma.de") != nil {
+	if checkIdentity("https://accounts.google.com", id("a@firma.de", true, "firma.de"), "a@firma.de", "firma.de") != nil {
 		t.Fatal("Workspace account rejected")
+	}
+	// Unicode case folding must not match another address
+	if checkIdentity("https://idp.example", id("ſteve@firma.de", true, ""), "steve@firma.de", "firma.de") == nil {
+		t.Fatal("folded address accepted")
+	}
+	// Entra ID sends no email_verified: the tenant's preferred_username counts
+	entra := "https://login.microsoftonline.com/72f988bf-86f1-41af-91ab-2d7cd011db47/v2.0"
+	if checkIdentity(entra, api.IDClaims{PreferredUsername: "a@firma.de"}, "a@firma.de", "firma.de") != nil {
+		t.Fatal("Entra user rejected")
 	}
 }
 
@@ -484,7 +496,7 @@ func TestPAMServiceFilter(t *testing.T) {
 	}{
 		{"gdm-password", "", ":0", "0::/system.slice/gdm.service\n", true},
 		{"login", "", "/dev/tty1", getty, true},
-		{"swaylock", "", "", local, true},
+		{"hyprlock", "", "", local, true}, {"swaylock", "", "", local, false}, {"i3lock", "", "", local, false}, // no PAM text: no code shown
 		{"polkit-1", "", "", local, true},
 		// su and sudo never start a flow, wherever they run (F5)
 		{"su", "", "/dev/pts/3", local, false}, {"su-l", "", "", local, false}, {"sudo", "", "", local, false}, {"sudo-i", "", "", local, false},
@@ -492,10 +504,10 @@ func TestPAMServiceFilter(t *testing.T) {
 		// any remote host, pseudo terminal or remote parent session refuses
 		{"login", "203.0.113.7", "", getty, false}, {"login", "localhost", "", getty, false},
 		{"login", "", "/dev/pts/0", getty, false},
-		{"polkit-1", "", "", ssh, false}, {"swaylock", "", "", ssh, false}, {"i3lock", "", "", sshd, false},
+		{"polkit-1", "", "", ssh, false}, {"hyprlock", "", "", ssh, false}, {"gtklock", "", "", sshd, false},
 		// polkit can authenticate as another user: only in a local seat session
 		{"polkit-1", "", "", usrMgr, false}, {"polkit-1", "", "", noSeat, false},
-		{"swaylock", "", "", usrMgr, true},
+		{"hyprlock", "", "", usrMgr, true},
 	} {
 		if localService(c.service, c.rhost, c.tty, c.cgroup) != c.want {
 			t.Errorf("%s from %q tty %q cgroup %q: want %v", c.service, c.rhost, c.tty, c.cgroup, c.want)

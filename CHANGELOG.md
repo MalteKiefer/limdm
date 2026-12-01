@@ -4,6 +4,102 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.30.0 (2026-12-01)
+
+This release fixes the findings of an audit of sign in on the client (PAM and the SSO device login, local and managed accounts, passwords, sudo, polkit and locks): every finding was confirmed by two independent reviews before it was fixed.
+
+### Security
+- Every user on a device shared one SSO confirmation per account, so any local process could start or join a running flow and have the password it sent set as the local password when someone else confirmed. An SSO flow now belongs to the request that started it, a screen locker's flow is its own and its code is shown only to that locker, and a sign in waits only for the result of its own flow. While one confirmation runs, another is refused with "a confirmation is already running".
+- An account locked by IT (`user_lock`) or expired still got the SSO device login, and a successful flow replaced its locked password, so the lock was gone for good. Locked and expired accounts get no device login and no local password now, at the root PAM hook and through the agent.
+- When the hook decided that SSO was required but the flow failed, was cancelled, could not reach the identity provider or the new password was refused, the old local password still let the user in through `pam_unix`. The hook now locks the local password before it hands over.
+- SSO password locks did not stop SSH key logins, since sshd with `UsePAM yes` ignores a locked password and the hook never runs for public keys. The agent writes `/etc/ssh/sshd_config.d/00-limdm-sso.conf` with `DenyUsers` for every managed user whose password the SSO, device or offline rules lock (see Changed).
+- A managed account that the display manager logged in automatically started its session without SSO, MFA or password, also while its password was locked, and `auth.sso` still passed. With `com.limdm.login` enabled the agent turns automatic login off in GDM, SDDM and LightDM, and `auth.sso` fails while it is on (see Changed).
+- The offline lock only wrote `/etc/nologin` and locked sessions, so the password of every local account that is not SSO managed still unlocked screen lockers and sudo. While the device is overdue the agent now locks the passwords of all people accounts and releases them when contact returns, unless a device lock or lost mode is active.
+- Setting the clock back lifted the offline lock and every SSO deadline. The agent remembers the latest time it has seen, and a clock more than 15 minutes behind it or behind the last contact counts as overdue; a confirmation dated in the future counts as due.
+- An account that the device user list removed could be fully reactivated with **Unlock account**, also by the helpdesk, after which its last local password worked and no SSO rule applied to it. The agent now remembers such accounts: unlock and password reset are refused for everyone, the console shows them as removed and no longer offers either action, and they come back only by adding them to the device user list again.
+- Revoking admin rights, with `admin` off in the device user list or with `user_admin`, removed only one admin group and reported success. It now removes the account from every admin group and every root equivalent group (`docker`, `lxd`, `incus-admin`, `libvirt`, `disk`) and reports remaining routes to root, such as the primary group or a sudoers or doas rule, as an error.
+- `accounts.admins` counted only members of `sudo`, `wheel` and `admin`, so other sudoers groups, doas rules and root equivalent groups passed as approved. It now lists every account with a route to root that is not marked admin.
+- The privilege check behind the helpdesk guard missed sudoers rules for `%#gid`, `%:group` and `ALL`, files pulled in with `@include` or `#include`, and numeric doas identities, so a helpdesk password reset could reach a root capable account. All of these count now (see Changed).
+- The polkit guard let rules grant actions that are as good as root without admin authentication, among them `org.libvirt.unix.manage`, `org.freedesktop.accounts.user-administration`, the udisks2 raw device actions and `org.freedesktop.packagekit.package-install-untrusted`. Such grants are refused now; rules with result `no` or `auth_admin` stay allowed.
+- Account locks ended running sessions only through `loginctl`, so without logind the sessions of a locked or deleted account kept running while `user_lock` reported them ended. The agent falls back to `pkill` and reports when ending the sessions failed.
+- A declaration that unlocked a local account ignored an IT lock and an active device or offline lock, so the password worked again at screen lockers. The unlock now waits until those locks end.
+- A declared lock of a local account was skipped whenever a shell or group change failed. The lock is applied first now.
+- Accounts with UID 60000 were skipped by the device lock and lost mode. The limit is inclusive everywhere now, as in validation and the default `UID_MAX`.
+- The `AuthorizedKeysFile` line LiMDM writes for declared keys replaced a value set through `com.limdm.ssh` or by the admin, and turned user managed keys and `authorized_keys2` back on. The line now keeps the effective value and only adds the LiMDM key path.
+- The email check of the SSO login used Unicode case folding, so an address with `ſ` (U+017F) or `K` (U+212A) matched another one. Addresses are compared with ASCII case folding only, also for the allowed domains, which includes the console login domain check.
+- Changing the email of an existing device user kept the SSO confirmation and the local password of the previous holder. A changed email now counts as a new user: the confirmation is forgotten and the password is locked in the same cycle.
+- When an address that left was given to a new person, the device user entries of the old holder became active again for them. Each entry is now bound to its directory person, and an entry bound to someone who left stays off (see Changed).
+- A login item whose signature did not verify or whose sealed client secret did not open was dropped from the check in, so devices turned SSO off and unlocked every SSO password lock. The server now withholds the whole declaration set and logs an error, and devices keep their current declarations until the item is fixed.
+- A client secret saved under a case variant of its key (such as `CLIENT_SECRET`) worked on devices but was stored unsealed. Such keys are refused with 422.
+- Unsharing a default tenant login item kept delivering it, client secret included, to tenant blueprints that used it. Unsharing an item that blueprints of other tenants still name is refused with 409.
+- The verification URI and code from the identity provider were used unchecked: the tray opened any scheme with `xdg-open` and the CLI printed control characters. The agent accepts only https URIs and codes without control characters, and the tray opens only https.
+- Error texts of the identity provider (up to 1 MiB) were printed into the PAM conversation and written to the sign in events line by line, so a body could forge event lines. They are cut to one printable line now.
+- Fingerprint, smartcard and U2F logins skipped the SSO requirement, since only the password hash was locked. A new PAM account check (`limdm-agent pam-account`) refuses managed users whose SSO confirmation is due at login screens and screen lockers that run the account phase, whatever authenticator they used (see Changed).
+- The device lock relied on locked hashes of local accounts, so directory accounts and fingerprint unlocks still opened screen lockers. The account check refuses every account except root while the device lock or the offline lock is on.
+- SSO in a polkit dialog set the local password of the admin picked in the dialog to the text the requester typed and recorded an SSO confirmation for that admin. For polkit the hook now only runs the device login for that admin.
+- Removing the agent package left LiMDM's sudo rules, polkit rules and the SSH key drop in with its key files, so their holders kept root on a device that left management. `limdm-agent release` and the package removal remove them now; local accounts and group memberships stay (see Changed).
+
+### Fixed
+
+**Sign in and SSO**
+- The root PAM hook found no `chpasswd`, `usermod` or `pwscore`, since `pam_exec` gives it no `PATH` during authentication on most distributions. The hook sets a fixed `PATH` now.
+- After every agent start `login.json` lost the declared proxy for one cycle, so the hook went to the identity provider without it.
+- SSO password locks were applied even when the PAM hook was missing from the auth stack, which locked managed users out. A hook line that is still missing after the install is an error now, and SSO locks apply only while the hook is active (see Changed).
+- On Fedora authselect kept using an outdated `custom/limdm` copy after the base profile changed, which reverted `system-auth`, `password-auth` and `nsswitch.conf`. The agent records the base in `/var/lib/limdm/authselect.base` and recreates the copy when it differs.
+- The device login ran for screen lockers that never show the code (swaylock, i3lock), which hung for five minutes, and the text console gave up after `LOGIN_TIMEOUT` while the hook still waited (see Changed).
+- Removing the PAM hook restored a backup taken when the hook was installed, which dropped every later change to the stack, such as the `pam_pwquality` line. Only the LiMDM hook line is removed now, and old backups are deleted.
+- Removing the agent package left SSO password locks on managed users. `limdm-agent release` now releases them, except IT locks and device or offline locks, and removes `login.json` (see Changed).
+- Microsoft Entra ID tokens without `email_verified` were refused, so device sign in failed for Entra tenants. For a tenant specific issuer the agent accepts `preferred_username`, or `email` with `xms_edov`; other providers still need `email_verified`.
+- Devices with a check in interval of about 30 minutes or more counted as offline at every cycle, because the last contact reached the disk only at the end of the cycle, so overdue users were unlocked in session mode. The offline grace now starts after three missed check ins (at least 30 minutes) and every contact is stored at once.
+- With the login item switched off, the signed user list was ignored: removed or disabled people stayed unlocked and logged in, admin flags were not revoked, and switching off unlocked everyone in the old list. Removals and admin revocations still apply now, and only people still listed get their local password back.
+- Uninstalling the agent selected an old saved authselect profile again with `--force`, also after SSO had been switched off and the profile changed since. Switching SSO off deletes the saved profile, and the removal reverts only while `custom/limdm` is still selected.
+
+**Accounts, sudo and polkit**
+- Polkit rules were written only as JavaScript, which polkit 0.105 (Ubuntu 22.04, Mint 21) ignores, while the item counted as applied. Where `/etc/polkit-1/localauthority` exists the agent also writes an equivalent `.pkla` file.
+- Admin rights granted through `wheel` had no effect on openSUSE and plain Arch, where sudoers does not enable `%wheel`. The agent writes `/etc/sudoers.d/50-limdm-admin`, checked with `visudo`, where no sudoers file grants the group.
+- A sudo rule named `defaults` or a polkit rule named `store-readonly` collided with LiMDM's own files and was silently dropped or overwritten. Both names are refused in validation.
+- A managed account was created with `useradd -m` even when `/home/<name>` existed, so the new account could get a home owned by another UID. The account is not created then and an error asks to move or remove the directory (see Changed).
+
+**Server**
+- A client secret that started with `sealed:v1:` was stored without checking that it opens, so a secret sealed by another server withheld the login item at every check in. Saves, imports and restores refuse it with 422 now.
+- Changes to the device user list, such as removing a user or revoking admin, reached the device only at its next regular check in. Saving the list now wakes the device.
+- When signing a device user list failed, the save still answered 200 with an empty signature, and devices kept the previous list. The save now fails and rolls back.
+- Deactivations written by a long Google sync could miss the wake up of devices that checked in meanwhile. The wake up no longer compares timestamps but looks for listed users that are inactive and not yet disabled on the device.
+
+**Console, tray and CLI**
+- The tray hid **Confirm Company Account…** for managed users who had never confirmed, while their password was already locked, and in login mode nagged daily right after every SSO login. The entry and the notification now follow the actual SSO rules, and `limdm sso status` says the same.
+- The tray and `limdm sso confirm` reported a confirmation as done when the flow was lost, for example after an agent restart, or the account was no longer managed. Success now needs a confirmation newer than the request.
+- The SSO column showed "never confirmed" for users in login mode without a local password who sign in with SSO every day. Every successful device login is recorded now.
+- A second caller during the start of a device flow got an empty URI and code, so the CLI printed "Open and enter the code" and waited ten minutes. Callers wait until the flow has its code, and the CLI stops on an empty URI.
+- On desktops without a tray host the company account could not be confirmed from the GUI. The daily notification has a **Confirm Company Account…** action now (with libnotify 0.7.9 or newer).
+- The Accounts menu offered actions for names with dots or capitals that the server always refused, and the password dialog never enabled its button for them. Commands on existing accounts accept such names now; `user_create` keeps the strict pattern.
+- The Accounts menu offered actions the agent or server always refused: admin, password and delete on SSO managed accounts, account actions to the helpdesk on admin accounts, and everything on wiped devices. These are hidden now, and an unlock of a managed account says when the SSO rules keep its password locked.
+
+### Changed
+- **Breaking**: swaylock and i3lock no longer run the SSO device login. Users whose password is SSO locked cannot unlock them with SSO; confirm the company account first or use another locker.
+- **Breaking**: at the text console the hook waits only `LOGIN_TIMEOUT` from `/etc/login.defs` (60 seconds by default) for the device login.
+- **Breaking**: a managed account whose `/home/<name>` already exists is not created; the agent reports an error until the directory is moved or removed.
+- **Breaking**: SSO password locks apply only while the PAM hook is active in the auth stack; without it they are released. Offline and device locks still apply.
+- **Breaking**: `admin` off for a device user, and `user_admin` with admin off, remove every admin group and every root equivalent group (`docker`, `lxd`, `incus-admin`, `libvirt`, `disk`), and every remaining sudoers or doas rule is reported as an error on every cycle; `accounts.admins` fails for such accounts.
+- **Breaking**: accounts that the device user list removed cannot be unlocked or get a new password from the helpdesk or an admin; add them back to the device user list, or delete them.
+- **Breaking**: removing the agent package releases SSO password locks and removes `login.json`, and on Arch, Alpine and SUSE removes only LiMDM's line from the PAM stack instead of restoring the old file.
+- **Breaking**: managed users whose password the SSO, device or offline rules lock cannot log in over SSH, keys included. In login mode without `local_password` this applies to every managed user.
+- **Breaking**: with `com.limdm.login` enabled, automatic login is turned off in GDM, SDDM and LightDM, also when a screen lock item allows it.
+- **Breaking**: device user entries are bound to their directory person. To give an address that left to a new person, remove the entry, save, add it again and save. The database gains `devices.users_bind`, filled from the existing lists at the first start.
+- **Breaking**: sudoers rules for `ALL` users count as admin rights unless `targetpw`, `rootpw` or `runaspw` is set, so the helpdesk guard refuses more accounts.
+- **Breaking**: with `com.limdm.login` enabled, the PAM account stack gets `limdm-agent pam-account`. Managed users whose SSO confirmation is due are refused at login screens and lockers whatever the authenticator, and while a device or offline lock is on every account except root is refused there. Lockers without an account phase (i3lock, swaylock) are not covered.
+- **Breaking**: with the login item switched off, the signed device user list still locks, expires and logs out removed people and revokes admin rights it no longer grants.
+- **Breaking**: removing the agent package removes LiMDM's sudo rules (`70-limdm-*`), polkit rules (`60-limdm-*`), `00-limdm-keys.conf`, `00-limdm-sso.conf` and `/etc/ssh/limdm_authorized_keys`.
+- The offline grace for SSO starts after three missed check ins, at least 30 minutes.
+- A sign in at a screen locker is refused while another confirmation runs for the account, and a confirmation from the tray or CLI is refused while a locker's flow runs. Locker flows end after 5 minutes.
+- A clock more than 15 minutes behind the last contact or the latest time seen starts the offline lock and makes SSO due.
+- A device whose login item does not verify keeps all of its current declarations until the item is fixed, and the server logs an error at every check in.
+- Unsharing a default tenant item that blueprints of other tenants still use is refused with 409. Login items with a sealed client secret that does not open, or with a case variant of `client_secret`, are refused with 422.
+- Commands on existing accounts (lock, unlock, password, admin, delete) accept dotted and upper case names on the server and the agent; `user_create` stays strict.
+- Allowed domains match with ASCII case folding only, in the SSO login and in the console login domain check.
+- The inventory account carries `removed` for accounts the device user list removed.
+- ID token claims that do not decode report "invalid ID token", and a verification URI that is not https reports "identity provider sent an invalid verification URI or code".
+
 ## 0.29.1 (2026-11-30)
 
 ### Changed

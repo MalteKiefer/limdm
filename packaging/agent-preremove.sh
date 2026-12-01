@@ -9,15 +9,46 @@ case "$1" in
     [0-9]*.*) ;;
     *) exit 0 ;;
 esac
-# Arch, Alpine and SUSE: the agent edited the PAM stack file directly
-# (system-auth, base-auth, common-auth-pc) and kept the original as
-# pam-<file>.orig; the backup goes too, a later install takes a fresh one
+# Arch, Alpine and SUSE: the agent edited the PAM stack files directly
+# (system-auth, base-auth, base-account, common-auth-pc, common-account-pc):
+# only the hook and account check lines go, later changes of the files stay.
+# Symlinks (authselect, SUSE's common-auth) are left to their owner; older
+# agents' backups (pam-<file>.orig) go too.
 restore_pam() {
-    for orig in /var/lib/limdm/pam-*.orig; do
-        [ -f "$orig" ] || continue
-        f=${orig#/var/lib/limdm/pam-}
-        if cp "$orig" "/etc/pam.d/${f%.orig}"; then rm -f "$orig"; fi
+    for f in /etc/pam.d/system-auth /etc/pam.d/base-auth /etc/pam.d/base-account /etc/pam.d/common-auth-pc /etc/pam.d/common-account-pc; do
+        [ -f "$f" ] && [ ! -L "$f" ] || continue
+        if grep -q 'pam_exec\.so.* pam-a' "$f"; then
+            sed -i -e '/pam_exec\.so.* pam-auth/d' -e '/pam_exec\.so.* pam-account/d' "$f" || true
+        fi
     done
+    rm -f /var/lib/limdm/pam-*.orig
+}
+# what LiMDM granted for sign in must not outlive management: its sudoers
+# and polkit rules, the sshd drop ins and the key files of declared accounts
+# ("limdm-agent release" does the same; this covers a failed release).
+# Accounts and group memberships stay: removing them could lock the owner
+# out of the device.
+release_access() {
+    rm -f /etc/sudoers.d/70-limdm-* /etc/polkit-1/rules.d/60-limdm-*.rules \
+        /etc/polkit-1/localauthority/50-local.d/60-limdm-*.pkla
+    if [ -e /etc/ssh/sshd_config.d/00-limdm-keys.conf ] || [ -e /etc/ssh/sshd_config.d/00-limdm-sso.conf ] || [ -d /etc/ssh/limdm_authorized_keys ]; then
+        rm -f /etc/ssh/sshd_config.d/00-limdm-keys.conf /etc/ssh/sshd_config.d/00-limdm-sso.conf
+        rm -rf /etc/ssh/limdm_authorized_keys
+        for sshd in /usr/sbin/sshd /usr/bin/sshd; do
+            [ -x "$sshd" ] || continue
+            mkdir -p /run/sshd
+            if "$sshd" -t >/dev/null 2>&1; then
+                if [ -d /run/systemd/system ]; then
+                    for unit in ssh.service sshd.service; do
+                        systemctl try-reload-or-restart "$unit" >/dev/null 2>&1 || true
+                    done
+                elif command -v rc-service >/dev/null 2>&1; then
+                    rc-service sshd reload >/dev/null 2>&1 || true
+                fi
+            fi
+            break
+        done
+    fi
 }
 release=/var/lib/limdm/uninstall-allowed
 if [ ! -f "$release" ] || [ $(( $(date +%s) - $(stat -c %Y "$release") )) -gt 3600 ]; then
@@ -39,6 +70,7 @@ if ! [ -d /run/systemd/system ] && command -v rc-service >/dev/null 2>&1; then
     rc-update del limdm-agent default >/dev/null 2>&1 || true
     limdm-agent release || true
     restore_pam
+    release_access
     rm -f /var/lib/limdm/pam.installed
     exit 0
 fi
@@ -60,8 +92,15 @@ limdm-agent release || true
 if [ -f /usr/share/pam-configs/limdm ]; then
     pam-auth-update --package --remove limdm || true
 fi
-if [ -f /var/lib/limdm/authselect.prev ]; then
-    authselect select $(cat /var/lib/limdm/authselect.prev) --force || true
+# only while LiMDM's profile is selected: a profile IT chose after SSO was
+# switched off (realm join, with-faillock) stays
+if [ -f /var/lib/limdm/authselect.prev ] && command -v authselect >/dev/null 2>&1; then
+    case "$(authselect current --raw 2>/dev/null)" in
+        custom/limdm|custom/limdm\ *)
+            authselect select $(cat /var/lib/limdm/authselect.prev) --force || true ;;
+    esac
+    rm -f /var/lib/limdm/authselect.prev
 fi
 restore_pam
+release_access
 rm -f /var/lib/limdm/pam.installed

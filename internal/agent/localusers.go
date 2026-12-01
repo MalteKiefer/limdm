@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -68,7 +69,9 @@ func (a *Agent) applyLocalUsers(users []api.LocalUser) error {
 				errs = append(errs, err)
 				continue
 			}
-			_, _ = sh("loginctl", "terminate-user", name) // running sessions end too
+			if err := endUserSessions(name); err != nil { // running sessions end too
+				errs = append(errs, err)
+			}
 			a.event("locked local user %s (no longer declared)", name)
 		}
 		// the entry stays: declared again unlocked, the lock is undone
@@ -80,12 +83,12 @@ func (a *Agent) applyLocalUsers(users []api.LocalUser) error {
 
 func (a *Agent) applyLocalUser(u api.LocalUser) error {
 	shell := firstNonEmpty(u.Shell, "/bin/bash")
-	if !exists(shell) {
-		return fmt.Errorf("shell %s does not exist", shell)
-	}
 	st := a.state.LocalUsers[u.Name]
 	acct, err := user.Lookup(u.Name)
 	if err != nil {
+		if !exists(shell) {
+			return fmt.Errorf("shell %s does not exist", shell)
+		}
 		args := []string{"-m", "-s", shell}
 		if u.UID > 0 {
 			args = append(args, "-u", strconv.Itoa(u.UID))
@@ -102,6 +105,31 @@ func (a *Agent) applyLocalUser(u api.LocalUser) error {
 		}
 	} else if u.UID > 0 && acct.Uid != strconv.Itoa(u.UID) {
 		a.event("local user %s has uid %s, declared %d: not renumbered", u.Name, acct.Uid, u.UID)
+	}
+	// the lock first: it must not wait for a shell or group change that fails
+	switch {
+	case u.Locked && !st.Locked:
+		if _, err := sh("usermod", "-L", "-e", "1", u.Name); err != nil {
+			return err
+		}
+		st.Locked = true
+		a.state.LocalUsers[u.Name] = st
+		a.event("locked local user %s (declared)", u.Name)
+		if err := endUserSessions(u.Name); err != nil {
+			return err
+		}
+	case !u.Locked && st.Locked && !a.state.UserLocked[u.Name] && !deviceLocked() && !a.state.OfflineLocked:
+		// deferred while IT, a device, lost mode or offline lock holds the account
+		if _, err := sh("usermod", "-e", "", u.Name); err != nil {
+			return err
+		}
+		_, _ = sh("usermod", "-U", u.Name) // fails without a password: key only accounts stay password locked
+		st.Locked = false
+		a.state.LocalUsers[u.Name] = st
+		a.event("unlocked local user %s (declared)", u.Name)
+	}
+	if !exists(shell) {
+		return fmt.Errorf("shell %s does not exist", shell)
 	}
 	if cur := passwdShell(readFile("/etc/passwd"), u.Name); cur != "" && cur != shell {
 		if _, err := sh("usermod", "-s", shell, u.Name); err != nil {
@@ -134,22 +162,6 @@ func (a *Agent) applyLocalUser(u api.LocalUser) error {
 		}
 	}
 	st.Groups = slices.Clone(u.Groups)
-	switch {
-	case u.Locked && !st.Locked:
-		if _, err := sh("usermod", "-L", "-e", "1", u.Name); err != nil {
-			return err
-		}
-		_, _ = sh("loginctl", "terminate-user", u.Name)
-		st.Locked = true
-		a.event("locked local user %s (declared)", u.Name)
-	case !u.Locked && st.Locked:
-		if _, err := sh("usermod", "-e", "", u.Name); err != nil {
-			return err
-		}
-		_, _ = sh("usermod", "-U", u.Name) // fails without a password: key only accounts stay password locked
-		st.Locked = false
-		a.event("unlocked local user %s (declared)", u.Name)
-	}
 	a.state.LocalUsers[u.Name] = st
 	return nil
 }
@@ -164,6 +176,52 @@ func passwdShell(accountDB, name string) string {
 	return ""
 }
 
+// keysDropinContent adds LiMDM's key files to the AuthorizedKeysFile sshd
+// would use otherwise (declared), so a declared value stays in force.
+func keysDropinContent(declared string) string {
+	files := slices.DeleteFunc(strings.Fields(declared), func(f string) bool { return f == "none" || f == keysDir+"/%u" })
+	return managedHeader + "AuthorizedKeysFile " + strings.Join(append(files, keysDir+"/%u"), " ") + "\n"
+}
+
+// declaredKeysFile is the AuthorizedKeysFile sshd uses without LiMDM's keys
+// drop in: the first value in the drop ins (included at the top of the
+// main file) or the main file, else sshd's default.
+func declaredKeysFile() string {
+	files, _ := filepath.Glob("/etc/ssh/sshd_config.d/*.conf")
+	slices.Sort(files)
+	main := "/etc/ssh/sshd_config"
+	if !exists(main) {
+		main = "/usr/etc/ssh/sshd_config" // openSUSE
+	}
+	for _, f := range append(files, main) {
+		if f == keysDropin {
+			continue
+		}
+		if v := keysFileIn(readFile(f)); v != "" {
+			return v
+		}
+	}
+	return ".ssh/authorized_keys .ssh/authorized_keys2"
+}
+
+// keysFileIn is the global AuthorizedKeysFile of an sshd configuration
+// text ("" when it sets none before its first Match block).
+func keysFileIn(conf string) string {
+	for _, l := range strings.Split(conf, "\n") {
+		f := strings.FieldsFunc(l, func(r rune) bool { return r == ' ' || r == '\t' || r == '=' })
+		if len(f) == 0 || strings.HasPrefix(f[0], "#") {
+			continue
+		}
+		switch strings.ToLower(f[0]) {
+		case "match":
+			return ""
+		case "authorizedkeysfile":
+			return strings.Join(f[1:], " ")
+		}
+	}
+	return ""
+}
+
 // syncAuthorizedKeys keeps one root owned key file per declared user and
 // the sshd drop in that reads them besides the users' own files.
 func (a *Agent) syncAuthorizedKeys(keys map[string]string) error {
@@ -173,7 +231,7 @@ func (a *Agent) syncAuthorizedKeys(keys map[string]string) error {
 	_, e1 := syncManaged(keysDir, "", "", keys)
 	dropin := ""
 	if len(keys) > 0 {
-		dropin = managedHeader + "AuthorizedKeysFile .ssh/authorized_keys .ssh/authorized_keys2 " + keysDir + "/%u\n"
+		dropin = keysDropinContent(declaredKeysFile())
 	} else {
 		if exists(keysDir) {
 			e1 = errors.Join(e1, os.Remove(keysDir))

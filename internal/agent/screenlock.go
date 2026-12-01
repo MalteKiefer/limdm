@@ -245,6 +245,31 @@ func autologinSettings() []autologinSetting {
 	return s
 }
 
+// autologinOn lists the automatic login settings that are switched on.
+func autologinOn() []string {
+	var on []string
+	for _, s := range autologinSettings() {
+		if s.on(iniValue(readFile(s.file), s.section, s.key)) {
+			on = append(on, s.file+" ("+s.key+")")
+		}
+	}
+	return on
+}
+
+// disableAutologin switches automatic login off in every login manager file.
+func disableAutologin() error {
+	var errs []error
+	for _, s := range autologinSettings() {
+		content := readFile(s.file)
+		if s.on(iniValue(content, s.section, s.key)) {
+			if _, err := writeIfChanged(s.file, setINIValue(content, s.section, s.key, s.off), 0o644); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // confWithDropins lists main and its drop-in files (*.conf) that exist.
 func confWithDropins(main, dir string) []string {
 	var out []string
@@ -292,11 +317,7 @@ func runScreenLock(a *Agent) (string, string) {
 		}
 	}
 	if !sl.allowAutologin {
-		for _, s := range autologinSettings() {
-			if s.on(iniValue(readFile(s.file), s.section, s.key)) {
-				missing = append(missing, s.file+" ("+s.key+")")
-			}
-		}
+		missing = append(missing, autologinOn()...)
 	}
 	if exists(dconfSettings) && !strings.Contains(readFile("/etc/dconf/profile/user"), "system-db:local") {
 		missing = append(missing, "/etc/dconf/profile/user")
@@ -335,14 +356,7 @@ func fixScreenLock(a *Agent) error {
 	removed, err := removeStaleLockFiles(lockTargets(sl))
 	errs = append(errs, err, dconfUpdate(dconfChanged || removed, exists(dconfSettings)))
 	if !sl.allowAutologin {
-		for _, s := range autologinSettings() {
-			content := readFile(s.file)
-			if s.on(iniValue(content, s.section, s.key)) {
-				if _, err := writeIfChanged(s.file, setINIValue(content, s.section, s.key, s.off), 0o644); err != nil {
-					errs = append(errs, err)
-				}
-			}
-		}
+		errs = append(errs, disableAutologin())
 	}
 	if hasCmd("xfce4-session") && !hasCmd("xfce4-screensaver") {
 		if err := a.host.install("xfce4-screensaver"); err != nil {

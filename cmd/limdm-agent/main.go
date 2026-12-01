@@ -28,6 +28,7 @@ const usage = `usage:
   limdm-agent tamper-report MSG   queue a tamper event (package scripts)
   limdm-agent release             undo source, hold and store changes (package removal)
   limdm-agent pam-auth            PAM helper for desktop OIDC login (called by pam_exec)
+  limdm-agent pam-account         PAM account check of the desktop login (called by pam_exec)
   limdm-agent version`
 
 func main() {
@@ -37,6 +38,9 @@ func main() {
 	}
 	if os.Args[1] == "pam-auth" {
 		os.Exit(agent.PAMAuth())
+	}
+	if os.Args[1] == "pam-account" {
+		os.Exit(agent.PAMAccount())
 	}
 	if os.Args[1] == "version" {
 		fmt.Println(agent.Version)
