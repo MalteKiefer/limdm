@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -162,15 +163,9 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	if err != nil {
 		return releaseError{err}
 	}
-	// packages of earlier updates: installed or failed, no longer needed
-	// (no marker, so no install is running)
-	_ = os.RemoveAll(updateDir)
-	if err := os.MkdirAll(updateDir, 0o700); err != nil {
-		return err
-	}
 	pkg := filepath.Join(updateDir, file)
-	if err := a.downloadPackage(ctx, u.Version, file, pkg, want); err != nil {
-		return err
+	if ready, err := a.fetchUpdate(ctx, u.Version, file, pkg, want); !ready {
+		return err // downloading in the background, or its failure
 	}
 	// keep the running binary for the watchdog's rollback
 	exe, err := os.Executable()
@@ -347,4 +342,70 @@ func copyFile(src, dst string, mode os.FileMode) error {
 		return err
 	}
 	return os.Rename(tmp, dst)
+}
+
+// updateDownload is the agent update package downloading in the
+// background: on a slow link it takes up to 30 minutes, and the check in
+// cycle must keep running lock, lost mode and wipe commands meanwhile.
+type updateDownload struct {
+	mu      sync.Mutex
+	running bool
+	file    string
+	err     error // the last finished download of file failed, reported once
+}
+
+// fetchUpdate reports whether dst holds the package with SHA-256 want. If
+// not, it starts the download in the background (once) and returns false:
+// the next call reports a failure, and the check in that a success starts
+// installs the package. A partial download stays for the Range resume.
+func (a *Agent) fetchUpdate(ctx context.Context, version, file, dst, want string) (bool, error) {
+	if fileSHA256(dst) == want {
+		return true, nil
+	}
+	a.upd.mu.Lock()
+	defer a.upd.mu.Unlock()
+	if a.upd.running {
+		return false, nil
+	}
+	if err := a.upd.err; err != nil && a.upd.file == file {
+		a.upd.err = nil
+		return false, err
+	}
+	// packages of earlier updates: installed or failed, no longer needed
+	// (no marker, so no install is running)
+	dir := filepath.Dir(dst)
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if e.Name() != file+".part" {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return false, err
+	}
+	a.upd.running, a.upd.file, a.upd.err = true, file, nil
+	go func() {
+		err := a.downloadPackage(ctx, version, file, dst, want)
+		a.upd.mu.Lock()
+		a.upd.running, a.upd.err = false, err
+		a.upd.mu.Unlock()
+		if err == nil {
+			a.kickCheckin() // install now, not at the next interval
+		}
+	}()
+	return false, nil
+}
+
+// fileSHA256 is the hex SHA-256 of a file, "" when it cannot be read.
+func fileSHA256(path string) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, err := io.Copy(h, f); err != nil {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }

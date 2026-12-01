@@ -12,6 +12,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -140,36 +142,36 @@ func (h *host) osPending() ([]api.PendingUpdate, error) {
 // pacmanSync is pacman's sync database directory.
 const pacmanSync = "/var/lib/pacman/sync"
 
+// archPendingMu runs one private refresh at a time: pacman's lock in the
+// private copy would fail a second one.
+var archPendingMu sync.Mutex
+
 // archPending lists pacman updates against a private copy of the sync
 // databases, like checkupdates without its fakeroot dependency and its
 // predictable /tmp path: a pacman -Sy on the real databases would leave a
-// partial upgrade behind. The copy lives in a fresh 0700 directory under
-// the agent's state directory, so no local user can plant links in it.
+// partial upgrade behind. The copy stays between runs in a 0700 directory
+// under the agent's state directory, so pacman asks the mirror only for
+// databases newer than the last private refresh instead of downloading
+// them again every hour; a real database newer than the copy (the update
+// run synced) replaces it.
 func archPending() ([]api.PendingUpdate, error) {
-	dir, err := os.MkdirTemp(stateDir, "pacman-db-")
-	if err != nil {
+	archPendingMu.Lock()
+	defer archPendingMu.Unlock()
+	dir := filepath.Join(stateDir, "pacman-db")
+	if err := privateDir(dir); err != nil {
 		return nil, err
 	}
-	defer func() { _ = os.RemoveAll(dir) }() // removes the local link, not its target
-	if err := os.Symlink(pacmanLocal, filepath.Join(dir, "local")); err != nil {
-		return nil, err
-	}
-	// start from the current databases: pacman downloads only what changed
-	if err := os.Mkdir(filepath.Join(dir, "sync"), 0o700); err != nil {
-		return nil, err
-	}
-	dbs, _ := filepath.Glob(filepath.Join(pacmanSync, "*.db"))
-	for _, db := range dbs {
-		fi, serr := os.Stat(db)
-		b, rerr := os.ReadFile(db)
-		if serr != nil || rerr != nil {
-			continue
-		}
-		to := filepath.Join(dir, "sync", filepath.Base(db))
-		if os.WriteFile(to, b, 0o600) == nil { //nolint:gosec // a file name of pacman's sync directory in our private copy
-			_ = os.Chtimes(to, fi.ModTime(), fi.ModTime())
+	if t, err := os.Readlink(filepath.Join(dir, "local")); err != nil || t != pacmanLocal {
+		_ = os.RemoveAll(filepath.Join(dir, "local")) // removes a link, not its target
+		if err := os.Symlink(pacmanLocal, filepath.Join(dir, "local")); err != nil {
+			return nil, err
 		}
 	}
+	if err := privateDir(filepath.Join(dir, "sync")); err != nil {
+		return nil, err
+	}
+	_ = os.Remove(filepath.Join(dir, "db.lck")) // left by a killed refresh; archPendingMu keeps others out
+	seedPacmanDBs(pacmanSync, filepath.Join(dir, "sync"))
 	if _, err := run(10*time.Minute, "pacman", "-Sy", "--dbpath", dir, "--logfile", "/dev/null"); err != nil {
 		return nil, err
 	}
@@ -181,6 +183,42 @@ func archPending() ([]api.PendingUpdate, error) {
 		return nil, err
 	}
 	return parseCheckupdates(out), nil
+}
+
+// privateDir makes dir a root owned 0700 directory, recreating whatever
+// else is there.
+func privateDir(dir string) error {
+	if fi, err := os.Lstat(dir); err == nil {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if fi.IsDir() && fi.Mode().Perm() == 0o700 && ok && int(st.Uid) == os.Geteuid() {
+			return nil
+		}
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+	}
+	return os.Mkdir(dir, 0o700)
+}
+
+// seedPacmanDBs copies the real sync databases that are newer than the
+// private copy (or missing there), with their modification time: pacman
+// sends it as If-Modified-Since.
+func seedPacmanDBs(from, to string) {
+	dbs, _ := filepath.Glob(filepath.Join(from, "*.db"))
+	for _, db := range dbs {
+		fi, err := os.Stat(db)
+		if err != nil {
+			continue
+		}
+		dst := filepath.Join(to, filepath.Base(db))
+		if cur, err := os.Stat(dst); err == nil && !fi.ModTime().After(cur.ModTime()) {
+			continue
+		}
+		b, err := os.ReadFile(db)
+		if err == nil && os.WriteFile(dst, b, 0o600) == nil { //nolint:gosec // a file name of pacman's sync directory in our private copy
+			_ = os.Chtimes(dst, fi.ModTime(), fi.ModTime())
+		}
+	}
 }
 
 // aptDistroOrigins are the apt origins of the distributions themselves;

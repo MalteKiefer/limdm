@@ -29,7 +29,9 @@ var promptConsts = []string{"nologinText", "offlineText"}
 
 // sourceKeys collects every key the Go programs use: calls of keyArgs,
 // the titles of the built in compliance checks (the CLI and the tray
-// translate them) and promptConsts. The value is true for plural keys.
+// translate them), the errors the agent answers on the desktop socket
+// (DesktopResponse{Error: "..."}, which the clients translate) and
+// promptConsts. The value is true for plural keys.
 func sourceKeys(t *testing.T) map[string]bool {
 	t.Helper()
 	keys := map[string]bool{}
@@ -68,6 +70,18 @@ func sourceKeys(t *testing.T) map[string]bool {
 					for _, p := range spec.pos {
 						if p < len(lits) {
 							keys[lits[p]] = spec.plural
+						}
+					}
+				case *ast.CompositeLit:
+					if id, ok := n.Type.(*ast.Ident); ok && id.Name == "DesktopResponse" {
+						for _, e := range n.Elts {
+							if kv, ok := e.(*ast.KeyValueExpr); ok {
+								if k, ok := kv.Key.(*ast.Ident); ok && k.Name == "Error" {
+									if s, ok := strLit(kv.Value); ok {
+										keys[s] = false
+									}
+								}
+							}
 						}
 					}
 				case *ast.KeyValueExpr:
@@ -204,6 +218,16 @@ func TestPoFiles(t *testing.T) {
 	// the app shows the check titles of the agent through the catalog too
 	for _, s := range regexp.MustCompile(`Title:\s*`+lit).FindAllStringSubmatch(readFile(t, "../agent/checks.go"), -1) {
 		want[pyUnquote(t, s[1])] = false
+	}
+	// and the errors the agent answers on the desktop socket
+	agentFiles, _ := filepath.Glob("../agent/*.go")
+	for _, f := range agentFiles {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		for _, s := range regexp.MustCompile(`DesktopResponse\{Error:\s*`+lit).FindAllStringSubmatch(readFile(t, f), -1) {
+			want[pyUnquote(t, s[1])] = false
+		}
 	}
 	for _, lang := range Languages[1:] {
 		po := parsePo(t, readFile(t, "../../packaging/locale/"+lang+".po"))

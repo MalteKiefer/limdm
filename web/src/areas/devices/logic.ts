@@ -139,7 +139,7 @@ export function statusTone(status: string): 'ok' | 'bad' | 'warn' | 'off' {
 }
 
 /** Tone of a compliance check result. */
-export const checkTone = (s: string): Tone => (s === 'pass' ? 'ok' : s === 'fail' ? 'bad' : s === 'excepted' || s === 'advisory' ? 'warn' : 'off')
+export const checkTone = (s: string): Tone => (s === 'pass' ? 'ok' : s === 'fail' ? 'bad' : s === 'excepted' || s === 'advisory' || s === 'remediated' ? 'warn' : 'off')
 
 /** Percent used of a volume. */
 export const usedPct = (size: number, free: number) => (size > 0 ? Math.round(((size - free) * 100) / size) : 0)

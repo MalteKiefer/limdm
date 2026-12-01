@@ -187,8 +187,8 @@ var pveChecks = map[string]pveCheck{
 	"net.forwarding": {NA: "not applicable on a Proxmox VE node: guests in routed, NAT and SDN networks need IP forwarding"},
 	"ssh.baseline": {Note: "Proxmox VE node: root login with keys is allowed, the cluster nodes log in to each other as root",
 		KV: map[string]string{"permitrootlogin": "prohibit-password|without-password|no"}},
-	"ssh.strict": {Note: "Proxmox VE node: TCP forwarding is not checked, migrations tunnel through SSH",
-		KV: map[string]string{"allowtcpforwarding": ""}},
+	"ssh.strict": {Note: "Proxmox VE node: TCP and socket forwarding are not checked, migrations tunnel through SSH",
+		KV: map[string]string{"allowtcpforwarding": "", "allowstreamlocalforwarding": ""}},
 }
 
 // pveAdjust returns c as it applies on this host and, when it does not

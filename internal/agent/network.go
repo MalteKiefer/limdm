@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"encoding/json"
 	"net"
 	"regexp"
@@ -101,20 +102,17 @@ func network(priv api.Privacy) (nics []api.NIC, dns []api.DNSConfig, routes []ap
 
 func vpnInventory(nics []api.NIC) []api.VPN {
 	var out []api.VPN
-	ifaceFor := func(name string) string {
-		for _, n := range nics {
-			if n.VPN == name {
-				return n.Name
-			}
-		}
-		return ""
-	}
 	for _, v := range vpnClients {
 		for _, u := range v.Units {
 			if !unitExists(u) {
 				continue
 			}
-			out = append(out, api.VPN{Name: v.Name, Service: u, Active: unitActive(u), Interface: ifaceFor(v.Name)})
+			iface, up := tunnelOf(nics, v.Name)
+			// a client with a tunnel interface (Mullvad, Tailscale, NordVPN)
+			// keeps its daemon running while disconnected: active means the
+			// tunnel is up, not only the daemon
+			active := unitActive(u) && (v.Iface == nil || up)
+			out = append(out, api.VPN{Name: v.Name, Service: u, Active: active, Interface: iface})
 		}
 	}
 	// instances: openvpn@x, openvpn-client@x, wg-quick@x
@@ -143,6 +141,22 @@ func vpnInventory(nics []api.NIC) []api.VPN {
 		out = append(out, api.VPN{Name: n.VPN, Active: n.State != "down", Interface: n.Name})
 	}
 	return out
+}
+
+// tunnelOf returns the interface of a VPN provider, preferring one that is
+// up, and whether one is up.
+func tunnelOf(nics []api.NIC, name string) (string, bool) {
+	iface := ""
+	for _, n := range nics {
+		if n.VPN != name {
+			continue
+		}
+		if n.State != "down" {
+			return n.Name, true
+		}
+		iface = cmp.Or(iface, n.Name)
+	}
+	return iface, false
 }
 
 func unitExists(u string) bool {

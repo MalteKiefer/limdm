@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -81,6 +82,12 @@ func launchInSession(user string, env []string, prog string, args ...string) err
 // startInSession is launchInSession with a lifetime; 0 runs until it exits.
 // It returns the process, which ends when the program ends.
 func startInSession(life time.Duration, user string, env []string, prog string, args ...string) (*os.Process, error) {
+	return startWithInput(life, nil, user, env, prog, args...)
+}
+
+// startWithInput is startInSession with stdin: texts that must not show in
+// the process list (ps, /proc/PID/cmdline) go there instead of into argv.
+func startWithInput(life time.Duration, stdin io.Reader, user string, env []string, prog string, args ...string) (*os.Process, error) {
 	argv := append([]string{"-u", user, "--", "env"}, env...)
 	argv = append(argv, prog)
 	ctx, cancel := context.Background(), context.CancelFunc(func() {})
@@ -89,6 +96,7 @@ func startInSession(life time.Duration, user string, env []string, prog string, 
 	}
 	cmd := exec.CommandContext(ctx, "runuser", append(argv, args...)...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Stdin = stdin
 	if err := cmd.Start(); err != nil {
 		cancel()
 		return nil, err
@@ -304,9 +312,11 @@ func (a *Agent) showMessage(payload string) (string, error) {
 	} else {
 		a.notifyUsers(normal, m.Title, m.Text)
 	}
+	// title and text on stdin: argv is readable by every local account
+	msg, _ := json.Marshal(api.Message{Title: m.Title, Text: m.Text})
 	var shown []string
 	for _, s := range sessions {
-		if launchInSession(s.user, s.env, "/usr/bin/limdm-desktop", "--message-title="+m.Title, "--message="+m.Text) == nil {
+		if _, err := startWithInput(time.Hour, bytes.NewReader(msg), s.user, s.env, "/usr/bin/limdm-desktop", "--message-stdin"); err == nil {
 			shown = append(shown, s.user)
 		}
 	}
@@ -338,11 +348,8 @@ func (a *Agent) ensureHelpers() {
 		}
 		// in the user's own service manager: outside the agent's cgroup (an
 		// agent restart must not end it) and with its log in the user journal
-		args := []string{"--user", "--machine=" + s.user + "@.host", "--collect", "--quiet", "--unit=limdm-desktop-session"}
-		for _, kv := range s.env {
-			args = append(args, "--setenv="+kv)
-		}
-		if _, err := run(30*time.Second, "systemd-run", append(args, "/usr/bin/limdm-desktop")...); err != nil {
+		argv := managerArgv(s.user, "limdm-desktop-session", s.env, 0, "/usr/bin/limdm-desktop")
+		if _, err := run(30*time.Second, argv[0], argv[1:]...); err != nil {
 			a.log.Warn("starting the desktop helper with systemd-run failed, starting it directly", "user", s.user, "err", err)
 			if _, err := startInSession(0, s.user, s.env, "/usr/bin/limdm-desktop"); err != nil {
 				a.log.Warn("starting the desktop helper failed", "user", s.user, "err", err)
@@ -351,4 +358,32 @@ func (a *Agent) ensureHelpers() {
 		}
 		a.log.Info("started the desktop helper", "user", s.user)
 	}
+}
+
+// managerArgv is the systemd-run command that starts prog in the user's
+// own service manager (user@.service), like an app the desktop starts:
+// outside the agent's cgroup and outside the runuser session, which has no
+// seat and would make the program a remote peer of the desktop socket.
+// life > 0 ends it after that long.
+func managerArgv(user, unit string, env []string, life time.Duration, prog string, args ...string) []string {
+	argv := []string{"systemd-run", "--user", "--machine=" + user + "@.host", "--collect", "--quiet", "--unit=" + unit}
+	if life > 0 {
+		argv = append(argv, "--property=RuntimeMaxSec="+strconv.Itoa(int(life.Seconds())))
+	}
+	for _, kv := range env {
+		argv = append(argv, "--setenv="+kv)
+	}
+	return append(append(argv, prog), args...)
+}
+
+// launchInManager starts a dialog in the user's service manager and does
+// not wait for it; without systemd it falls back to launchInSession.
+func launchInManager(user, unit string, env []string, prog string, args ...string) error {
+	if hasCmd("systemd-run") {
+		argv := managerArgv(user, unit, env, time.Hour, prog, args...)
+		if _, err := run(30*time.Second, argv[0], argv[1:]...); err == nil {
+			return nil
+		}
+	}
+	return launchInSession(user, env, prog, args...)
 }

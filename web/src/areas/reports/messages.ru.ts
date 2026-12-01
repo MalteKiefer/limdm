@@ -28,6 +28,7 @@ export default {
   'reports.check.pass': 'пройдено',
   'reports.check.fail': 'не пройдено',
   'reports.check.removed': 'удалено',
+  'reports.check.remediated': 'исправлено',
   'reports.check.na': 'неприменимо',
   'reports.check.error': 'ошибка',
   'reports.exports': 'Доказательства и экспорт',

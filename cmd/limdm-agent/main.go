@@ -25,6 +25,7 @@ const usage = `usage:
                                   (--token-file - reads standard input; LIMDM_ENROLL_TOKEN or --token work too,
                                   but --token shows the token in the process list and the sudo log)
   limdm-agent enroll --config /etc/limdm/enroll.conf
+                                  an enrolled device needs the console release, or --force-reenroll (reported to IT)
   limdm-agent run                 run the agent (systemd service)
   limdm-agent check [--level 2]   print local compliance report, changes nothing
   limdm-agent recovery-key [--all] create and escrow LUKS recovery keys (asks for the passphrase)
@@ -65,7 +66,11 @@ func main() {
 		scripts := fs.Bool("allow-scripts", false, "allow remote shell scripts on this device")
 		shell := fs.Bool("allow-remote-shell", false, "allow interactive remote support shells on this device")
 		conf := fs.String("config", "", "enroll with a config file (server, fingerprint, token, allow_scripts, allow_remote_shell)")
+		force := fs.Bool("force-reenroll", false, "enroll an enrolled device again without the console release (reported to IT)")
 		fs.Parse(os.Args[2:])
+		if err = agent.CheckReenroll(*force); err != nil {
+			break
+		}
 		if *conf != "" {
 			if err = agent.EnrollFromConfig(*conf); err == nil {
 				agent.RestartRunning()
@@ -90,7 +95,11 @@ func main() {
 			fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
 		}
 	case "run":
-		log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+		var out io.Writer = os.Stdout
+		if os.Getenv("JOURNAL_STREAM") != "" { // stdout is the journal (systemd sets it)
+			out = levelWriter{os.Stdout}
+		}
+		log := slog.New(slog.NewJSONHandler(out, nil))
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
 		if !agent.Enrolled() {
@@ -114,6 +123,13 @@ func main() {
 		err = agent.Watchdog()
 	case "release":
 		err = agent.ReleaseCommand()
+	case "retired-release":
+		// package scripts: exit 0 only when IT retired this device (marker
+		// backed by the saved state); a marker without it is reported
+		if !agent.RetiredRelease() {
+			os.Exit(1)
+		}
+		return
 	case "tamper-report":
 		err = agent.TamperReportWait(strings.Join(os.Args[2:], " "), 30*time.Second)
 	case "recovery-key":

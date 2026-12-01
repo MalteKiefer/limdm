@@ -183,6 +183,7 @@ export default {
   'result.excepted': 'excepción',
   'result.advisory': 'informativo',
   'result.removed': 'eliminado',
+  'result.remediated': 'corregido',
   'severity.low': 'baja',
   'severity.medium': 'media',
   'severity.high': 'alta',

@@ -28,6 +28,7 @@ export default {
   'reports.check.pass': 'superato',
   'reports.check.fail': 'non superato',
   'reports.check.removed': 'rimosso',
+  'reports.check.remediated': 'corretto',
   'reports.check.na': 'non applicabile',
   'reports.check.error': 'errore',
   'reports.exports': 'Evidenze ed esportazioni',

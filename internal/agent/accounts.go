@@ -161,21 +161,26 @@ func pacmanRepos() []api.Repo {
 	if err != nil {
 		return nil
 	}
+	global, _ := run(30*time.Second, "pacman-conf", "SigLevel") // what repositories without their own inherit
 	var out []api.Repo
 	for _, name := range strings.Fields(names) {
 		conf, err := run(30*time.Second, "pacman-conf", "-r", name)
 		if err == nil {
-			out = append(out, parsePacmanRepo(name, conf))
+			out = append(out, parsePacmanRepo(name, conf, global))
 		}
 	}
 	return out
 }
 
 // parsePacmanRepo reads pacman-conf -r: "Server = url" and one
-// "SigLevel = flag" line per effective flag. Packages are verified with
-// PackageRequired only; Optional takes unsigned packages, Never checks none.
-func parsePacmanRepo(name, conf string) api.Repo {
+// "SigLevel = flag" line per flag the repository sets itself; what it
+// leaves out comes from the global SigLevel (pacman-conf SigLevel, one
+// flag per line). Packages are verified only with Required and without
+// TrustAll: Optional takes unsigned packages, Never checks none, TrustAll
+// accepts keys of marginal and unknown trust.
+func parsePacmanRepo(name, conf, global string) api.Repo {
 	r := api.Repo{Type: "pacman", Name: name, Enabled: true, File: pacmanConf, Check: "none"}
+	var flags []string
 	for _, line := range strings.Split(conf, "\n") {
 		k, v, ok := strings.Cut(line, "=")
 		if !ok {
@@ -185,11 +190,37 @@ func parsePacmanRepo(name, conf string) api.Repo {
 		switch {
 		case k == "Server" && r.URL == "":
 			r.URL = v
-		case k == "SigLevel" && v == "PackageRequired":
-			r.Check, r.Signed = "global", true
+		case k == "SigLevel":
+			flags = append(flags, strings.Fields(v)...)
 		}
 	}
+	level, trust := pacmanPkgSig(flags)
+	gLevel, gTrust := pacmanPkgSig(strings.Fields(global))
+	if level == "" {
+		level = gLevel
+	}
+	if trust == "" {
+		trust = gTrust
+	}
+	if level == "Required" && trust != "TrustAll" {
+		r.Check, r.Signed = "global", true
+	}
 	return r
+}
+
+// pacmanPkgSig is the package signature level (Required, Optional, Never)
+// and trust (TrustedOnly, TrustAll) of SigLevel flags; a later flag wins,
+// Database flags do not count.
+func pacmanPkgSig(flags []string) (level, trust string) {
+	for _, f := range flags {
+		switch f = strings.TrimPrefix(f, "Package"); f {
+		case "Required", "Optional", "Never":
+			level = f
+		case "TrustedOnly", "TrustAll":
+			trust = f
+		}
+	}
+	return level, trust
 }
 
 func aptCheck(signedBy, trusted bool) string {

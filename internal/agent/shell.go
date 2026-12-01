@@ -143,6 +143,9 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		slave.Close()
 		return fmt.Errorf("start the shell: %w", err)
 	}
+	// the priority of a root login, not the service's Nice=10 (like
+	// runScript). The service's capability bounding set stays.
+	_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, 0)
 	slave.Close()
 	exited := make(chan struct{})
 	go func() {
@@ -244,11 +247,14 @@ func shellArgv(account, shell string, systemd bool, now time.Time) (argv []strin
 	if shell != "" {
 		argv = []string{"runuser", "-s", shell, "-l", account}
 	}
+	// the umask a root login has, not the service's 0077 (runScript does
+	// the same; PAM's pam_umask may set it again)
+	wrap := []string{"/bin/sh", "-c", `umask 022; exec "$@"`, "sh"}
 	if !systemd {
-		return argv, ""
+		return append(wrap, argv...), ""
 	}
 	unit = fmt.Sprintf("limdm-shell-%d.scope", now.UnixNano())
-	return append([]string{"systemd-run", "--scope", "--quiet", "--collect", "--unit=" + unit, "--"}, argv...), unit
+	return append(append(wrap, "systemd-run", "--scope", "--quiet", "--collect", "--unit="+unit, "--"), argv...), unit
 }
 
 // nologinShell is the shell of the support account: no SSH login, no
@@ -278,6 +284,14 @@ func prepareSupportAccount() error {
 func resetSupportAccount() {
 	_, _ = sh("pkill", "-KILL", "-u", supportUser)
 	_, _ = sh("crontab", "-r", "-u", supportUser)
+	// what it left in world writable directories, and its at jobs (the
+	// spool of Debian and of Fedora, SUSE and Arch)
+	_, _ = sh("find", "/tmp", "/var/tmp", "/dev/shm", "-xdev", "-mindepth", "1", "-user", supportUser, "-prune", "-exec", "rm", "-rf", "--", "{}", "+")
+	for _, spool := range []string{"/var/spool/cron/atjobs", "/var/spool/at"} {
+		if exists(spool) {
+			_, _ = sh("find", spool, "-maxdepth", "1", "-type", "f", "-user", supportUser, "-delete")
+		}
+	}
 	if hasCmd("loginctl") {
 		_, _ = sh("loginctl", "disable-linger", supportUser)
 	}
@@ -292,6 +306,19 @@ func resetSupportAccount() {
 		}
 	}
 	_, _ = sh("usermod", "--expiredate", "1", supportUser)
+}
+
+// resetShellLeftovers runs at agent start, when no session can run yet:
+// a session whose agent process ended (update, crash, kill) never reached
+// its end, so its scopes still run and the support account is still open
+// with what the session left in its home.
+func resetShellLeftovers() {
+	if systemd() {
+		_, _ = sh("systemctl", "kill", "--signal=SIGKILL", "limdm-shell-*.scope")
+	}
+	if _, err := user.Lookup(supportUser); err == nil {
+		resetSupportAccount()
+	}
 }
 
 // processSession is the logind session a process runs in, "" for none.

@@ -10,6 +10,10 @@ Type=simple
 ExecStart=/usr/bin/limdm-agent run
 Restart=always
 RestartSec=10
+# Heartbeat: the agent turns the systemd watchdog on itself (WATCHDOG_USEC)
+# and pings it while it works, so a frozen or hung agent is restarted. Set
+# at runtime, not with WatchdogSec, so older binaries (a rollback) still run.
+NotifyAccess=main
 # Tamper protection: killing the process restarts it, and limdm-watchdog.timer
 # re-enables and restarts a disabled or masked agent. Removal goes through the
 # package and needs a release from the console. root can still defeat this;

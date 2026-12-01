@@ -17,17 +17,23 @@ import (
 
 // checkChanges returns the results whose status differs from the previous
 // report, and the checks no longer reported with status "removed". Detail
-// changes alone (pending update counts, versions) are not history.
+// changes alone (pending update counts, versions) are not history. A check
+// the agent remediated gets a "remediated" row before its result, so the
+// history shows drift although the end state is pass; the last row of a
+// check stays its state.
 func checkChanges(old, cur []api.CheckResult) []api.CheckResult {
-	prev := make(map[string]string, len(old))
+	prev := make(map[string]api.CheckResult, len(old))
 	for _, c := range old {
-		prev[c.ID] = c.Status
+		prev[c.ID] = c
 	}
 	var out []api.CheckResult
 	seen := make(map[string]bool, len(cur))
 	for _, c := range cur {
 		seen[c.ID] = true
-		if st, ok := prev[c.ID]; !ok || st != c.Status {
+		p, ok := prev[c.ID]
+		if c.Remediated && !p.Remediated {
+			out = append(out, api.CheckResult{ID: c.ID, Status: "remediated", Detail: c.Detail}, c)
+		} else if !ok || p.Status != c.Status {
 			out = append(out, c)
 		}
 	}

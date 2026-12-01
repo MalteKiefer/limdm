@@ -7,11 +7,15 @@ RefuseManualStop=yes
 [Service]
 Type=oneshot
 ExecStart=/usr/lib/limdm/limdm-watchdog.sh
+# a run that hangs must not stop the watchdog for good: the timer counts
+# from the end of the previous run (OnUnitInactiveSec)
+TimeoutStartSec=5min
 UMask=0077
 # It only talks to systemd, writes its state and, for a rollback, the
-# binaries in /usr/bin; no network.
+# binaries in /usr/bin; no network. It thaws an agent frozen through its
+# cgroup (cgroup.freeze), which systemd does not see.
 ProtectSystem=strict
-ReadWritePaths=/var/lib/limdm /usr/bin
+ReadWritePaths=/var/lib/limdm /usr/bin -/sys/fs/cgroup/system.slice/limdm-agent.service
 ProtectHome=yes
 PrivateTmp=yes
 NoNewPrivileges=yes

@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -179,11 +180,37 @@ func pamLines(content, module string) []string {
 var pamSharedStacks = []string{"/etc/pam.d/common-auth", "/etc/pam.d/common-password", "/etc/pam.d/system-auth",
 	"/etc/pam.d/password-auth", "/etc/pam.d/base-auth", "/etc/pam.d/base-password"}
 
+// pamStackDirs: a service file in /etc/pam.d shadows the vendor one in
+// /usr/lib/pam.d (openSUSE, newer Fedora and Arch packages).
+var pamStackDirs = []string{"/etc/pam.d", "/usr/lib/pam.d"}
+
+// pamStackFiles lists the PAM service files in effect, the first directory
+// winning per name. Package manager leftovers (.pacnew, .rpmsave,
+// .dpkg-old, backups) are no service and skipped.
+func pamStackFiles(dirs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, d := range dirs {
+		entries, _ := os.ReadDir(d)
+		for _, e := range entries {
+			n := e.Name()
+			if e.IsDir() || seen[n] || strings.Contains(n, ".") || strings.HasSuffix(n, "~") {
+				continue
+			}
+			seen[n] = true
+			out = append(out, filepath.Join(d, n))
+		}
+	}
+	return out
+}
+
 // runNullok reports only: removing nullok changes the login stack, an
-// account without a password is locked by accounts.empty_passwords.
+// account without a password is locked by accounts.empty_passwords. Every
+// service file counts, sudo and polkit-1 carry their own pam_unix line on
+// Arch and Manjaro.
 func runNullok(a *Agent) (string, string) {
 	var bad []string
-	for _, f := range pamSharedStacks {
+	for _, f := range pamStackFiles(pamStackDirs) {
 		for _, l := range pamLines(readFile(f), "pam_unix.so") {
 			if slices.Contains(strings.Fields(l), "nullok") {
 				bad = append(bad, f)
@@ -276,21 +303,95 @@ func runDiskKDF(a *Agent) (string, string) {
 
 // ---- firmware ----
 
-var hsiLevel = regexp.MustCompile(`HSI:(\d)`)
+// hsiAttr is one entry of fwupdmgr security --json. Attributes without a
+// level are runtime checks (Secure Boot, kernel lockdown, taint).
+type hsiAttr struct {
+	AppstreamID string   `json:"AppstreamId"`
+	HsiLevel    int      `json:"HsiLevel"`
+	Flags       []string `json:"Flags"`
+}
 
+// hostSecurityID computes the Host Security ID the way fwupd does: the
+// highest level whose attributes, and those of every level below, all
+// succeed. runtime lists the failing runtime attributes (the "!" suffix);
+// ok is false when no attribute has a level (virtual machine).
+func hostSecurityID(attrs []hsiAttr) (level int, runtime []string, ok bool) {
+	for l := 1; l <= 5; l++ {
+		success, failed := 0, 0
+		for _, a := range attrs {
+			switch {
+			case a.HsiLevel != l:
+			case slices.Contains(a.Flags, "success"):
+				success++
+			case !slices.Contains(a.Flags, "obsoleted"):
+				failed++
+			}
+		}
+		if success+failed > 0 {
+			ok = true
+		}
+		if failed > 0 {
+			break
+		}
+		if success > 0 {
+			level = l
+		}
+	}
+	for _, a := range attrs {
+		if a.HsiLevel == 0 && slices.Contains(a.Flags, "runtime-issue") && !slices.Contains(a.Flags, "success") {
+			runtime = append(runtime, a.AppstreamID)
+		}
+	}
+	return level, runtime, ok
+}
+
+// jsonPart cuts the JSON object out of a command output that may carry
+// warnings around it.
+func jsonPart(out string) []byte {
+	i, j := strings.Index(out, "{"), strings.LastIndex(out, "}")
+	if i < 0 || j < i {
+		return nil
+	}
+	return []byte(out[i : j+1])
+}
+
+// fwupdJSON runs a fwupdmgr subcommand with JSON output into v. Older
+// fwupd lacks --no-unreported-check: the command is retried without it.
+func fwupdJSON(v any, args ...string) bool {
+	for _, extra := range [][]string{{"--json", "--no-unreported-check"}, {"--json"}} {
+		out, _ := sh("fwupdmgr", append(slices.Clone(args), extra...)...)
+		if json.Unmarshal(jsonPart(out), v) == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// runFirmwareHSI reads the machine readable report: the text output is
+// localized and colored. Runtime issues (the "!" suffix) fail the check.
 func runFirmwareHSI(a *Agent) (string, string) {
 	if !hasCmd("fwupdmgr") {
 		return na, "fwupd not installed"
 	}
-	out, _ := sh("fwupdmgr", "security")
-	m := hsiLevel.FindStringSubmatch(out)
-	if m == nil {
+	var r struct{ SecurityAttributes []hsiAttr }
+	if !fwupdJSON(&r, "security") {
+		return na, "fwupd gives no machine readable security report (fwupd too old)"
+	}
+	level, runtime, ok := hostSecurityID(r.SecurityAttributes)
+	if !ok {
 		return na, "fwupd reports no Host Security ID (virtual machine or unsupported platform)"
 	}
-	if m[1] == "0" {
-		return fail, "HSI:0, the firmware lacks basic protections (fwupdmgr security lists them)"
+	id := "HSI:" + strconv.Itoa(level)
+	if len(runtime) > 0 {
+		id += "!"
 	}
-	return pass, "HSI:" + m[1]
+	switch {
+	case level == 0:
+		return fail, id + ", the firmware lacks basic protections (fwupdmgr security lists them)"
+	case len(runtime) > 0:
+		return fail, id + ", runtime issues: " + strings.Join(runtime, ", ")
+	}
+	return pass, id
 }
 
 // ---- SSH file permissions ----
@@ -311,16 +412,37 @@ func sshPermFiles() (conf, keys []string) {
 	return
 }
 
+var sshDir = "/etc/ssh/" // a variable for tests
+
+// sshPermTarget resolves path. A symlink out of /etc/ssh (the systemd
+// userdb drop-in links to /usr/lib) points at a package file: it holds no
+// secrets, the package manager owns its mode, so it only must not be
+// writable by others and is never changed (vendor true).
+func sshPermTarget(path string) (target string, st os.FileInfo, vendor bool, err error) {
+	target = path
+	if lst, err := os.Lstat(path); err == nil && lst.Mode()&os.ModeSymlink != 0 {
+		if target, err = filepath.EvalSymlinks(path); err != nil {
+			return "", nil, false, err
+		}
+		vendor = !strings.HasPrefix(target, sshDir)
+	}
+	st, err = os.Stat(target)
+	return target, st, vendor, err
+}
+
 // sshPermProblem is why path is not protected, "" when it is or is absent.
 func sshPermProblem(path string, key bool) string {
-	st, err := os.Stat(path)
+	target, st, vendor, err := sshPermTarget(path)
 	if err != nil {
 		return ""
+	}
+	if target != path {
+		path += " (" + target + ")"
 	}
 	if s, ok := st.Sys().(*syscall.Stat_t); ok && s.Uid != 0 {
 		return path + " not owned by root"
 	}
-	if !sshModeOK(st.Mode(), key) {
+	if vendor && st.Mode().Perm()&0o022 != 0 || !vendor && !sshModeOK(st.Mode(), key) {
 		return fmt.Sprintf("%s mode %04o", path, st.Mode().Perm())
 	}
 	return ""
@@ -352,9 +474,9 @@ func fixSSHPerms(a *Agent) error {
 	conf, keys := sshPermFiles()
 	var errs []error
 	fix := func(f string, mask os.FileMode) {
-		st, err := os.Stat(f)
-		if err != nil {
-			return
+		f, st, vendor, err := sshPermTarget(f)
+		if err != nil || vendor {
+			return // a package file outside /etc/ssh is reported, never changed
 		}
 		if s, ok := st.Sys().(*syscall.Stat_t); ok && s.Uid != 0 {
 			errs = append(errs, os.Chown(f, 0, -1))

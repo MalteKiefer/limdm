@@ -68,13 +68,13 @@ func TestWaitPacmanLock(t *testing.T) {
 		}
 	}
 	write()
-	waitPacmanLock(lock, time.Second, func() bool { return false })
+	_ = waitPacmanLock(lock, time.Second, func() bool { return false })
 	if exists(lock) {
 		t.Fatal("stale lock kept")
 	}
 	write()
 	calls := 0
-	waitPacmanLock(lock, time.Second, func() bool {
+	_ = waitPacmanLock(lock, time.Second, func() bool {
 		if calls++; calls == 3 {
 			_ = os.Remove(lock) // the holder finished
 		}
@@ -84,7 +84,7 @@ func TestWaitPacmanLock(t *testing.T) {
 		t.Fatalf("did not wait for the holder: %d", calls)
 	}
 	write()
-	waitPacmanLock(lock, 0, func() bool { return true })
+	_ = waitPacmanLock(lock, 0, func() bool { return true })
 	if !exists(lock) {
 		t.Fatal("a held lock was removed")
 	}
@@ -113,13 +113,27 @@ func TestPacmanLockHolder(t *testing.T) {
 
 func TestParsePacmanRepo(t *testing.T) {
 	r := parsePacmanRepo("core", "Usage = All\nSigLevel = PackageRequired\nSigLevel = PackageTrustedOnly\nSigLevel = DatabaseOptional\n"+
-		"Server = https://a/core/x86_64\nServer = https://b/core/x86_64\n")
+		"Server = https://a/core/x86_64\nServer = https://b/core/x86_64\n", "")
 	if r.Type != "pacman" || r.URL != "https://a/core/x86_64" || r.Check != "global" || !r.Signed || !r.Enabled || r.File != pacmanConf {
 		t.Fatalf("%+v", r)
 	}
-	for _, lv := range []string{"PackageOptional", "PackageNever"} {
-		if r := parsePacmanRepo("x", "SigLevel = "+lv+"\nServer = https://x/\n"); r.Check != "none" || r.Signed {
-			t.Errorf("%s: %+v", lv, r)
+	global := "PackageRequired\nPackageTrustedOnly\nDatabaseOptional\nDatabaseTrustedOnly\n"
+	for _, c := range []struct {
+		conf, global string
+		signed       bool
+	}{
+		{"SigLevel = PackageOptional\n", global, false},
+		{"SigLevel = PackageNever\n", global, false},
+		{"Usage = All\nServer = https://x/\n", global, true},                             // stock Arch: only [options] sets it
+		{"Usage = All\nServer = https://x/\n", "", false},                                // nothing known
+		{"SigLevel = PackageRequired\nSigLevel = PackageTrustAll\n", global, false},      // marginal and unknown keys
+		{"SigLevel = Optional\n", global, false},                                         // plain flags cover packages
+		{"SigLevel = DatabaseNever\n", global, true},                                     // database only: packages inherit
+		{"SigLevel = PackageTrustAll\n", "Required\nTrustedOnly\n", false},               // trust overridden
+		{"Usage = All\n", "PackageRequired\nPackageTrustAll\nDatabaseOptional\n", false}, // inherited TrustAll
+	} {
+		if r := parsePacmanRepo("x", c.conf, c.global); r.Signed != c.signed || (r.Check == "global") != c.signed {
+			t.Errorf("%q %q: %+v", c.conf, c.global, r)
 		}
 	}
 }
@@ -148,7 +162,7 @@ func TestPamacAUR(t *testing.T) {
 	if got := pamacAUR("#EnableAUR\n", false); got != "#EnableAUR\n" {
 		t.Fatal(got)
 	}
-	if !strings.Contains(storeLockPkla(), "org.manjaro.pamac.commit") {
+	if !strings.Contains(storeLockPkla(storeLockActions), "org.manjaro.pamac.commit") {
 		t.Fatal("pkla misses pamac")
 	}
 }

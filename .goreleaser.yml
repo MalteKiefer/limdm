@@ -75,6 +75,9 @@ nfpms:
     license: MIT
     formats: [deb, rpm, archlinux, apk]
     bindir: /usr/bin
+    # one fixed time for every file: pacman -Qkk and rpm -V then report only
+    # real changes, not modification time noise
+    mtime: "{{ .CommitDate }}"
     contents:
       - src: packaging/limdm-agent.service
         dst: /usr/lib/systemd/system/limdm-agent.service

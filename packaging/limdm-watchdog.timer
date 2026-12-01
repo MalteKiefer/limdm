@@ -1,5 +1,7 @@
 [Unit]
 Description=LiMDM agent watchdog every 5 minutes
+# "systemctl stop" is refused (tamper protection), like the agent itself
+RefuseManualStop=yes
 
 [Timer]
 OnBootSec=2min

@@ -59,7 +59,7 @@ type Logging struct {
 	MaskBuiltin *bool    `json:"mask_builtin,omitempty"`
 	Mask        []string `json:"mask,omitempty"`
 	// limits per device; lines over them are dropped and counted
-	LinesPerSecond int `json:"lines_per_second,omitempty"` // 1..1000, default 20
+	LinesPerSecond int `json:"lines_per_second,omitempty"` // 1..1000 per source, default 20
 	MBPerDay       int `json:"mb_per_day,omitempty"`       // 1..10240, default 100
 	BufferMB       int `json:"buffer_mb,omitempty"`        // spool for offline periods, 1..1024, default 32
 }

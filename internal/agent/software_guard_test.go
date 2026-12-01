@@ -256,8 +256,8 @@ func TestArtifactRollback(t *testing.T) {
 	}
 }
 
-// Arch: an install uses the synced databases, the full upgrade only when
-// they cannot serve it, at most daily; provided names count as installed.
+// Arch: an install uses the synced databases and never falls back to a
+// full upgrade outside the update rules; provided names count as installed.
 func TestArchInstallNoFullUpgrade(t *testing.T) {
 	calls := fwStubs(t, `"pacman -S --noconfirm --needed -- gone") exit 1;;
 "pacman -T -- cron") exit 0;;`, "pacman")
@@ -265,13 +265,35 @@ func TestArchInstallNoFullUpgrade(t *testing.T) {
 	if err := h.installLocked("cronie"); err != nil || strings.Contains(calls(), "-Syu") {
 		t.Fatalf("full upgrade for a plain install: %v\n%s", err, calls())
 	}
-	_ = h.installLocked("gone")
-	_ = h.installLocked("gone")
-	if n := strings.Count(calls(), "pacman -Syu"); n != 1 {
-		t.Fatalf("%d full upgrades:\n%s", n, calls())
+	if err := h.installLocked("gone"); err == nil || strings.Contains(calls(), "-Sy") {
+		t.Fatalf("a missing target ends in a sync or full upgrade: %v\n%s", err, calls())
 	}
 	if !h.isInstalled("cron") {
 		t.Fatal("cron is provided by cronie")
+	}
+}
+
+// Arch: a held package (IgnorePkg) in the transaction refuses the install
+// and the full upgrade instead of letting --noconfirm answer "Install anyway?".
+func TestArchHeldPackageRefused(t *testing.T) {
+	calls := fwStubs(t, `"pacman-conf IgnorePkg") echo cowsay;;
+"pacman -S --noconfirm --needed --print --print-format %n -- cowsay") echo cowsay;;
+"pacman -S --noconfirm --needed --print --print-format %n -- vim") echo vim;;
+"pacman -Syu --noconfirm --print --print-format %n") printf 'glibc\ncowsay\n';;`, "pacman", "pacman-conf")
+	h := &host{family: "arch"}
+	if err := h.installLocked("cowsay"); err == nil || !strings.Contains(err.Error(), "held package cowsay") {
+		t.Fatalf("held install: %v", err)
+	}
+	if _, err := h.upgrade(false); err == nil {
+		t.Fatal("full upgrade pulling in a held package ran")
+	}
+	if err := h.installLocked("vim"); err != nil {
+		t.Fatal(err)
+	}
+	c := calls()
+	if strings.Contains(c, "pacman -S --noconfirm --needed -- cowsay") || strings.Contains(c, "pacman -Syu --noconfirm\n") ||
+		!strings.Contains(c, "pacman -S --noconfirm --needed -- vim") {
+		t.Fatal(c)
 	}
 }
 

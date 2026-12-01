@@ -77,7 +77,8 @@ type DesktopStatus struct {
 	OfflineLocked bool          `json:"offline_locked,omitempty"`
 	CheckinEvery  int           `json:"checkin_seconds,omitempty"`
 	OfflineLockH  int           `json:"offline_lock_hours,omitempty"`
-	Updates       string        `json:"updates,omitempty"` // mode and window
+	Updates       string        `json:"updates,omitempty"`       // mode: security, all
+	UpdateWindow  string        `json:"update_window,omitempty"` // HH:MM-HH:MM
 	LastUpdateRun *time.Time    `json:"last_update_run,omitempty"`
 	Declarations  int           `json:"declarations"`
 	DeclToken     string        `json:"declarations_token,omitempty"`
@@ -304,7 +305,7 @@ func (a *Agent) publishDesktop() {
 	st.System, st.LostMode, st.OfflineLocked = a.lastSystem, inLostMode(), a.state.OfflineLocked
 	st.CheckinEvery, st.OfflineLockH = a.pol.CheckinSeconds, a.pol.OfflineLockHours
 	if u := a.pol.Updates; u.Mode != "" && u.Mode != "off" {
-		st.Updates = u.Mode + ", window " + u.Window
+		st.Updates, st.UpdateWindow = u.Mode, u.Window // the clients translate the mode
 	}
 	st.Declarations, st.DeclToken, st.ScriptsAllow = len(a.state.Declarations), a.state.DeclToken, a.cfg.AllowScripts
 	st.DesktopLogin = "off"
@@ -381,6 +382,15 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 // can log in over SSH as that user.
 var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "sso-confirm", "pam-auth", "reboot-defer", "shell-end"}
 
+// desktopSignInOps keep the strict rule for peers outside a session scope:
+// any remote or seatless session of the user makes them remote. Escrowing a
+// disk key is among them: an unlocked seat session does not prove somebody
+// is at the keyboard (the user's own session sets LockedHint), so an SSH
+// login of the same user must not reach it. shell-end stays relaxed: while a
+// support shell runs as the user, that shell is the other session, and the
+// person at the device must still be able to end it.
+var desktopSignInOps = []string{"sso-confirm", "pam-auth", "escrow"}
+
 func (d *desktopServer) handle(c *net.UnixConn) {
 	defer c.Close()
 	c.SetDeadline(time.Now().Add(5 * time.Second)) // for the request; extended below
@@ -404,7 +414,7 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 		return
 	}
 	c.SetDeadline(time.Now().Add(2 * time.Minute)) // cryptsetup with argon2 takes a few seconds
-	local, other := userSessions(uid)
+	local, other, present := userSessions(uid)
 	if !local {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed"})
 		return
@@ -417,7 +427,7 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 	// the active local session is checked per uid; a process of the same
 	// user in an SSH session may read status but not change anything and
 	// gets no journal lines
-	req.remote = remotePeer(cgroup, other)
+	req.remote = remoteRequest(cgroup, req.Op, other, present)
 	if slices.Contains(desktopChangingOps, req.Op) && req.remote {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed from a remote session, use the device itself"})
 		return
@@ -545,7 +555,9 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		}
 		d.mu.Unlock()
 		if recent {
-			return DesktopResponse{Error: "a check in was requested less than 30 seconds ago"}
+			// a check in is pending already, which is what the caller asked
+			// for: not an error, also when another user asked for it
+			return DesktopResponse{OK: true}
 		}
 		// a quick check in: commands and new declarations arrive at once (new
 		// declarations start a full cycle on their own), while any local user
@@ -646,17 +658,17 @@ func queueEscrow(k pendingKey) error {
 // (local), and whether it has a remote session or one without a seat other
 // than its systemd user manager (other: SSH, cron). logind reports every
 // seatless session as active, so the seat is what proves a person at the
-// device.
-func userSessions(uid uint32) (local, other bool) {
+// device. present: one of those seat sessions is not locked.
+func userSessions(uid uint32) (local, other, present bool) {
 	if uid == 0 {
-		return true, false
+		return true, false, false
 	}
 	sessCache.Lock()
 	defer sessCache.Unlock()
 	if e, ok := sessCache.m[uid]; ok && time.Since(e.at) < 2*time.Second {
-		return e.local, e.other
+		return e.local, e.other, e.present
 	}
-	local, other = readUserSessions(uid)
+	local, other, present = readUserSessions(uid)
 	if sessCache.m == nil {
 		sessCache.m = map[uint32]sessEntry{}
 	}
@@ -665,13 +677,13 @@ func userSessions(uid uint32) (local, other bool) {
 			delete(sessCache.m, u)
 		}
 	}
-	sessCache.m[uid] = sessEntry{local, other, time.Now()}
-	return local, other
+	sessCache.m[uid] = sessEntry{local, other, present, time.Now()}
+	return local, other, present
 }
 
 type sessEntry struct {
-	local, other bool
-	at           time.Time
+	local, other, present bool
+	at                    time.Time
 }
 
 // sessCache keeps userSessions for 2 seconds: a burst of socket requests
@@ -682,30 +694,31 @@ var sessCache struct {
 	m map[uint32]sessEntry
 }
 
-func readUserSessions(uid uint32) (local, other bool) {
+func readUserSessions(uid uint32) (local, other, present bool) {
 	if !hasCmd("loginctl") {
 		// no logind (OpenRC without elogind): the user must run something on
 		// a virtual console, which only someone at the device can. A process
 		// environment (DISPLAY) proves nothing: ssh -X or any user sets it.
-		return onVirtualConsole(uid), false
+		return onVirtualConsole(uid), false, false
 	}
 	out, err := sh("loginctl", "list-sessions", "--no-legend")
 	if err != nil {
-		return false, false
+		return false, false, false
 	}
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Fields(l)
 		if len(f) < 2 || f[1] != itoa(uid) || !sessionIDRe.MatchString(f[0]) {
 			continue
 		}
-		props, err := sh("loginctl", "show-session", f[0], "-p", "Active", "-p", "Remote", "-p", "Seat", "-p", "Class", "-p", "Service")
+		props, err := sh("loginctl", "show-session", f[0], "-p", "Active", "-p", "Remote", "-p", "Seat", "-p", "Class", "-p", "Service", "-p", "LockedHint")
 		if err != nil {
 			continue
 		}
 		l, o := sessionKind(props)
 		local, other = local || l, other || o
+		present = present || l && !strings.Contains(props, "LockedHint=yes")
 	}
-	return local, other
+	return local, other, present
 }
 
 // sessionKind classifies loginctl show-session output (Active, Remote,

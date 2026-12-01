@@ -41,7 +41,7 @@ func init() {
 		"mask_builtin": h("Built in masking", "Eingebaute Maskierung").d("Passwords, tokens, Authorization headers, private keys, credentials in URLs.", "Passwörter, Tokens, Authorization Header, private Schlüssel, Zugangsdaten in URLs.").
 			def(true).sec(flt[0], flt[1]),
 		"mask":             h("Mask", "Maskieren").d("Regular expressions; matched text becomes ***.", "Reguläre Ausdrücke; der Treffer wird zu ***.").sec(flt[0], flt[1]),
-		"lines_per_second": h("Lines per second", "Zeilen pro Sekunde").d("Average with bursts of ten seconds; default 20.", "Mittelwert mit Spitzen von zehn Sekunden; Standard 20.").rng(0, 1000).sec(lim[0], lim[1]),
+		"lines_per_second": h("Lines per second", "Zeilen pro Sekunde").d("Per source, with bursts of 30 seconds; default 20.", "Je Quelle, mit Spitzen von 30 Sekunden; Standard 20.").rng(0, 1000).sec(lim[0], lim[1]),
 		"mb_per_day":       h("MB per day", "MB pro Tag").d("Default 100.", "Standard 100.").rng(0, 10240).sec(lim[0], lim[1]),
 		"buffer_mb":        h("Offline buffer (MB)", "Offline Puffer (MB)").d("On disk while the server is not reachable; the oldest lines go first. Default 32.", "Auf der Platte, solange der Server nicht erreichbar ist; die ältesten Zeilen gehen zuerst. Standard 32.").rng(0, 1024).sec(lim[0], lim[1]),
 	}

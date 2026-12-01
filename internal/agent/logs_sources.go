@@ -418,6 +418,9 @@ func (c *logCollector) logFiles() []string {
 			if rotatedLog.MatchString(filepath.Base(m)) {
 				continue
 			}
+			if c.cfg.Journald && m == sudoLogFile {
+				continue // sudo logs every command to the journal too: shipped once (named explicitly, it ships)
+			}
 			if fi, err := os.Lstat(m); err != nil || !fi.Mode().IsRegular() {
 				continue // directories, links and devices are never read
 			}
