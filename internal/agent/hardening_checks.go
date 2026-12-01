@@ -1,0 +1,373 @@
+package agent
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// Hardening checks of the catalog. Most only report: their fix would touch
+// the PAM stack, mounts, the disk header or firmware, which the agent does
+// not change on its own.
+
+// ---- core dumps ----
+
+// coreHardLimit is the hard core limit pam_limits sets for every user:
+// limits.conf first, then limits.d in name order, the last line wins.
+func coreHardLimit(confs []string) string {
+	v := ""
+	for _, c := range confs {
+		for _, l := range strings.Split(c, "\n") {
+			f := strings.Fields(l)
+			if len(f) >= 4 && f[0] == "*" && (f[1] == "hard" || f[1] == "-") && f[2] == "core" {
+				v = f[3]
+			}
+		}
+	}
+	return v
+}
+
+// coreDumpGaps lists what besides fs.suid_dumpable lets core dumps through:
+// the hard limit and, under systemd, systemd-coredump storing them.
+func coreDumpGaps() []string {
+	confs := []string{readFile("/etc/security/limits.conf")}
+	files, _ := filepath.Glob("/etc/security/limits.d/*.conf")
+	slices.Sort(files)
+	for _, f := range files {
+		confs = append(confs, readFile(f))
+	}
+	var gaps []string
+	if coreHardLimit(confs) != "0" {
+		gaps = append(gaps, "hard core limit is not 0")
+	}
+	if systemd() {
+		dropins, _ := filepath.Glob("/etc/systemd/coredump.conf.d/*.conf")
+		slices.Sort(dropins)
+		storage := ""
+		for _, f := range append([]string{"/etc/systemd/coredump.conf"}, dropins...) {
+			if v := iniValue(readFile(f), "Coredump", "Storage"); v != "" {
+				storage = v
+			}
+		}
+		if storage != "none" {
+			gaps = append(gaps, "systemd-coredump stores core dumps (Storage is not none)")
+		}
+	}
+	return gaps
+}
+
+// ---- sudo ----
+
+const (
+	sudoLogFile       = "/var/log/sudo.log"
+	sudoLogrotateFile = "/etc/logrotate.d/limdm-sudo"
+	// delaycompress keeps the newest rotation readable for the log collector
+	sudoLogrotate = managedHeader + sudoLogFile + ` {
+    weekly
+    rotate 12
+    compress
+    delaycompress
+    missingok
+    notifempty
+    create 0600 root root
+}
+`
+)
+
+// sudoLogrotateMissing: the agent's sudo log has no rotation rule although
+// logrotate is installed.
+func sudoLogrotateMissing() bool {
+	return strings.Contains(readFile("/etc/sudoers.d/60-limdm"), sudoLogFile) && exists("/etc/logrotate.d") &&
+		readFile(sudoLogrotateFile) != sudoLogrotate
+}
+
+func writeSudoLogrotate() error {
+	if !exists("/etc/logrotate.d") {
+		return nil // no logrotate installed
+	}
+	_, err := writeIfChanged(sudoLogrotateFile, sudoLogrotate, 0o644)
+	return err
+}
+
+var (
+	sudoNoAuth   = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*!\s*authenticate\b`)
+	sudoNopasswd = regexp.MustCompile(`(?m)^[^#\n]*\bNOPASSWD\s*:`)
+	sudoTimeout  = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*\btimestamp_timeout\s*=\s*(-?\d+)`)
+)
+
+// localSudoers maps the sudoers files sudo reads to their content, without
+// the rules a policy declares (70-limdm-*): those are the allowed entries.
+func localSudoers() map[string]string {
+	m := map[string]string{"/etc/sudoers": readFile("/etc/sudoers")}
+	for _, f := range sudoersFiles() {
+		if !strings.HasPrefix(filepath.Base(f), "70-limdm-") {
+			m[f] = readFile(f)
+		}
+	}
+	return m
+}
+
+// sudoAuthIssues checks the sudoers files in the order sudo reads them:
+// /etc/sudoers, then the drop-ins by name.
+func sudoAuthIssues(files map[string]string) []string {
+	var bad []string
+	timeout := ""
+	for _, f := range sortedKeys(files) {
+		c := files[f]
+		if sudoNoAuth.MatchString(c) {
+			bad = append(bad, "!authenticate in "+f)
+		}
+		for _, m := range sudoTimeout.FindAllStringSubmatch(c, -1) {
+			timeout = m[1]
+		}
+	}
+	if n, err := strconv.Atoi(timeout); err == nil && (n < 0 || n > 15) {
+		bad = append(bad, "timestamp_timeout="+timeout+" (want 0 to 15)")
+	}
+	return bad
+}
+
+func runSudoAuth(a *Agent) (string, string) {
+	if !hasCmd("sudo") && !exists("/etc/sudoers") {
+		return na, "sudo not installed"
+	}
+	if bad := sudoAuthIssues(localSudoers()); len(bad) > 0 {
+		return fail, strings.Join(bad, ", ")
+	}
+	return pass, ""
+}
+
+func runSudoNopasswd(a *Agent) (string, string) {
+	if !hasCmd("sudo") && !exists("/etc/sudoers") {
+		return na, "sudo not installed"
+	}
+	files := localSudoers()
+	var bad []string
+	for _, f := range sortedKeys(files) {
+		if sudoNopasswd.MatchString(files[f]) {
+			bad = append(bad, f)
+		}
+	}
+	if len(bad) > 0 {
+		return fail, "NOPASSWD rules not declared by a policy: " + strings.Join(bad, ", ")
+	}
+	return pass, ""
+}
+
+// ---- PAM ----
+
+// pamLines are the active lines of a PAM file that use module.
+func pamLines(content, module string) []string {
+	var out []string
+	for _, l := range strings.Split(content, "\n") {
+		if t := strings.TrimSpace(l); t != "" && !strings.HasPrefix(t, "#") && slices.ContainsFunc(strings.Fields(t), func(f string) bool {
+			return f == module || strings.HasSuffix(f, "/"+module)
+		}) {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+// pamSharedStacks are the stacks every distribution includes for logins.
+var pamSharedStacks = []string{"/etc/pam.d/common-auth", "/etc/pam.d/common-password", "/etc/pam.d/system-auth",
+	"/etc/pam.d/password-auth", "/etc/pam.d/base-auth", "/etc/pam.d/base-password"}
+
+// runNullok reports only: removing nullok changes the login stack, an
+// account without a password is locked by accounts.empty_passwords.
+func runNullok(a *Agent) (string, string) {
+	var bad []string
+	for _, f := range pamSharedStacks {
+		for _, l := range pamLines(readFile(f), "pam_unix.so") {
+			if slices.Contains(strings.Fields(l), "nullok") {
+				bad = append(bad, f)
+				break
+			}
+		}
+	}
+	if len(bad) > 0 {
+		return fail, "pam_unix nullok in " + strings.Join(bad, ", ")
+	}
+	return pass, ""
+}
+
+// ---- mounts ----
+
+// tmpMountGaps checks /tmp and /dev/shm in a /proc/self/mounts listing.
+func tmpMountGaps(mounts string) []string {
+	opts := map[string]string{}
+	for _, l := range strings.Split(mounts, "\n") {
+		if f := strings.Fields(l); len(f) >= 4 {
+			opts[f[1]] = f[3] // the last mount on a path is the visible one
+		}
+	}
+	var gaps []string
+	for _, mnt := range []string{"/tmp", "/dev/shm"} {
+		o, ok := opts[mnt]
+		if !ok {
+			gaps = append(gaps, mnt+" is not a separate mount")
+			continue
+		}
+		var miss []string
+		for _, want := range []string{"nodev", "nosuid", "noexec"} {
+			if !slices.Contains(strings.Split(o, ","), want) {
+				miss = append(miss, want)
+			}
+		}
+		if len(miss) > 0 {
+			gaps = append(gaps, mnt+" without "+strings.Join(miss, ", "))
+		}
+	}
+	return gaps
+}
+
+func runTmpMounts(a *Agent) (string, string) {
+	if gaps := tmpMountGaps(readFile("/proc/self/mounts")); len(gaps) > 0 {
+		return fail, strings.Join(gaps, "; ")
+	}
+	return pass, ""
+}
+
+// ---- LUKS key derivation ----
+
+var (
+	luks1Header = regexp.MustCompile(`(?m)^Version:\s+1\s*$`)
+	pbkdf2Slot  = regexp.MustCompile(`(?m)^\s+PBKDF:\s+pbkdf2\b`)
+)
+
+// weakKDF names why a luksDump's key slots are not memory hard, "" when
+// every slot uses Argon2.
+func weakKDF(dump string) string {
+	switch {
+	case luks1Header.MatchString(dump):
+		return "LUKS1 (PBKDF2)"
+	case pbkdf2Slot.MatchString(dump):
+		return "PBKDF2 key slot"
+	}
+	return ""
+}
+
+func runDiskKDF(a *Agent) (string, string) {
+	vols := luksVolumes()
+	if len(vols) == 0 {
+		return na, "no LUKS volume"
+	}
+	var bad []string
+	for _, v := range vols {
+		out, err := sh("cryptsetup", "luksDump", v.Path)
+		if err != nil {
+			return fail, v.Path + ": luksDump failed"
+		}
+		if w := weakKDF(out); w != "" {
+			bad = append(bad, v.Path+" "+w)
+		}
+	}
+	if len(bad) > 0 {
+		return fail, strings.Join(bad, ", ") + "; convert with cryptsetup convert --type luks2 and luksConvertKey --pbkdf argon2id, unless GRUB unlocks an encrypted /boot (GRUB reads PBKDF2 only)"
+	}
+	return pass, "Argon2 on every key slot"
+}
+
+// ---- firmware ----
+
+var hsiLevel = regexp.MustCompile(`HSI:(\d)`)
+
+func runFirmwareHSI(a *Agent) (string, string) {
+	if !hasCmd("fwupdmgr") {
+		return na, "fwupd not installed"
+	}
+	out, _ := sh("fwupdmgr", "security")
+	m := hsiLevel.FindStringSubmatch(out)
+	if m == nil {
+		return na, "fwupd reports no Host Security ID (virtual machine or unsupported platform)"
+	}
+	if m[1] == "0" {
+		return fail, "HSI:0, the firmware lacks basic protections (fwupdmgr security lists them)"
+	}
+	return pass, "HSI:" + m[1]
+}
+
+// ---- SSH file permissions ----
+
+// sshModeOK: configuration readable by root only, private host keys at
+// most group readable (the ssh_keys group of Fedora).
+func sshModeOK(mode os.FileMode, key bool) bool {
+	if key {
+		return mode.Perm()&0o137 == 0
+	}
+	return mode.Perm()&0o077 == 0
+}
+
+func sshPermFiles() (conf, keys []string) {
+	conf, _ = filepath.Glob("/etc/ssh/sshd_config.d/*.conf")
+	conf = append([]string{"/etc/ssh/sshd_config"}, conf...)
+	keys, _ = filepath.Glob("/etc/ssh/ssh_host_*_key")
+	return
+}
+
+// sshPermProblem is why path is not protected, "" when it is or is absent.
+func sshPermProblem(path string, key bool) string {
+	st, err := os.Stat(path)
+	if err != nil {
+		return ""
+	}
+	if s, ok := st.Sys().(*syscall.Stat_t); ok && s.Uid != 0 {
+		return path + " not owned by root"
+	}
+	if !sshModeOK(st.Mode(), key) {
+		return fmt.Sprintf("%s mode %04o", path, st.Mode().Perm())
+	}
+	return ""
+}
+
+func runSSHPerms(a *Agent) (string, string) {
+	if sshdBinary() == "" {
+		return na, "no SSH server installed"
+	}
+	conf, keys := sshPermFiles()
+	var bad []string
+	for _, f := range conf {
+		if p := sshPermProblem(f, false); p != "" {
+			bad = append(bad, p)
+		}
+	}
+	for _, f := range keys {
+		if p := sshPermProblem(f, true); p != "" {
+			bad = append(bad, p)
+		}
+	}
+	if len(bad) > 0 {
+		return fail, strings.Join(bad, ", ")
+	}
+	return pass, ""
+}
+
+func fixSSHPerms(a *Agent) error {
+	conf, keys := sshPermFiles()
+	var errs []error
+	fix := func(f string, mask os.FileMode) {
+		st, err := os.Stat(f)
+		if err != nil {
+			return
+		}
+		if s, ok := st.Sys().(*syscall.Stat_t); ok && s.Uid != 0 {
+			errs = append(errs, os.Chown(f, 0, -1))
+		}
+		if st.Mode().Perm()&mask != 0 {
+			errs = append(errs, os.Chmod(f, st.Mode().Perm()&^mask))
+		}
+	}
+	for _, f := range conf {
+		fix(f, 0o077)
+	}
+	for _, f := range keys {
+		fix(f, 0o137)
+	}
+	return errors.Join(errs...)
+}

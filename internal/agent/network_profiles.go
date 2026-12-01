@@ -156,7 +156,38 @@ func (a *Agent) applyOpenVPN(vpns []api.NetworkProfile) error {
 		a.event("imported OpenVPN profile %s", p.Name)
 	}
 	_, err := syncManagedMode(netDir, "limdm-", ".ovpn", 0o600, desired)
-	return errors.Join(append(errs, err)...)
+	return errors.Join(append(errs, err, cleanOVPNCerts(ovpnCertDir, nmConnDir))...)
+}
+
+// ovpnCertDir is where the OpenVPN plugin writes the inline keys and
+// certificates of an imported .ovpn file: $HOME/.cert/nm-openvpn of the
+// agent (root), named after the import file (limdm-<name>.ovpn...). The
+// path keeps the SELinux label (home_cert_t) openvpn may read.
+var ovpnCertDir = "/root/.cert/nm-openvpn"
+
+// nmConnDir is nmDir, a variable for tests.
+var nmConnDir = nmDir
+
+// cleanOVPNCerts removes the files LiMDM imports left in certDir that no
+// connection references any more: those of removed profiles and those a
+// newer .ovpn no longer has.
+func cleanOVPNCerts(certDir, connDir string) error {
+	files, _ := filepath.Glob(filepath.Join(certDir, "limdm-*"))
+	if len(files) == 0 {
+		return nil
+	}
+	keyfiles, _ := filepath.Glob(filepath.Join(connDir, "*.nmconnection"))
+	var used strings.Builder
+	for _, k := range keyfiles {
+		used.WriteString(readFile(k))
+	}
+	var errs []error
+	for _, f := range files {
+		if !strings.Contains(used.String(), f) {
+			errs = append(errs, os.Remove(f))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // nmEnv holds what a keyfile references on this device.
@@ -369,9 +400,18 @@ func (a *Agent) ensureNetworkCert(ctx context.Context) {
 		a.log.Error("network certificate", "err", err)
 		return
 	}
+	// a failure that repeats every cycle is reported once until it changes
+	fail := func(format string, args ...any) {
+		if msg := fmt.Sprintf(format, args...); msg != a.netCertErr {
+			a.netCertErr = msg
+			a.event("%s", msg)
+		}
+	}
 	var resp api.EnrollResponse
-	if err := a.post(ctx, "/api/v1/network-cert", api.RenewRequest{CSR: csr}, &resp); err != nil {
-		a.event("network certificate request failed: %v", err)
+	// Confirm: the server revokes the old certificate once a check in
+	// reports the new serial, not when it issues the new one
+	if err := a.post(ctx, "/api/v1/network-cert", api.RenewRequest{CSR: csr, Confirm: true}, &resp); err != nil {
+		fail("network certificate request failed: %v", err)
 		return
 	}
 	blk, _ := pem.Decode(keyPEM)
@@ -386,21 +426,32 @@ func (a *Agent) ensureNetworkCert(ctx context.Context) {
 	pkcs8 := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
 	c, err := tls.X509KeyPair([]byte(resp.Cert), []byte(pkcs8))
 	if err != nil {
-		a.event("network certificate unusable: %v", err)
+		fail("network certificate unusable: %v", err)
 		return
 	}
-	if err := os.MkdirAll(netDir, 0o700); err != nil {
-		a.event("storing network certificate failed: %v", err)
+	if err := storeNetCert(netKeyFile, netCertFile, pkcs8, resp.Cert); err != nil {
+		fail("storing network certificate failed: %v", err)
 		return
 	}
-	if _, err := writeIfChanged(netKeyFile, pkcs8, 0o600); err != nil {
-		a.event("storing network certificate failed: %v", err)
-		return
-	}
-	if _, err := writeIfChanged(netCertFile, resp.Cert, 0o644); err != nil {
-		a.event("storing network certificate failed: %v", err)
-		return
-	}
-	a.renewNetNow = false
+	a.renewNetNow, a.netCertErr = false, ""
 	a.event("network certificate issued, valid until %s", c.Leaf.NotAfter.Format(time.DateOnly))
+}
+
+// storeNetCert writes the new key and certificate beside the old pair and
+// then renames both: a failed write leaves the old pair intact instead of a
+// new key next to the old certificate.
+func storeNetCert(keyFile, certFile, key, cert string) error {
+	if err := os.MkdirAll(filepath.Dir(keyFile), 0o700); err != nil {
+		return err
+	}
+	if _, err := writeIfChanged(keyFile+".new", key, 0o600); err != nil {
+		return err
+	}
+	if _, err := writeIfChanged(certFile+".new", cert, 0o644); err != nil {
+		return err
+	}
+	if err := os.Rename(keyFile+".new", keyFile); err != nil {
+		return err
+	}
+	return os.Rename(certFile+".new", certFile)
 }

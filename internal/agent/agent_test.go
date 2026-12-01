@@ -407,6 +407,34 @@ func TestDesktopServer(t *testing.T) {
 	if !d.allowAttempt(1001) {
 		t.Fatal("rate limit must be per user")
 	}
+	// a remote peer learns that the journal was withheld instead of an empty log
+	if r := d.serve(1000, DesktopRequest{Op: "info", Logs: true, remote: true}); !r.LogsWithheld || len(r.LogLines) != 0 {
+		t.Fatalf("remote log request: %+v", r)
+	}
+	if r := d.serve(0, DesktopRequest{Op: "info", Logs: true, remote: true}); r.LogsWithheld {
+		t.Fatal("root reads the journal anyway and gets it")
+	}
+	// the socket limits connections per uid
+	var dones []func()
+	for range desktopMaxUIDConns {
+		ok, done := d.connLimit(1000)
+		if !ok {
+			t.Fatal("connection refused below the limit")
+		}
+		dones = append(dones, done)
+	}
+	if ok, _ := d.connLimit(1000); ok {
+		t.Fatal("connection accepted above the per uid limit")
+	}
+	if ok, done := d.connLimit(1001); !ok {
+		t.Fatal("limit must be per uid")
+	} else {
+		done()
+	}
+	dones[0]()
+	if ok, _ := d.connLimit(1000); !ok {
+		t.Fatal("a closed connection must free its slot")
+	}
 }
 
 func TestDisableRepoContent(t *testing.T) {
@@ -426,6 +454,9 @@ func TestDisableRepoContent(t *testing.T) {
 
 func TestEnrollConfigErrors(t *testing.T) {
 	f := filepath.Join(t.TempDir(), "enroll.conf")
+	old := enrollOwner
+	t.Cleanup(func() { enrollOwner = old })
+	enrollOwner = uint32(os.Getuid())
 	os.WriteFile(f, []byte("# c\nserver = \"https://mdm.example.com:8444\"\nfingerprint = 'ab'\n"), 0o600)
 	if err := EnrollFromConfig(f); err == nil || !strings.Contains(err.Error(), "token is missing") {
 		t.Fatalf("want missing token, got %v", err)
@@ -534,6 +565,11 @@ func TestSessionKind(t *testing.T) {
 		{"Active=yes\nRemote=no\nSeat=\nClass=manager\n", false, false},   // systemd 256 user manager
 		{"Active=yes\nRemote=no\nSeat=\nClass=background\n", false, true}, // cron
 		{"Active=yes\nRemote=yes\nSeat=\nClass=user\n", false, true},      // ssh
+		// runuser sessions only root opens (the support shell, notifications)
+		{"Active=yes\nRemote=no\nSeat=\nClass=background\nService=runuser-l\n", false, false},
+		{"Active=yes\nRemote=no\nSeat=\nClass=background\nService=runuser\n", false, false},
+		{"Active=yes\nRemote=yes\nSeat=\nClass=user\nService=runuser-l\n", false, true},
+		{"Active=yes\nRemote=no\nSeat=\nClass=background\nService=crond\n", false, true},
 	} {
 		if l, o := sessionKind(c.props); l != c.local || o != c.other {
 			t.Errorf("%q: got %v %v", c.props, l, o)
@@ -599,7 +635,7 @@ func TestParseFlatpak(t *testing.T) {
 }
 
 func TestDesktopInfoAndSync(t *testing.T) {
-	a := &Agent{kick: make(chan struct{}, 1)}
+	a := &Agent{kick: make(chan struct{}, 1), quick: make(chan struct{}, 1)}
 	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
 	d.info.Store(&desktopInfo{Company: "ACME", Status: DesktopStatus{Version: "1.0", Failing: []string{"Firewall"}}})
 	info := d.serve(1000, DesktopRequest{Op: "info"})
@@ -615,7 +651,7 @@ func TestDesktopInfoAndSync(t *testing.T) {
 	if !slices.Contains(desktopChangingOps, "shell-end") {
 		t.Fatal("shell-end must be refused from remote sessions")
 	}
-	if r := d.serve(1000, DesktopRequest{Op: "sync"}); !r.OK || len(a.kick) != 1 {
+	if r := d.serve(1000, DesktopRequest{Op: "sync"}); !r.OK || len(a.quick) != 1 || len(a.kick) != 0 { // a quick check in, no full cycle
 		t.Fatalf("sync: %+v", r)
 	}
 	if r := d.serve(1000, DesktopRequest{Op: "sync"}); r.OK || r.Error == "" {
@@ -690,9 +726,25 @@ func TestCertInfo(t *testing.T) {
 		NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
 	der, _ := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
 	p := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
-	info := certInfo([]api.Certificate{{Name: "corp", PEM: p}, {Name: "broken", PEM: "nope"}})
-	if len(info) != 1 || info[0].Subject != "CN=Corp Root" || len(info[0].SHA256) != 64 {
+	info := certInfoIn([]api.Certificate{{Name: "corp", PEM: p}, {Name: "broken", PEM: "nope"}}, "", "")
+	if len(info) != 1 || info[0].Subject != "CN=Corp Root" || len(info[0].SHA256) != 64 || info[0].Status != "" {
 		t.Fatalf("cert info: %+v", info)
+	}
+	// read from the anchors directory: installed, missing and a local anchor
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "limdm-corp.crt"), []byte(p), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "mitm.crt"), der, 0o644); err != nil { // DER
+		t.Fatal(err)
+	}
+	info = certInfoIn([]api.Certificate{{Name: "corp", PEM: p}, {Name: "gone", PEM: p}}, dir, ".crt")
+	got := map[string]string{}
+	for _, c := range info {
+		got[c.Name] = c.Status
+	}
+	if len(info) != 3 || got["corp"] != "installed" || got["gone"] != "missing" || got["mitm.crt"] != "unmanaged" {
+		t.Fatalf("anchors: %+v", got)
 	}
 }
 

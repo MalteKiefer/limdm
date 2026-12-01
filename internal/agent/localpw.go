@@ -331,6 +331,9 @@ func (a *Agent) syncSSODeny(users []string) {
 // enforceOffline locks the device after offline_lock_hours without server
 // contact and unlocks it once a check in succeeds.
 func (a *Agent) enforceOffline(contact bool) {
+	if a.state.Retired && !contact {
+		return // no server will ever answer a retired device: never lock it
+	}
 	now := time.Now().UTC().Round(0)
 	back := clockBehind(now, a.state.LastContact, a.state.ClockSeen)
 	if contact || a.state.LastContact.IsZero() {

@@ -167,10 +167,15 @@ func (s *Server) networkCert(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// a device uses one certificate: the new one supersedes the older ones,
-	// so a CA rotation can finish and the agent sees no renewal request
-	if err := revokeNetworkCerts(ctx, tx, id, "superseded"); err != nil {
-		s.failAPI(w, err)
-		return
+	// so a CA rotation can finish and the agent sees no renewal request.
+	// Agents that confirm report the serial they stored at the next check in
+	// (confirmNetworkCert); until then the certificate in use stays valid,
+	// a lost answer or a failed store never cuts the device off 802.1X.
+	if !req.Confirm {
+		if err := revokeNetworkCerts(ctx, tx, id, "superseded"); err != nil {
+			s.failAPI(w, err)
+			return
+		}
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO network_certs(serial, device_id, subject, sans, not_before, not_after, ca) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
 		row.Serial, id, row.Subject, row.SANs, row.NotBefore, row.NotAfter, s.keyStates()[kindNetCA].Active); err != nil {
@@ -192,6 +197,19 @@ func (s *Server) networkCert(w http.ResponseWriter, r *http.Request) {
 func revokeNetworkCerts(ctx context.Context, tx pgx.Tx, deviceID, reason string) error {
 	_, err := tx.Exec(ctx, `UPDATE network_certs SET revoked_at=now(), revoke_reason=$2
 		WHERE device_id=$1 AND revoked_at IS NULL AND not_after > now()`, deviceID, reason)
+	return err
+}
+
+// confirmNetworkCert revokes the device's other valid network certificates
+// once it reports that it stored serial, a valid certificate of its own.
+func confirmNetworkCert(ctx context.Context, tx pgx.Tx, deviceID, serial string) error {
+	if serial == "" {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `UPDATE network_certs SET revoked_at=now(), revoke_reason='superseded'
+		WHERE device_id=$1 AND serial<>$2 AND revoked_at IS NULL AND not_after > now()
+		AND EXISTS (SELECT 1 FROM network_certs WHERE device_id=$1 AND serial=$2 AND revoked_at IS NULL AND not_after > now())`,
+		deviceID, strings.ToLower(serial))
 	return err
 }
 

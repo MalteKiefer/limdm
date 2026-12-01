@@ -22,8 +22,19 @@ func TestRequestDecisions(t *testing.T) {
 		t.Fatal("no old catalog, no decisions")
 	}
 	now := time.Now()
-	if requestPolling(0, now) || !requestPolling(now.Add(-time.Hour).Unix(), now) || requestPolling(now.Add(-25*time.Hour).Unix(), now) {
-		t.Fatal("fast polling only while a request is open, for at most a day")
+	for _, c := range []struct {
+		since int64
+		want  bool
+	}{
+		{0, false},
+		{now.Add(-time.Minute).Unix(), true},
+		{now.Add(-59 * time.Minute).Unix(), true},
+		{now.Add(-61 * time.Minute).Unix(), false}, // fast polling for at most an hour
+		{now.Add(-25 * time.Hour).Unix(), false},
+	} {
+		if got := requestPolling(c.since, now); got != c.want {
+			t.Fatalf("requestPolling(%d) = %v, want %v", c.since, got, c.want)
+		}
 	}
 }
 

@@ -388,9 +388,16 @@ func certificates(args []string) error {
 		return nil
 	}
 	w := table()
-	fmt.Fprintln(w, tr("NAME\tSUBJECT\tVALID UNTIL\tSHA-256"))
+	fmt.Fprintln(w, tr("NAME\tSTATUS\tSUBJECT\tVALID UNTIL\tSHA-256"))
 	for _, c := range resp.Certs {
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", c.Name, c.Subject, c.NotAfter.Local().Format("2006-01-02"), c.SHA256)
+		status := "-"
+		switch c.Status {
+		case "installed":
+			status = tr("installed")
+		case "missing":
+			status = tr("missing from the trust store")
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", c.Name, status, c.Subject, c.NotAfter.Local().Format("2006-01-02"), c.SHA256)
 	}
 	return w.Flush()
 }
@@ -405,6 +412,9 @@ func logLines(args []string) error {
 	resp, err := call(agent.DesktopRequest{Op: "info", Logs: true})
 	if err != nil {
 		return err
+	}
+	if resp.LogsWithheld {
+		return errors.New(tr("the agent log is only shown at the device itself; over SSH use: sudo journalctl -u limdm-agent"))
 	}
 	lines := resp.LogLines
 	if *n > 0 && len(lines) > *n {

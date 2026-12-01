@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -394,7 +395,11 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 				switch {
 				case !ok:
 					if _, err := flatpakCmd(nil, 5*time.Minute, "remote-add", "--if-not-exists", name, m.URL); err != nil {
-						a.event("adding Flatpak remote %s failed: %v", name, err)
+						// flatpak keeps a remote whose key check failed: unusable, it breaks
+						// remote-ls for every remote and would hide the failure from the
+						// next cycles. Without it the next cycle tries and reports again.
+						_, _ = flatpakCmd(nil, time.Minute, "remote-delete", "--force", name)
+						a.problem(api.TypePackages, "adding Flatpak remote %s failed: %v", name, err)
 					} else {
 						a.event("added Flatpak remote %s", name)
 						present[name] = api.FlatpakRemoteInfo{Name: name}
@@ -440,12 +445,48 @@ func setRemoteFilter(inst *api.Account, c *api.Catalog, name string, m api.Catal
 	if c.RestrictFlathub && m.CatalogOnly && m.State == "allowed" {
 		// declared installs (com.limdm.flatpak) pass the filter too
 		ids := slices.Concat(c.Flatpaks(name), declared)
-		if _, err := writeIfChanged(file, flathubFilterContent(ids), 0o644); err == nil {
+		// remote-modify rewrites the repository config and logs a line each
+		// time: only when the filter changed or the remote does not use it
+		if changed, err := writeIfChanged(file, flathubFilterContent(ids), 0o644); err == nil &&
+			(changed || remoteFilter(flatpakRepoConfig(inst), name) != file) {
 			_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--filter="+file, name)
 		}
 	} else if exists(file) {
 		_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--no-filter", name)
 	}
+}
+
+// flatpakRepoConfig reads the repository config of the system
+// installation (inst nil) or of a user's installation; the user owns that
+// path, so a link out of the home is not followed.
+func flatpakRepoConfig(inst *api.Account) string {
+	if inst == nil {
+		return readFile("/var/lib/flatpak/repo/config")
+	}
+	f, err := os.OpenInRoot(inst.Home, ".local/share/flatpak/repo/config")
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, _ := io.ReadAll(io.LimitReader(f, 1<<20))
+	return string(b)
+}
+
+// remoteFilter is the xa.filter of remote name in an OSTree repository
+// config ("" when unset or unreadable).
+func remoteFilter(config, name string) string {
+	in := false
+	for _, line := range strings.Split(config, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			in = line == `[remote "`+name+`"]`
+			continue
+		}
+		if k, v, ok := strings.Cut(line, "="); in && ok && strings.TrimSpace(k) == "xa.filter" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
 }
 
 // declaredFlatpaks are the apps com.limdm.flatpak installs.
@@ -514,7 +555,8 @@ polkit.addRule(function(action, subject) {
         "org.freedesktop.Flatpak.runtime-uninstall",
         "org.freedesktop.Flatpak.modify-repo",
         "org.freedesktop.Flatpak.configure-remote",
-        "org.freedesktop.Flatpak.configure"
+        "org.freedesktop.Flatpak.configure",
+        "org.manjaro.pamac.commit"
     ];
     if (denied.indexOf(action.id) >= 0 && subject.user != "root") {
         return polkit.Result.NO;
@@ -522,8 +564,18 @@ polkit.addRule(function(action, subject) {
 });
 `
 
-// applyStoreLock makes GNOME Software and KDE Discover read only.
+// applyStoreLock makes GNOME Software, KDE Discover and Manjaro's pamac
+// read only, and switches off pamac's AUR builds while the lock is on.
 func (a *Agent) applyStoreLock(on bool) {
+	if b, err := os.ReadFile(pamacConf); err == nil {
+		if next := pamacAUR(string(b), on); next != string(b) {
+			if _, err := writeIfChanged(pamacConf, next, 0o644); err != nil {
+				a.event("store lock: %v", err)
+			} else {
+				a.event("pamac AUR builds off: %v", on)
+			}
+		}
+	}
 	content, pkla := "", ""
 	if on {
 		content = storeLockRule
@@ -546,11 +598,35 @@ func (a *Agent) applyStoreLock(on bool) {
 	}
 }
 
+// pamacConf is the configuration of pamac, Manjaro's software store.
+const pamacConf = "/etc/pamac.conf"
+
+// pamacAUROff marks the AUR options the store lock commented out, so that
+// lifting the lock restores exactly those and nothing an admin set.
+const pamacAUROff = " # LiMDM store lock"
+
+// pamacAUR comments out EnableAUR and CheckAURUpdates while the store is
+// locked (AUR packages are built from unsigned user recipes) and restores
+// them when the lock is lifted.
+func pamacAUR(conf string, lock bool) string {
+	lines := strings.Split(conf, "\n")
+	for i, l := range lines {
+		t := strings.TrimSpace(l)
+		switch {
+		case lock && (t == "EnableAUR" || t == "CheckAURUpdates"):
+			lines[i] = "#" + t + pamacAUROff
+		case !lock && strings.HasPrefix(t, "#") && strings.HasSuffix(t, pamacAUROff):
+			lines[i] = strings.TrimSuffix(strings.TrimPrefix(t, "#"), pamacAUROff)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
 // storeLockPkla is storeLockRule for polkit 0.105. It cannot exempt root;
 // the agent runs package managers and flatpak as root directly, without
 // polkit.
 func storeLockPkla() string {
-	actions := regexp.MustCompile(`"(org\.freedesktop\.[A-Za-z.-]+)"`).FindAllStringSubmatch(storeLockRule, -1)
+	actions := regexp.MustCompile(`"(org\.(?:freedesktop|manjaro)\.[A-Za-z.-]+)"`).FindAllStringSubmatch(storeLockRule, -1)
 	var ids []string
 	for _, m := range actions {
 		ids = append(ids, m[1])

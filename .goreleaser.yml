@@ -92,6 +92,17 @@ nfpms:
         dst: /usr/lib/limdm/limdm-watchdog.sh
         file_info:
           mode: 0o755
+      # pacman ignores pre_remove's exit code: a hook enforces the console release
+      - src: packaging/limdm-agent-remove.hook
+        dst: /usr/share/libalpm/hooks/limdm-agent-remove.hook
+        packager: archlinux
+        file_info:
+          mode: 0o644
+      - src: packaging/limdm-check-release.sh
+        dst: /usr/lib/limdm/limdm-check-release.sh
+        packager: archlinux
+        file_info:
+          mode: 0o755
       - src: packaging/limdm-agent.openrc
         dst: /etc/init.d/limdm-agent
         packager: apk

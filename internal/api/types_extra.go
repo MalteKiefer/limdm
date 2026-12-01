@@ -117,9 +117,14 @@ type Certificate struct {
 	PEM  string `json:"pem"`
 }
 
-// CertInfo describes a CA certificate LiMDM installed on a device.
+// CertInfo describes a CA certificate LiMDM installed on a device, or one
+// added locally next to them.
 type CertInfo struct {
-	Name      string    `json:"name"`
+	Name string `json:"name"`
+	// Status is read from the device: installed (the anchor file holds the
+	// declared certificate), missing (it does not), unmanaged (a local
+	// anchor LiMDM did not write). Empty from agents before it.
+	Status    string    `json:"status,omitempty"`
 	Subject   string    `json:"subject"`
 	Issuer    string    `json:"issuer"`
 	NotBefore time.Time `json:"not_before"`
@@ -411,8 +416,10 @@ func (d Declaration) applyExtra(p *Policy) (bool, error) {
 			return true, err
 		}
 		for _, c := range v.Certificates {
-			b, _ := pem.Decode([]byte(c.PEM))
-			if !nameRe.MatchString(c.Name) || b == nil || b.Type != "CERTIFICATE" {
+			// exactly one certificate: the agent installs only this block, and
+			// a second one would be trusted without being shown or checked
+			b, rest := pem.Decode([]byte(c.PEM))
+			if !nameRe.MatchString(c.Name) || b == nil || b.Type != "CERTIFICATE" || strings.TrimSpace(string(rest)) != "" {
 				bad("certificate %q: name and one PEM certificate are required", c.Name)
 				continue
 			}

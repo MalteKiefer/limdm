@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"os"
@@ -324,15 +325,28 @@ func (a *Agent) applyCertificates(certs []api.Certificate) error {
 	desired := map[string]string{}
 	dir, ext, update := a.host.caAnchors()
 	for _, c := range certs {
-		desired["limdm-"+c.Name+ext] = strings.TrimSpace(c.PEM) + "\n"
+		// only the validated certificate, encoded again: text around or
+		// after it never reaches the trust store
+		if b, _ := pem.Decode([]byte(c.PEM)); b != nil && b.Type == "CERTIFICATE" {
+			desired["limdm-"+c.Name+ext] = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: b.Bytes}))
+		}
 	}
 	changed, err := syncManaged(dir, "limdm-", ext, desired)
-	if err != nil || !changed {
+	if err != nil {
 		return err
+	}
+	// a failed rebuild is tried again every cycle until it succeeds: the
+	// anchors are written already, so nothing else would change
+	if changed {
+		a.state.CATrustStale = true
+	}
+	if !a.state.CATrustStale {
+		return nil
 	}
 	if _, err := sh(update); err != nil {
 		return err
 	}
+	a.state.CATrustStale = false
 	a.event("trusted CA certificates updated (%d managed)", len(certs))
 	return nil
 }
@@ -427,25 +441,77 @@ func applyBanner(b *api.Banner) error {
 	return errors.Join(errs...)
 }
 
+var (
+	resolvedDNSConf = "/etc/systemd/resolved.conf.d/60-limdm.conf"
+	nmDNSConf       = "/etc/NetworkManager/conf.d/60-limdm-dns.conf"
+)
+
+// resolvedInUse reports whether the system resolver is systemd-resolved:
+// /etc/resolv.conf points at its stub (or lists it), so a resolved.conf
+// drop in reaches every program. Otherwise NetworkManager or another tool
+// writes resolv.conf itself and the drop in has no effect.
+func resolvedInUse() bool {
+	if !unitActive("systemd-resolved") {
+		return false
+	}
+	if t, err := os.Readlink(resolvConf); err == nil && strings.Contains(t, "/run/systemd/resolve/") {
+		return true
+	}
+	for _, l := range strings.Split(readFile(resolvConf), "\n") {
+		if f := strings.Fields(l); len(f) == 2 && f[0] == "nameserver" && (f[1] == "127.0.0.53" || f[1] == "127.0.0.54") {
+			return true
+		}
+	}
+	return false
+}
+
+// dnsFiles renders the declaration for systemd-resolved and for
+// NetworkManager's global DNS (resolv.conf written by NetworkManager, the
+// default of Arch, Manjaro and many desktops). The global DNS of
+// NetworkManager replaces the servers of every connection, VPNs included.
+func dnsFiles(d *api.DNS) (resolved, nm string) {
+	sec := "allow-downgrade"
+	if d.DNSSEC {
+		sec = "yes"
+	}
+	resolved = managedHeader + "[Resolve]\nDNS=" + strings.Join(d.Servers, " ") + "\nDomains=" + strings.Join(d.Domains, " ") + "\nDNSSEC=" + sec + "\n"
+	nm = managedHeader + "[global-dns]\n"
+	if len(d.Domains) > 0 {
+		nm += "searches=" + strings.Join(d.Domains, ",") + "\n"
+	}
+	nm += "\n[global-dns-domain-*]\nservers=" + strings.Join(d.Servers, ",") + "\n"
+	return resolved, nm
+}
+
 func applyDNS(d *api.DNS) error {
-	const f = "/etc/systemd/resolved.conf.d/60-limdm.conf"
-	content := ""
+	resolved, nm := "", ""
 	if d != nil {
-		if !unitActive("systemd-resolved") {
-			return errors.New("systemd-resolved is not active")
+		r, n := dnsFiles(d)
+		switch {
+		case resolvedInUse():
+			resolved = r
+		case unitActive("NetworkManager"):
+			if d.DNSSEC {
+				return errors.New("DNSSEC needs systemd-resolved as the system resolver; NetworkManager writes /etc/resolv.conf here")
+			}
+			nm = n
+		default:
+			return errors.New("neither systemd-resolved (with /etc/resolv.conf on its stub) nor NetworkManager manages DNS")
 		}
-		sec := "allow-downgrade"
-		if d.DNSSEC {
-			sec = "yes"
-		}
-		content = managedHeader + "[Resolve]\nDNS=" + strings.Join(d.Servers, " ") + "\nDomains=" + strings.Join(d.Domains, " ") + "\nDNSSEC=" + sec + "\n"
 	}
-	changed, err := writeOrRemove(f, content, 0o644)
-	if err != nil || !changed {
-		return err
+	var errs []error
+	if changed, err := writeOrRemove(resolvedDNSConf, resolved, 0o644); err != nil {
+		errs = append(errs, err)
+	} else if changed {
+		errs = append(errs, svc("try-restart", "systemd-resolved"))
 	}
-	err = svc("try-restart", "systemd-resolved")
-	return err
+	if changed, err := writeOrRemove(nmDNSConf, nm, 0o644); err != nil {
+		errs = append(errs, err)
+	} else if changed && hasCmd("nmcli") {
+		_, err := sh("nmcli", "general", "reload") // rereads the configuration and rewrites resolv.conf
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 func applyNTP(n *api.NTP) error {

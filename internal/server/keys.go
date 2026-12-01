@@ -370,6 +370,11 @@ func sha256Hex(b []byte) string {
 func (s *Server) keyCheckin(ctx context.Context, tx pgx.Tx, id string, r *http.Request, req api.CheckinRequest, resp *api.CheckinResponse) error {
 	st := s.keyStates()
 	resp.CommandKey, resp.CommandKeyRollover = pubHex(s.cmdKey), s.kr.rollover
+	// before the renewal question below: a confirmed new certificate ends
+	// the old one, and with it the rotation's renewal request
+	if err := confirmNetworkCert(ctx, tx, id, req.NetCertSerial); err != nil {
+		return err
+	}
 	if s.ca == nil {
 		return nil // tests without a CA
 	}

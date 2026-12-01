@@ -16,7 +16,7 @@ import (
 func TestFirewallInventoryReadOnly(t *testing.T) {
 	readOnly := []string{
 		"firewall-cmd --state", "firewall-cmd --get-default-zone", "firewall-cmd --permanent --list-all-zones",
-		"firewall-cmd --permanent --list-all-policies", "ufw status verbose", "ufw show added",
+		"firewall-cmd --permanent --list-all-policies", "firewall-cmd --list-all-zones", "firewall-cmd --list-all-policies", "ufw status verbose", "ufw show added",
 		"nft -j list ruleset", "nft -a list ruleset", "iptables-save", "ip6tables-save",
 	}
 	for _, firewalld := range []bool{true, false} {

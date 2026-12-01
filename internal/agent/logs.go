@@ -79,10 +79,12 @@ type maskRule struct {
 	repl string
 }
 
-// builtinMasks hide credentials that commonly end up in logs.
+// builtinMasks hide credentials that commonly end up in logs; redact adds
+// the rules of the diagnostics bundle. pwd only in lower case: sudo's
+// PWD=/path is the working directory, not a password.
 var builtinMasks = []maskRule{
 	{regexp.MustCompile(`(?i)(authorization\s*[:=]\s*)((?:bearer|basic|negotiate|token|digest)\s+)?[^\s,;"']+`), "${1}${2}***"},
-	{regexp.MustCompile(`(?i)((?:password|passwd|pwd|passphrase|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}***"},
+	{regexp.MustCompile(`(?i)((?:password|passwd|(?-i:pwd)|passphrase|secret|token|api[_-]?key|apikey|access[_-]?key|secret[_-]?key|client[_-]?secret|private[_-]?key)["']?\s*[:=]\s*["']?)[^\s"',;&]+`), "${1}***"},
 	{regexp.MustCompile(`(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)`), "***"},
 	{regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}`), "***"}, // JWT
 	{regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`), "***"},                                // AWS access key ID
@@ -141,6 +143,9 @@ func (c *logCollector) configure(cfg api.Logging) error {
 func (c *logCollector) maskText(s string) string {
 	for _, m := range c.mask {
 		s = m.re.ReplaceAllString(s, m.repl)
+	}
+	if c.cfg.MaskBuiltinOn() {
+		s = redactAs(s, "***")
 	}
 	return s
 }
@@ -424,7 +429,7 @@ func (a *Agent) logLoop(ctx context.Context) {
 		}
 		wait = logEvery
 		cfg := a.policy().Extra.Logging
-		if cfg == nil || !cfg.Enabled {
+		if cfg == nil || !cfg.Enabled || a.retired.Load() {
 			c.reset()
 			continue
 		}
@@ -436,7 +441,9 @@ func (a *Agent) logLoop(ctx context.Context) {
 			a.log.Warn("log collection", "err", err)
 			continue
 		}
-		c.collect()
+		if err := c.collect(); err != nil {
+			a.log.Warn("log collection", "err", err)
+		}
 		if err := c.save(); err != nil {
 			a.log.Warn("log collection state", "err", err)
 		}
@@ -459,11 +466,19 @@ func (a *Agent) logLoop(ctx context.Context) {
 	}
 }
 
-// collect reads every enabled source once.
-func (c *logCollector) collect() {
+// collect reads every enabled source once. It returns an error when the
+// journal cursor was rejected and collection restarts at the newest entry.
+func (c *logCollector) collect() error {
+	var reset error
 	_, _, _, prio := c.cfg.Limits()
 	if c.cfg.Journald {
 		lines, cur, err := readJournal(c.st.Journal, c.cfg.Units, prio)
+		if err != nil && c.st.Journal != "" && strings.Contains(err.Error(), "cursor") {
+			// a cursor journalctl cannot seek to would stall journald
+			// shipping for good: restart at the newest entry
+			reset = fmt.Errorf("journal cursor rejected, restarting at the newest entry: %w", err)
+			c.st.Journal = ""
+		}
 		if err == nil {
 			lines = slices.DeleteFunc(lines, func(l api.LogLine) bool { return ownLine(l) || matchAny(c.cfg.ExcludeUnits, l.Unit) })
 			if c.add(lines) == nil {
@@ -477,12 +492,18 @@ func (c *logCollector) collect() {
 	if len(c.cfg.Files) > 0 {
 		c.collectFiles()
 	}
+	return reset
 }
 
 // ownLine reports lines of LiMDM itself, which are never shipped: the
-// agent must not ship the lines its own shipping writes.
+// agent must not ship the lines its own shipping writes. A journal line
+// counts only when root wrote it (the trusted _UID): any user can tag a
+// line limdm-agent with logger and would hide it from shipping.
 func ownLine(l api.LogLine) bool {
-	return strings.HasPrefix(l.Unit, "limdm") || l.Fields["SYSLOG_IDENTIFIER"] == "limdm-agent" || strings.HasPrefix(l.Unit, "/var/log/limdm")
+	if l.Source == api.LogSourceJournald {
+		return l.Fields["_UID"] == "0" && (strings.HasPrefix(l.Unit, "limdm") || l.Fields["SYSLOG_IDENTIFIER"] == "limdm-agent")
+	}
+	return strings.HasPrefix(l.Unit, "limdm") || strings.HasPrefix(l.Unit, "/var/log/limdm")
 }
 
 func matchAny(patterns []string, name string) bool {

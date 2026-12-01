@@ -614,8 +614,9 @@ func TestIntegration(t *testing.T) {
 	if code, _ := ui("POST", "/api/v1/devices/"+er.DeviceID+"/retire", "", adminSess); code != http.StatusOK {
 		t.Fatalf("retire: %d", code)
 	}
-	if code := call(dev2, "/api/v1/checkin", api.CheckinRequest{}, nil); code != http.StatusForbidden {
-		t.Fatalf("retired device still accepted: %d", code)
+	// 410 Gone: the agent releases its management (agent retire)
+	if code := call(dev2, "/api/v1/checkin", api.CheckinRequest{}, nil); code != http.StatusGone {
+		t.Fatalf("retired device not answered with 410: %d", code)
 	}
 
 	// ---- local admin with password and TOTP ----
@@ -933,6 +934,15 @@ func TestIntegration(t *testing.T) {
 	}
 	if _, err := db.Exec(ctx, `UPDATE tenants SET require_tpm=false WHERE id=1`); err != nil {
 		t.Fatal(err)
+	}
+	// the pinned attestation key binds the device whatever require_tpm says:
+	// a renewal without evidence is refused and the device stays bound
+	_, plainCSR := newIdentity()
+	if code := call(clientFor(tkey, round.Cert), "/api/v1/renew", api.RenewRequest{CSR: plainCSR}, nil); code != http.StatusForbidden {
+		t.Fatalf("renewal of a TPM bound device without evidence: %d", code)
+	}
+	if err := db.QueryRow(ctx, `SELECT tpm_bound FROM devices WHERE id=$1`, round.DeviceID).Scan(&bound); err != nil || !bound {
+		t.Fatalf("device lost its TPM binding: %v", err)
 	}
 
 	// audit log is append only and chained

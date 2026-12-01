@@ -278,3 +278,44 @@ func TestCVEDerivativeMatch(t *testing.T) {
 		t.Fatalf("vulnerability: %d %s", code, body)
 	}
 }
+
+func TestSameKernelSeries(t *testing.T) {
+	for _, c := range []struct {
+		a, b string
+		want bool
+	}{
+		{"6.12.4-1", "6.12.2.arch1-1", true},
+		{"7.3-1", "7.3.1.arch1-1", true},
+		{"6.6.90-1", "6.12.2.arch1-1", false},
+		{"6.1.2-1", "6.12.2.arch1-1", false},
+		{"", "6.12.2.arch1-1", false},
+	} {
+		if got := sameKernelSeries(c.a, c.b); got != c.want {
+			t.Errorf("%q %q: %v", c.a, c.b, got)
+		}
+	}
+}
+
+// TestCVEManjaroKernel: Manjaro's per series kernels match the Arch
+// tracker's linux and linux-lts of the same series only.
+func TestCVEManjaroKernel(t *testing.T) {
+	s, db, _ := dashServer(t)
+	ctx := context.Background()
+	if _, err := db.Exec(ctx, `UPDATE devices SET inventory='{}';
+		UPDATE devices SET inventory='{"os_id":"manjaro","os_like":"arch"}' WHERE id='d1';
+		INSERT INTO cve_fixes(distro, release, package, cve, fixed, severity) VALUES
+			('arch', 'rolling', 'linux', 'CVE-2026-0001', '6.12.5.arch1-1', 'high'),
+			('arch', 'rolling', 'linux-lts', 'CVE-2026-0002', '6.6.80-1', 'high');
+		INSERT INTO device_packages(device_id, name, version, arch, source) VALUES
+			('d1', 'linux612', '6.12.4-1', 'x86_64', ''), ('d1', 'linux66', '6.6.90-1', 'x86_64', ''),
+			('d1', 'linux73', '7.3.4-3', 'x86_64', '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.matchAllCVEs(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var got string
+	if err := db.QueryRow(ctx, `SELECT coalesce(string_agg(package || ' ' || cve, ',' ORDER BY package), '') FROM device_cves WHERE device_id='d1'`).Scan(&got); err != nil || got != "linux612 CVE-2026-0001" {
+		t.Fatalf("matches: %q %v", got, err)
+	}
+}

@@ -4,6 +4,93 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.31.0 (2026-12-01)
+
+This release fixes the findings of a live audit of the agent on a Manjaro GNOME device (enrollment and check in, software, hardening and compliance, network, remote management, inventory and logs, packaging and lifecycle). Every finding was confirmed by an independent review before it was fixed. Sign in (PAM and SSO) was not part of this audit.
+
+### Security
+- Arch and Manjaro: the pending update check no longer writes as root into a predictable /tmp directory that a local user could take over.
+- The firewall inventory now shows firewalld rules that exist only at runtime, for example ports opened without --permanent, and the remove list can delete them.
+- Inline OpenVPN keys and certificates of removed or changed LiMDM profiles are deleted from root's certificate directory.
+- Releasing or uninstalling the agent now removes the CA certificates, dconf settings and locks LiMDM pushed and ends an active device lock, so no trust anchor or restriction outlives management.
+- The watchdog detects a frozen (systemctl freeze) or stopped (SIGSTOP) agent, resumes it and reports a tamper event, and reports drop ins or unit files that override the agent unit.
+
+### Added
+- The agent keeps a backup of its state file and restores the pinned command key, replay protection and executed commands from it when the state file is damaged.
+- Arch and Manjaro: the inventory lists pacman repositories with their server and signature level, and a declared repository disable that cannot apply is logged.
+- Arch and Manjaro: the console package hold and downgrade actions now work. A downgrade uses the newest older version in the pacman package cache and then holds the package.
+- Flatpak: apps in user installations are now updated by Flatpak update runs and listed as pending updates.
+- New L2 check firmware.hsi reports the fwupd Host Security ID and fails at HSI:0.
+- New L2 advisory check disk.kdf flags LUKS1 headers and PBKDF2 key slots and explains the conversion to Argon2id.
+- The sudo log that logging.sudo enables is now rotated through /etc/logrotate.d/limdm-sudo.
+- Devices without osquery (for example Arch and Manjaro) now report BIOS vendor and version, CPU core and thread counts, and swap size.
+- Shipped journal lines carry the trusted _UID, _EXE and _SYSTEMD_USER_UNIT fields, and local users can no longer hide lines from shipping by tagging them limdm-agent.
+- Diagnostics bundles now include errors from the previous boot, failed units, disk space, the package manager log and the log shipping state.
+- The agent and watchdog systemd units are sandboxed further (native syscalls only, no realtime or personality changes, resource ceilings for the agent, read only system and no network for the watchdog).
+- The signature checking install-agent.sh now installs the Arch, Manjaro and Alpine agent packages too.
+
+### Fixed
+- Update windows now install in the background, so lock, lost mode and wipe commands reach a device within one poll even during a long package upgrade.
+- limdm sync now requests a quick check in; a full compliance cycle still runs at most once per check in interval, so local users can no longer keep the agent converging every 30 seconds.
+- A failing enrollment from enroll.conf now retries with a growing wait of up to one hour instead of restarting every 10 seconds.
+- Fast polling for an open app request now ends after one hour instead of 24 hours, which cuts poll load for unanswered requests.
+- The agent no longer rewrites the Flathub remote and logs a journal line on every cycle; the filter is applied only when it changes.
+- Arch and Manjaro: the agent no longer uses checkupdates to build the pending update list, so updates.security and updates.security_age work without fakeroot, and Flatpak updates stay listed when the OS list fails.
+- Flatpak: a remote whose remote-add fails is removed again and reported every cycle. A broken remote no longer hides the pending updates of other remotes and shows as a pending warning.
+- Arch and Manjaro: catalog installs run a full upgrade when pamac or a user refreshed the package databases after the last upgrade, so no partial upgrade occurs.
+- Vulnerabilities: Manjaro kernels are matched against the Arch security tracker's linux and linux-lts of the same kernel series.
+- Arch and Manjaro: update runs wait while pamac or another pacman holds the database lock, remove a stale lock left by a crash, and retry within the maintenance window after a lock failure.
+- On Arch and Manjaro, a pacman hook keeps the default GRUB entries unrestricted after a grub upgrade, so users are no longer asked for the boot loader password.
+- kernel.coredumps now also verifies the hard core limit and systemd-coredump storage, and restores them when they are removed.
+- Managed firewall rules that were removed locally (permanent or runtime) are restored on the next cycle and reported as an event.
+- A failed trust store rebuild after a CA certificate change is retried every cycle until it succeeds.
+- The device certificate inventory now reports whether each managed CA is really in the trust store and lists locally added root CAs, which the console marks as local and not managed.
+- An EAP-TLS certificate is now revoked only after the agent confirms that it stored its replacement, so a failed renewal no longer locks the device out of 802.1X. Repeated renewal errors are logged once.
+- The person at the device can now end a remote support session with `limdm support end` (and use app install, escrow and reboot deferral) while the support shell runs as their own account. Sessions that runuser opened no longer count as remote.
+- Script and update commands now run in the background one at a time. Check-ins, compliance reports and lock, lost or wipe commands no longer wait up to 240 minutes behind a long script or OS upgrade.
+- The local agent socket now limits open connections per user and in total, reads requests with a short deadline and caches session lookups, so a local process can no longer make the agent fork loginctl repeatedly or hold many file descriptors.
+- `limdm log` over SSH now exits with an error that explains the agent log is only shown at the device and points to journalctl, instead of printing nothing. Root gets the log lines.
+- Remote shell sessions no longer end on the idle timeout while a command keeps printing output, for example a long upgrade or journalctl -f. Idle now means neither input nor output.
+- Shipped sudo log lines keep their working directory (PWD=) instead of showing it as ***.
+- The disk inventory shows USB drives as usb instead of hdd, and small partitions such as the EFI partition no longer show as 0 GB.
+- Rolling distributions such as Manjaro now report an OS version (from lsb-release) instead of an empty one.
+- Arch package inventory now includes each package's architecture (x86_64 or any).
+- Lines from log files now carry the event time written in the line instead of the time the agent read them.
+- Journald log shipping recovers from a cursor journalctl rejects by restarting at the newest entry and logs a warning, instead of stopping silently.
+- The agent queries per user Flatpak installations without runuser, so inventory cycles no longer write PAM session open and close lines to the journal.
+- Agent updates are rolled back only when the new agent does not stay running, not when its first check in takes longer than 15 minutes (OS upgrade window, server outage, laptop offline or suspended), so healthy releases are no longer rolled back or blocked fleet wide.
+- The watchdog judges an agent update by a local liveness marker written by the new agent instead of by server contact, so offline or sleeping devices keep a working update.
+- The Arch agent update path never runs pacman -Syu outside the configured update window and policy.
+- An agent rollback restores the CLI and desktop helper together with the agent binary, and the reported detail notes that the package database still lists the new version.
+
+### Changed
+- **Breaking**: Retiring a device in the console now releases it: the agent undoes LiMDM's sources, holds, sudo and polkit rules and desktop login as at package removal, lifts an offline lock, stops checking in and stays idle until the device is enrolled again. A device lock or lost mode IT set stays in place.
+- **Breaking**: A device enrolled with a TPM attested key can no longer renew its certificate without valid TPM evidence, even when require TPM is off, and the agent never swaps a TPM key for a file key.
+- **Breaking**: limdm-agent enroll accepts --token-file (or - for standard input) and LIMDM_ENROLL_TOKEN, so the token stays out of ps and the sudo log; enroll.conf must be owned by root and not writable by others, and it is tightened to mode 0600 before use.
+- **Breaking**: With read only software stores, Manjaro's pamac can no longer install or remove packages for non root users, and pamac's AUR support is switched off until the lock is lifted.
+- **Breaking**: New compliance check packages.signatures (CIS 1.2.1.x): devices with unsigned package sources (apt trusted=yes, gpgcheck=0, pacman SigLevel Never or Optional, Flatpak gpg-verify=false) now fail it. Mark it advisory in the policy if needed.
+- **Breaking**: net.redirects now fails when any existing interface accepts or sends ICMP redirects, and remediation sets every interface, including the ones that existed before hardening was applied.
+- **Breaking**: New report only checks net.rpfilter (CIS 3.3.7) and net.ipv6ra (CIS 3.3.11) show reverse path filtering and kernel router advertisement handling.
+- **Breaking**: New checks accounts.sudo_auth and accounts.sudo_nopasswd report disabled sudo re-authentication, long timestamp timeouts and undeclared NOPASSWD rules, and sudoers.d files that sudo ignores no longer count toward logging.sudo.
+- **Breaking**: logging.auditd writes the CIS 6.2.3 rule set with backlog 8192 and immutable mode (-e 2), and verifies that every rule key is loaded. Rule changes therefore take effect after a reboot.
+- **Breaking**: accounts.pwquality ignores commented PAM lines, and the new report only check accounts.nullok flags pam_unix nullok (CIS 5.3.3.4.1).
+- **Breaking**: The screen lock declaration also turns off and locks GNOME automount, automount-open and autorun, and hides notifications on the lock screen.
+- **Breaking**: New report only check fs.tmp shows missing nodev, nosuid and noexec on /tmp and /dev/shm (CIS 1.1.2.x).
+- **Breaking**: ssh.baseline also checks MaxStartups and MaxSessions, and the new check ssh.perms protects sshd_config and the private host keys (CIS 5.1.1, 5.1.2, 5.1.17, 5.1.18).
+- **Breaking**: The firewall.active check now fails when a firewalld zone with target ACCEPT covers the default zone or a physical interface, or when ufw allows incoming traffic by default. The agent reports this and leaves the running firewall unchanged.
+- **Breaking**: A CA certificates item must hold exactly one certificate per entry. Bundles are rejected, and the agent installs only the validated certificate.
+- **Breaking**: DNS declarations now work on systems where NetworkManager writes resolv.conf (Arch, Manjaro and similar), through NetworkManager's global DNS, which overrides the DNS servers of every connection. A resolved drop in is only used when resolv.conf really points at systemd-resolved.
+- **Breaking**: Proxy declarations now also set and lock the GNOME system proxy, so GNOME apps and browsers that follow it use the declared proxy.
+- **Breaking**: The limdm-support account now has no login shell and stays expired between sessions. Its home directory, crontab and leftover processes are cleared after every support session, so an SSH key or job planted during a session no longer keeps access afterwards.
+- **Breaking**: Remote and recurring scripts now run with umask 022 and normal CPU priority, as they would when run by hand as root, instead of inheriting the agent's 0077 umask and nice 10. Files they create are readable by other users again.
+- **Breaking**: Log shipping now masks secrets passed as separate command line arguments (--password X, mysql -pX, curl -u user:pass) and the user name fields of failed logins, the same way the diagnostics bundle does.
+- **Breaking**: The sudo logging remediation sets loglinelen=0 so each sudo.log event stays on one line. Devices with the older LiMDM sudoers file report logging.sudo as failing until the remediation rewrites it.
+- **Breaking**: The logging.journald check now reads journald drop-ins in /run, /usr/local/lib and /usr/lib as well, so a Storage=volatile set there makes the check fail.
+- **Breaking**: On Arch and Manjaro the agent self update no longer falls back to an unattended full system upgrade (pacman -Syu); a package that needs newer dependencies waits for the regular patch run in its update window.
+- **Breaking**: On Arch, Manjaro and other pacman systems, removing the agent from an enrolled device now needs the console release (Allow uninstall), enforced by an ALPM hook that also applies with --noscriptlet.
+- **Breaking**: Running 'limdm-agent release' by hand on an enrolled device now needs the console release and is always reported as a tamper event.
+- **Breaking**: Enrollment from /etc/limdm/enroll.conf refuses a file not owned by root and tightens a readable file to 0600 and /etc/limdm to 0700, so the token is never readable by local users.
+
 ## 0.30.0 (2026-12-01)
 
 This release fixes the findings of an audit of sign in on the client (PAM and the SSO device login, local and managed accounts, passwords, sudo, polkit and locks): every finding was confirmed by two independent reviews before it was fixed.

@@ -3,6 +3,7 @@ package agent
 import (
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
@@ -24,6 +25,9 @@ func (h *host) repos() []api.Repo {
 			out = append(out, parseDeb822(readFile(f), f)...)
 		}
 		return out
+	}
+	if h.family == "arch" {
+		return pacmanRepos()
 	}
 	_, dir := h.repoDirs()
 	files, _ := filepath.Glob(dir + "/*.repo")
@@ -148,6 +152,44 @@ func parseYumRepo(content, file string, def bool) []api.Repo {
 	}
 	flush()
 	return out
+}
+
+// pacmanRepos lists the repositories of pacman.conf as pacman-conf
+// resolves them: includes followed, SigLevel merged with the global one.
+func pacmanRepos() []api.Repo {
+	names, err := run(30*time.Second, "pacman-conf", "--repo-list")
+	if err != nil {
+		return nil
+	}
+	var out []api.Repo
+	for _, name := range strings.Fields(names) {
+		conf, err := run(30*time.Second, "pacman-conf", "-r", name)
+		if err == nil {
+			out = append(out, parsePacmanRepo(name, conf))
+		}
+	}
+	return out
+}
+
+// parsePacmanRepo reads pacman-conf -r: "Server = url" and one
+// "SigLevel = flag" line per effective flag. Packages are verified with
+// PackageRequired only; Optional takes unsigned packages, Never checks none.
+func parsePacmanRepo(name, conf string) api.Repo {
+	r := api.Repo{Type: "pacman", Name: name, Enabled: true, File: pacmanConf, Check: "none"}
+	for _, line := range strings.Split(conf, "\n") {
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k, v = strings.TrimSpace(k), strings.TrimSpace(v)
+		switch {
+		case k == "Server" && r.URL == "":
+			r.URL = v
+		case k == "SigLevel" && v == "PackageRequired":
+			r.Check, r.Signed = "global", true
+		}
+	}
+	return r
 }
 
 func aptCheck(signedBy, trusted bool) string {

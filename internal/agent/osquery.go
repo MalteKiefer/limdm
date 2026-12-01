@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -150,7 +151,7 @@ func enrichFromOsquery(inv *api.Inventory) {
 			if size == 0 {
 				continue
 			}
-			disks = append(disks, api.Disk{Name: d["name"], Model: strings.TrimSpace(d["model"]), SizeGB: size >> 30, Type: diskType(d["name"])})
+			disks = append(disks, api.Disk{Name: d["name"], Model: strings.TrimSpace(d["model"]), SizeGB: gib(size), Type: diskType(d["name"])})
 		}
 		if disks != nil {
 			inv.Disks = disks
@@ -175,27 +176,58 @@ func firstNonEmpty(v ...string) string {
 	return ""
 }
 
-// diskType reads the kernel's rotational flag; virtio and xen disks report as virtual.
+// sysBlock is the kernel's block device directory (a variable for tests).
+var sysBlock = "/sys/block"
+
+// diskType reads the kernel's rotational flag; virtio and xen disks report
+// as virtual, disks on USB and other removable media as usb or removable
+// (USB flash drives claim to be rotational).
 func diskType(dev string) string {
 	name := filepath.Base(dev)
+	dir := filepath.Join(sysBlock, name)
 	switch {
 	case strings.HasPrefix(name, "nvme"):
 		return "nvme"
 	case strings.HasPrefix(name, "vd") || strings.HasPrefix(name, "xvd"):
 		return "virtual"
 	case strings.HasPrefix(name, "mmcblk"): // eMMC or SD card
-		if readTrim("/sys/block/"+name+"/device/type") == "SD" {
+		if readTrim(dir+"/device/type") == "SD" {
 			return "sd"
 		}
 		return "emmc"
 	}
-	switch readTrim("/sys/block/" + name + "/queue/rotational") {
+	if p, err := filepath.EvalSymlinks(dir); err == nil && strings.Contains(p, "/usb") {
+		return "usb"
+	}
+	if readTrim(dir+"/removable") == "1" {
+		return "removable"
+	}
+	switch readTrim(dir + "/queue/rotational") {
 	case "0":
 		return "ssd"
 	case "1":
 		return "hdd"
 	}
 	return ""
+}
+
+// gib converts bytes to GiB, rounded; anything above zero is at least 1, so
+// a 300 MiB EFI partition does not show as 0 GB.
+func gib(n uint64) uint64 {
+	if n == 0 {
+		return 0
+	}
+	return max((n+1<<29)>>30, 1)
+}
+
+// volumeGB is a volume's size and free space in GiB; free keeps the real
+// share of the rounded size (a full disk does not show 1 GB free).
+func volumeGB(size, avail uint64) (uint64, uint64) {
+	s := gib(size)
+	if size == 0 {
+		return 0, 0
+	}
+	return s, uint64(math.Round(float64(s) * float64(min(avail, size)) / float64(size)))
 }
 
 // ---- native collectors (also the fallback when osquery is unavailable) ----
@@ -223,7 +255,7 @@ func nativeDisks() []api.Disk {
 	var disks []api.Disk
 	for _, d := range res.Devices {
 		if d.Type == "disk" && !strings.HasPrefix(d.Name, "zram") {
-			disks = append(disks, api.Disk{Name: d.Path, Model: strings.TrimSpace(d.Model), SizeGB: d.Size >> 30, Type: diskType(d.Path)})
+			disks = append(disks, api.Disk{Name: d.Path, Model: strings.TrimSpace(d.Model), SizeGB: gib(d.Size), Type: diskType(d.Path)})
 		}
 	}
 	return disks
@@ -261,8 +293,8 @@ func nativeVolumes() []api.Volume {
 		}
 		seen[f.Target] = true
 		method := volumeEncryption(dev, f.FSType, f.Target)
-		v := api.Volume{Device: dev, Mount: f.Target, FS: f.FSType, SizeGB: f.Size >> 30, FreeGB: f.Avail >> 30,
-			Encrypted: method != "", Encryption: method}
+		v := api.Volume{Device: dev, Mount: f.Target, FS: f.FSType, Encrypted: method != "", Encryption: method}
+		v.SizeGB, v.FreeGB = volumeGB(f.Size, f.Avail)
 		if strings.HasPrefix(dev, "/dev/") {
 			out, _ := sh("lsblk", "-nsPo", "RM,TRAN,PARTTYPE", dev)
 			v.Role, v.Removable = volumeKind(f.Target, f.FSType, out)

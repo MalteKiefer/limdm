@@ -2,15 +2,21 @@
 # LiMDM watchdog (limdm-watchdog.timer). Plain shell on purpose: it must work
 # even when a freshly installed agent binary does not start.
 #
-# Rollback: if an agent update is still unconfirmed 15 minutes after it was
-# started and its package install ended, the previous binary from
-# /var/lib/limdm/rollback is restored and the outcome is left for the agent
-# to report. Then the agent's own watchdog
-# checks (service enabled and running, watchdog timer) run.
+# Rollback: an agent update is judged 15 minutes after it was started, once
+# its package install ended. The new agent writes update-alive with its
+# version after it stayed up for two minutes. Only when that is missing on
+# two watchdog runs in a row (the second run gives an agent that just resumed
+# from suspend time to write it) are the previous binaries from
+# /var/lib/limdm/rollback restored, and the outcome is left for the agent to
+# report. An agent that runs but cannot reach the server is not rolled back:
+# it confirms the update with its first check in. Then the agent's own
+# watchdog checks (service enabled, running and not frozen, watchdog timer) run.
 set -u
 state=/var/lib/limdm
 marker=$state/update-pending.json
-saved=$state/rollback/limdm-agent
+alive=$state/update-alive
+suspect=$state/update-suspect
+saved=$state/rollback
 
 # the package install may still wait for the package manager lock: judge it
 # once its transient unit ended, after an hour regardless
@@ -24,12 +30,25 @@ if [ -f "$marker" ] && [ "$age" -gt 900 ] && { [ "$age" -gt 3600 ] || ! installi
     if [ "$running" = "$from" ]; then
         # the package never got installed: nothing to roll back
         printf '{"from":"%s","to":"%s","ok":false,"detail":"package installation did not complete"}\n' "$from" "$to" > "$state/update-result.json"
-    elif [ -x "$saved" ]; then
-        install -m 0755 "$saved" /usr/bin/limdm-agent.rollback && mv -f /usr/bin/limdm-agent.rollback /usr/bin/limdm-agent
-        printf '{"from":"%s","to":"%s","ok":false,"rolled_back":true,"detail":"agent %s did not check in within 15 minutes"}\n' "$from" "$to" "$to" > "$state/update-result.json"
+        rm -f "$marker" "$suspect"
+    elif [ "$(cat "$alive" 2>/dev/null)" = "$to" ]; then
+        # the new agent stays up: it confirms the update once it reaches the server
+        rm -f "$suspect"
+    elif [ ! -f "$suspect" ]; then
+        : > "$suspect" # judged again at the next run
+    elif [ -x "$saved/limdm-agent" ]; then
+        for bin in limdm-agent limdm limdm-desktop; do
+            [ -x "$saved/$bin" ] || continue
+            install -m 0755 "$saved/$bin" "/usr/bin/$bin.rollback" && mv -f "/usr/bin/$bin.rollback" "/usr/bin/$bin"
+        done
+        printf '{"from":"%s","to":"%s","ok":false,"rolled_back":true,"detail":"agent %s did not stay running; the binaries of %s were restored, the package database still lists %s"}\n' "$from" "$to" "$to" "$from" "$to" > "$state/update-result.json"
+        rm -f "$marker" "$suspect"
         systemctl kill --kill-who=main --signal=SIGTERM limdm-agent.service >/dev/null 2>&1 || systemctl start limdm-agent.service >/dev/null 2>&1 || true
+    else
+        rm -f "$marker" "$suspect"
     fi
     chmod 0600 "$state/update-result.json" 2>/dev/null || true
-    rm -f "$marker"
+elif [ ! -f "$marker" ]; then
+    rm -f "$suspect"
 fi
 exec /usr/bin/limdm-agent watchdog

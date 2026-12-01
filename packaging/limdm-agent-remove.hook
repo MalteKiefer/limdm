@@ -1,0 +1,12 @@
+# pacman ignores the exit code of pre_remove: this hook enforces the console
+# release for removing the agent (it also runs with --noscriptlet).
+[Trigger]
+Operation = Remove
+Type = Package
+Target = limdm-agent
+
+[Action]
+Description = Checking the LiMDM release for removing the agent...
+When = PreTransaction
+Exec = /usr/lib/limdm/limdm-check-release.sh
+AbortOnFail

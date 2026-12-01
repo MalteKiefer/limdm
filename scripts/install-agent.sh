@@ -1,8 +1,8 @@
 #!/bin/sh
 # Install the LiMDM agent with its mandatory dependency osquery.
 #
-#   sudo LIMDM_RELEASE_PUBLIC_KEY=<hex> sh install-agent.sh ./limdm-agent_<version>_<arch>.deb|.rpm
-#   (Debian, Ubuntu, Fedora, RHEL, openSUSE, SLES)
+#   sudo LIMDM_RELEASE_PUBLIC_KEY=<hex> sh install-agent.sh ./limdm-agent_<version>_<arch>.deb|.rpm|.pkg.tar.zst|.apk
+#   (Debian, Ubuntu, Fedora, RHEL, openSUSE, SLES, Arch, Manjaro, Alpine)
 #
 # Checks the package against limdm_<version>_SHA256SUMS and its Ed25519
 # signature limdm_<version>_SHA256SUMS.sig from the same release, both next to
@@ -10,7 +10,7 @@
 # RELEASE_KEY line of your server's /install.sh). There is no way to skip it:
 # packages you build yourself are signed with your own release key.
 # Needs OpenSSL 3 (Ed25519 verification); older systems are not supported.
-# Adds the official osquery repository, trusting only the embedded signing key
+# On apt, dnf and zypper systems it adds the official osquery repository, trusting only the embedded signing key
 # (fingerprint 1484 120A C4E9 F8A1 A577  AEEE 97A8 0C63 C9D8 B80B), then installs
 # osquery and the given agent package. Enroll afterwards with `limdm-agent enroll`.
 set -eu
@@ -160,8 +160,14 @@ REPO
     zypper --non-interactive refresh limdm-osquery
     # the agent package is not signed itself; its checksum comes from the release
     zypper --non-interactive install --allow-unsigned-rpm osquery "$(readlink -f "$pkg")"
+elif command -v pacman >/dev/null 2>&1; then
+    # Arch, Manjaro: osquery is not packaged, the agent uses its native inventory
+    pacman -U --noconfirm "$(readlink -f "$pkg")"
+elif command -v apk >/dev/null 2>&1; then
+    # Alpine: no osquery either; the package is unsigned, its checksum comes from the release
+    apk add --allow-untrusted "$(readlink -f "$pkg")"
 else
-    echo "unsupported distribution: needs apt-get, dnf or zypper" >&2
+    echo "unsupported distribution: needs apt-get, dnf, zypper, pacman or apk" >&2
     exit 1
 fi
-echo "installed. enroll with: limdm-agent enroll --server URL --fingerprint FP --token TOKEN"
+echo "installed. enroll with: limdm-agent enroll --server URL --fingerprint FP --token-file FILE (or --token-file - to type it)"

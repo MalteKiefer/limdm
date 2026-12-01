@@ -143,6 +143,9 @@ type DesktopResponse struct {
 	// Also (app-remove) refuses a removal that would take these packages
 	// too; asking again with them in DesktopRequest.Also removes them.
 	Also []string `json:"also,omitempty"`
+	// LogsWithheld (info with Logs): the journal lines were left out for a
+	// peer in a remote session
+	LogsWithheld bool `json:"logs_withheld,omitempty"`
 }
 
 // SSOStatus tells the desktop app whether the user's company account needs a
@@ -190,6 +193,34 @@ type desktopServer struct {
 	lastSync time.Time              // last check in requested from the desktop
 	searches []time.Time            // recent searches, for the rate limit
 	flows    map[string]*ssoFlow    // confirmations in the session, per user
+	conns    map[uint32]int         // open socket connections per uid (connLimit)
+}
+
+// Limits of the desktop socket, which every local uid may connect to.
+const (
+	desktopMaxConns    = 32 // open connections in all
+	desktopMaxUIDConns = 8  // open connections of one uid
+)
+
+// connLimit counts a connection of uid; false when that uid holds too many.
+// done releases it.
+func (d *desktopServer) connLimit(uid uint32) (ok bool, done func()) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.conns == nil {
+		d.conns = map[uint32]int{}
+	}
+	if d.conns[uid] >= desktopMaxUIDConns {
+		return false, nil
+	}
+	d.conns[uid]++
+	return true, func() {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		if d.conns[uid]--; d.conns[uid] <= 0 {
+			delete(d.conns, uid)
+		}
+	}
 }
 
 type ssoFlow struct {
@@ -260,7 +291,8 @@ func (a *Agent) publishDesktop() {
 		info.Store = &StoreInfo{RestrictFlathub: c.RestrictFlathub, ReadOnly: c.StoresReadOnly}
 		info.Requests = slices.Clone(c.Requests)
 	}
-	info.Certs = certInfo(a.pol.Extra.Certificates)
+	// the users see what IT installed; local anchors go to the inventory only
+	info.Certs = slices.DeleteFunc(a.certInfo(), func(c api.CertInfo) bool { return c.Status == "unmanaged" })
 	for _, c := range a.lastChecks {
 		if c.Status == "fail" {
 			info.Status.Failing = append(info.Status.Failing, c.Title)
@@ -274,10 +306,6 @@ func (a *Agent) publishDesktop() {
 	if u := a.pol.Updates; u.Mode != "" && u.Mode != "off" {
 		st.Updates = u.Mode + ", window " + u.Window
 	}
-	if !a.state.LastUpdateRun.IsZero() {
-		t := a.state.LastUpdateRun
-		st.LastUpdateRun = &t
-	}
 	st.Declarations, st.DeclToken, st.ScriptsAllow = len(a.state.Declarations), a.state.DeclToken, a.cfg.AllowScripts
 	st.DesktopLogin = "off"
 	if a.pol.Login.Enabled {
@@ -285,6 +313,9 @@ func (a *Agent) publishDesktop() {
 	}
 	a.evMu.Lock()
 	st.QueuedEvents, st.QueuedResults = len(a.state.Events), len(a.state.Results)
+	if t := a.state.LastUpdateRun; !t.IsZero() { // written by the background update runs
+		st.LastUpdateRun = &t
+	}
 	a.evMu.Unlock()
 	if _, err := os.Stat(brandingLogo); err == nil {
 		info.Logo = brandingLogo
@@ -322,6 +353,7 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 		<-ctx.Done()
 		ln.Close()
 	}()
+	slots := make(chan struct{}, desktopMaxConns)
 	for {
 		c, err := ln.Accept()
 		if err != nil {
@@ -330,7 +362,16 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 			}
 			return
 		}
-		go a.desktop.handle(c.(*net.UnixConn))
+		select {
+		case slots <- struct{}{}:
+		default: // flooded: the real clients retry
+			c.Close()
+			continue
+		}
+		go func() {
+			defer func() { <-slots }()
+			a.desktop.handle(c.(*net.UnixConn))
+		}()
 	}
 }
 
@@ -342,7 +383,7 @@ var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "a
 
 func (d *desktopServer) handle(c *net.UnixConn) {
 	defer c.Close()
-	c.SetDeadline(time.Now().Add(2 * time.Minute)) // cryptsetup with argon2 takes a few seconds
+	c.SetDeadline(time.Now().Add(5 * time.Second)) // for the request; extended below
 	uid, pid, err := peerCred(c)
 	if err != nil {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed"})
@@ -351,13 +392,21 @@ func (d *desktopServer) handle(c *net.UnixConn) {
 	// the cgroup is read first, before the peer can exit and its pid be
 	// reused; unreadable counts as remote
 	cgroup := readFile("/proc/" + strconv.Itoa(int(pid)) + "/cgroup")
+	ok, done := d.connLimit(uid)
+	if !ok {
+		json.NewEncoder(c).Encode(DesktopResponse{Error: "too many connections, try again"})
+		return
+	}
+	defer done()
+	// the request first: an idle connection costs no loginctl calls
+	line, err := bufio.NewReader(&limitedReader{c, 8 << 10}).ReadBytes('\n')
+	if err != nil && len(line) == 0 {
+		return
+	}
+	c.SetDeadline(time.Now().Add(2 * time.Minute)) // cryptsetup with argon2 takes a few seconds
 	local, other := userSessions(uid)
 	if !local {
 		json.NewEncoder(c).Encode(DesktopResponse{Error: "not allowed"})
-		return
-	}
-	line, err := bufio.NewReader(&limitedReader{c, 8 << 10}).ReadBytes('\n')
-	if err != nil && len(line) == 0 {
 		return
 	}
 	var req DesktopRequest
@@ -406,8 +455,12 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		st.RemoteShell = d.a.shellInfo() // live, not from the last cycle
 		st.Locked, st.LostMode, st.Wiped = exists(nologinFile), inLostMode(), wiped
 		resp := DesktopResponse{Company: info.Company, Logo: info.Logo, Need: need, Status: &st, Profiles: info.Profiles, Certs: info.Certs}
-		if req.Logs && !req.remote { // the journal names users, hosts and errors: only at the device itself
+		// the journal names users, hosts and errors: only at the device
+		// itself, and for root, who reads it with journalctl anyway
+		if req.Logs && (!req.remote || uid == 0) {
 			resp.Log, resp.LogLines = agentLog(), agentJournal(200)
+		} else if req.Logs {
+			resp.LogsWithheld = true
 		}
 		return resp
 	case "catalog":
@@ -494,8 +547,12 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		if recent {
 			return DesktopResponse{Error: "a check in was requested less than 30 seconds ago"}
 		}
+		// a quick check in: commands and new declarations arrive at once (new
+		// declarations start a full cycle on their own), while any local user
+		// cannot make the root agent converge every 30 seconds; a full cycle
+		// still runs once the last one is older than the check in interval
 		select {
-		case d.a.kick <- struct{}{}:
+		case d.a.quick <- struct{}{}:
 		default: // a check in is already pending
 		}
 		return DesktopResponse{OK: true}
@@ -594,6 +651,38 @@ func userSessions(uid uint32) (local, other bool) {
 	if uid == 0 {
 		return true, false
 	}
+	sessCache.Lock()
+	defer sessCache.Unlock()
+	if e, ok := sessCache.m[uid]; ok && time.Since(e.at) < 2*time.Second {
+		return e.local, e.other
+	}
+	local, other = readUserSessions(uid)
+	if sessCache.m == nil {
+		sessCache.m = map[uint32]sessEntry{}
+	}
+	for u, e := range sessCache.m { // bounded by the uids that connected in the last seconds
+		if time.Since(e.at) >= 2*time.Second {
+			delete(sessCache.m, u)
+		}
+	}
+	sessCache.m[uid] = sessEntry{local, other, time.Now()}
+	return local, other
+}
+
+type sessEntry struct {
+	local, other bool
+	at           time.Time
+}
+
+// sessCache keeps userSessions for 2 seconds: a burst of socket requests
+// costs one round of loginctl calls per uid, not one per request. The lock
+// also runs the rounds of all uids one at a time.
+var sessCache struct {
+	sync.Mutex
+	m map[uint32]sessEntry
+}
+
+func readUserSessions(uid uint32) (local, other bool) {
 	if !hasCmd("loginctl") {
 		// no logind (OpenRC without elogind): the user must run something on
 		// a virtual console, which only someone at the device can. A process
@@ -609,7 +698,7 @@ func userSessions(uid uint32) (local, other bool) {
 		if len(f) < 2 || f[1] != itoa(uid) || !sessionIDRe.MatchString(f[0]) {
 			continue
 		}
-		props, err := sh("loginctl", "show-session", f[0], "-p", "Active", "-p", "Remote", "-p", "Seat", "-p", "Class")
+		props, err := sh("loginctl", "show-session", f[0], "-p", "Active", "-p", "Remote", "-p", "Seat", "-p", "Class", "-p", "Service")
 		if err != nil {
 			continue
 		}
@@ -620,8 +709,13 @@ func userSessions(uid uint32) (local, other bool) {
 }
 
 // sessionKind classifies loginctl show-session output (Active, Remote,
-// Seat, Class): an active local user session at a seat, or a remote or
-// seatless one that is not the user manager.
+// Seat, Class, Service): an active local user session at a seat, or a
+// remote or seatless one that is not the user manager. Sessions runuser
+// opened (Service runuser or runuser-l) do not count as other: only root
+// can open them, which is the agent itself (the support shell as this
+// user, notifications) or an administrator. They would otherwise make the
+// person at the device a remote peer and refuse "limdm support end" while
+// a support shell runs as that user.
 func sessionKind(props string) (local, other bool) {
 	p := map[string]string{}
 	for _, kv := range strings.Split(props, "\n") {
@@ -630,7 +724,8 @@ func sessionKind(props string) (local, other bool) {
 		}
 	}
 	if p["Remote"] != "no" || p["Seat"] == "" {
-		return false, !strings.HasPrefix(p["Class"], "manager")
+		rootOpened := p["Remote"] == "no" && (p["Service"] == "runuser" || p["Service"] == "runuser-l")
+		return false, !strings.HasPrefix(p["Class"], "manager") && !rootOpened
 	}
 	return p["Active"] == "yes" && strings.HasPrefix(p["Class"], "user"), false
 }

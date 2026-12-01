@@ -478,6 +478,10 @@ msgid "Operating system version is supported"
 msgstr "Betriebssystemversion wird unterstützt"
 
 #. compliance check title sent by the agent (internal/agent/checks.go)
+msgid "Package sources verify signatures"
+msgstr "Paketquellen prüfen Signaturen"
+
+#. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Password quality (minimum length 14)"
 msgstr "Passwortqualität (Mindestlänge 14)"
 
@@ -667,3 +671,30 @@ msgstr[1] "Dabei werden %d weitere Pakete entfernt:"
 
 msgid "Remove All"
 msgstr "Alle entfernen"
+
+msgid "LUKS key slots use a memory hard key derivation (Argon2)"
+msgstr "LUKS Schlüsselplätze nutzen eine speicherharte Schlüsselableitung (Argon2)"
+
+msgid "/tmp and /dev/shm are mounted nodev, nosuid, noexec"
+msgstr "/tmp und /dev/shm sind mit nodev, nosuid, noexec eingehängt"
+
+msgid "Firmware meets the fwupd Host Security ID level 1"
+msgstr "Die Firmware erfüllt fwupd Host Security ID Stufe 1"
+
+msgid "Reverse path filtering is enabled"
+msgstr "Reverse Path Filtering ist aktiv"
+
+msgid "IPv6 router advertisements are not accepted by the kernel"
+msgstr "Der Kernel nimmt keine IPv6 Router Advertisements an"
+
+msgid "SSH server configuration and host keys are protected"
+msgstr "Konfiguration und Hostschlüssel des SSH Servers sind geschützt"
+
+msgid "pam_unix does not accept empty passwords (nullok)"
+msgstr "pam_unix akzeptiert keine leeren Passwörter (nullok)"
+
+msgid "sudo always authenticates and re-authenticates within 15 minutes"
+msgstr "sudo fragt immer nach Authentifizierung und erneut nach spätestens 15 Minuten"
+
+msgid "sudo rules require a password"
+msgstr "sudo Regeln verlangen ein Passwort"

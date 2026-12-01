@@ -2,10 +2,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -19,14 +21,16 @@ import (
 )
 
 const usage = `usage:
-  limdm-agent enroll --server https://mdm.example.com:8444 --fingerprint SHA256 --token TOKEN [--allow-scripts]
+  limdm-agent enroll --server https://mdm.example.com:8444 --fingerprint SHA256 --token-file FILE [--allow-scripts]
+                                  (--token-file - reads standard input; LIMDM_ENROLL_TOKEN or --token work too,
+                                  but --token shows the token in the process list and the sudo log)
   limdm-agent enroll --config /etc/limdm/enroll.conf
   limdm-agent run                 run the agent (systemd service)
   limdm-agent check [--level 2]   print local compliance report, changes nothing
   limdm-agent recovery-key [--all] create and escrow LUKS recovery keys (asks for the passphrase)
   limdm-agent watchdog            used by limdm-watchdog.timer
   limdm-agent tamper-report MSG   queue a tamper event (package scripts)
-  limdm-agent release             undo source, hold and store changes (package removal)
+  limdm-agent release             undo source, hold and store changes (package removal, needs the console release)
   limdm-agent pam-auth            PAM helper for desktop OIDC login (called by pam_exec)
   limdm-agent pam-account         PAM account check of the desktop login (called by pam_exec)
   limdm-agent version`
@@ -55,7 +59,8 @@ func main() {
 	case "enroll":
 		fs := flag.NewFlagSet("enroll", flag.ExitOnError)
 		server := fs.String("server", "", "agent API URL")
-		token := fs.String("token", "", "enrollment token")
+		token := fs.String("token", "", "enrollment token (visible in the process list: prefer --token-file)")
+		tokenFile := fs.String("token-file", "", "read the enrollment token from this file, - for standard input")
 		fp := fs.String("fingerprint", "", "SHA-256 fingerprint of the device CA")
 		scripts := fs.Bool("allow-scripts", false, "allow remote shell scripts on this device")
 		shell := fs.Bool("allow-remote-shell", false, "allow interactive remote support shells on this device")
@@ -68,8 +73,16 @@ func main() {
 			}
 			break
 		}
+		if *tokenFile != "" {
+			if *token, err = readToken(*tokenFile, os.Stdin); err != nil {
+				break
+			}
+		}
+		if *token == "" {
+			*token = strings.TrimSpace(os.Getenv("LIMDM_ENROLL_TOKEN"))
+		}
 		if *server == "" || *token == "" || *fp == "" {
-			err = errors.New("--server, --fingerprint and --token are required")
+			err = errors.New("--server, --fingerprint and --token-file (or --token, LIMDM_ENROLL_TOKEN) are required")
 			break
 		}
 		if err = agent.Enroll(*server, *token, *fp, *scripts, *shell); err == nil {
@@ -78,9 +91,11 @@ func main() {
 		}
 	case "run":
 		log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+		defer stop()
 		if !agent.Enrolled() {
 			if _, serr := os.Stat(agent.EnrollConfig); serr == nil {
-				if err = agent.EnrollFromConfig(agent.EnrollConfig); err != nil {
+				if err = enrollWithBackoff(ctx, log, time.Minute, func() error { return agent.EnrollFromConfig(agent.EnrollConfig) }); err != nil {
 					break
 				}
 				log.Info("enrolled from " + agent.EnrollConfig)
@@ -88,8 +103,6 @@ func main() {
 		}
 		var a *agent.Agent
 		if a, err = agent.New(log); err == nil {
-			ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
-			defer stop()
 			err = a.Run(ctx)
 		}
 	case "check":
@@ -100,7 +113,7 @@ func main() {
 	case "watchdog":
 		err = agent.Watchdog()
 	case "release":
-		err = agent.Release()
+		err = agent.ReleaseCommand()
 	case "tamper-report":
 		err = agent.TamperReportWait(strings.Join(os.Args[2:], " "), 30*time.Second)
 	case "recovery-key":
@@ -120,4 +133,53 @@ func main() {
 		fmt.Fprintln(os.Stderr, "error:", err)
 		os.Exit(1)
 	}
+}
+
+// enrollWithBackoff retries a failed enrollment from enroll.conf in this
+// process, waiting first and then twice as long each time (at most an
+// hour): exiting would make systemd restart the agent every 10 seconds
+// against the enrollment endpoint, forever with an expired token. It ends
+// when the device got enrolled otherwise or the file is gone.
+func enrollWithBackoff(ctx context.Context, log *slog.Logger, first time.Duration, enroll func() error) error {
+	wait := first
+	for {
+		err := enroll()
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		log.Error("enrollment from "+agent.EnrollConfig+" failed", "err", err, "retry_in", wait.String())
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(wait):
+		}
+		if agent.Enrolled() {
+			return nil
+		}
+		wait = min(wait*2, time.Hour)
+	}
+}
+
+// readToken reads the enrollment token from a file or, for "-", from in:
+// the first line, so it stays out of the process list and the sudo log.
+func readToken(path string, in io.Reader) (string, error) {
+	var b []byte
+	var err error
+	if path == "-" { // one line: a token typed at the terminal needs no end of file
+		var line string
+		if line, err = bufio.NewReader(io.LimitReader(in, 4<<10)).ReadString('\n'); errors.Is(err, io.EOF) {
+			err = nil
+		}
+		b = []byte(line)
+	} else {
+		b, err = os.ReadFile(path)
+	}
+	if err != nil {
+		return "", err
+	}
+	line, _, _ := strings.Cut(string(b), "\n")
+	if line = strings.TrimSpace(line); line == "" {
+		return "", errors.New("the token file is empty")
+	}
+	return line, nil
 }

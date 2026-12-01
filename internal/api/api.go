@@ -762,6 +762,10 @@ type RenewRequest struct {
 	// TPM is set when the new key lives in the TPM; it is certified by the
 	// attestation key the server pinned at enrollment (no EK, no challenge).
 	TPM *TPMEvidence `json:"tpm,omitempty"`
+	// Confirm (network certificate): the agent reports the serial it stored
+	// in NetCertSerial; the older certificates are revoked only then, so a
+	// failed store keeps the certificate in use valid.
+	Confirm bool `json:"confirm,omitempty"`
 }
 
 // ---- status channel ----
@@ -897,7 +901,7 @@ type Disk struct {
 	Name   string `json:"name"`
 	Model  string `json:"model,omitempty"`
 	SizeGB uint64 `json:"size_gb"`
-	Type   string `json:"type,omitempty"` // ssd | hdd | nvme | virtual
+	Type   string `json:"type,omitempty"` // ssd | hdd | nvme | virtual | sd | emmc | usb | removable
 }
 
 type Volume struct {
@@ -1189,6 +1193,9 @@ type CheckinRequest struct {
 	// CAHash is the SHA-256 (hex) of the agent's trusted device CA file; the
 	// server sends DeviceCAs when it differs.
 	CAHash string `json:"ca_hash,omitempty"`
+	// NetCertSerial is the serial (hex) of the EAP-TLS certificate the agent
+	// stored; the server revokes the device's other network certificates.
+	NetCertSerial string `json:"net_cert_serial,omitempty"`
 }
 
 // Branding is the company name and PNG logo shown by the desktop helper.

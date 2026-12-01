@@ -181,7 +181,63 @@ func (a *Agent) applyProxy(p *api.Proxy) error {
 		}
 		declaredProxy.Store(&q)
 	}
-	return errors.Join(e1, e2, e3, e4)
+	return errors.Join(e1, e2, e3, e4, applyProxyDconf(p))
+}
+
+// GNOME and the browsers that follow its system proxy (Chromium, Firefox
+// with "use system proxy settings") read gsettings, not the environment.
+var (
+	proxyDconf      = "/etc/dconf/db/local.d/60-limdm-proxy"
+	proxyDconfLocks = "/etc/dconf/db/local.d/locks/60-limdm-proxy"
+)
+
+// proxyDconfFiles renders the declaration as locked dconf defaults of
+// org.gnome.system.proxy; empty strings remove them.
+func proxyDconfFiles(p *api.Proxy) (settings, locks string) {
+	if p == nil || p.HTTP == "" && p.HTTPS == "" {
+		return "", ""
+	}
+	var b strings.Builder
+	b.WriteString(managedHeader + "[system/proxy]\nmode='manual'\n")
+	keys := []string{"/system/proxy/mode"}
+	var hosts []string
+	for _, h := range strings.Split(p.NoProxy, ",") {
+		if h = strings.TrimSpace(h); h != "" {
+			hosts = append(hosts, "'"+h+"'") // validated: no quotes
+		}
+	}
+	if len(hosts) > 0 {
+		b.WriteString("ignore-hosts=[" + strings.Join(hosts, ", ") + "]\n")
+		keys = append(keys, "/system/proxy/ignore-hosts")
+	}
+	for _, s := range []struct{ name, url string }{{"http", p.HTTP}, {"https", p.HTTPS}} {
+		u, err := url.Parse(s.url)
+		if s.url == "" || err != nil || u.Hostname() == "" {
+			continue
+		}
+		port := u.Port()
+		if port == "" {
+			port = map[bool]string{true: "443", false: "80"}[u.Scheme == "https"]
+		}
+		fmt.Fprintf(&b, "\n[system/proxy/%s]\nhost='%s'\nport=%s\n", s.name, u.Hostname(), port)
+		keys = append(keys, "/system/proxy/"+s.name+"/host", "/system/proxy/"+s.name+"/port")
+	}
+	return b.String(), managedHeader + strings.Join(keys, "\n") + "\n"
+}
+
+// applyProxyDconf writes the GNOME proxy where dconf is in use; it never
+// installs dconf for it.
+func applyProxyDconf(p *api.Proxy) error {
+	settings, locks := "", ""
+	if hasCmd("dconf") {
+		settings, locks = proxyDconfFiles(p)
+	}
+	c1, e1 := writeOrRemove(proxyDconf, settings, 0o644)
+	c2, e2 := writeOrRemove(proxyDconfLocks, locks, 0o644)
+	if err := errors.Join(e1, e2); err != nil || !c1 && !c2 || !hasCmd("dconf") {
+		return err
+	}
+	return dconfUpdate(true, settings != "")
 }
 
 // sysconfigOwned remembers what LiMDM changed in a sysconfig file: the

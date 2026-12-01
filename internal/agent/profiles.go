@@ -9,6 +9,8 @@ import (
 	"encoding/pem"
 	"fmt"
 	"net/url"
+	"os"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -112,9 +114,48 @@ func (a *Agent) desktopProfiles() []DesktopProfile {
 	return out
 }
 
-// certInfo describes the CA certificates LiMDM installs.
-func certInfo(certs []api.Certificate) []api.CertInfo {
+// certInfo describes the declared CA certificates as the device holds them
+// and the local anchors LiMDM did not write.
+func (a *Agent) certInfo() []api.CertInfo {
+	dir, ext := "", ""
+	if a.host != nil {
+		dir, ext, _ = a.host.caAnchors()
+	}
+	return certInfoIn(a.pol.Extra.Certificates, dir, ext)
+}
+
+// maxUnmanagedAnchors bounds the local anchors reported.
+const maxUnmanagedAnchors = 50
+
+// pemCerts are the certificates of an anchor file: PEM blocks, or one DER
+// certificate (p11-kit reads both).
+func pemCerts(data []byte) []*x509.Certificate {
+	var out []*x509.Certificate
+	for {
+		b, rest := pem.Decode(data)
+		if b == nil {
+			break
+		}
+		if x, err := x509.ParseCertificate(b.Bytes); err == nil && b.Type == "CERTIFICATE" {
+			out = append(out, x)
+		}
+		data = rest
+	}
+	if len(out) == 0 {
+		if x, err := x509.ParseCertificate(data); err == nil {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
+func certInfoIn(certs []api.Certificate, dir, ext string) []api.CertInfo {
 	var out []api.CertInfo
+	add := func(name, status string, x *x509.Certificate) {
+		sum := sha256.Sum256(x.Raw)
+		out = append(out, api.CertInfo{Name: name, Status: status, Subject: x.Subject.String(), Issuer: x.Issuer.String(),
+			NotBefore: x.NotBefore, NotAfter: x.NotAfter, SHA256: hex.EncodeToString(sum[:])})
+	}
 	for _, c := range certs {
 		b, _ := pem.Decode([]byte(c.PEM))
 		if b == nil {
@@ -124,9 +165,35 @@ func certInfo(certs []api.Certificate) []api.CertInfo {
 		if err != nil {
 			continue
 		}
-		sum := sha256.Sum256(x.Raw)
-		out = append(out, api.CertInfo{Name: c.Name, Subject: x.Subject.String(), Issuer: x.Issuer.String(),
-			NotBefore: x.NotBefore, NotAfter: x.NotAfter, SHA256: hex.EncodeToString(sum[:])})
+		status := ""
+		if dir != "" {
+			status = "missing"
+			for _, have := range pemCerts([]byte(readFile(filepath.Join(dir, "limdm-"+c.Name+ext)))) {
+				if bytes.Equal(have.Raw, x.Raw) {
+					status = "installed"
+				}
+			}
+		}
+		add(c.Name, status, x)
+	}
+	if dir == "" {
+		return out
+	}
+	entries, _ := os.ReadDir(dir)
+	n := 0
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "limdm-") || !e.Type().IsRegular() && e.Type()&os.ModeSymlink == 0 {
+			continue
+		}
+		if st, err := os.Stat(filepath.Join(dir, e.Name())); err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+			continue
+		}
+		for _, x := range pemCerts([]byte(readFile(filepath.Join(dir, e.Name())))) {
+			if n++; n > maxUnmanagedAnchors {
+				return out
+			}
+			add(e.Name(), "unmanaged", x)
+		}
 	}
 	return out
 }

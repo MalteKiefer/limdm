@@ -25,6 +25,12 @@ func TestRunScriptResult(t *testing.T) {
 	if _, err := runScript("true", nil, 999); err == nil {
 		t.Fatal("unbounded timeout accepted")
 	}
+	// the agent's own umask (UMask=0077 in the unit) does not reach scripts
+	for _, body := range []string{"umask", "#!/bin/sh -e\numask"} {
+		if res, err := runScript(body, nil, 1); err != nil || strings.TrimSpace(res.Stdout) != "0022" {
+			t.Fatalf("%q: umask %q, %v", body, res.Stdout, err)
+		}
+	}
 }
 
 func TestParseScriptCommand(t *testing.T) {

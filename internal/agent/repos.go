@@ -101,6 +101,9 @@ func (a *Agent) applyRepoDisable(files []string) error {
 	for _, name := range files {
 		path := a.host.repoPath(name)
 		if path == "" {
+			if a.host.family == "arch" || a.host.family == "alpine" { // no source files to switch off
+				a.event("package source %s not disabled: %v", name, errUnsupported)
+			}
 			continue // other distribution family
 		}
 		want[name] = true

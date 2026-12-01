@@ -3,6 +3,9 @@
 # pacman and apk run it as post install and, configured in .goreleaser.yml,
 # as post upgrade hook.
 set -e
+# package managers keep the mode of a directory that existed before (mass
+# deployment tooling placing enroll.conf): the token must not be readable
+chmod 0700 /etc/limdm /var/lib/limdm 2>/dev/null || true
 if ! [ -d /run/systemd/system ] && command -v rc-update >/dev/null 2>&1; then
     # OpenRC (Alpine)
     gtk-update-icon-cache -q /usr/share/icons/hicolor >/dev/null 2>&1 || true

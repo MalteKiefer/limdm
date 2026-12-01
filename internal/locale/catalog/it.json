@@ -114,6 +114,15 @@
  "Device key is held in the TPM": "La chiave del dispositivo è custodita nel TPM",
  "Device lock": "Blocco del dispositivo",
  "Device locked": "Dispositivo bloccato",
+ "LUKS key slots use a memory hard key derivation (Argon2)": "Gli slot di chiave LUKS usano una derivazione della chiave memory hard (Argon2)",
+ "/tmp and /dev/shm are mounted nodev, nosuid, noexec": "/tmp e /dev/shm sono montati con nodev, nosuid, noexec",
+ "Firmware meets the fwupd Host Security ID level 1": "Il firmware soddisfa il livello 1 del Host Security ID di fwupd",
+ "Reverse path filtering is enabled": "Il filtraggio del percorso inverso è attivo",
+ "IPv6 router advertisements are not accepted by the kernel": "Il kernel non accetta gli annunci dei router IPv6",
+ "SSH server configuration and host keys are protected": "La configurazione e le chiavi host del server SSH sono protette",
+ "pam_unix does not accept empty passwords (nullok)": "pam_unix non accetta password vuote (nullok)",
+ "sudo always authenticates and re-authenticates within 15 minutes": "sudo chiede sempre l'autenticazione e la richiede di nuovo entro 15 minuti",
+ "sudo rules require a password": "Le regole sudo richiedono una password",
  "Disk encryption recovery keys are escrowed": "Le chiavi di ripristino della crittografia del disco sono depositate",
  "Disk passphrase of %s: ": "Passphrase del disco %s: ",
  "Disk recovery key required": "Chiave di ripristino del disco necessaria",
@@ -163,7 +172,8 @@
  "Mandatory access control is enabled (AppArmor/SELinux)": "Il controllo di accesso obbligatorio è attivato (AppArmor/SELinux)",
  "Mandatory access control is enforcing": "Il controllo di accesso obbligatorio è in modalità enforce",
  "Message from IT": "Messaggio dall'IT",
- "NAME\tSUBJECT\tVALID UNTIL\tSHA-256": "NOME\tSOGGETTO\tVALIDO FINO AL\tSHA-256",
+ "NAME\tSTATUS\tSUBJECT\tVALID UNTIL\tSHA-256": "NOME\tSTATO\tSOGGETTO\tVALIDO FINO AL\tSHA-256",
+ "missing from the trust store": "assente dall'archivio attendibile",
  "never": "mai",
  "next by %s": "la prossima entro il %s",
  "No accounts with empty passwords": "Nessun account con password vuota",
@@ -198,6 +208,7 @@
  "Open LiMDM…": "Apri LiMDM…",
  "Operating system version is supported": "La versione del sistema operativo è supportata",
  "osquery inventory source installed": "Sorgente di inventario osquery installata",
+ "Package sources verify signatures": "Le sorgenti dei pacchetti verificano le firme",
  "Passphrase": "Passphrase",
  "passphrase not accepted": "passphrase non accettata",
  "Password quality (minimum length 14)": "Qualità della password (lunghezza minima 14)",
@@ -317,5 +328,7 @@
  "Remove the app and these %d packages? [y/N] ": [
   "Rimuovere l’app e questo %d pacchetto? [s/N] ",
   "Rimuovere l’app e questi %d pacchetti? [s/N] "
- ]
+ ],
+ "the agent log is only shown at the device itself; over SSH use: sudo journalctl -u limdm-agent": "il log dell'agente è mostrato solo sul dispositivo stesso; via SSH usa: sudo journalctl -u limdm-agent",
+ "too many connections, try again": "troppe connessioni, riprova"
 }

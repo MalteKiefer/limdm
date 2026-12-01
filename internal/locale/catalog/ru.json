@@ -123,6 +123,15 @@
  "Device key is held in the TPM": "Ключ устройства хранится в TPM",
  "Device lock": "Блокировка устройства",
  "Device locked": "Устройство заблокировано",
+ "LUKS key slots use a memory hard key derivation (Argon2)": "Слоты ключей LUKS используют требовательное к памяти формирование ключа (Argon2)",
+ "/tmp and /dev/shm are mounted nodev, nosuid, noexec": "/tmp и /dev/shm смонтированы с nodev, nosuid, noexec",
+ "Firmware meets the fwupd Host Security ID level 1": "Прошивка соответствует уровню 1 Host Security ID fwupd",
+ "Reverse path filtering is enabled": "Фильтрация обратного пути включена",
+ "IPv6 router advertisements are not accepted by the kernel": "Ядро не принимает объявления маршрутизаторов IPv6",
+ "SSH server configuration and host keys are protected": "Конфигурация и ключи хоста SSH сервера защищены",
+ "pam_unix does not accept empty passwords (nullok)": "pam_unix не принимает пустые пароли (nullok)",
+ "sudo always authenticates and re-authenticates within 15 minutes": "sudo всегда запрашивает аутентификацию и повторяет её не позже чем через 15 минут",
+ "sudo rules require a password": "Правила sudo требуют пароль",
  "Disk encryption recovery keys are escrowed": "Ключи восстановления шифрования дисков депонированы",
  "Disk passphrase of %s: ": "Парольная фраза диска %s: ",
  "Disk recovery key required": "Требуется ключ восстановления диска",
@@ -172,7 +181,8 @@
  "Mandatory access control is enabled (AppArmor/SELinux)": "Мандатное управление доступом включено (AppArmor/SELinux)",
  "Mandatory access control is enforcing": "Мандатное управление доступом в принудительном режиме",
  "Message from IT": "Сообщение ИТ-отдела",
- "NAME\tSUBJECT\tVALID UNTIL\tSHA-256": "НАЗВАНИЕ\tСУБЪЕКТ\tДЕЙСТВИТЕЛЕН ДО\tSHA-256",
+ "NAME\tSTATUS\tSUBJECT\tVALID UNTIL\tSHA-256": "НАЗВАНИЕ\tСОСТОЯНИЕ\tСУБЪЕКТ\tДЕЙСТВИТЕЛЕН ДО\tSHA-256",
+ "missing from the trust store": "отсутствует в хранилище доверия",
  "never": "никогда",
  "next by %s": "следующее до %s",
  "No accounts with empty passwords": "Нет учётных записей с пустыми паролями",
@@ -207,6 +217,7 @@
  "Open LiMDM…": "Открыть LiMDM…",
  "Operating system version is supported": "Версия операционной системы поддерживается",
  "osquery inventory source installed": "Источник инвентаризации osquery установлен",
+ "Package sources verify signatures": "Источники пакетов проверяют подписи",
  "Passphrase": "Парольная фраза",
  "passphrase not accepted": "парольная фраза не принята",
  "Password quality (minimum length 14)": "Качество паролей (минимальная длина 14)",
@@ -329,5 +340,7 @@
   "Удалить приложение и этот %d пакет? [д/N] ",
   "Удалить приложение и эти %d пакета? [д/N] ",
   "Удалить приложение и эти %d пакетов? [д/N] "
- ]
+ ],
+ "the agent log is only shown at the device itself; over SSH use: sudo journalctl -u limdm-agent": "журнал агента показывается только на самом устройстве; по SSH используйте: sudo journalctl -u limdm-agent",
+ "too many connections, try again": "слишком много подключений, попробуйте ещё раз"
 }

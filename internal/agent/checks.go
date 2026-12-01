@@ -3,6 +3,7 @@ package agent
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -37,7 +38,7 @@ type check struct {
 // CatalogVersion identifies the check catalog and its framework mapping. It
 // is reported with every result; raise it whenever a check, its level or a
 // reference changes, so evidence can be tied to the mapping it was made with.
-const CatalogVersion = "2026.11.3"
+const CatalogVersion = "2026.12.1"
 
 // cisBenchmark is the benchmark edition the CIS recommendation numbers refer
 // to. The titles are shared by the Debian and RHEL family benchmarks, whose
@@ -109,12 +110,22 @@ var catalog = []check{
 	{ID: "updates.security_age", Title: "No security update pending longer than allowed", Level: 1,
 		Refs: refs(l(bsiPatch, bsiPatchRegul), l("A.8.8")),
 		Run:  runSecurityAge},
+	{ID: "packages.signatures", Title: "Package sources verify signatures", Level: 1,
+		Refs: refs(l(bsiLinux, bsiPatch), l("A.8.19"), "1.2.1.1 Ensure GPG keys are configured", "1.2.1.2 Ensure package manager repositories are configured"),
+		Run:  runPackageSignatures},
 	{ID: "updates.reboot", Title: "No pending reboot older than 7 days", Level: 1,
 		Refs: refs(l(bsiPatch, bsiPatchRegul), l("A.8.8")),
 		Run:  runRebootPending},
 	{ID: "disk.encryption", Title: "System disk is encrypted", Level: 1,
 		Refs: refs(l(bsiClient, bsiCrypto), l("A.8.1", "A.8.24", "A.7.10")),
 		Run:  runDiskEncryption},
+	{ID: "disk.kdf", Title: "LUKS key slots use a memory hard key derivation (Argon2)", Level: 2,
+		Refs: refs(l(bsiCrypto, bsiCryptoAlgo), l("A.8.24")),
+		Run:  runDiskKDF},
+	{ID: "fs.tmp", Title: "/tmp and /dev/shm are mounted nodev, nosuid, noexec", Level: 1,
+		Refs: refs(l(bsiLinux), l("A.8.9"), "1.1.2.1.1 Ensure /tmp is a separate partition", "1.1.2.1.2-1.1.2.1.4 Ensure nodev, nosuid, noexec option set on /tmp partition",
+			"1.1.2.2.2-1.1.2.2.4 Ensure nodev, nosuid, noexec option set on /dev/shm partition"),
+		Run: runTmpMounts},
 	{ID: "firewall.active", Title: "Host firewall is active", Level: 1,
 		Refs: refs(l(bsiClient, bsiLinux), l("A.8.20"), "4.1.1 Ensure a single firewall configuration utility is in use", "4.2.3 Ensure ufw service is enabled"),
 		Run:  runFirewall, Fix: fixFirewall},
@@ -139,6 +150,9 @@ var catalog = []check{
 	{ID: "boot.secureboot", Title: "Secure Boot is enabled", Level: 2,
 		Refs: refs(l(bsiClient), l("A.8.1", "A.8.9")),
 		Run:  runSecureBoot},
+	{ID: "firmware.hsi", Title: "Firmware meets the fwupd Host Security ID level 1", Level: 2,
+		Refs: refs(l(bsiClient), l("A.8.8", "A.8.9")),
+		Run:  runFirmwareHSI},
 
 	{ID: "kernel.aslr", Title: "Full ASLR is enabled", Level: 1, Group: "sysctl",
 		KV:   map[string]string{"kernel.randomize_va_space": "2"},
@@ -172,6 +186,14 @@ var catalog = []check{
 			"net.ipv4.conf.all.log_martians":             "1", "net.ipv4.conf.default.log_martians": "1",
 		},
 		Refs: refs(l(bsiLinux), l("A.8.20"), "3.3.10 Ensure tcp syn cookies is enabled", "3.3.9 Ensure suspicious packets are logged", "3.3.4 Ensure broadcast ICMP requests are ignored")},
+	// reported only: strict reverse path filtering and turning off kernel
+	// router advertisements can cut multihomed, VPN or SLAAC only hosts off
+	{ID: "net.rpfilter", Title: "Reverse path filtering is enabled", Level: 1,
+		Refs: refs(l(bsiLinux), l("A.8.20"), "3.3.7 Ensure reverse path filtering is enabled"),
+		Run:  func(*Agent) (string, string) { return runSysctl(rpFilterKV) }},
+	{ID: "net.ipv6ra", Title: "IPv6 router advertisements are not accepted by the kernel", Level: 1,
+		Refs: refs(l(bsiLinux), l("A.8.20"), "3.3.11 Ensure ipv6 router advertisements are not accepted"),
+		Run:  func(*Agent) (string, string) { return runSysctl(ipv6RAKV) }},
 
 	{ID: "modules.filesystems", Title: "Unused filesystems are disabled", Level: 1, Group: "modprobe",
 		KV:   map[string]string{"cramfs": "", "freevxfs": "", "hfs": "", "hfsplus": "", "jffs2": ""},
@@ -190,14 +212,18 @@ var catalog = []check{
 		KV: map[string]string{
 			"permitrootlogin": "no", "permitemptypasswords": "no", "maxauthtries": "<=4", "logingracetime": "<=60",
 			"hostbasedauthentication": "no", "ignorerhosts": "yes", "permituserenvironment": "no", "x11forwarding": "no",
-			"clientaliveinterval": "<=300", "clientalivecountmax": "<=3",
+			"clientaliveinterval": "<=300", "clientalivecountmax": "<=3", "maxstartups": "<=10:30:60", "maxsessions": "<=10",
 		},
 		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.8.5", "A.8.20"), "5.1.20 Ensure sshd PermitRootLogin is disabled", "5.1.19 Ensure sshd PermitEmptyPasswords is disabled",
 			"5.1.16 Ensure sshd MaxAuthTries is configured", "5.1.13 Ensure sshd LoginGraceTime is configured", "5.1.10 Ensure sshd HostbasedAuthentication is disabled",
-			"5.1.11 Ensure sshd IgnoreRhosts is enabled", "5.1.21 Ensure sshd PermitUserEnvironment is disabled", "5.1.7 Ensure sshd ClientAliveInterval and ClientAliveCountMax are configured")},
+			"5.1.11 Ensure sshd IgnoreRhosts is enabled", "5.1.21 Ensure sshd PermitUserEnvironment is disabled", "5.1.7 Ensure sshd ClientAliveInterval and ClientAliveCountMax are configured",
+			"5.1.18 Ensure sshd MaxStartups is configured", "5.1.17 Ensure sshd MaxSessions is configured")},
 	{ID: "ssh.crypto", Title: "SSH offers no weak algorithms or host keys", Level: 1,
 		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiCrypto, bsiCryptoAlgo), l("A.8.24"), "5.1.6 Ensure sshd Ciphers are configured", "5.1.15 Ensure sshd MACs are configured", "5.1.12 Ensure sshd KexAlgorithms is configured"),
 		Run:  runSSHCrypto, Fix: fixSSHCrypto},
+	{ID: "ssh.perms", Title: "SSH server configuration and host keys are protected", Level: 1,
+		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.8.5", "A.8.24"), "5.1.1 Ensure permissions on /etc/ssh/sshd_config are configured", "5.1.2 Ensure permissions on SSH private host key files are configured"),
+		Run:  runSSHPerms, Fix: fixSSHPerms},
 	{ID: "ssh.strict", Title: "SSH allows keys only and no forwarding", Level: 2, Group: "sshd",
 		KV:   map[string]string{"passwordauthentication": "no", "kbdinteractiveauthentication": "no", "allowtcpforwarding": "no"},
 		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.8.5"), "5.1.8 Ensure sshd DisableForwarding is enabled")},
@@ -214,6 +240,15 @@ var catalog = []check{
 	{ID: "accounts.pwquality", Title: "Password quality (minimum length 14)", Level: 1,
 		Refs: refs(l(bsiIAM, bsiPasswords), l("A.5.17"), "5.3.3.2.2 Ensure minimum password length is configured", "5.3.3.2.3 Ensure password complexity is configured"),
 		Run:  runPWQuality, Fix: fixPWQuality},
+	{ID: "accounts.nullok", Title: "pam_unix does not accept empty passwords (nullok)", Level: 1,
+		Refs: refs(l(bsiIAM, bsiLinux, bsiPasswords), l("A.5.17", "A.8.5"), "5.3.3.4.1 Ensure pam_unix does not include nullok"),
+		Run:  runNullok},
+	{ID: "accounts.sudo_auth", Title: "sudo always authenticates and re-authenticates within 15 minutes", Level: 1,
+		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.5 Ensure re-authentication for privilege escalation is not disabled globally", "5.2.6 Ensure sudo authentication timeout is configured correctly"),
+		Run:  runSudoAuth},
+	{ID: "accounts.sudo_nopasswd", Title: "sudo rules require a password", Level: 2,
+		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.4 Ensure users must provide password for privilege escalation"),
+		Run:  runSudoNopasswd},
 	{ID: "auth.sso", Title: "Desktop login through the central identity provider", Level: 1,
 		Refs: refs(l(bsiIAM), l("A.5.16", "A.8.5")),
 		Run:  runSSO, Fix: func(a *Agent) error { return errors.Join(a.installPAM(), disableAutologin()) }},
@@ -232,8 +267,9 @@ var catalog = []check{
 			"6.2.3.8 Ensure events that modify user/group information are collected", "6.2.3.4 Ensure events that modify date and time information are collected", "6.2.3.19 Ensure kernel module loading unloading and modification is collected"),
 		Run: runAuditd, Fix: fixAuditd},
 	{ID: "desktop.screenlock", Title: "Screen lock on idle is enforced", Level: 1,
-		Refs: refs(l(bsiClient), l("A.8.1", "A.7.7"), "1.7.4 Ensure GDM screen locks when the user is idle", "1.7.5 Ensure GDM screen locks cannot be overridden"),
-		Run:  runScreenLock, Fix: fixScreenLock},
+		Refs: refs(l(bsiClient), l("A.8.1", "A.7.7"), "1.7.4 Ensure GDM screen locks when the user is idle", "1.7.5 Ensure GDM screen locks cannot be overridden",
+			"1.7.6-1.7.9 Ensure GDM automatic mounting and autorun of removable media is disabled and cannot be overridden"),
+		Run: runScreenLock, Fix: fixScreenLock},
 }
 
 // evaluate runs every check of the policy level, remediates when allowed and
@@ -284,7 +320,13 @@ func (a *Agent) evaluate() []api.CheckResult {
 func (a *Agent) runCheck(c check) (string, string) {
 	switch c.Group {
 	case "sysctl":
-		return runSysctl(c.KV)
+		st, detail := runSysctl(c.KV)
+		if _, ok := c.KV["fs.suid_dumpable"]; ok {
+			if gaps := coreDumpGaps(); len(gaps) > 0 {
+				st, detail = fail, strings.TrimPrefix(detail+", "+strings.Join(gaps, ", "), ", ")
+			}
+		}
+		return st, detail
 	case "modprobe":
 		return runModprobe(c.KV)
 	case "sshd":
@@ -333,12 +375,52 @@ const managedHeader = "# Managed by LiMDM. Local changes are overwritten.\n"
 
 // ---- sysctl ----
 
-func sysctlPath(key string) string { return "/proc/sys/" + strings.ReplaceAll(key, ".", "/") }
+var procSys = "/proc/sys" // a variable for tests
+
+func sysctlPath(key string) string { return procSys + "/" + strings.ReplaceAll(key, ".", "/") }
 
 // sysctlAtLeast are keys where a higher value is stricter: CIS accepts
 // ptrace_scope 1, 2 or 3 and syncookies 1 or 2. A stricter value passes and
-// is kept, never lowered to the baseline.
-var sysctlAtLeast = map[string]bool{"kernel.yama.ptrace_scope": true, "net.ipv4.tcp_syncookies": true}
+// is kept, never lowered to the baseline. Loose reverse path filtering (2)
+// is tolerated for multihomed and VPN hosts.
+var sysctlAtLeast = map[string]bool{"kernel.yama.ptrace_scope": true, "net.ipv4.tcp_syncookies": true,
+	"net.ipv4.conf.all.rp_filter": true, "net.ipv4.conf.default.rp_filter": true}
+
+var (
+	rpFilterKV = map[string]string{"net.ipv4.conf.all.rp_filter": "1", "net.ipv4.conf.default.rp_filter": "1"}
+	ipv6RAKV   = map[string]string{"net.ipv6.conf.all.accept_ra": "0", "net.ipv6.conf.default.accept_ra": "0"}
+)
+
+// sysctlPerIface are the "all" keys whose interface values count as well:
+// on a host that does not forward the kernel ORs all and the interface
+// value of the IPv4 redirect settings, and IPv6 reads accept_redirects of
+// the interface only. Interfaces that existed before the hardening was
+// applied keep their own values.
+var sysctlPerIface = map[string]bool{
+	"net.ipv4.conf.all.accept_redirects": true, "net.ipv4.conf.all.secure_redirects": true,
+	"net.ipv4.conf.all.send_redirects": true, "net.ipv6.conf.all.accept_redirects": true,
+}
+
+type ifaceSetting struct{ key, path string }
+
+// ifaceSettings lists the per interface files of an "all" key. Interface
+// names may contain dots (VLANs), sysctl writes those as slashes.
+func ifaceSettings(allKey string) []ifaceSetting {
+	prefix, name, ok := strings.Cut(allKey, ".all.")
+	if !ok {
+		return nil
+	}
+	dirs, _ := filepath.Glob(sysctlPath(prefix) + "/*")
+	var out []ifaceSetting
+	for _, d := range dirs {
+		iface := filepath.Base(d)
+		if iface == "all" || iface == "default" || !exists(filepath.Join(d, name)) {
+			continue
+		}
+		out = append(out, ifaceSetting{prefix + "." + strings.ReplaceAll(iface, ".", "/") + "." + name, filepath.Join(d, name)})
+	}
+	return out
+}
 
 func sysctlOK(key, got, want string) bool {
 	if got == want {
@@ -362,6 +444,13 @@ func runSysctl(kv map[string]string) (string, string) {
 		if got := readTrim(p); !sysctlOK(k, got, kv[k]) {
 			bad = append(bad, fmt.Sprintf("%s=%s (want %s)", k, got, kv[k]))
 		}
+		if sysctlPerIface[k] {
+			for _, s := range ifaceSettings(k) {
+				if got := readTrim(s.path); got != kv[k] {
+					bad = append(bad, fmt.Sprintf("%s=%s (want %s)", s.key, got, kv[k]))
+				}
+			}
+		}
 	}
 	if len(bad) > 0 {
 		return fail, strings.Join(bad, ", ")
@@ -379,6 +468,11 @@ func fixSysctl(a *Agent) error {
 			v = got // stricter than the baseline: kept
 		}
 		fmt.Fprintf(&b, "%s = %s\n", k, v)
+		if sysctlPerIface[k] {
+			// systemd-sysctl applies the glob at boot and, through its udev
+			// rule, to every interface that appears later
+			fmt.Fprintf(&b, "%s = %s\n", strings.Replace(k, ".all.", ".*.", 1), v)
+		}
 	}
 	const f = "/etc/sysctl.d/60-limdm-hardening.conf"
 	if _, err := writeIfChanged(f, b.String(), 0o644); err != nil {
@@ -386,6 +480,16 @@ func fixSysctl(a *Agent) error {
 	}
 	// -e ignores keys missing on this kernel; apply only our file.
 	_, err := sh("sysctl", "-q", "-e", "-p", f)
+	// interfaces that exist already keep their values: set them directly
+	for _, k := range sortedKeys(kv) {
+		if sysctlPerIface[k] {
+			for _, s := range ifaceSettings(k) {
+				if e := os.WriteFile(s.path, []byte(kv[k]+"\n"), 0o644); e != nil && !errors.Is(e, os.ErrNotExist) { //nolint:gosec // procfs
+					err = errors.Join(err, e)
+				}
+			}
+		}
+	}
 	if a.groupHas("sysctl", "fs.suid_dumpable") {
 		_, e1 := writeIfChanged("/etc/security/limits.d/60-limdm.conf", managedHeader+"* hard core 0\n", 0o644)
 		_, e2 := writeIfChanged("/etc/systemd/coredump.conf.d/60-limdm.conf", managedHeader+"[Coredump]\nStorage=none\nProcessSizeMax=0\n", 0o644)
@@ -672,6 +776,19 @@ func fixSSHCrypto(a *Agent) error {
 }
 
 func sshValueOK(got, want string) bool {
+	if n, ok := strings.CutPrefix(want, "<="); ok && strings.Contains(n, ":") {
+		// MaxStartups start:rate:full, every field at most the bound
+		g, w := strings.Split(got, ":"), strings.Split(n, ":")
+		if len(g) != len(w) {
+			return false
+		}
+		for i := range g {
+			if !sshValueOK(g[i], "<="+w[i]) {
+				return false
+			}
+		}
+		return true
+	}
 	if n, ok := strings.CutPrefix(want, "<="); ok {
 		g, err1 := strconv.Atoi(got)
 		w, _ := strconv.Atoi(n)
@@ -756,6 +873,66 @@ func runSecurityUpdates(a *Agent) (string, string) {
 	return fail, detail
 }
 
+// flatpakSystemRepoConfig is the configuration of the system Flatpak installation.
+const flatpakSystemRepoConfig = "/var/lib/flatpak/repo/config"
+
+// runPackageSignatures fails when an enabled package source installs
+// packages without a signature check: apt trusted=yes, rpm without
+// gpgcheck, a pacman repository without PackageRequired, a Flatpak remote
+// with gpg-verify=false. pacman's LocalFileSigLevel (Optional by default,
+// for pacman -U of local files) is left alone.
+func runPackageSignatures(a *Agent) (string, string) {
+	var bad []string
+	for _, r := range a.host.repos() {
+		if r.Enabled && r.Check == "none" {
+			bad = append(bad, r.Name+" ("+r.URL+")")
+		}
+	}
+	for _, name := range flatpakUnverified(readFile(flatpakSystemRepoConfig)) {
+		bad = append(bad, "flatpak remote "+name)
+	}
+	if len(bad) == 0 {
+		return pass, "every enabled package source verifies signatures"
+	}
+	slices.Sort(bad)
+	if len(bad) > 5 {
+		bad = append(bad[:5], fmt.Sprintf("%d more", len(bad)-5))
+	}
+	return fail, "without signature check: " + strings.Join(bad, ", ")
+}
+
+// flatpakUnverified lists the enabled remotes of a Flatpak repo config
+// ([remote "name"] sections) that set gpg-verify=false.
+func flatpakUnverified(conf string) []string {
+	var res []string
+	name, off, disabled := "", false, false
+	flush := func() {
+		if name != "" && off && !disabled {
+			res = append(res, name)
+		}
+	}
+	for _, line := range strings.Split(conf, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			flush()
+			name, off, disabled = "", false, false
+			if n, ok := strings.CutPrefix(line, `[remote "`); ok {
+				name = strings.TrimSuffix(n, `"]`)
+			}
+			continue
+		}
+		k, v, _ := strings.Cut(line, "=")
+		switch strings.TrimSpace(k) {
+		case "gpg-verify":
+			off = strings.TrimSpace(v) == "false"
+		case "xa.disable":
+			disabled = strings.TrimSpace(v) == "true"
+		}
+	}
+	flush()
+	return res
+}
+
 func runRebootPending(a *Agent) (string, string) {
 	if !a.host.rebootRequired() {
 		a.state.RebootSince = time.Time{}
@@ -826,14 +1003,76 @@ func runFirewall(a *Agent) (string, string) {
 	}
 	switch {
 	case unitActive("firewalld"):
+		if open := firewalldOpenZones(); len(open) > 0 {
+			return fail, "firewalld zone with target ACCEPT lets all inbound traffic in: " + strings.Join(open, ", ")
+		}
 		return pass, "firewalld active"
 	case hasCmd("ufw") && ufwActive():
+		out, _ := sh("ufw", "status", "verbose")
+		if _, pol := parseUFWStatus(out); pol.In != "deny" && pol.In != "reject" {
+			return fail, "ufw active, but its default for incoming traffic is " + firstNonEmpty(pol.In, "unknown") + " (deny required)"
+		}
 		return pass, "ufw active"
 	}
 	if out, err := sh("nft", "list", "ruleset"); err == nil && nftDropsInput(out) {
 		return pass, "nftables input chain with policy drop"
 	}
 	return fail, "no host firewall dropping unsolicited inbound traffic"
+}
+
+// netClassDir lists the network interfaces; physical ones have a device link.
+var netClassDir = "/sys/class/net"
+
+// firewalldOpenZones are the active zones with target ACCEPT that let
+// unsolicited traffic in from the network: the default zone (it takes every
+// interface bound nowhere else) or a zone bound to a physical interface.
+// ACCEPT zones of virtual interfaces (Docker, libvirt bridges, VPN tunnels)
+// or of source networks only are the admin's deliberate trust.
+func firewalldOpenZones() []string {
+	def, _ := sh("firewall-cmd", "--get-default-zone")
+	def = strings.TrimSpace(def)
+	active, _ := sh("firewall-cmd", "--get-active-zones")
+	order, ifaces := []string{}, map[string][]string{}
+	add := func(z string) {
+		if _, ok := ifaces[z]; !ok {
+			order, ifaces[z] = append(order, z), nil
+		}
+	}
+	if def != "" {
+		add(def)
+	}
+	zone := ""
+	for _, l := range strings.Split(active, "\n") {
+		t := strings.TrimSpace(l)
+		switch v, isIfaces := strings.CutPrefix(t, "interfaces:"); {
+		case t == "":
+		case !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t"):
+			zone = strings.Fields(t)[0] // firewalld 2 prints "public (default)"
+			add(zone)
+		case isIfaces && zone != "":
+			ifaces[zone] = append(ifaces[zone], strings.Fields(v)...)
+		}
+	}
+	var open []string
+	for _, z := range order {
+		physical := z == def
+		for _, i := range ifaces[z] {
+			physical = physical || exists(filepath.Join(netClassDir, i, "device"))
+		}
+		if !physical {
+			continue
+		}
+		info, err := sh("firewall-cmd", "--info-zone="+z)
+		if err != nil {
+			continue
+		}
+		for _, l := range strings.Split(info, "\n") {
+			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "target:"); ok && strings.TrimSpace(v) == "ACCEPT" {
+				open = append(open, z)
+			}
+		}
+	}
+	return open
 }
 
 // nftInputDrop matches a base chain on the input hook whose default policy is drop.
@@ -855,6 +1094,18 @@ func (a *Agent) applyFirewall() error {
 	}
 	if onPVE() { // ufw or firewalld next to pve-firewall would cut corosync, migration and the web interface
 		return errPVEFirewall
+	}
+	// A running firewalld or ufw stays as it is: an ACCEPT zone or a ufw
+	// default of allow is reported by the check, never switched by the
+	// agent (that could cut access the admin relies on). Only the declared
+	// rules are kept in line, as with a passing check.
+	if a.host.family != "alpine" {
+		switch {
+		case unitActive("firewalld"):
+			return a.syncFirewallBackend(false)
+		case hasCmd("ufw") && ufwActive():
+			return a.syncFirewallBackend(true)
+		}
 	}
 	if a.host.family == "alpine" { // nftables with LiMDM's own table (firewall_nft.go)
 		if !hasCmd("nft") {
@@ -905,6 +1156,10 @@ func runMACEnabled(a *Agent) (string, string) {
 	}
 	// reported only: the agent neither installs AppArmor nor edits the
 	// kernel command line. The active modules show what lsm= lacks.
+	if exists("/sys/module/apparmor") { // built in, not in lsm= (Arch, Manjaro)
+		return fail, "AppArmor is built into the kernel but not enabled: install apparmor, enable apparmor.service and add apparmor to lsm= on the kernel command line (active: " +
+			readTrim("/sys/kernel/security/lsm") + ")"
+	}
 	if lsm := readTrim("/sys/kernel/security/lsm"); lsm != "" {
 		return fail, "neither AppArmor nor SELinux enabled, kernel security modules: " + lsm
 	}
@@ -918,7 +1173,10 @@ func runMACEnforcing(a *Agent) (string, string) {
 		}
 		return fail, "SELinux permissive"
 	}
-	if readTrim("/sys/module/apparmor/parameters/enabled") == "Y" && hasCmd("aa-status") {
+	if readTrim("/sys/module/apparmor/parameters/enabled") == "Y" {
+		if !hasCmd("aa-status") {
+			return fail, "AppArmor enabled, enforcement unknown: aa-status missing (install the AppArmor utilities)"
+		}
 		out, _ := sh("aa-status", "--complaining")
 		if n, _ := strconv.Atoi(strings.TrimSpace(out)); n > 0 {
 			return fail, fmt.Sprintf("%d AppArmor profiles in complain mode", n)
@@ -1106,7 +1364,7 @@ var pwqualityStack = map[string]string{"arch": "/etc/pam.d/system-auth", "alpine
 
 func pamHasPWQuality() bool {
 	for _, f := range []string{"/etc/pam.d/common-password", "/etc/pam.d/system-auth", "/etc/pam.d/base-password"} {
-		if strings.Contains(readFile(f), "pam_pwquality.so") {
+		if len(pamLines(readFile(f), "pam_pwquality.so")) > 0 {
 			return true
 		}
 	}
@@ -1116,7 +1374,7 @@ func pamHasPWQuality() bool {
 // insertPWQuality puts pam_pwquality before the first password module, so
 // pam_unix (try_first_pass/use_authtok) takes the checked password.
 func insertPWQuality(content string) (string, error) {
-	if strings.Contains(content, "pam_pwquality.so") {
+	if len(pamLines(content, "pam_pwquality.so")) > 0 {
 		return content, nil
 	}
 	lines := strings.Split(content, "\n")
@@ -1267,13 +1525,37 @@ func runJournald(a *Agent) (string, string) {
 	return fail, "logs are volatile only"
 }
 
-// journaldStorage is journald's Storage setting: journald.conf, then its
-// drop-ins in name order, the last one wins.
-func journaldStorage() string {
-	files, _ := filepath.Glob("/etc/systemd/journald.conf.d/*.conf")
-	slices.Sort(files)
+// journaldStorage is journald's Storage setting.
+func journaldStorage() string { return journaldStorageIn("") }
+
+// journaldConfDirs are the systemd configuration directories, highest
+// priority first.
+var journaldConfDirs = []string{"/etc/systemd", "/run/systemd", "/usr/local/lib/systemd", "/usr/lib/systemd"}
+
+// journaldStorageIn reads Storage as systemd does below root: the first
+// journald.conf found, then the drop-ins of all directories merged in name
+// order (a name in a higher directory masks the same name in a lower one);
+// the last one wins.
+func journaldStorageIn(root string) string {
+	var files []string
+	byName := map[string]string{}
+	for _, d := range journaldConfDirs {
+		if f := filepath.Join(root, d, "journald.conf"); len(files) == 0 && exists(f) {
+			files = append(files, f)
+		}
+		drop, _ := filepath.Glob(filepath.Join(root, d, "journald.conf.d", "*.conf"))
+		for _, f := range drop {
+			if _, ok := byName[filepath.Base(f)]; !ok {
+				byName[filepath.Base(f)] = f
+			}
+		}
+	}
+	names := slices.Sorted(maps.Keys(byName))
+	for _, n := range names {
+		files = append(files, byName[n])
+	}
 	v := ""
-	for _, f := range append([]string{"/etc/systemd/journald.conf"}, files...) {
+	for _, f := range files {
 		if s := iniValue(readFile(f), "Journal", "Storage"); s != "" {
 			v = strings.ToLower(s)
 		}
@@ -1307,8 +1589,7 @@ var (
 
 func sudoDefaults() string {
 	s := readFile("/etc/sudoers")
-	files, _ := filepath.Glob("/etc/sudoers.d/*")
-	for _, f := range files {
+	for _, f := range sudoersFiles() {
 		s += "\n" + readFile(f)
 	}
 	return s
@@ -1326,15 +1607,32 @@ func runSudoLog(a *Agent) (string, string) {
 	if !sudoLogfile.MatchString(s) {
 		miss = append(miss, "logfile")
 	}
+	if sudoLogrotateMissing() {
+		miss = append(miss, "rotation of "+sudoLogFile)
+	}
+	// LiMDM's own file of older versions wraps sudo.log at 80 columns:
+	// the remediation rewrites it
+	if own := readFile(sudoLimdm); strings.HasPrefix(own, managedHeader) && !sudoNoWrap.MatchString(own) {
+		miss = append(miss, "loglinelen=0")
+	}
 	if len(miss) > 0 {
 		return fail, "missing: " + strings.Join(miss, ", ")
 	}
 	return pass, ""
 }
 
+const sudoLimdm = "/etc/sudoers.d/60-limdm"
+
+var sudoNoWrap = regexp.MustCompile(`(?m)^\s*Defaults\b[^\n#]*[\s,]loglinelen\s*=\s*0\b`)
+
+// sudoLimdmContent keeps each sudo.log event on one line (loglinelen=0):
+// wrapped continuation lines ship without context and split key=value
+// pairs that masking needs on one line.
+const sudoLimdmContent = managedHeader + "Defaults use_pty\nDefaults logfile=\"" + sudoLogFile + "\"\nDefaults loglinelen=0\n"
+
 func fixSudoLog(a *Agent) error {
-	const f = "/etc/sudoers.d/60-limdm"
-	content := managedHeader + "Defaults use_pty\nDefaults logfile=\"/var/log/sudo.log\"\n"
+	const f = sudoLimdm
+	content := sudoLimdmContent
 	tmp := f + ".tmp"
 	if err := os.WriteFile(tmp, []byte(content), 0o440); err != nil { //nolint:gosec // sudoers mode, readable by root only
 		return err
@@ -1343,47 +1641,138 @@ func fixSudoLog(a *Agent) error {
 		os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, f)
+	if err := os.Rename(tmp, f); err != nil {
+		return err
+	}
+	return writeSudoLogrotate()
 }
 
-// auditRules: a rule with a path applies when the path exists; "amd64"
-// marks rules for x86_64 only.
+// auditRules follow CIS 6.2.3: a rule with a path applies when the path
+// exists; "amd64" marks rules for x86_64 only (the 32 bit ABI and syscalls
+// that other architectures lack).
 var auditRules = []struct{ path, rule string }{
 	{"", "-w /etc/sudoers -p wa -k scope"},
 	{"/etc/sudoers.d", "-w /etc/sudoers.d -p wa -k scope"},
+	{"", "-a always,exit -F arch=b64 -C euid!=uid -F auid!=unset -S execve -k user_emulation"},
+	{"amd64", "-a always,exit -F arch=b32 -C euid!=uid -F auid!=unset -S execve -k user_emulation"},
+	{"", "-w /var/log/sudo.log -p wa -k sudo_log_file"},
 	{"", "-w /etc/passwd -p wa -k identity"},
 	{"", "-w /etc/group -p wa -k identity"},
 	{"", "-w /etc/shadow -p wa -k identity"},
 	{"", "-w /etc/gshadow -p wa -k identity"},
 	{"/etc/security/opasswd", "-w /etc/security/opasswd -p wa -k identity"},
+	{"/etc/nsswitch.conf", "-w /etc/nsswitch.conf -p wa -k identity"},
+	{"/etc/pam.conf", "-w /etc/pam.conf -p wa -k identity"},
+	{"/etc/pam.d", "-w /etc/pam.d -p wa -k identity"},
 	{"", "-w /etc/hosts -p wa -k system-locale"},
+	{"/etc/hostname", "-w /etc/hostname -p wa -k system-locale"},
+	{"/etc/issue", "-w /etc/issue -p wa -k system-locale"},
+	{"/etc/issue.net", "-w /etc/issue.net -p wa -k system-locale"},
+	{"/etc/networks", "-w /etc/networks -p wa -k system-locale"},
+	{"/etc/network", "-w /etc/network/ -p wa -k system-locale"},
+	{"/etc/netplan", "-w /etc/netplan/ -p wa -k system-locale"},
+	{"/etc/NetworkManager", "-w /etc/NetworkManager/ -p wa -k system-locale"},
 	{"/etc/apparmor", "-w /etc/apparmor/ -p wa -k MAC-policy"},
+	{"/etc/apparmor.d", "-w /etc/apparmor.d/ -p wa -k MAC-policy"},
 	{"/etc/selinux", "-w /etc/selinux/ -p wa -k MAC-policy"},
 	{"/var/log/lastlog", "-w /var/log/lastlog -p wa -k logins"},
+	{"/var/run/utmp", "-w /var/run/utmp -p wa -k session"},
+	{"/var/log/wtmp", "-w /var/log/wtmp -p wa -k session"},
+	{"/var/log/btmp", "-w /var/log/btmp -p wa -k session"},
 	{"/etc/limdm", "-w /etc/limdm/ -p wa -k limdm"},
 	{"", "-w /etc/localtime -p wa -k time-change"},
 	{"", "-a always,exit -F arch=b64 -S adjtimex,settimeofday,clock_settime -k time-change"},
 	{"", "-a always,exit -F arch=b64 -S sethostname,setdomainname -k system-locale"},
 	{"", "-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k kernel_modules"},
+	{"", "-a always,exit -F arch=b64 -S openat,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset -k access"},
+	{"", "-a always,exit -F arch=b64 -S openat,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset -k access"},
+	{"", "-a always,exit -F arch=b64 -S fchmod,fchmodat -F auid>=1000 -F auid!=unset -k perm_mod"},
+	{"", "-a always,exit -F arch=b64 -S fchown,fchownat -F auid>=1000 -F auid!=unset -k perm_mod"},
+	{"", "-a always,exit -F arch=b64 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod"},
+	{"", "-a always,exit -F arch=b64 -S mount -F auid>=1000 -F auid!=unset -k mounts"},
+	{"", "-a always,exit -F arch=b64 -S unlinkat -F auid>=1000 -F auid!=unset -k delete"},
+	{"amd64", "-a always,exit -F arch=b64 -S creat,open -F exit=-EACCES -F auid>=1000 -F auid!=unset -k access"},
+	{"amd64", "-a always,exit -F arch=b64 -S creat,open -F exit=-EPERM -F auid>=1000 -F auid!=unset -k access"},
+	{"amd64", "-a always,exit -F arch=b64 -S chmod,chown,lchown -F auid>=1000 -F auid!=unset -k perm_mod"},
+	{"amd64", "-a always,exit -F arch=b64 -S unlink,rename,renameat -F auid>=1000 -F auid!=unset -k delete"},
 	// the 32 bit ABI of x86_64 kernels (int 0x80) bypasses the b64 rules
 	{"amd64", "-a always,exit -F arch=b32 -S adjtimex,settimeofday,clock_settime,stime -k time-change"},
 	{"amd64", "-a always,exit -F arch=b32 -S sethostname,setdomainname -k system-locale"},
 	{"amd64", "-a always,exit -F arch=b32 -S init_module,finit_module,delete_module -k kernel_modules"},
+	{"amd64", "-a always,exit -F arch=b32 -S creat,open,openat,truncate,ftruncate -F exit=-EACCES -F auid>=1000 -F auid!=unset -k access"},
+	{"amd64", "-a always,exit -F arch=b32 -S creat,open,openat,truncate,ftruncate -F exit=-EPERM -F auid>=1000 -F auid!=unset -k access"},
+	{"amd64", "-a always,exit -F arch=b32 -S chmod,fchmod,fchmodat,chown,fchown,fchownat,lchown -F auid>=1000 -F auid!=unset -k perm_mod"},
+	{"amd64", "-a always,exit -F arch=b32 -S setxattr,lsetxattr,fsetxattr,removexattr,lremovexattr,fremovexattr -F auid>=1000 -F auid!=unset -k perm_mod"},
+	{"amd64", "-a always,exit -F arch=b32 -S mount -F auid>=1000 -F auid!=unset -k mounts"},
+	{"amd64", "-a always,exit -F arch=b32 -S unlink,unlinkat,rename,renameat -F auid>=1000 -F auid!=unset -k delete"},
+	// commands CIS watches by path (chcon, setfacl, chacl, usermod, kmod)
+	{"/usr/bin/chcon", "-a always,exit -F path=/usr/bin/chcon -F perm=x -F auid>=1000 -F auid!=unset -k perm_chng"},
+	{"/usr/bin/setfacl", "-a always,exit -F path=/usr/bin/setfacl -F perm=x -F auid>=1000 -F auid!=unset -k perm_chng"},
+	{"/usr/bin/chacl", "-a always,exit -F path=/usr/bin/chacl -F perm=x -F auid>=1000 -F auid!=unset -k perm_chng"},
+	{"/usr/sbin/usermod", "-a always,exit -F path=/usr/sbin/usermod -F perm=x -F auid>=1000 -F auid!=unset -k usermod"},
+	{"/usr/bin/kmod", "-a always,exit -F path=/usr/bin/kmod -F perm=x -F auid>=1000 -F auid!=unset -k kernel_modules"},
 }
 
-const auditRulesFile = "/etc/audit/rules.d/60-limdm.rules"
+const (
+	auditRulesFile = "/etc/audit/rules.d/60-limdm.rules"
+	// augenrules loads rules.d in name order: immutable mode comes last
+	auditFinalFile = "/etc/audit/rules.d/99-limdm-finalize.rules"
+	auditFinal     = managedHeader + "-e 2\n"
+)
+
+// renderAuditRules is the rules file for this host; has tells whether a
+// path exists.
+func renderAuditRules(arch string, has func(string) bool) (content string, keys []string) {
+	var b strings.Builder
+	b.WriteString(managedHeader + "-b 8192\n")
+	for _, r := range auditRules {
+		if r.path == "" || r.path == "amd64" && arch == "amd64" || r.path != "amd64" && has(r.path) {
+			b.WriteString(r.rule + "\n")
+			if _, k, ok := strings.Cut(r.rule, " -k "); ok && !slices.Contains(keys, k) {
+				keys = append(keys, k)
+			}
+		}
+	}
+	return b.String(), keys
+}
+
+// auditKeysMissing lists the keys without a loaded rule in auditctl -l,
+// which prints watches with -k and syscall rules with key=.
+func auditKeysMissing(loaded string, keys []string) []string {
+	var miss []string
+	for _, k := range keys {
+		if !regexp.MustCompile(`(-k |key=)` + regexp.QuoteMeta(k) + `(\s|$)`).MatchString(loaded) {
+			miss = append(miss, k)
+		}
+	}
+	return miss
+}
+
+// auditImmutable: auditctl -s reports "enabled 2" once -e 2 is loaded.
+func auditImmutable() bool {
+	out, _ := sh("auditctl", "-s")
+	return regexp.MustCompile(`(?m)^enabled 2\b`).MatchString(out)
+}
 
 func runAuditd(a *Agent) (string, string) {
 	if !unitActive("auditd") {
 		return fail, "auditd not active"
 	}
-	if !exists(auditRulesFile) {
-		return fail, "LiMDM audit rules missing"
+	want, keys := renderAuditRules(runtime.GOARCH, exists)
+	if readFile(auditRulesFile) != want || readFile(auditFinalFile) != auditFinal {
+		return fail, "LiMDM audit rules missing or outdated"
 	}
-	if out, err := sh("auditctl", "-l"); err != nil || !strings.Contains(out, "key=identity") {
-		return fail, "LiMDM audit rules not loaded"
+	out, err := sh("auditctl", "-l")
+	if err != nil {
+		return fail, "audit rules unreadable: " + lastLines(out, 1)
 	}
-	return pass, "auditd active"
+	if miss := auditKeysMissing(out, keys); len(miss) > 0 {
+		return fail, "LiMDM audit rules not loaded (" + strings.Join(miss, ", ") + "), a reboot loads them when the configuration is immutable"
+	}
+	if !auditImmutable() {
+		return fail, "audit configuration is not immutable (-e 2)"
+	}
+	return pass, "auditd active, rules loaded and immutable"
 }
 
 func fixAuditd(a *Agent) error {
@@ -1396,18 +1785,18 @@ func fixAuditd(a *Agent) error {
 			return err
 		}
 	}
-	var b strings.Builder
-	b.WriteString(managedHeader)
-	for _, r := range auditRules {
-		if r.path == "" || r.path == "amd64" && runtime.GOARCH == "amd64" || r.path != "amd64" && exists(r.path) {
-			b.WriteString(r.rule + "\n")
-		}
+	rules, _ := renderAuditRules(runtime.GOARCH, exists)
+	if _, err := writeIfChanged(auditRulesFile, rules, 0o640); err != nil {
+		return err
 	}
-	if _, err := writeIfChanged(auditRulesFile, b.String(), 0o640); err != nil {
+	if _, err := writeIfChanged(auditFinalFile, auditFinal, 0o640); err != nil {
 		return err
 	}
 	if err := svc("enable-now", "auditd"); err != nil {
 		return err
+	}
+	if auditImmutable() {
+		return errors.New("audit configuration is immutable, the new rules load at the next reboot")
 	}
 	_, err := sh("augenrules", "--load")
 	return err

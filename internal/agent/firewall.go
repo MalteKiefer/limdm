@@ -260,7 +260,10 @@ func (a *Agent) syncFirewallRules() error {
 		if len(wantRules(a.pol.Firewall, true, nil)) == 0 && len(a.state.FirewallRules) == 0 && a.state.FirewallEgress != "deny" {
 			return nil
 		}
-		return errors.New("neither firewalld nor ufw is active: the declared rules are not applied to the local firewall")
+		// LiMDM's own nftables table cannot help here: nftables runs every
+		// base chain, so the drop policy of the local ruleset still drops
+		// what a LiMDM table accepts
+		return errors.New("neither firewalld nor ufw is active: a local nftables ruleset filters and LiMDM does not edit it; add the declared rules to it, or disable nftables.service so the agent sets up firewalld or ufw")
 	}
 	return a.syncFirewallBackend(ufw)
 }
@@ -309,14 +312,26 @@ func (a *Agent) syncFirewallBackend(ufw bool) error {
 		changed = changed || err == nil
 		return err
 	}
+	// what the firewall holds: a rule removed by hand or by a package hook
+	// since LiMDM added it is added again
+	added := ""
+	if ufw {
+		added, _ = sh("ufw", "show", "added")
+	}
 	// add first: never close a port before its replacement is open
 	for _, r := range want {
-		if slices.Contains(applied, r) {
-			continue
+		known := slices.Contains(applied, r)
+		if known {
+			present, reload := fwRuleLive(r, ufw, added)
+			changed = changed || reload
+			if present {
+				continue
+			}
+			a.event("firewall rule missing, added again: %s", ruleText(r))
 		}
 		if err := apply(r, false); err != nil {
 			errs = append(errs, err)
-		} else {
+		} else if !known {
 			applied = append(applied, r)
 		}
 	}
@@ -355,6 +370,34 @@ func (a *Agent) syncFirewallBackend(ufw bool) error {
 	}
 	a.state.FirewallRules = applied
 	return errors.Join(errs...)
+}
+
+// fwRuleLive reports whether a rule LiMDM applied before is still in the
+// firewall, and for firewalld whether only the runtime lost it (the
+// permanent configuration has it, a reload brings it back). added is the
+// output of `ufw show added`; unreadable, the state is trusted.
+func fwRuleLive(r fwRule, ufw bool, added string) (present, reload bool) {
+	if ufw {
+		if strings.TrimSpace(added) == "" {
+			return true, false
+		}
+		want := strings.Join(ufwArgs(r, false), " ")
+		for _, l := range strings.Split(added, "\n") {
+			if strings.HasPrefix(strings.TrimSpace(l), "ufw ") && strings.Join(ufwWords(strings.TrimSpace(l)), " ") == want {
+				return true, false
+			}
+		}
+		return false, false
+	}
+	q := firewalldArgs(r, false)
+	last := q[len(q)-1]
+	last = strings.Replace(last, "--change-interface=", "--add-interface=", 1)
+	q[len(q)-1] = "--query-" + strings.TrimPrefix(last, "--add-")
+	if _, err := sh("firewall-cmd", append([]string{"--permanent"}, q...)...); err != nil {
+		return false, false
+	}
+	_, err := sh("firewall-cmd", q...)
+	return true, err != nil
 }
 
 // ruleText describes a rule for events.

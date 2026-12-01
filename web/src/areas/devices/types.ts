@@ -33,7 +33,7 @@ export type Inventory = Partial<{
   flatpak_remotes: { name: string; url: string; title?: string; installation: string; disabled?: boolean }[]
   snaps: { name: string; version: string; publisher: string; notes: string }[]
   appimages: { path: string; owner: string; size_mb: number }[]
-  certificates: { name: string; subject: string; issuer: string; not_before: string; not_after: string; sha256: string }[]
+  certificates: { name: string; status?: 'installed' | 'missing' | 'unmanaged'; subject: string; issuer: string; not_before: string; not_after: string; sha256: string }[]
   apps: { id: string; installed: boolean; via?: string; error?: string }[]
   interfaces: { name: string; mac?: string; ips?: string[]; kind?: string; state?: string; mtu?: number; vpn?: string }[]
   dns: { scope: string; servers?: string[]; domains?: string[] }[]

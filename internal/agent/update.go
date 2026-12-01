@@ -30,12 +30,16 @@ import (
 // the package for its distribution and architecture over mTLS, verifies the
 // checksum, keeps a copy of the running binary and writes a marker. The
 // package is installed in a transient unit outside the agent's cgroup (the
-// package scripts restart the agent). The new agent confirms the update with
-// its first successful check in. If it does not, the watchdog script restores
-// the copy after 15 minutes and records the rollback (packaging/limdm-watchdog.sh).
+// package scripts restart the agent). The new agent writes update-alive once
+// it has run for two minutes and confirms the update to the server with its
+// first successful check in. The watchdog script restores the copies only
+// when the new agent did not stay up (update-alive missing on two runs 15
+// minutes after the install), never because the server was unreachable
+// (packaging/limdm-watchdog.sh).
 
 const (
 	updateMarker = stateDir + "/update-pending.json"
+	updateAlive  = stateDir + "/update-alive"       // the version that stayed up, read by the watchdog script
 	updateResult = stateDir + "/update-result.json" // written by the watchdog script after a rollback
 	rollbackDir  = stateDir + "/rollback"
 	updateDir    = stateDir + "/updates"
@@ -102,6 +106,23 @@ func (a *Agent) confirmUpdate(sent *api.UpdateResult) {
 	a.event("agent updated from %s to %s", sent.From, sent.To)
 }
 
+// rollbackCompanions are the other binaries of the agent package that the
+// watchdog script restores next to /usr/bin/limdm-agent.
+var rollbackCompanions = []string{"/usr/bin/limdm", "/usr/bin/limdm-desktop"}
+
+// markAlive tells the watchdog script that this version stays up: written
+// after two minutes, so a release that crashes at start or soon after never
+// marks itself alive and is rolled back.
+func (a *Agent) markAlive(ctx context.Context) {
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Minute):
+		if err := os.WriteFile(updateAlive, []byte(Version), 0o600); err != nil {
+			a.log.Error("update alive marker", "err", err)
+		}
+	}
+}
+
 func packageFormat(family string) string {
 	switch family {
 	case "debian":
@@ -165,6 +186,15 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	if err := copyFile(exe, filepath.Join(rollbackDir, "limdm-agent"), 0o755); err != nil {
 		return err
 	}
+	// the CLI and desktop helper of the same package go back with the agent:
+	// a rollback must not leave a new client talking to an old agent
+	for _, bin := range rollbackCompanions {
+		dst := filepath.Join(rollbackDir, filepath.Base(bin))
+		if err := copyFile(bin, dst, 0o755); err != nil {
+			_ = os.Remove(dst) // not installed (older packages): nothing to restore
+		}
+	}
+	_ = os.Remove(updateAlive)
 	b, _ := json.Marshal(pendingUpdate{From: Version, To: u.Version, At: time.Now().UTC()})
 	if err := os.WriteFile(updateMarker, b, 0o600); err != nil {
 		return err
@@ -193,15 +223,20 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 // family's package manager; dependencies come from the configured sources.
 // The callers checked the file's SHA-256 against signed data, so apk and
 // zypper may accept it unsigned. The version may be registered already (the
-// watchdog's rollback restores only the binary): apt, zypper and dnf then
+// watchdog's rollback restores only the binaries): apt, zypper and dnf then
 // reinstall instead of doing nothing; pacman -U always does.
+//
+// pacman never falls back to a full system upgrade: that would upgrade the
+// whole rolling release outside the update window and policy. A package that
+// needs newer dependencies fails, is reported as an incomplete install and
+// is offered again after the regular patch run synced the system.
 func localInstall(family, pkg string) []string {
 	switch family {
 	case "debian":
 		// wait for unattended-upgrades instead of failing at once on the dpkg lock
 		return []string{"apt-get", "install", "--reinstall", "-y", "-q", "-o", "DPkg::Lock::Timeout=600", "-o", "Dpkg::Options::=--force-confold", "--allow-downgrades", pkg}
-	case "arch": // new dependencies from stale databases fail: sync with the full upgrade Arch requires, once
-		return []string{"sh", "-c", `pacman -U --noconfirm "$1" || { pacman -Syu --noconfirm && pacman -U --noconfirm "$1"; }`, "sh", pkg}
+	case "arch":
+		return []string{"pacman", "-U", "--noconfirm", pkg}
 	case "alpine":
 		return []string{"apk", "add", "--allow-untrusted", "--no-interactive", pkg}
 	case "suse": // zypper refuses unsigned local rpms otherwise

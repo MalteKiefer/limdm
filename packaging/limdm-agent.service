@@ -18,7 +18,15 @@ RestartSec=10
 # root without filesystem sandboxing. Kernel and clock stay untouchable.
 ProtectClock=yes
 ProtectKernelLogs=yes
+SystemCallArchitectures=native
+LockPersonality=yes
+RestrictRealtime=yes
 UMask=0077
+# Ceilings against a runaway agent. Package installs run in this cgroup too:
+# MemoryHigh only slows reclaim instead of killing, and the task limit stays
+# far above what dnf, apt or flatpak use.
+MemoryHigh=2G
+TasksMax=4096
 # Background work (inventory, package queries, convergence, osquery) yields
 # to the user and to server workloads; package installs it starts inherit it.
 Nice=10
