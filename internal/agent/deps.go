@@ -46,6 +46,12 @@ var dependencies = []dependency{
 	{cmd: "/usr/lib*/python3*/*-packages/gi/__init__.py", debian: "python3-gi", fedora: "python3-gobject", desktop: true, arch: "python-gobject", alpine: "py3-gobject3"},
 	{cmd: "/usr/lib*/*/girepository-1.0/Gtk-4.0.typelib", debian: "gir1.2-gtk-4.0", fedora: "gtk4", desktop: true, alpine: "gtk4.0", suse: "typelib-1_0-Gtk-4_0"},
 	{cmd: "/usr/lib*/*/girepository-1.0/Adw-1.typelib", debian: "gir1.2-adw-1", fedora: "libadwaita", desktop: true, suse: "typelib-1_0-Adw-1"},
+	// GNOME Shell has no tray: the tray icon of the desktop helper needs the
+	// AppIndicator extension (Ubuntu ships its own copy, which counts too).
+	// Installed only; users enable it, a dconf default for enabled-extensions
+	// would replace the distribution's list (Ubuntu's dock).
+	{cmd: "/usr/share/gnome-shell/extensions/*appindicator*/metadata.json", debian: "gnome-shell-extension-appindicator",
+		fedora: "gnome-shell-extension-appindicator", desktop: true, with: []string{"gnome-shell"}},
 	// idle screen lock for compositors and window managers (screenlock.go)
 	{cmd: "swayidle", debian: "swayidle", fedora: "swayidle", desktop: true, with: waylandCompositors},
 	{cmd: "swaylock", debian: "swaylock", fedora: "swaylock", desktop: true, with: waylandCompositors},

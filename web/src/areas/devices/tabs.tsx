@@ -594,6 +594,10 @@ function Hardware({ d }: { d: DeviceDetail }) {
             [t('devices.inv.coresThreads'), inv.cpu_cores ? `${inv.cpu_cores} / ${inv.cpu_threads}` : ''],
             [t('devices.sys.memory'), inv.memory_mb ? `${fmt(Math.round(inv.memory_mb / 102.4) / 10)} GiB` : ''],
             [t('devices.inv.swap'), inv.swap_mb ? `${fmt(Math.round(inv.swap_mb / 102.4) / 10)} GiB` : ''],
+            ...(inv.batteries ?? []).map((b): [string, ReactNode] => [
+              `${t('devices.inv.battery')} ${b.name}`,
+              b.health_pct ? t('devices.inv.batteryHealth', { pct: b.health_pct, n: b.cycle_count ?? 0 }) : b.model,
+            ]),
           ]}
         />
       </Card>
@@ -611,8 +615,24 @@ function Disks({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
         <Table
           caption={t('devices.inv.disks')}
           empty={t('devices.inv.noDisks')}
-          cols={[{ label: t('devices.inv.device') }, { label: t('devices.fact.model') }, { label: t('devices.inv.type') }, { label: t('devices.sw.size'), className: 'text-right' }]}
-          rows={(inv.disks ?? []).map((x) => ({ key: x.name, cells: [mono(x.name), x.model, x.type, `${fmt(x.size_gb)} GB`] }))}
+          cols={[{ label: t('devices.inv.device') }, { label: t('devices.fact.model') }, { label: t('devices.inv.type') }, { label: t('devices.sw.size'), className: 'text-right' }, { label: t('devices.inv.health') }]}
+          rows={(inv.disks ?? []).map((x) => ({
+            key: x.name,
+            cells: [
+              mono(x.name),
+              x.model,
+              x.type,
+              `${fmt(x.size_gb)} GB`,
+              x.health ? (
+                <>
+                  {t('devices.inv.wear', { pct: x.health.percent_used })}{' '}
+                  {(x.health.critical_warning > 0 || x.health.media_errors > 0) && <Badge tone="bad">{t('devices.inv.diskWarn')}</Badge>}
+                </>
+              ) : (
+                '–'
+              ),
+            ],
+          }))}
         />
       </Card>
       <Card title={t('devices.inv.volumes')} id="dv-vols">
@@ -863,7 +883,7 @@ function Accounts({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
           <Table
             caption={t('devices.acc.users')}
             empty={t('devices.acc.none')}
-            cols={[{ label: t('devices.acc.account') }, { label: 'UID', className: 'text-right' }, { label: t('devices.acc.name') }, { label: t('devices.acc.home') }, { label: t('devices.acc.shell') }, { label: t('devices.acc.source') }, { label: t('devices.acc.rights') }, { label: 'SSO' }, ...(hd ? [{ label: '' }] : [])]}
+            cols={[{ label: t('devices.acc.account') }, { label: 'UID', className: 'text-right' }, { label: t('devices.acc.name') }, { label: t('devices.acc.home') }, { label: t('devices.acc.shell') }, { label: t('devices.acc.source') }, { label: t('devices.acc.rights') }, { label: t('devices.acc.lastLogin') }, { label: 'SSO' }, ...(hd ? [{ label: '' }] : [])]}
             rows={(inv.accounts ?? [])
               .filter((a) => system || !a.system)
               .map((a) => ({
@@ -877,7 +897,19 @@ function Accounts({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
                   <>
                     {a.source === 'nss' ? <Badge tone="accent">{t('devices.acc.directory')}</Badge> : t('devices.acc.local')} {a.system && <Badge>{t('devices.sw.system')}</Badge>}
                   </>,
-                  <Badge tone={a.admin ? 'warn' : 'off'}>{t(a.admin ? 'devices.acc.admin' : 'devices.acc.user')}</Badge>,
+                  <>
+                    <Badge tone={a.admin ? 'warn' : 'off'}>{t(a.admin ? 'devices.acc.admin' : 'devices.acc.user')}</Badge>{' '}
+                    {a.password_state === 'none' && <Badge tone="bad">{t('devices.acc.pwdNone')}</Badge>}
+                    {a.admin && a.password_state === 'usable' && <Badge tone="warn">{t('devices.acc.pwdUsable')}</Badge>}
+                  </>,
+                  a.last_login ? (
+                    <span title={a.last_login}>
+                      {ago(a.last_login)}
+                      {a.last_login_from && <span className="font-mono text-meta text-muted"> {a.last_login_from}</span>}
+                    </span>
+                  ) : (
+                    '–'
+                  ),
                   a.sso ? (
                     <>
                       {a.last_sso ? t('devices.acc.ssoConfirmed', { ago: ago(a.last_sso) }) : <span className="text-muted">{t('devices.acc.ssoNever')}</span>}

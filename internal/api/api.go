@@ -827,6 +827,7 @@ type Inventory struct {
 	Users          []string            `json:"logged_in_users,omitempty"` // only with privacy.logged_in_users
 	TPM            *TPMInfo            `json:"tpm,omitempty"`
 	Wipe           *WipeInfo           `json:"wipe,omitempty"` // how a wipe would erase the device (agent 0.26 and later)
+	Batteries      []Battery           `json:"batteries,omitempty"`
 }
 
 // WipeInfo is how a wipe erases the device, best first: luks (the LUKS
@@ -859,6 +860,14 @@ type Account struct {
 	// Removed: locked because it left the device's desktop user list; only
 	// an admin unlocks it (it becomes a plain local account then).
 	Removed bool `json:"removed,omitempty"`
+	// Local password from /etc/shadow: usable, locked or none, and the
+	// date of its last change (YYYY-MM-DD).
+	PasswordState   string `json:"password_state,omitempty"`
+	PasswordChanged string `json:"password_changed,omitempty"`
+	// LastLogin from lastlog2 or lastlog; LastLoginFrom (the source host)
+	// only with privacy.logged_in_users.
+	LastLogin     *time.Time `json:"last_login,omitempty"`
+	LastLoginFrom string     `json:"last_login_from,omitempty"`
 }
 
 // FlatpakApp is an installed Flatpak application. Installation is "system"
@@ -898,10 +907,27 @@ type Repo struct {
 }
 
 type Disk struct {
-	Name   string `json:"name"`
-	Model  string `json:"model,omitempty"`
-	SizeGB uint64 `json:"size_gb"`
-	Type   string `json:"type,omitempty"` // ssd | hdd | nvme | virtual | sd | emmc | usb | removable
+	Name   string      `json:"name"`
+	Model  string      `json:"model,omitempty"`
+	SizeGB uint64      `json:"size_gb"`
+	Type   string      `json:"type,omitempty"`   // ssd | hdd | nvme | virtual | sd | emmc | usb | removable
+	Health *DiskHealth `json:"health,omitempty"` // NVMe SMART log (nvme-cli)
+}
+
+// DiskHealth is the wear and error state of an NVMe disk.
+type DiskHealth struct {
+	CriticalWarning int   `json:"critical_warning"` // bit field, 0 is healthy
+	PercentUsed     int   `json:"percent_used"`     // estimated wear, may exceed 100
+	AvailSpare      int   `json:"avail_spare"`      // percent of spare blocks left
+	MediaErrors     int64 `json:"media_errors"`
+}
+
+// Battery is a laptop battery from /sys/class/power_supply.
+type Battery struct {
+	Name       string `json:"name"`
+	Model      string `json:"model,omitempty"`
+	HealthPct  int    `json:"health_pct,omitempty"` // full capacity now against the design capacity
+	CycleCount int    `json:"cycle_count,omitempty"`
 }
 
 type Volume struct {

@@ -100,6 +100,13 @@ func (a *Agent) collectDiagnostics() string {
 		{"system errors (previous boot, last 300 lines)", journal("-b", "-1", "-p", "err", "-n", "300"), 40 << 10},
 		{"failed units", []string{"systemctl", "--failed", "--no-pager", "--plain"}, 8 << 10},
 		{"disk space", []string{"df", "-h"}, 16 << 10},
+		// agent state: restarts, a frozen unit, the watchdog timer, the
+		// clock (certificates and TLS fail on a wrong one) and the size of
+		// the state directory and log spool
+		{"agent units", []string{"systemctl", "show", "--no-pager", agentUnit, "limdm-watchdog.service", "limdm-watchdog.timer",
+			"-p", "Id,ActiveState,SubState,Result,NRestarts,FreezerState,ExecMainStartTimestamp,MemoryCurrent,CPUUsageNSec,LastTriggerUSec,NextElapseUSecRealtime"}, 8 << 10},
+		{"clock", []string{"timedatectl", "status"}, 4 << 10},
+		{"agent state size", []string{"du", "-sh", stateDir, logDir}, 4 << 10},
 	} {
 		if !hasCmd(sec.argv[0]) {
 			continue // no systemctl and journalctl on Alpine (OpenRC)
@@ -110,6 +117,7 @@ func (a *Agent) collectDiagnostics() string {
 		}
 		fmt.Fprintf(&b, "\n===== %s =====\n%s\n", sec.title, tail(redact(out), sec.max))
 	}
+	fmt.Fprintf(&b, "\n===== agent state (last cycle) =====\n%s\n", tail(redact(a.cycleState()), 32<<10))
 	// the package manager's own log; and the log shipping state (cursors,
 	// daily volume, dropped lines)
 	for _, f := range []string{"/var/log/pacman.log", "/var/log/dpkg.log", "/var/log/apt/history.log", "/var/log/dnf5.log", "/var/log/dnf.log",
@@ -135,4 +143,24 @@ func readTail(p string, n int64) string {
 	}
 	b, _ := io.ReadAll(io.LimitReader(f, n))
 	return tail(string(b), int(n)-1)
+}
+
+// cycleState lists the declarations not achieved and the failing checks of
+// the last cycle, as the agent saw them.
+func (a *Agent) cycleState() string {
+	var b strings.Builder
+	for _, d := range a.declarationStatus() {
+		if !d.Valid || !d.Active {
+			fmt.Fprintf(&b, "declaration %s (%s): valid %v, active %v: %s\n", d.Identifier, d.Type, d.Valid, d.Active, strings.Join(d.Reasons, "; "))
+		}
+	}
+	for _, c := range a.lastChecks {
+		if c.Status == "fail" {
+			fmt.Fprintf(&b, "check %s failed: %s\n", c.ID, c.Detail)
+		}
+	}
+	if b.Len() == 0 {
+		return "all declarations active, no failing checks"
+	}
+	return b.String()
 }

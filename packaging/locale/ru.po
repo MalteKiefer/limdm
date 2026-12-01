@@ -693,11 +693,89 @@ msgstr "Ядро не принимает объявления маршрутиз
 msgid "SSH server configuration and host keys are protected"
 msgstr "Конфигурация и ключи хоста SSH сервера защищены"
 
+msgid "SSH login is limited to listed users or groups"
+msgstr "Вход по SSH ограничен перечисленными пользователями или группами"
+
+msgid "SSH client offers no weak algorithms and hashes known hosts"
+msgstr "SSH клиент не предлагает слабые алгоритмы и хэширует известные хосты"
+
 msgid "pam_unix does not accept empty passwords (nullok)"
 msgstr "pam_unix не принимает пустые пароли (nullok)"
+
+msgid "No firmware update is pending"
+msgstr "Нет ожидающих обновлений прошивки"
+
+msgid "Kernel lockdown is active"
+msgstr "Kernel lockdown включён"
+
+msgid "Kernel self protection settings are enabled"
+msgstr "Параметры самозащиты ядра включены"
+
+msgid "New accounts get password aging"
+msgstr "Новые учётные записи получают срок действия пароля"
+
+msgid "Default umask is 027 or stricter"
+msgstr "umask по умолчанию 027 или строже"
+
+msgid "Idle shells end after at most 15 minutes"
+msgstr "Неактивные оболочки завершаются не позднее чем через 15 минут"
+
+msgid "Failed logins lock the account (pam_faillock)"
+msgstr "Неудачные входы блокируют учётную запись (pam_faillock)"
+
+msgid "cron configuration is accessible to root only"
+msgstr "Конфигурация cron доступна только root"
+
+msgid "Account and group files have safe permissions"
+msgstr "Файлы учётных записей и групп имеют безопасные права"
+
+msgid "GDM shows a login banner"
+msgstr "GDM показывает баннер входа"
 
 msgid "sudo always authenticates and re-authenticates within 15 minutes"
 msgstr "sudo всегда запрашивает аутентификацию и повторяет её не позже чем через 15 минут"
 
 msgid "sudo rules require a password"
 msgstr "Правила sudo требуют пароль"
+
+msgid "IT manages this app"
+msgstr "этим приложением управляет отдел ИТ"
+
+msgid "already in progress"
+msgstr "уже выполняется"
+
+msgid "invalid app"
+msgstr "недопустимое приложение"
+
+msgid "not in the catalog"
+msgstr "нет в каталоге"
+
+msgid "removing it also removes other packages"
+msgstr "при удалении будут удалены и другие пакеты"
+
+msgid "search: 2 to 80 characters"
+msgstr "поиск: от 2 до 80 символов"
+
+msgid "the agent is starting, try again in a minute"
+msgstr "агент запускается, повторите попытку через минуту"
+
+msgid "the server did not answer the search"
+msgstr "сервер не ответил на поисковый запрос"
+
+msgid "this app needs approval by IT"
+msgstr "это приложение требует одобрения отдела ИТ"
+
+msgid "this app needs no request"
+msgstr "для этого приложения запрос не нужен"
+
+msgid "too many open requests, wait for the next check in"
+msgstr "слишком много открытых запросов, дождитесь следующей синхронизации"
+
+msgid "Login failed: %v"
+msgstr "Ошибка входа: %v"
+
+msgid "a confirmation is already running"
+msgstr "подтверждение уже выполняется"
+
+msgid "too many connections, try again"
+msgstr "слишком много подключений, попробуйте ещё раз"

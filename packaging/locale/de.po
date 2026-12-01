@@ -690,11 +690,89 @@ msgstr "Der Kernel nimmt keine IPv6 Router Advertisements an"
 msgid "SSH server configuration and host keys are protected"
 msgstr "Konfiguration und Hostschlüssel des SSH Servers sind geschützt"
 
+msgid "SSH login is limited to listed users or groups"
+msgstr "SSH Anmeldung ist auf aufgeführte Benutzer oder Gruppen beschränkt"
+
+msgid "SSH client offers no weak algorithms and hashes known hosts"
+msgstr "SSH Client bietet keine schwachen Algorithmen an und hasht bekannte Hosts"
+
 msgid "pam_unix does not accept empty passwords (nullok)"
 msgstr "pam_unix akzeptiert keine leeren Passwörter (nullok)"
+
+msgid "No firmware update is pending"
+msgstr "Kein Firmware Update steht aus"
+
+msgid "Kernel lockdown is active"
+msgstr "Kernel Lockdown ist aktiv"
+
+msgid "Kernel self protection settings are enabled"
+msgstr "Selbstschutz Einstellungen des Kernels sind aktiv"
+
+msgid "New accounts get password aging"
+msgstr "Neue Konten erhalten eine Passwortalterung"
+
+msgid "Default umask is 027 or stricter"
+msgstr "Die Standard umask ist 027 oder strenger"
+
+msgid "Idle shells end after at most 15 minutes"
+msgstr "Inaktive Shells enden nach höchstens 15 Minuten"
+
+msgid "Failed logins lock the account (pam_faillock)"
+msgstr "Fehlgeschlagene Anmeldungen sperren das Konto (pam_faillock)"
+
+msgid "cron configuration is accessible to root only"
+msgstr "Die cron Konfiguration ist nur für root zugänglich"
+
+msgid "Account and group files have safe permissions"
+msgstr "Konto und Gruppendateien haben sichere Berechtigungen"
+
+msgid "GDM shows a login banner"
+msgstr "GDM zeigt einen Anmeldehinweis"
 
 msgid "sudo always authenticates and re-authenticates within 15 minutes"
 msgstr "sudo fragt immer nach Authentifizierung und erneut nach spätestens 15 Minuten"
 
 msgid "sudo rules require a password"
 msgstr "sudo Regeln verlangen ein Passwort"
+
+msgid "IT manages this app"
+msgstr "IT verwaltet diese App"
+
+msgid "already in progress"
+msgstr "läuft bereits"
+
+msgid "invalid app"
+msgstr "ungültige App"
+
+msgid "not in the catalog"
+msgstr "nicht im Katalog"
+
+msgid "removing it also removes other packages"
+msgstr "beim Entfernen werden auch andere Pakete entfernt"
+
+msgid "search: 2 to 80 characters"
+msgstr "Suche: 2 bis 80 Zeichen"
+
+msgid "the agent is starting, try again in a minute"
+msgstr "der Agent startet, versuchen Sie es in einer Minute erneut"
+
+msgid "the server did not answer the search"
+msgstr "der Server hat die Suche nicht beantwortet"
+
+msgid "this app needs approval by IT"
+msgstr "diese App muss von der IT freigegeben werden"
+
+msgid "this app needs no request"
+msgstr "diese App muss nicht angefragt werden"
+
+msgid "too many open requests, wait for the next check in"
+msgstr "zu viele offene Anfragen, warten Sie auf den nächsten Check in"
+
+msgid "Login failed: %v"
+msgstr "Anmeldung fehlgeschlagen: %v"
+
+msgid "a confirmation is already running"
+msgstr "eine Bestätigung läuft bereits"
+
+msgid "too many connections, try again"
+msgstr "zu viele Verbindungen, versuchen Sie es erneut"

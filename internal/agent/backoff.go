@@ -74,7 +74,7 @@ func (b *backoff) wait(d time.Duration) time.Duration {
 // statusHashOf is the hash that decides whether the full status goes to the
 // server. Values that move a little at every check in are coarsened for it,
 // so the inventory is not resent each time: free space in steps of 5 % of the
-// volume, SSO confirmations by the day. The status sent keeps exact values.
+// volume, SSO confirmations and last logins by the day. The status sent keeps exact values.
 func statusHashOf(st api.Status) string {
 	inv := st.Inventory
 	inv.Volumes = slices.Clone(inv.Volumes)
@@ -87,6 +87,10 @@ func statusHashOf(st api.Status) string {
 		if ac.LastSSO != nil {
 			day := ac.LastSSO.UTC().Truncate(24 * time.Hour)
 			inv.Accounts[i].LastSSO = &day
+		}
+		if ac.LastLogin != nil {
+			day := ac.LastLogin.UTC().Truncate(24 * time.Hour)
+			inv.Accounts[i].LastLogin, inv.Accounts[i].LastLoginFrom = &day, ""
 		}
 	}
 	st.Inventory = inv

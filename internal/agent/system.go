@@ -45,9 +45,16 @@ type host struct {
 	flatpakWarn atomic.Value // string: Flatpak remotes whose pending updates could not be read
 
 	aptUpdated time.Time
-	archSynced time.Time // last pacman -Syu (installLocked, upgrade)
 	pending    pendingCache
 	pkgs       pkgCache
+	provides   providesCache
+}
+
+// providesCache keeps pacman -T answers, found or not, until the package
+// database changes: the catalog asks for every app each cycle.
+type providesCache struct {
+	stamp string
+	found map[string]bool
 }
 
 // pkgCache keeps the package list until the package database changes.
@@ -169,9 +176,18 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 	realDB := name == "pacman" && !slices.Contains(args, "--dbpath")
 	if realDB && len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' && strings.ContainsRune("SUR", rune(args[0][1])) {
 		// pacman fails at once on a held lock, unlike apt with DPkg::Lock::Timeout
-		waitPacmanLock(pacmanLock, 15*time.Minute, func() bool { return pacmanLockHolder("/proc") })
+		if err := waitPacmanLock(pacmanLock, 15*time.Minute, func() bool { return pacmanLockHolder("/proc") }); err != nil {
+			return "", err
+		}
 	}
-	cmd := exec.CommandContext(context.Background(), name, args...) // the timeout is the timer below: SIGTERM first
+	argv0, argv, unit, unitLog := name, args, "", ""
+	if cred == nil && pkgTransaction(name, args) && txUnits() {
+		cleanTxLogs()
+		unit = "limdm-pkg-" + strconv.FormatInt(time.Now().UnixNano(), 36)
+		unitLog = filepath.Join(stateDir, unit+".log")
+		argv0, argv = "systemd-run", txUnitArgs(unit, unitLog, env, name, args)
+	}
+	cmd := exec.CommandContext(context.Background(), argv0, argv...) // the timeout is the timer below: SIGTERM first
 	// libzypp waits for its lock like apt's DPkg::Lock::Timeout instead of failing at once
 	cmd.Env = append(append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "ZYPP_LOCK_TIMEOUT=300"), env...)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: cred} // the timeout reaches dpkg and other children too
@@ -194,11 +210,18 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 			case <-t.C:
 			}
 			timedOut = true
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			if unit != "" {
+				killUnit(unit, "SIGTERM")
+			} else {
+				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
+			}
 			t.Reset(killGrace)
 			select {
 			case <-done:
 			case <-t.C:
+				if unit != "" {
+					killUnit(unit, "SIGKILL")
+				}
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 			}
 		}()
@@ -207,12 +230,17 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 		<-stopped
 	}
 	out := buf.String()
+	if unitLog != "" { // the transaction's output, then what systemd-run said
+		b, _ := os.ReadFile(unitLog)
+		_ = os.Remove(unitLog)
+		out = string(b) + out
+	}
 	if errors.Is(err, exec.ErrWaitDelay) && cmd.ProcessState != nil && cmd.ProcessState.Success() {
 		err = nil // exited fine; a background child it started keeps the output open
 	}
 	if timedOut {
-		if realDB {
-			_ = os.Remove(pacmanLock) // the pacman holding it is gone
+		if realDB && !pacmanInterrupted(tailFile(pacmanLog)) {
+			_ = os.Remove(pacmanLock) // the pacman holding it is gone, its transaction ended
 		}
 		err = fmt.Errorf("timed out after %v: %w", timeout, err)
 	}
@@ -233,7 +261,7 @@ const pacmanLog = "/var/log/pacman.log"
 // so a database a lagging mirror published before the last upgrade but
 // served after it is missed; ctime would catch it but is not portable here.
 func syncedAfterUpgrade(syncDir, logFile string) bool {
-	last := lastFullUpgrade(tailFile(logFile, 1<<20))
+	last := lastFullUpgrade(tailFile(logFile))
 	if last.IsZero() {
 		return false
 	}
@@ -253,22 +281,19 @@ func lastFullUpgrade(log string) time.Time {
 	lines := strings.Split(log, "\n")
 	for i := len(lines) - 1; i >= 0; i-- {
 		l := lines[i]
-		if !strings.Contains(l, "starting full system upgrade") || !strings.HasPrefix(l, "[") {
+		if !strings.Contains(l, "starting full system upgrade") {
 			continue
 		}
-		ts, _, _ := strings.Cut(l[1:], "]")
-		if t, err := time.Parse("2006-01-02T15:04:05-0700", ts); err == nil {
-			return t
-		}
-		if t, err := time.ParseInLocation("2006-01-02 15:04", ts, time.Local); err == nil {
+		if t, ok := pacmanLogTime(l); ok {
 			return t
 		}
 	}
 	return time.Time{}
 }
 
-// tailFile reads at most the last n bytes of a file.
-func tailFile(path string, n int64) string {
+// tailFile reads at most the last MiB of a file.
+func tailFile(path string) string {
+	const n = 1 << 20
 	f, err := os.Open(path)
 	if err != nil {
 		return ""
@@ -287,19 +312,24 @@ var pacmanLockSleep = 10 * time.Second
 // waitPacmanLock waits up to max while a living process holds pacman's
 // database lock (pamac, yay, a user's pacman). A lock without a holder is
 // left from a crash and removed, it would block every run until someone
-// deletes it by hand.
-func waitPacmanLock(lock string, max time.Duration, held func() bool) {
+// deletes it by hand; unless pacman.log shows its transaction never ended:
+// then the packages may be half applied and the error says so.
+func waitPacmanLock(lock string, max time.Duration, held func() bool) error {
 	deadline := time.Now().Add(max)
 	for exists(lock) {
 		if !held() {
+			if pacmanInterrupted(tailFile(pacmanLog)) {
+				return errPacmanInterrupted
+			}
 			_ = os.Remove(lock)
-			return
+			return nil
 		}
 		if time.Now().After(deadline) {
-			return // pacman reports the lock
+			return nil // pacman reports the lock
 		}
 		time.Sleep(pacmanLockSleep)
 	}
+	return nil
 }
 
 // pacmanLockHolder reports whether a process that takes pacman's lock runs.
@@ -491,7 +521,24 @@ func (h *host) isInstalled(name string) bool {
 		out, err := run(30*time.Second, "dpkg-query", "-W", "-f", "${db:Status-Abbrev}", name)
 		return err == nil && dpkgInstalled(out)
 	case "arch": // a package or a name one provides
+		stamp := h.pkgDBStamp()
+		h.cacheMu.Lock()
+		found, ok := h.provides.found[name]
+		ok = ok && stamp != "" && stamp == h.provides.stamp
+		h.cacheMu.Unlock()
+		if ok {
+			return found
+		}
 		_, err := run(30*time.Second, "pacman", "-T", "--", name)
+		if err != nil && exitCode(err) != 127 { // 127: not satisfied; else unknown, ask again
+			return false
+		}
+		h.cacheMu.Lock()
+		if h.provides.stamp != stamp || h.provides.found == nil {
+			h.provides = providesCache{stamp: stamp, found: map[string]bool{}}
+		}
+		h.provides.found[name] = err == nil
+		h.cacheMu.Unlock()
 		return err == nil
 	case "alpine":
 		_, err := run(30*time.Second, "apk", "info", "-e", "--", name)
@@ -571,22 +618,17 @@ func (h *host) installLocked(pkgs ...string) error {
 	var err error
 	switch h.family {
 	case "arch":
-		// from the databases of the last update run: no full upgrade outside
-		// the update rules. Only when they are too old for these packages (a
-		// mirror dropped the versions they list, a new name), at most daily,
-		// the full upgrade Arch requires with every database sync. Databases
+		// from the databases of the last update run: never a sync or a full
+		// upgrade outside the update rules (window, ring, pause). Databases
 		// another tool synced after the last full upgrade (pamac's background
-		// refresh, a user's pacman -Sy) would make -S a partial upgrade:
-		// then the full upgrade right away.
+		// refresh, a user's pacman -Sy) would make -S a partial upgrade: the
+		// install waits for the next update run.
 		if syncedAfterUpgrade(pacmanSync, pacmanLog) {
-			h.archSynced = time.Now()
-			_, err = run(2*time.Hour, "pacman", append([]string{"-Syu", "--noconfirm", "--needed", "--"}, pkgs...)...)
-			break
+			return errArchSyncedAhead
 		}
-		_, err = run(30*time.Minute, "pacman", append([]string{"-S", "--noconfirm", "--needed", "--"}, pkgs...)...)
-		if err != nil && time.Since(h.archSynced) > 24*time.Hour {
-			h.archSynced = time.Now()
-			_, err = run(2*time.Hour, "pacman", append([]string{"-Syu", "--noconfirm", "--needed", "--"}, pkgs...)...)
+		args := append([]string{"-S", "--noconfirm", "--needed", "--"}, pkgs...)
+		if err = pacmanHoldGuard(args); err == nil {
+			_, err = run(30*time.Minute, "pacman", args...)
 		}
 	case "alpine":
 		_, err = run(30*time.Minute, "apk", append([]string{"add", "--no-interactive", "--"}, pkgs...)...)
@@ -766,7 +808,9 @@ func (h *host) upgrade(securityOnly bool) (string, error) {
 	h.pending = pendingCache{}
 	switch h.family { // rolling releases have no separate security channel: always everything
 	case "arch":
-		h.archSynced = time.Now()
+		if err := pacmanHoldGuard([]string{"-Syu", "--noconfirm"}); err != nil {
+			return "", err
+		}
 		return run(2*time.Hour, "pacman", "-Syu", "--noconfirm")
 	case "alpine":
 		return run(2*time.Hour, "apk", "upgrade", "--update-cache", "--no-interactive")
@@ -820,7 +864,9 @@ func (h *host) rebootRequired() bool {
 	switch h.family {
 	case "debian": // Debian writes the flag only with unattended-upgrades installed
 		return exists("/run/reboot-required") || kernelLinkStale(readTrim("/proc/sys/kernel/osrelease"), "/vmlinuz", "/boot/vmlinuz")
-	case "arch", "alpine":
+	case "arch": // also microcode, firmware, glibc and systemd upgraded since boot
+		return kernelReplaced() || len(archRebootPkgs(tailFile(pacmanLog), bootTime())) > 0
+	case "alpine":
 		return kernelReplaced()
 	case "suse":
 		return zypperRebootRequired()
@@ -974,10 +1020,13 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 		}
 	}
 	inv.Disks, inv.Volumes = nativeDisks(), nativeVolumes()
+	nvmeHealth(inv.Disks) // hardware_health.go
+	inv.Batteries = batteries("/sys/class/power_supply")
 	inv.TPM = tpmInventory()
 	inv.Wipe = wipeInventory()
 	inv.Accounts, inv.Groups = nssAccounts()
 	annotateSSO(inv.Accounts)
+	annotateAccountAudit(inv.Accounts, priv) // accounts_audit.go
 	inv.Repos = h.repos()
 	inv.Flatpaks, inv.FlatpakRemotes = flatpakInventory(inv.Accounts)
 	inv.Snaps, inv.AppImages = snapInventory(), appImageInventory()

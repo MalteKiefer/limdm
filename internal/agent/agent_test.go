@@ -654,8 +654,8 @@ func TestDesktopInfoAndSync(t *testing.T) {
 	if r := d.serve(1000, DesktopRequest{Op: "sync"}); !r.OK || len(a.quick) != 1 || len(a.kick) != 0 { // a quick check in, no full cycle
 		t.Fatalf("sync: %+v", r)
 	}
-	if r := d.serve(1000, DesktopRequest{Op: "sync"}); r.OK || r.Error == "" {
-		t.Fatal("a second sync within 30 seconds must be refused")
+	if r := d.serve(1000, DesktopRequest{Op: "sync"}); !r.OK || r.Error != "" {
+		t.Fatal("a second sync within 30 seconds finds a check in pending: not an error")
 	}
 }
 

@@ -26,6 +26,7 @@ const (
 	uninstallRelease = stateDir + "/uninstall-allowed"
 	agentUnit        = "limdm-agent.service"
 	watchdogTimer    = "limdm-watchdog.timer"
+	watchdogService  = "limdm-watchdog.service"
 )
 
 // TamperReport queues a tamper event and wakes the agent (used by the
@@ -106,12 +107,7 @@ func RestartRunning() {
 
 // ensureUnit makes unit enabled, unmasked and active; it reports what it fixed.
 func ensureUnit(unit string, start bool) []string {
-	var fixed []string
-	if state, _ := run(15*time.Second, "systemctl", "is-enabled", unit); strings.TrimSpace(state) == "masked" || strings.TrimSpace(state) == "masked-runtime" {
-		if _, err := sh("systemctl", "unmask", unit); err == nil {
-			fixed = append(fixed, unit+" was masked, unmasked")
-		}
-	}
+	fixed := unmaskUnit(unit)
 	if _, err := run(15*time.Second, "systemctl", "is-enabled", "--quiet", unit); err != nil {
 		if _, err := sh("systemctl", "enable", unit); err == nil {
 			fixed = append(fixed, unit+" was disabled, enabled again")
@@ -125,12 +121,41 @@ func ensureUnit(unit string, start bool) []string {
 	return fixed
 }
 
+// unmaskUnit lifts a mask of unit and reports it once it is really gone. A
+// runtime mask (/run) needs "unmask --runtime": a plain unmask leaves it in
+// place and still exits 0.
+func unmaskUnit(unit string) []string {
+	state, _ := run(15*time.Second, "systemctl", "is-enabled", unit)
+	args := unmaskArgs(strings.TrimSpace(state))
+	if args == nil {
+		return nil
+	}
+	_, _ = sh("systemctl", append(args, unit)...)
+	if after, _ := run(15*time.Second, "systemctl", "is-enabled", unit); unmaskArgs(strings.TrimSpace(after)) != nil {
+		return []string{unit + " is masked, unmasking failed"}
+	}
+	return []string{unit + " was masked, unmasked"}
+}
+
+// unmaskArgs is the unmask command for an is-enabled state, nil when the
+// unit is not masked.
+func unmaskArgs(state string) []string {
+	switch state {
+	case "masked":
+		return []string{"unmask"}
+	case "masked-runtime":
+		return []string{"unmask", "--runtime"}
+	}
+	return nil
+}
+
 // Watchdog is the "watchdog" command run by limdm-watchdog.timer.
 func Watchdog() error {
 	if !Enrolled() {
 		return nil // nothing to protect yet
 	}
 	fixed := append(ensureUnit(agentUnit, true), ensureUnit(watchdogTimer, true)...)
+	fixed = append(fixed, checkRemoveHook()...)
 	for _, msg := range append(fixed, ensureRunnable()...) {
 		if err := TamperReport("watchdog: " + msg); err != nil {
 			return err
@@ -142,9 +167,9 @@ func Watchdog() error {
 // agentRun is what systemd says about the running agent beyond active: a
 // frozen cgroup and a stopped main process look active and running too.
 type agentRun struct {
-	frozen    bool
-	pid       int
-	overrides []string // unit files that replace or extend the packaged unit
+	frozen bool // frozen by systemd, also through a frozen parent slice
+	pid    int
+	cgroup string // ControlGroup, relative to /sys/fs/cgroup
 }
 
 func parseAgentRun(out string) agentRun {
@@ -152,24 +177,28 @@ func parseAgentRun(out string) agentRun {
 	for _, l := range strings.Split(out, "\n") {
 		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
 		switch k {
-		case "FreezerState":
-			st.frozen = v == "frozen" || v == "freezing"
+		case "FreezerState": // frozen, freezing, frozen-by-parent, freezing-by-parent
+			st.frozen = strings.HasPrefix(v, "frozen") || strings.HasPrefix(v, "freezing")
 		case "MainPID":
 			st.pid, _ = strconv.Atoi(v)
-		case "FragmentPath":
-			if v != "" && !strings.HasPrefix(v, "/usr/lib/systemd/") && !strings.HasPrefix(v, "/lib/systemd/") {
-				st.overrides = append(st.overrides, v)
-			}
-		case "DropInPaths":
-			for _, d := range strings.Fields(v) {
-				// the package removal lifts the stop protection with this one
-				if d != "/run/systemd/system/"+agentUnit+".d/release.conf" {
-					st.overrides = append(st.overrides, d)
-				}
+		case "ControlGroup":
+			if strings.HasPrefix(v, "/") && !strings.Contains(v, "..") {
+				st.cgroup = v
 			}
 		}
 	}
 	return st
+}
+
+// cgroupFrozen reads a cgroup.events text: "frozen 1" also when root froze
+// the cgroup directly (cgroup.freeze), which systemd's FreezerState misses.
+func cgroupFrozen(events string) bool {
+	for _, l := range strings.Split(events, "\n") {
+		if strings.TrimSpace(l) == "frozen 1" {
+			return true
+		}
+	}
+	return false
 }
 
 // procStopped reports a /proc/PID/stat line whose state is stopped (SIGSTOP)
@@ -183,43 +212,64 @@ func procStopped(stat string) bool {
 }
 
 // ensureRunnable thaws a frozen agent and continues a stopped one: both halt
-// all management while systemd still shows the unit as running. Overrides of
-// the agent unit (drop ins, a replacing unit file) are reported once each.
+// all management while systemd still shows the unit as running. Overrides and
+// changes of the packaged units and scripts are reported once each.
 func ensureRunnable() []string {
 	if !systemd() {
 		return nil
 	}
-	out, _ := run(30*time.Second, "systemctl", "show", "--property=FreezerState,MainPID,FragmentPath,DropInPaths", agentUnit)
+	out, _ := run(30*time.Second, "systemctl", "show", "--property=FreezerState,MainPID,ControlGroup", agentUnit)
 	st := parseAgentRun(out)
 	var fixed []string
-	if st.frozen {
-		if _, err := sh("systemctl", "thaw", agentUnit); err == nil {
-			fixed = append(fixed, agentUnit+" was frozen, thawed")
-		}
+	if msg := thawAgent(st); msg != "" {
+		fixed = append(fixed, msg)
 	}
 	if b, err := os.ReadFile("/proc/" + strconv.Itoa(st.pid) + "/stat"); st.pid > 0 && err == nil && procStopped(string(b)) {
 		if syscall.Kill(st.pid, syscall.SIGCONT) == nil {
 			fixed = append(fixed, agentUnit+" was stopped (SIGSTOP), continued")
 		}
 	}
-	msg := ""
-	if len(st.overrides) > 0 {
-		msg = agentUnit + " is overridden by " + strings.Join(st.overrides, ", ")
-	}
-	if old, _ := os.ReadFile(unitOverrides); string(old) != msg {
-		if msg != "" {
-			fixed = append(fixed, msg)
-			_ = os.WriteFile(unitOverrides, []byte(msg), 0o600)
-		} else {
-			_ = os.Remove(unitOverrides)
-		}
-	}
-	return fixed
+	return append(fixed, integrityChanges()...)
 }
 
-// guardWatchdog is the agent's half: it keeps the watchdog timer in place.
+// thawAgent thaws an agent frozen by systemd or directly in its cgroup.
+// When the watchdog cannot write the cgroup, the agent is killed instead:
+// Restart=always starts it in a fresh, thawed cgroup.
+func thawAgent(st agentRun) string {
+	cg := ""
+	if st.cgroup != "" {
+		cg = "/sys/fs/cgroup" + st.cgroup
+	}
+	cgFrozen := func() bool { return cg != "" && cgroupFrozen(readFile(cg+"/cgroup.events")) }
+	if !st.frozen && !cgFrozen() {
+		return ""
+	}
+	if st.frozen {
+		_, _ = sh("systemctl", "thaw", agentUnit)
+	}
+	if !cgFrozen() {
+		return agentUnit + " was frozen, thawed"
+	}
+	if os.WriteFile(cg+"/cgroup.freeze", []byte("0"), 0o600) == nil {
+		return agentUnit + " was frozen through its cgroup, thawed"
+	}
+	if _, err := sh("systemctl", "kill", "--signal=SIGKILL", agentUnit); err == nil {
+		return agentUnit + " was frozen, killed for a restart"
+	}
+	return agentUnit + " is frozen, thawing failed"
+}
+
+// guardWatchdog is the agent's half: it keeps the watchdog timer and service
+// in place and checks what the watchdog cannot check while it is disabled.
 func (a *Agent) guardWatchdog() {
-	for _, msg := range ensureUnit(watchdogTimer, true) {
+	fixed := ensureUnit(watchdogTimer, true)
+	if systemd() {
+		fixed = append(fixed, unmaskUnit(watchdogService)...) // static: never enabled, only unmasked
+		fixed = append(fixed, removeHookOverride()...)
+		fixed = append(fixed, integrityChanges()...)
+		fixed = append(fixed, watchdogHealth()...)
+	}
+	for _, msg := range fixed {
 		a.tamperEvent("agent: " + msg)
 	}
 }
@@ -253,9 +303,10 @@ const packageReleaseEnv = "LIMDM_PACKAGE_RELEASE"
 
 // ReleaseCommand is the "release" command. Run by hand it strips access and
 // software controls from a managed device, so it needs the console's release
-// like a package removal and is always reported.
+// like a package removal and is always reported. A retired device needs
+// no release: it can no longer receive one.
 func ReleaseCommand() error {
-	if os.Getenv(packageReleaseEnv) == "" && Enrolled() {
+	if os.Getenv(packageReleaseEnv) == "" && Enrolled() && !retiredRelease() {
 		if !uninstallAllowed(time.Now()) {
 			_ = TamperReport("release attempted without release from the console")
 			return errors.New("refused: ask IT to allow the uninstall for this device in the console")

@@ -32,6 +32,12 @@ import (
 // declared dconf keys, the device lock lockdown) go, and a device lock or
 // lost mode ends, so nobody stays locked out of a device nobody manages.
 // Flatpak remotes of the catalog stay with the apps installed from them.
+//
+// What declarations wrote goes too, so nothing of the company keeps working
+// on a device handed over: the NetworkManager profiles with their secrets
+// (Wi-Fi PSK, EAP passwords, WireGuard and OpenVPN keys, the EAP-TLS device
+// key), the proxy, DNS and NTP drop ins, the managed files and printer
+// queues. Packages from uploaded artifacts stay like catalog apps.
 func Release() error {
 	h, err := detectHost()
 	if err != nil {
@@ -80,6 +86,8 @@ func (a *Agent) release(keepLocks bool) error {
 			errs = append(errs, dconfUpdate(true, false))
 		}
 	}
+	errs = append(errs, a.applyNetwork(nil), os.RemoveAll(netDir), a.applyProxy(nil), applyDNS(nil), applyNTP(nil), a.applyPrinters(nil))
+	a.removeUndeclared(nil) // the managed files still as LiMDM wrote them
 	if filters, _ := filepath.Glob("/etc/flatpak/limdm-*.filter"); len(filters) > 0 && hasCmd("flatpak") {
 		accts, _ := nssAccounts()
 		installs := []*api.Account{nil}
@@ -109,7 +117,9 @@ var retiredProbe = 24 * time.Hour
 // (sources, holds, sudo and polkit rules, the desktop login), an offline
 // lock is lifted (the server answered, so it is contact), and the agent
 // stops enforcing and checking in. A new enrollment starts it again.
-// A device lock or lost mode IT set stays.
+// A device lock or lost mode IT set stays. The retired marker lets the
+// package be removed without a console release, which a retired device
+// can no longer receive.
 func (a *Agent) retire(err error) {
 	a.enforceOffline(true)
 	a.lastError = err.Error()
@@ -118,11 +128,16 @@ func (a *Agent) retire(err error) {
 	}
 	a.state.Retired = true
 	a.retired.Store(true)
+	stopIdleLocks()
 	if rerr := a.release(true); rerr != nil {
 		a.event("device retired: releasing the management partly failed: %v", rerr)
 	}
 	a.event("device retired by IT: management released, the agent stays idle until the device is enrolled again")
 	a.saveState()
+	// after the state: a marker without a retired state counts as forged
+	if werr := os.WriteFile(retiredMarker, []byte(time.Now().UTC().Format(time.RFC3339)), 0o600); werr != nil {
+		a.log.Error("write the retired marker", "err", werr)
+	}
 }
 
 // retiredWait idles for retiredProbe and then asks the server whether it
@@ -139,6 +154,7 @@ func (a *Agent) retiredWait(ctx context.Context) bool {
 	if err := a.post(pctx, "/api/v1/poll", struct{}{}, &resp); err == nil {
 		a.state.Retired = false
 		a.retired.Store(false)
+		_ = os.Remove(retiredMarker)
 		a.event("the server accepts this device again: management resumes")
 		a.saveState()
 	}

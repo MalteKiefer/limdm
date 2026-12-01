@@ -4,10 +4,10 @@ import { CheckCircle2, CircleDashed, OctagonX, ShieldOff } from 'lucide-react'
 import { useT, type MessageKey } from '../i18n'
 import { Badge } from './ui'
 
-const resultTone = { pass: 'ok', fail: 'bad', excepted: 'info', advisory: 'warn' } as const
+const resultTone = { pass: 'ok', fail: 'bad', excepted: 'info', advisory: 'warn', remediated: 'warn' } as const
 const resultIcon = { pass: CheckCircle2, fail: OctagonX, excepted: ShieldOff }
 
-/** A check result: pass, fail, na, excepted, advisory or removed. */
+/** A check result: pass, fail, na, excepted, advisory, removed or remediated (history). */
 export function ResultBadge({ status }: { status: string }) {
   const t = useT()
   const I = resultIcon[status as keyof typeof resultIcon] ?? CircleDashed

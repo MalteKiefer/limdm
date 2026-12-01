@@ -425,9 +425,9 @@ func applySSHCustom(opts map[string]string) error {
 
 func applyBanner(b *api.Banner) error {
 	if b == nil {
-		return nil
+		return applyGDMBanner("")
 	}
-	var errs []error
+	errs := []error{applyGDMBanner(b.Issue)}
 	if b.Issue != "" {
 		text := strings.TrimRight(b.Issue, "\n") + "\n"
 		_, e1 := writeIfChanged("/etc/issue", text, 0o644)
@@ -474,7 +474,9 @@ func dnsFiles(d *api.DNS) (resolved, nm string) {
 	if d.DNSSEC {
 		sec = "yes"
 	}
-	resolved = managedHeader + "[Resolve]\nDNS=" + strings.Join(d.Servers, " ") + "\nDomains=" + strings.Join(d.Domains, " ") + "\nDNSSEC=" + sec + "\n"
+	// the routing domain ~. sends every query without a more specific
+	// routing domain to these servers, not also to DHCP or VPN link servers
+	resolved = managedHeader + "[Resolve]\nDNS=" + strings.Join(d.Servers, " ") + "\nDomains=" + strings.Join(append([]string{"~."}, d.Domains...), " ") + "\nDNSSEC=" + sec + "\n"
 	nm = managedHeader + "[global-dns]\n"
 	if len(d.Domains) > 0 {
 		nm += "searches=" + strings.Join(d.Domains, ",") + "\n"

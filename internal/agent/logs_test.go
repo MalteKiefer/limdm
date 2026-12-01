@@ -140,12 +140,12 @@ func TestLogKeepMaskAndLimits(t *testing.T) {
 		t.Error("filters")
 	}
 	kept := 0
-	for range 30 { // burst of ten seconds at one line per second
+	for range 40 { // burst of one pass (30 s) at one line per second
 		if c.keep(&api.LogLine{Message: "x", Priority: 6}) {
 			kept++
 		}
 	}
-	if kept != 9 || c.st.Dropped != 21 {
+	if kept != 29 || c.st.Dropped != 11 {
 		t.Errorf("kept %d dropped %d", kept, c.st.Dropped)
 	}
 }
@@ -157,7 +157,6 @@ func TestLogSpoolBoundAndShip(t *testing.T) {
 	if err := c.configure(api.Logging{BufferMB: 1, LinesPerSecond: 1000, MinPriority: "debug"}); err != nil {
 		t.Fatal(err)
 	}
-	c.tokens, c.refill = 1e9, time.Unix(0, 1)
 	big := strings.Repeat("x", 4000)
 	for i := range 600 { // about 2.4 MB: the oldest segments go
 		if err := c.add([]api.LogLine{{Message: big, Priority: 6, Cursor: "c" + string(rune('a'+i%26))}}); err != nil {

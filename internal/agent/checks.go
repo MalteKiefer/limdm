@@ -38,7 +38,7 @@ type check struct {
 // CatalogVersion identifies the check catalog and its framework mapping. It
 // is reported with every result; raise it whenever a check, its level or a
 // reference changes, so evidence can be tied to the mapping it was made with.
-const CatalogVersion = "2026.12.1"
+const CatalogVersion = "2026.12.2"
 
 // cisBenchmark is the benchmark edition the CIS recommendation numbers refer
 // to. The titles are shared by the Debian and RHEL family benchmarks, whose
@@ -146,13 +146,19 @@ var catalog = []check{
 		Run:  runTPMKey},
 	{ID: "boot.password", Title: "Boot loader is password protected", Level: 1,
 		Refs: refs(l(bsiClient, bsiLinux), l("A.8.2", "A.8.9"), "1.4.1 Ensure bootloader password is set", "1.4.2 Ensure access to bootloader config is configured"),
-		Run:  runBootPassword},
+		Run:  runBootPassword, Fix: fixGrubPerms},
 	{ID: "boot.secureboot", Title: "Secure Boot is enabled", Level: 2,
 		Refs: refs(l(bsiClient), l("A.8.1", "A.8.9")),
 		Run:  runSecureBoot},
 	{ID: "firmware.hsi", Title: "Firmware meets the fwupd Host Security ID level 1", Level: 2,
 		Refs: refs(l(bsiClient), l("A.8.8", "A.8.9")),
 		Run:  runFirmwareHSI},
+	{ID: "firmware.updates", Title: "No firmware update is pending", Level: 2,
+		Refs: refs(l(bsiClient, bsiPatch, bsiUpdatesAuto, bsiPatchRegul), l("A.8.8")),
+		Run:  runFirmwareUpdates, Fix: fixFirmwareUpdates},
+	{ID: "kernel.lockdown", Title: "Kernel lockdown is active", Level: 2,
+		Refs: refs(l(bsiLinux), l("A.8.9")),
+		Run:  runLockdown},
 
 	{ID: "kernel.aslr", Title: "Full ASLR is enabled", Level: 1, Group: "sysctl",
 		KV:   map[string]string{"kernel.randomize_va_space": "2"},
@@ -165,6 +171,15 @@ var catalog = []check{
 		Refs: refs(l(bsiLinux), l("A.8.9", "A.8.12"), "1.5.3 Ensure core dumps are restricted")},
 	{ID: "kernel.dmesg", Title: "Kernel log and pointers are restricted", Level: 2, Group: "sysctl",
 		KV:   map[string]string{"kernel.dmesg_restrict": "1", "kernel.kptr_restrict": "2"},
+		Refs: refs(l(bsiLinux), l("A.8.9"))},
+	// kernel.kexec_load_disabled is left out: it holds until reboot and
+	// blocks kdump; user namespaces stay too, Flatpak and browsers need them
+	{ID: "kernel.selfprotect", Title: "Kernel self protection settings are enabled", Level: 2, Group: "sysctl",
+		KV: map[string]string{
+			"dev.tty.ldisc_autoload": "0", "net.core.bpf_jit_harden": "2", "kernel.unprivileged_bpf_disabled": "1",
+			"fs.protected_fifos": "1", "fs.protected_regular": "2", "fs.protected_symlinks": "1", "fs.protected_hardlinks": "1",
+			"kernel.sysrq": "0",
+		},
 		Refs: refs(l(bsiLinux), l("A.8.9"))},
 	{ID: "net.forwarding", Title: "IP forwarding is disabled", Level: 1, Group: "sysctl",
 		KV:   map[string]string{"net.ipv4.ip_forward": "0", "net.ipv6.conf.all.forwarding": "0"},
@@ -187,13 +202,14 @@ var catalog = []check{
 		},
 		Refs: refs(l(bsiLinux), l("A.8.20"), "3.3.10 Ensure tcp syn cookies is enabled", "3.3.9 Ensure suspicious packets are logged", "3.3.4 Ensure broadcast ICMP requests are ignored")},
 	// reported only: strict reverse path filtering and turning off kernel
-	// router advertisements can cut multihomed, VPN or SLAAC only hosts off
+	// router advertisements can cut multihomed, VPN or SLAAC only hosts off;
+	// both check the value the kernel applies per interface
 	{ID: "net.rpfilter", Title: "Reverse path filtering is enabled", Level: 1,
 		Refs: refs(l(bsiLinux), l("A.8.20"), "3.3.7 Ensure reverse path filtering is enabled"),
-		Run:  func(*Agent) (string, string) { return runSysctl(rpFilterKV) }},
+		Run:  runRPFilter},
 	{ID: "net.ipv6ra", Title: "IPv6 router advertisements are not accepted by the kernel", Level: 1,
 		Refs: refs(l(bsiLinux), l("A.8.20"), "3.3.11 Ensure ipv6 router advertisements are not accepted"),
-		Run:  func(*Agent) (string, string) { return runSysctl(ipv6RAKV) }},
+		Run:  runIPv6RA},
 
 	{ID: "modules.filesystems", Title: "Unused filesystems are disabled", Level: 1, Group: "modprobe",
 		KV:   map[string]string{"cramfs": "", "freevxfs": "", "hfs": "", "hfsplus": "", "jffs2": ""},
@@ -213,20 +229,32 @@ var catalog = []check{
 			"permitrootlogin": "no", "permitemptypasswords": "no", "maxauthtries": "<=4", "logingracetime": "<=60",
 			"hostbasedauthentication": "no", "ignorerhosts": "yes", "permituserenvironment": "no", "x11forwarding": "no",
 			"clientaliveinterval": "<=300", "clientalivecountmax": "<=3", "maxstartups": "<=10:30:60", "maxsessions": "<=10",
+			"loglevel": "info|verbose", "usepam": "yes",
 		},
 		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.8.5", "A.8.20"), "5.1.20 Ensure sshd PermitRootLogin is disabled", "5.1.19 Ensure sshd PermitEmptyPasswords is disabled",
 			"5.1.16 Ensure sshd MaxAuthTries is configured", "5.1.13 Ensure sshd LoginGraceTime is configured", "5.1.10 Ensure sshd HostbasedAuthentication is disabled",
 			"5.1.11 Ensure sshd IgnoreRhosts is enabled", "5.1.21 Ensure sshd PermitUserEnvironment is disabled", "5.1.7 Ensure sshd ClientAliveInterval and ClientAliveCountMax are configured",
-			"5.1.18 Ensure sshd MaxStartups is configured", "5.1.17 Ensure sshd MaxSessions is configured")},
+			"5.1.18 Ensure sshd MaxStartups is configured", "5.1.17 Ensure sshd MaxSessions is configured",
+			"5.1.14 Ensure sshd LogLevel is configured", "5.1.22 Ensure sshd UsePAM is enabled", "5.1.5 Ensure sshd Banner is configured")},
+	// reported only: an access list written by the agent could lock out
+	// accounts the admin relies on
+	{ID: "ssh.access", Title: "SSH login is limited to listed users or groups", Level: 1,
+		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.5.15", "A.8.5"), "5.1.4 Ensure sshd access is configured"),
+		Run:  runSSHAccess},
 	{ID: "ssh.crypto", Title: "SSH offers no weak algorithms or host keys", Level: 1,
 		Refs: refs(l(bsiLinux, bsiLinuxSv, bsiCrypto, bsiCryptoAlgo), l("A.8.24"), "5.1.6 Ensure sshd Ciphers are configured", "5.1.15 Ensure sshd MACs are configured", "5.1.12 Ensure sshd KexAlgorithms is configured"),
 		Run:  runSSHCrypto, Fix: fixSSHCrypto},
 	{ID: "ssh.perms", Title: "SSH server configuration and host keys are protected", Level: 1,
 		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.8.5", "A.8.24"), "5.1.1 Ensure permissions on /etc/ssh/sshd_config are configured", "5.1.2 Ensure permissions on SSH private host key files are configured"),
 		Run:  runSSHPerms, Fix: fixSSHPerms},
+	{ID: "ssh.client_crypto", Title: "SSH client offers no weak algorithms and hashes known hosts", Level: 2,
+		Refs: refs(l(bsiLinux, bsiCrypto, bsiCryptoAlgo), l("A.8.24")),
+		Run:  runSSHClientCrypto, Fix: fixSSHClientCrypto},
 	{ID: "ssh.strict", Title: "SSH allows keys only and no forwarding", Level: 2, Group: "sshd",
-		KV:   map[string]string{"passwordauthentication": "no", "kbdinteractiveauthentication": "no", "allowtcpforwarding": "no"},
-		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.8.5"), "5.1.8 Ensure sshd DisableForwarding is enabled")},
+		// the single options instead of DisableForwarding: OpenSSH before 8.4 (RHEL 8) rejects it
+		KV: map[string]string{"passwordauthentication": "no", "kbdinteractiveauthentication": "no", "allowtcpforwarding": "no",
+			"allowagentforwarding": "no", "allowstreamlocalforwarding": "no", "gssapiauthentication": "no"},
+		Refs: refs(l(bsiLinux, bsiLinuxSv), l("A.8.5"), "5.1.8 Ensure sshd DisableForwarding is enabled", "5.1.9 Ensure sshd GSSAPIAuthentication is disabled")},
 
 	{ID: "accounts.empty_passwords", Title: "No accounts with empty passwords", Level: 1,
 		Refs: refs(l(bsiIAM, bsiLinux, bsiPasswords), l("A.5.17", "A.8.5"), "7.2.2 Ensure /etc/shadow password fields are not empty"),
@@ -243,6 +271,26 @@ var catalog = []check{
 	{ID: "accounts.nullok", Title: "pam_unix does not accept empty passwords (nullok)", Level: 1,
 		Refs: refs(l(bsiIAM, bsiLinux, bsiPasswords), l("A.5.17", "A.8.5"), "5.3.3.4.1 Ensure pam_unix does not include nullok"),
 		Run:  runNullok},
+	{ID: "accounts.aging", Title: "New accounts get password aging", Level: 1,
+		Refs: refs(l(bsiIAM, bsiPasswords), l("A.5.17"), "5.4.1.1 Ensure password expiration is configured", "5.4.1.2 Ensure minimum password days is configured",
+			"5.4.1.3 Ensure password expiration warning days is configured"),
+		Run: runAging},
+	{ID: "accounts.umask", Title: "Default umask is 027 or stricter", Level: 1,
+		Refs: refs(l(bsiLinux), l("A.8.3", "A.8.9"), "5.4.3.3 Ensure default user umask is configured"),
+		Run:  runUmask},
+	{ID: "accounts.tmout", Title: "Idle shells end after at most 15 minutes", Level: 2,
+		Refs: refs(l(bsiLinux, bsiClient), l("A.8.1", "A.8.5"), "5.4.3.2 Ensure default user shell timeout is configured"),
+		Run:  runTmout, Fix: fixTmout},
+	{ID: "accounts.faillock", Title: "Failed logins lock the account (pam_faillock)", Level: 1,
+		Refs: refs(l(bsiIAM, bsiPasswords), l("A.5.17", "A.8.5"), "5.3.2.2 Ensure pam_faillock module is enabled", "5.3.3.1.1 Ensure password failed attempts lockout is configured",
+			"5.3.3.1.2 Ensure password unlock time is configured"),
+		Run: runFaillock},
+	{ID: "cron.perms", Title: "cron configuration is accessible to root only", Level: 1,
+		Refs: refs(l(bsiLinux), l("A.8.2", "A.8.9"), "2.4.1.2-2.4.1.7 Ensure permissions on /etc/crontab and the cron directories are configured"),
+		Run:  runCronPerms, Fix: func(*Agent) error { return fixPerms(cronPerms) }},
+	{ID: "files.system_perms", Title: "Account and group files have safe permissions", Level: 1,
+		Refs: refs(l(bsiLinux, bsiIAM), l("A.8.2", "A.8.9"), "7.1.1-7.1.10 Ensure permissions on /etc/passwd, /etc/group, /etc/shadow, /etc/gshadow, their backups, /etc/shells and /etc/security/opasswd are configured"),
+		Run:  runSystemFilePerms, Fix: func(*Agent) error { return fixPerms(systemFilePerms) }},
 	{ID: "accounts.sudo_auth", Title: "sudo always authenticates and re-authenticates within 15 minutes", Level: 1,
 		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.5 Ensure re-authentication for privilege escalation is not disabled globally", "5.2.6 Ensure sudo authentication timeout is configured correctly"),
 		Run:  runSudoAuth},
@@ -270,6 +318,9 @@ var catalog = []check{
 		Refs: refs(l(bsiClient), l("A.8.1", "A.7.7"), "1.7.4 Ensure GDM screen locks when the user is idle", "1.7.5 Ensure GDM screen locks cannot be overridden",
 			"1.7.6-1.7.9 Ensure GDM automatic mounting and autorun of removable media is disabled and cannot be overridden"),
 		Run: runScreenLock, Fix: fixScreenLock},
+	{ID: "desktop.loginbanner", Title: "GDM shows a login banner", Level: 1,
+		Refs: refs(l(bsiClient), l("A.5.10", "A.8.1"), "1.7.2 Ensure GDM login banner is configured"),
+		Run:  runLoginBanner},
 }
 
 // evaluate runs every check of the policy level, remediates when allowed and
@@ -330,7 +381,7 @@ func (a *Agent) runCheck(c check) (string, string) {
 	case "modprobe":
 		return runModprobe(c.KV)
 	case "sshd":
-		return runSSHD(c.KV)
+		return runSSHD(a.sshCheckKV(c))
 	}
 	return c.Run(a)
 }
@@ -354,7 +405,7 @@ func (a *Agent) groupKV(group string) map[string]string {
 	for _, c := range catalog {
 		c, na := pveAdjust(c, pve) // a check that does not apply on Proxmox VE is never fixed
 		if c.Group == group && na == "" && c.Level <= a.pol.Compliance.Level && !slices.Contains(a.pol.Compliance.Exclude, c.ID) {
-			for k, v := range c.KV {
+			for k, v := range a.sshCheckKV(c) {
 				kv[k] = v
 			}
 		}
@@ -384,12 +435,11 @@ func sysctlPath(key string) string { return procSys + "/" + strings.ReplaceAll(k
 // is kept, never lowered to the baseline. Loose reverse path filtering (2)
 // is tolerated for multihomed and VPN hosts.
 var sysctlAtLeast = map[string]bool{"kernel.yama.ptrace_scope": true, "net.ipv4.tcp_syncookies": true,
-	"net.ipv4.conf.all.rp_filter": true, "net.ipv4.conf.default.rp_filter": true}
+	"kernel.unprivileged_bpf_disabled": true, "fs.protected_fifos": true}
 
-var (
-	rpFilterKV = map[string]string{"net.ipv4.conf.all.rp_filter": "1", "net.ipv4.conf.default.rp_filter": "1"}
-	ipv6RAKV   = map[string]string{"net.ipv6.conf.all.accept_ra": "0", "net.ipv6.conf.default.accept_ra": "0"}
-)
+// sysctlAlso is a further value that passes: magic SysRq for sync only
+// (16, the systemd default) cannot harm the running system.
+var sysctlAlso = map[string]string{"kernel.sysrq": "16"}
 
 // sysctlPerIface are the "all" keys whose interface values count as well:
 // on a host that does not forward the kernel ORs all and the interface
@@ -423,7 +473,7 @@ func ifaceSettings(allKey string) []ifaceSetting {
 }
 
 func sysctlOK(key, got, want string) bool {
-	if got == want {
+	if got == want || got == sysctlAlso[key] && got != "" {
 		return true
 	}
 	if !sysctlAtLeast[key] {
@@ -579,7 +629,8 @@ func runSSHD(kv map[string]string) (string, string) {
 	var bad []string
 	for _, k := range sortedKeys(kv) {
 		for spec, got := range evals { // every Match context has to comply
-			if !sshValueOK(got[k], kv[k]) {
+			// an option this sshd does not print is compiled out (UsePAM on Alpine)
+			if v, ok := got[k]; ok && !sshValueOK(v, kv[k]) {
 				bad = append(bad, fmt.Sprintf("%s=%s (want %s)%s", k, got[k], kv[k], spec))
 				break
 			}
@@ -641,12 +692,7 @@ func sshdEffective(bin string) (map[string]map[string]string, error) {
 			}
 			continue // an older sshd without -C support: the global evaluation stands
 		}
-		got := map[string]string{}
-		for _, line := range strings.Split(out, "\n") {
-			if k, v, ok := strings.Cut(line, " "); ok {
-				got[strings.ToLower(k)] = strings.ToLower(strings.TrimSpace(v))
-			}
-		}
+		got := parseSSHConfigDump(out)
 		label := ""
 		if spec != "" { // user and client address: each Match context is its own entry
 			parts := strings.Split(spec, ",")
@@ -661,7 +707,7 @@ func sshdEffective(bin string) (map[string]map[string]string, error) {
 func weakSSH(evals map[string]map[string]string, hostKeys map[string]int) []string {
 	weak := map[string][]string{
 		"ciphers":           {"3des-cbc", "aes128-cbc", "aes192-cbc", "aes256-cbc", "blowfish-cbc", "cast128-cbc", "arcfour", "arcfour128", "arcfour256", "rijndael-cbc@lysator.liu.se"},
-		"macs":              {"hmac-md5", "hmac-md5-96", "hmac-sha1", "hmac-sha1-96", "umac-64@openssh.com", "hmac-md5-etm@openssh.com", "hmac-md5-96-etm@openssh.com", "hmac-sha1-96-etm@openssh.com", "umac-64-etm@openssh.com"},
+		"macs":              {"hmac-md5", "hmac-md5-96", "hmac-sha1", "hmac-sha1-96", "umac-64@openssh.com", "hmac-md5-etm@openssh.com", "hmac-md5-96-etm@openssh.com", "hmac-sha1-etm@openssh.com", "hmac-sha1-96-etm@openssh.com", "umac-64-etm@openssh.com"},
 		"kexalgorithms":     {"diffie-hellman-group1-sha1", "diffie-hellman-group14-sha1", "diffie-hellman-group-exchange-sha1"},
 		"hostkeyalgorithms": {"ssh-dss", "ssh-rsa", "ssh-dss-cert-v01@openssh.com", "ssh-rsa-cert-v01@openssh.com"},
 	}
@@ -728,33 +774,12 @@ func fixSSHCrypto(a *Agent) error {
 	if bin == "" || !strings.Contains(readFile("/etc/ssh/sshd_config"), "sshd_config.d/*.conf") {
 		return nil
 	}
-	strong := map[string][]string{
-		"Ciphers":       {"chacha20-poly1305@openssh.com", "aes256-gcm@openssh.com", "aes128-gcm@openssh.com", "aes256-ctr", "aes192-ctr", "aes128-ctr"},
-		"MACs":          {"hmac-sha2-512-etm@openssh.com", "hmac-sha2-256-etm@openssh.com", "umac-128-etm@openssh.com"},
-		"KexAlgorithms": {"sntrup761x25519-sha512@openssh.com", "mlkem768x25519-sha256", "curve25519-sha256", "curve25519-sha256@libssh.org", "diffie-hellman-group16-sha512", "diffie-hellman-group18-sha512", "diffie-hellman-group-exchange-sha256"},
-	}
-	query := map[string]string{"Ciphers": "cipher", "MACs": "mac", "KexAlgorithms": "kex"}
-	var b strings.Builder
-	b.WriteString(managedHeader)
-	for _, k := range []string{"Ciphers", "KexAlgorithms", "MACs"} {
-		out, err := sh("ssh", "-Q", query[k])
-		if err != nil {
-			return err
-		}
-		have := strings.Fields(out)
-		var use []string
-		for _, alg := range strong[k] {
-			if slices.Contains(have, alg) {
-				use = append(use, alg)
-			}
-		}
-		if len(use) == 0 {
-			return fmt.Errorf("no strong %s supported", k)
-		}
-		fmt.Fprintf(&b, "%s %s\n", k, strings.Join(use, ","))
+	algs, err := sshStrongAlgs()
+	if err != nil {
+		return err
 	}
 	old, readErr := os.ReadFile(sshCryptoDropin)
-	changed, err := writeIfChanged(sshCryptoDropin, b.String(), 0o600)
+	changed, err := writeIfChanged(sshCryptoDropin, managedHeader+algs, 0o600)
 	if err != nil || !changed {
 		return err
 	}
@@ -815,9 +840,13 @@ func fixSSHD(a *Agent) error {
 		return errors.New("sshd_config does not include sshd_config.d")
 	}
 	kv := a.groupKV("sshd")
+	known := sshdKnownKeys(bin)
 	var b strings.Builder
 	b.WriteString(managedHeader)
 	for _, k := range sortedKeys(kv) {
+		if known != nil && !known[k] {
+			continue // compiled out of this sshd, writing it would only warn
+		}
 		fmt.Fprintf(&b, "%s %s\n", k, sshWanted(kv[k]))
 	}
 	old, readErr := os.ReadFile(sshDropin)
@@ -846,6 +875,11 @@ func fixSSHD(a *Agent) error {
 // ---- individual checks ----
 
 func runOSSupported(a *Agent) (string, string) {
+	if a.host.family == "arch" {
+		if pkg := eolKernelPackage(); pkg != "" {
+			return fail, "the running kernel " + pkg + " is no longer in the repositories (end of life series), install a supported one"
+		}
+	}
 	min, ok := a.pol.MinOSVersion[a.host.ID]
 	if !ok {
 		return pass, a.host.Name + " (no minimum version declared)"
@@ -1004,7 +1038,10 @@ func runFirewall(a *Agent) (string, string) {
 	switch {
 	case unitActive("firewalld"):
 		if open := firewalldOpenZones(); len(open) > 0 {
-			return fail, "firewalld zone with target ACCEPT lets all inbound traffic in: " + strings.Join(open, ", ")
+			return fail, "firewalld lets unsolicited inbound traffic in: " + strings.Join(open, ", ")
+		}
+		if off := unitOffAtBoot("firewalld"); off != "" {
+			return fail, "firewalld active, but " + off + " at boot"
 		}
 		return pass, "firewalld active"
 	case hasCmd("ufw") && ufwActive():
@@ -1012,10 +1049,16 @@ func runFirewall(a *Agent) (string, string) {
 		if _, pol := parseUFWStatus(out); pol.In != "deny" && pol.In != "reject" {
 			return fail, "ufw active, but its default for incoming traffic is " + firstNonEmpty(pol.In, "unknown") + " (deny required)"
 		}
+		if ufwSkipsIPv6(readFile(ufwDefaults), readFile(ifInet6)) {
+			return fail, "ufw active, but IPV6 is not yes in " + ufwDefaults + ": inbound IPv6 is not filtered"
+		}
+		if off := unitOffAtBoot("ufw"); off != "" {
+			return fail, "ufw active, but ufw.service " + off + " at boot"
+		}
 		return pass, "ufw active"
 	}
 	if out, err := sh("nft", "list", "ruleset"); err == nil && nftDropsInput(out) {
-		return pass, "nftables input chain with policy drop"
+		return pass, "nftables input chain with policy drop for IPv4 and IPv6"
 	}
 	return fail, "no host firewall dropping unsolicited inbound traffic"
 }
@@ -1066,20 +1109,12 @@ func firewalldOpenZones() []string {
 		if err != nil {
 			continue
 		}
-		for _, l := range strings.Split(info, "\n") {
-			if v, ok := strings.CutPrefix(strings.TrimSpace(l), "target:"); ok && strings.TrimSpace(v) == "ACCEPT" {
-				open = append(open, z)
-			}
+		for _, why := range firewalldZoneExposure(info) {
+			open = append(open, z+" "+why)
 		}
 	}
 	return open
 }
-
-// nftInputDrop matches a base chain on the input hook whose default policy is drop.
-// A chain with policy accept filters nothing by default, however many rules it has.
-var nftInputDrop = regexp.MustCompile(`type filter hook input priority [^;]+; policy drop;`)
-
-func nftDropsInput(ruleset string) bool { return nftInputDrop.MatchString(ruleset) }
 
 func fixFirewall(a *Agent) error {
 	if !a.pol.Firewall.Enforce {
@@ -1102,9 +1137,9 @@ func (a *Agent) applyFirewall() error {
 	if a.host.family != "alpine" {
 		switch {
 		case unitActive("firewalld"):
-			return a.syncFirewallBackend(false)
+			return errors.Join(enableAtBoot("firewalld"), a.syncFirewallBackend(false))
 		case hasCmd("ufw") && ufwActive():
-			return a.syncFirewallBackend(true)
+			return errors.Join(enableAtBoot("ufw"), a.syncFirewallBackend(true))
 		}
 	}
 	if a.host.family == "alpine" { // nftables with LiMDM's own table (firewall_nft.go)
@@ -1447,13 +1482,54 @@ func runSSO(a *Agent) (string, string) {
 // timeDaemons are the time synchronisation services in use on Linux.
 var timeDaemons = []string{"chronyd", "chrony", "systemd-timesyncd", "ntpsec", "ntpd", "ntp", "openntpd"}
 
+// clockSkewMax is how far the device clock may be off the server's before
+// time.sync fails: TLS, certificate renewal and evidence need a correct clock.
+const clockSkewMax = 2 * time.Minute
+
 func runTimeSync(a *Agent) (string, string) {
 	for _, u := range timeDaemons {
 		if unitActive(u) {
-			return pass, u + " active"
+			return timeSyncVerdict(u, time.Duration(a.clockSkew.Load()), daemonSynced(u))
 		}
 	}
 	return fail, "no time synchronisation service active"
+}
+
+// timeSyncVerdict: an active daemon passes only when it synchronised and the
+// clock agrees with the server's (skew from the last check in). A daemon
+// that cannot reach its servers (UDP 123 blocked) is not enough.
+func timeSyncVerdict(unit string, skew time.Duration, synced bool) (string, string) {
+	if skew.Abs() > clockSkewMax {
+		return fail, "clock offset to the server: " + skew.Round(time.Minute).String()
+	}
+	if !synced {
+		return fail, "not synchronised: " + unit
+	}
+	return pass, unit + " active"
+}
+
+// daemonSynced asks the daemon whether it synchronised, where it can say
+// so reliably; other daemons count as synchronised (the skew still applies).
+func daemonSynced(unit string) bool {
+	switch unit {
+	case "systemd-timesyncd":
+		out, err := run(10*time.Second, "timedatectl", "show", "-p", "NTPSynchronized", "--value")
+		return err != nil || strings.TrimSpace(out) != "no"
+	case "chronyd", "chrony":
+		out, err := run(10*time.Second, "chronyc", "-n", "tracking")
+		return err != nil || !chronyUnsynced(out)
+	}
+	return true
+}
+
+// chronyUnsynced reads "Leap status : Not synchronised" from chronyc tracking.
+func chronyUnsynced(out string) bool {
+	for _, line := range strings.Split(out, "\n") {
+		if k, v, ok := strings.Cut(line, ":"); ok && strings.TrimSpace(k) == "Leap status" {
+			return strings.TrimSpace(v) == "Not synchronised"
+		}
+	}
+	return false
 }
 
 func fixTimeSync(a *Agent) error {

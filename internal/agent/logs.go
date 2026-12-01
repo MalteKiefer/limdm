@@ -59,19 +59,21 @@ type fileCursor struct {
 
 // logCollector filters and spools lines for one configuration.
 type logCollector struct {
-	dir     string
-	cfg     api.Logging
-	cfgKey  string
-	include []*regexp.Regexp
-	exclude []*regexp.Regexp
-	mask    []maskRule
-	st      logState
-	tokens  float64
-	refill  time.Time
-	seg     *os.File // open spool segment
-	segN    int
-	segSize int64
-	now     func() time.Time
+	dir      string
+	cfg      api.Logging
+	cfgKey   string
+	include  []*regexp.Regexp
+	exclude  []*regexp.Regexp
+	mask     []maskRule
+	st       logState
+	buckets  map[string]*logBucket // rate limit per source (logs_limit.go)
+	window   time.Duration         // burst of the current pass
+	lastPass time.Time
+	dropBy   map[string]int64 // drops per bucket since the last report
+	seg      *os.File         // open spool segment
+	segN     int
+	segSize  int64
+	now      func() time.Time
 }
 
 type maskRule struct {
@@ -150,8 +152,8 @@ func (c *logCollector) maskText(s string) string {
 	return s
 }
 
-// keep filters, masks and rate limits one line; false drops it (counted
-// when a limit dropped it).
+// keep filters, masks and rate limits one line (per source, see
+// logs_limit.go); false drops it (counted when a limit dropped it).
 func (c *logCollector) keep(l *api.LogLine) bool {
 	if _, _, _, prio := c.cfg.Limits(); l.Priority > prio {
 		return false
@@ -167,21 +169,19 @@ func (c *logCollector) keep(l *api.LogLine) bool {
 	if day := now.UTC().Format(time.DateOnly); day != c.st.Day {
 		c.st.Day, c.st.DayBytes = day, 0
 	}
-	if !c.refill.IsZero() {
-		c.tokens += now.Sub(c.refill).Seconds() * float64(rate)
-	} else {
-		c.tokens = float64(rate) * 10
-	}
-	c.tokens, c.refill = min(c.tokens, float64(rate)*10), now // bursts of ten seconds
 	size := int64(len(l.Message) + len(l.Unit))
 	for k, v := range l.Fields {
 		size += int64(len(k) + len(v))
 	}
-	if c.tokens < 1 || c.st.DayBytes+size > int64(mb)<<20 {
+	key := bucketKey(l)
+	if (key != reservedBucket && c.st.DayBytes+size > int64(mb)<<20) || !c.take(key, rate, now) {
 		c.st.Dropped++
+		if c.dropBy == nil {
+			c.dropBy = map[string]int64{}
+		}
+		c.dropBy[key]++
 		return false
 	}
-	c.tokens--
 	c.st.DayBytes += size
 	if len(l.Message) > api.LogMessageBytes {
 		l.Message = truncate(l.Message, api.LogMessageBytes)
@@ -421,6 +421,7 @@ func (a *Agent) postLogs(ctx context.Context, b api.LogBatch) error {
 func (a *Agent) logLoop(ctx context.Context) {
 	c := newLogCollector(logDir)
 	wait, failures := logEvery, 0
+	var dropReported time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -443,6 +444,12 @@ func (a *Agent) logLoop(ctx context.Context) {
 		}
 		if err := c.collect(); err != nil {
 			a.log.Warn("log collection", "err", err)
+		}
+		if time.Since(dropReported) >= time.Hour { // per source, at most hourly
+			if r := c.dropReport(); r != "" {
+				a.event("log lines dropped by the rate limit or daily volume: %s", r)
+				dropReported = time.Now()
+			}
 		}
 		if err := c.save(); err != nil {
 			a.log.Warn("log collection state", "err", err)
@@ -469,6 +476,7 @@ func (a *Agent) logLoop(ctx context.Context) {
 // collect reads every enabled source once. It returns an error when the
 // journal cursor was rejected and collection restarts at the newest entry.
 func (c *logCollector) collect() error {
+	c.startPass()
 	var reset error
 	_, _, _, prio := c.cfg.Limits()
 	if c.cfg.Journald {

@@ -326,23 +326,56 @@ func runBootPassword(a *Agent) (string, string) {
 	return st, detail
 }
 
-// grubResult is the GRUB part of runBootPassword, na without GRUB.
+// grubResult is the GRUB part of runBootPassword, na without GRUB. The
+// configuration holds the password hash: it must be root's alone (CIS
+// 1.4.2).
 func grubResult(a *Agent) (string, string) {
-	if a.host.family == "fedora" && exists("/boot/grub2") {
-		if strings.Contains(readFile(grubFedoraUser), "GRUB2_PASSWORD=grub.pbkdf2.") {
-			return pass, "GRUB password set in " + grubFedoraUser
+	perms, _ := permGaps(grubPerms(a.host.family))
+	result := func(ok bool, where string) (string, string) {
+		switch {
+		case !ok:
+			return fail, strings.Join(append([]string{"no GRUB password (declare a boot loader item)"}, perms...), ", ")
+		case len(perms) > 0:
+			return fail, strings.Join(perms, ", ")
 		}
-		return fail, "no GRUB password (declare a boot loader item)"
+		return pass, where
+	}
+	if a.host.family == "fedora" && exists("/boot/grub2") {
+		return result(strings.Contains(readFile(grubFedoraUser), "GRUB2_PASSWORD=grub.pbkdf2."), "GRUB password set in "+grubFedoraUser)
 	}
 	_, path := grubConfig(a.host.family)
 	if cfg := readFile(path); cfg != "" && a.host.family != "fedora" {
-		if strings.Contains(cfg, "password_pbkdf2 ") && strings.Contains(cfg, "set superusers=") {
-			return pass, "GRUB superuser with PBKDF2 password"
-		}
-		return fail, "no GRUB password (declare a boot loader item)"
+		return result(grubPasswordSet(cfg), "GRUB superuser with PBKDF2 password")
 	}
 	return na, ""
 }
+
+// grubPasswordSet: an active (not commented) superuser and PBKDF2 password.
+func grubPasswordSet(cfg string) bool {
+	superusers, password := false, false
+	for _, l := range strings.Split(cfg, "\n") {
+		f := strings.Fields(l)
+		switch {
+		case len(f) == 0:
+		case f[0] == "set" && len(f) >= 2 && strings.HasPrefix(f[1], "superusers="):
+			superusers = true
+		case f[0] == "password_pbkdf2" && len(f) >= 3:
+			password = true
+		}
+	}
+	return superusers && password
+}
+
+// grubPerms are the GRUB files holding the password hash.
+func grubPerms(family string) []permSpec {
+	if family == "fedora" {
+		return []permSpec{{"/boot/grub2/grub.cfg", 0o600, false}, {grubFedoraUser, 0o600, false}}
+	}
+	_, cfg := grubConfig(family)
+	return []permSpec{{cfg, 0o600, false}}
+}
+
+func fixGrubPerms(a *Agent) error { return fixPerms(grubPerms(a.host.family)) }
 
 // ---- systemd-boot and Limine ----
 //

@@ -135,7 +135,7 @@ func TestDNSBackend(t *testing.T) {
 		}
 	}
 	r, nm := dnsFiles(&api.DNS{Servers: []string{"10.0.0.53", "2001:db8::53"}, Domains: []string{"corp.example.com"}})
-	if !strings.Contains(r, "DNS=10.0.0.53 2001:db8::53\n") || !strings.Contains(r, "DNSSEC=allow-downgrade\n") {
+	if !strings.Contains(r, "DNS=10.0.0.53 2001:db8::53\n") || !strings.Contains(r, "DNSSEC=allow-downgrade\n") || !strings.Contains(r, "Domains=~. corp.example.com\n") {
 		t.Errorf("resolved: %s", r)
 	}
 	if !strings.Contains(nm, "[global-dns]\nsearches=corp.example.com\n") || !strings.Contains(nm, "[global-dns-domain-*]\nservers=10.0.0.53,2001:db8::53\n") {

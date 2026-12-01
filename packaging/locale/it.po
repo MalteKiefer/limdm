@@ -690,11 +690,89 @@ msgstr "Il kernel non accetta gli annunci dei router IPv6"
 msgid "SSH server configuration and host keys are protected"
 msgstr "La configurazione e le chiavi host del server SSH sono protette"
 
+msgid "SSH login is limited to listed users or groups"
+msgstr "L'accesso SSH è limitato agli utenti o gruppi elencati"
+
+msgid "SSH client offers no weak algorithms and hashes known hosts"
+msgstr "Il client SSH non offre algoritmi deboli e applica l'hash agli host noti"
+
 msgid "pam_unix does not accept empty passwords (nullok)"
 msgstr "pam_unix non accetta password vuote (nullok)"
+
+msgid "No firmware update is pending"
+msgstr "Nessun aggiornamento firmware in sospeso"
+
+msgid "Kernel lockdown is active"
+msgstr "Il lockdown del kernel è attivo"
+
+msgid "Kernel self protection settings are enabled"
+msgstr "Le impostazioni di autoprotezione del kernel sono attive"
+
+msgid "New accounts get password aging"
+msgstr "I nuovi account ricevono la scadenza delle password"
+
+msgid "Default umask is 027 or stricter"
+msgstr "La umask predefinita è 027 o più restrittiva"
+
+msgid "Idle shells end after at most 15 minutes"
+msgstr "Le shell inattive terminano dopo al massimo 15 minuti"
+
+msgid "Failed logins lock the account (pam_faillock)"
+msgstr "Gli accessi falliti bloccano l'account (pam_faillock)"
+
+msgid "cron configuration is accessible to root only"
+msgstr "La configurazione di cron è accessibile solo a root"
+
+msgid "Account and group files have safe permissions"
+msgstr "I file di account e gruppi hanno permessi sicuri"
+
+msgid "GDM shows a login banner"
+msgstr "GDM mostra un banner di accesso"
 
 msgid "sudo always authenticates and re-authenticates within 15 minutes"
 msgstr "sudo chiede sempre l'autenticazione e la richiede di nuovo entro 15 minuti"
 
 msgid "sudo rules require a password"
 msgstr "Le regole sudo richiedono una password"
+
+msgid "IT manages this app"
+msgstr "l'IT gestisce questa app"
+
+msgid "already in progress"
+msgstr "già in corso"
+
+msgid "invalid app"
+msgstr "app non valida"
+
+msgid "not in the catalog"
+msgstr "non presente nel catalogo"
+
+msgid "removing it also removes other packages"
+msgstr "la rimozione elimina anche altri pacchetti"
+
+msgid "search: 2 to 80 characters"
+msgstr "ricerca: da 2 a 80 caratteri"
+
+msgid "the agent is starting, try again in a minute"
+msgstr "l'agent si sta avviando, riprova tra un minuto"
+
+msgid "the server did not answer the search"
+msgstr "il server non ha risposto alla ricerca"
+
+msgid "this app needs approval by IT"
+msgstr "questa app richiede l'approvazione dell'IT"
+
+msgid "this app needs no request"
+msgstr "per questa app non serve una richiesta"
+
+msgid "too many open requests, wait for the next check in"
+msgstr "troppe richieste aperte, attendi la prossima sincronizzazione"
+
+msgid "Login failed: %v"
+msgstr "Accesso non riuscito: %v"
+
+msgid "a confirmation is already running"
+msgstr "una conferma è già in corso"
+
+msgid "too many connections, try again"
+msgstr "troppe connessioni, riprova"

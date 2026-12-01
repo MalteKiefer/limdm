@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,8 +122,24 @@ func (a *Agent) certInfo() []api.CertInfo {
 	if a.host != nil {
 		dir, ext, _ = a.host.caAnchors()
 	}
-	return certInfoIn(a.pol.Extra.Certificates, dir, ext)
+	return certInfoIn(a.pol.Extra.Certificates, dir, ext, p11kitStore(dir)...)
 }
+
+// p11kitStore is where `trust anchor --store` writes on p11-kit systems:
+// the parent of the anchors directory (.p11-kit files), next to anchors/
+// and blocklist/.
+func p11kitStore(anchors string) []string {
+	switch anchors {
+	case "/etc/pki/ca-trust/source/anchors", "/etc/pki/trust/anchors", "/etc/ca-certificates/trust-source/anchors":
+		return []string{filepath.Dir(anchors)}
+	case "/usr/local/share/ca-certificates": // Debian: local CAs enabled in /etc/ca-certificates.conf
+		return []string{"/usr/share/ca-certificates/extra"}
+	}
+	return nil
+}
+
+// p11kitDistrusted marks a p11-kit object that removes trust instead of adding it.
+var p11kitDistrusted = regexp.MustCompile(`(?m)^(x-distrusted: true|trusted: false)\s*$`)
 
 // maxUnmanagedAnchors bounds the local anchors reported.
 const maxUnmanagedAnchors = 50
@@ -149,7 +166,7 @@ func pemCerts(data []byte) []*x509.Certificate {
 	return out
 }
 
-func certInfoIn(certs []api.Certificate, dir, ext string) []api.CertInfo {
+func certInfoIn(certs []api.Certificate, dir, ext string, stores ...string) []api.CertInfo {
 	var out []api.CertInfo
 	add := func(name, status string, x *x509.Certificate) {
 		sum := sha256.Sum256(x.Raw)
@@ -179,20 +196,30 @@ func certInfoIn(certs []api.Certificate, dir, ext string) []api.CertInfo {
 	if dir == "" {
 		return out
 	}
-	entries, _ := os.ReadDir(dir)
 	n := 0
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "limdm-") || !e.Type().IsRegular() && e.Type()&os.ModeSymlink == 0 {
-			continue
-		}
-		if st, err := os.Stat(filepath.Join(dir, e.Name())); err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
-			continue
-		}
-		for _, x := range pemCerts([]byte(readFile(filepath.Join(dir, e.Name())))) {
-			if n++; n > maxUnmanagedAnchors {
-				return out
+	for i, d := range append([]string{dir}, stores...) {
+		entries, _ := os.ReadDir(d)
+		for _, e := range entries {
+			if i == 0 && strings.HasPrefix(e.Name(), "limdm-") || !e.Type().IsRegular() && e.Type()&os.ModeSymlink == 0 {
+				continue
 			}
-			add(e.Name(), "unmanaged", x)
+			if st, err := os.Stat(filepath.Join(d, e.Name())); err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+				continue
+			}
+			data := readFile(filepath.Join(d, e.Name()))
+			if p11kitDistrusted.MatchString(data) {
+				continue
+			}
+			name := e.Name()
+			if i > 0 {
+				name = filepath.Join(d, name)
+			}
+			for _, x := range pemCerts([]byte(data)) {
+				if n++; n > maxUnmanagedAnchors {
+					return out
+				}
+				add(name, "unmanaged", x)
+			}
 		}
 	}
 	return out

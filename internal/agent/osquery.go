@@ -484,17 +484,17 @@ var knownDesktops = map[string]string{
 func desktopVersion(name string) string {
 	switch strings.ToLower(name) {
 	case "gnome":
-		if out, err := sh("gnome-shell", "--version"); err == nil {
+		if out, err := binVersion("gnome-shell"); err == nil {
 			return "GNOME " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "GNOME Shell"))
 		}
 		return "GNOME"
 	case "kde":
-		if out, err := sh("plasmashell", "--version"); err == nil {
+		if out, err := binVersion("plasmashell"); err == nil {
 			return "KDE Plasma " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "plasmashell"))
 		}
 		return "KDE Plasma"
 	case "sway":
-		if out, err := sh("sway", "--version"); err == nil {
+		if out, err := binVersion("sway"); err == nil {
 			return "Sway " + strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(out), "sway version"))
 		}
 		return "Sway"

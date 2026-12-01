@@ -734,6 +734,18 @@ func iptablesRules(inv *api.FirewallInventory) []api.FirewallInvRule {
 	return all
 }
 
+// firewalldDefaultZone finds the zone firewall-cmd --list-all-zones marks
+// "name (default, active)".
+func firewalldDefaultZone(list string) string {
+	for _, l := range strings.Split(list, "\n") {
+		if f := strings.Fields(l); len(f) > 1 && !strings.HasPrefix(l, " ") && !strings.HasPrefix(l, "\t") &&
+			strings.HasPrefix(f[1], "(") && strings.Contains(strings.Join(f[1:], " "), "default") {
+			return f[0]
+		}
+	}
+	return ""
+}
+
 // collectFirewall reads the host firewall: the first backend found of a
 // running firewalld, an active ufw, nftables and iptables, and beside ufw
 // and firewalld the other tables (Docker, libvirt, fail2ban ...).
@@ -750,11 +762,16 @@ func (a *Agent) collectFirewall() api.FirewallInventory {
 	switch {
 	case strings.TrimSpace(state) == "running":
 		inv.Backend, inv.Active = "firewalld", true
-		def, err := cmdOut("firewall-cmd", "--get-default-zone")
-		if err != nil {
-			fail(err)
+		// the runtime listing marks the default zone: one firewall-cmd start
+		// (Python and D-Bus) less per cycle
+		rtZones, rtErr := cmdOut("firewall-cmd", "--list-all-zones")
+		if inv.DefaultZone = firewalldDefaultZone(rtZones); inv.DefaultZone == "" {
+			def, err := cmdOut("firewall-cmd", "--get-default-zone")
+			if err != nil {
+				fail(err)
+			}
+			inv.DefaultZone = strings.TrimSpace(def)
 		}
-		inv.DefaultZone = strings.TrimSpace(def)
 		zones, err := cmdOut("firewall-cmd", "--permanent", "--list-all-zones")
 		if err != nil {
 			fail(err)
@@ -762,7 +779,7 @@ func (a *Agent) collectFirewall() api.FirewallInventory {
 		policies, _ := cmdOut("firewall-cmd", "--permanent", "--list-all-policies") // firewalld 0.9 and newer
 		managed := firewalldManaged(a.state.FirewallRules, inv.DefaultZone)
 		rules, inv.Policy = parseFirewalld(zones, policies, inv.DefaultZone, managed)
-		if rtZones, err := cmdOut("firewall-cmd", "--list-all-zones"); err == nil {
+		if rtErr == nil {
 			rtPolicies, _ := cmdOut("firewall-cmd", "--list-all-policies")
 			rules = append(rules, firewalldRuntimeOnly(rules, rtZones, rtPolicies, inv.DefaultZone, managed)...)
 		}

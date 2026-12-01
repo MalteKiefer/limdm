@@ -130,7 +130,7 @@ function History({ canExport }: { canExport: boolean }) {
 
 function StatusBadge({ status }: { status: string }) {
   const t = useT()
-  const known = ['pass', 'fail', 'removed', 'na', 'error'].includes(status)
+  const known = ['pass', 'fail', 'removed', 'remediated', 'na', 'error'].includes(status)
   return <Badge tone={status === 'pass' ? 'ok' : status === 'fail' ? 'bad' : 'warn'}>{known ? t(`reports.check.${status}` as MessageKey) : status}</Badge>
 }
 

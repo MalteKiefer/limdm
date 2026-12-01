@@ -87,21 +87,40 @@ func main() {
 }
 
 func run(cmd string, args []string) error {
+	if len(args) > 0 && slices.Contains([]string{"help", "-h", "--help"}, args[0]) {
+		fmt.Println(usage()) // limdm software help, limdm info --help
+		return nil
+	}
 	switch cmd {
-	case "version":
+	case "version", "--version", "-V":
 		fmt.Println(agent.Version)
 		return nil
 	case "info", "status":
+		if err := unknownOption(args); err != nil {
+			return err
+		}
 		return info(args)
 	case "checks":
+		if err := unknownOption(args, "--strict", "-strict"); err != nil {
+			return err
+		}
 		return checks(args)
 	case "blueprint", "profiles": // profiles: name before 0.19
+		if err := unknownOption(args, "-v", "--verbose"); err != nil {
+			return err
+		}
 		return blueprint(args)
 	case "certificates", "certs":
+		if err := unknownOption(args); err != nil {
+			return err
+		}
 		return certificates(args)
 	case "log":
 		return logLines(args)
 	case "sync":
+		if len(args) > 0 {
+			return errors.New(tr("unknown option %q (limdm help)", args[0]))
+		}
 		if _, err := call(agent.DesktopRequest{Op: "sync"}); err != nil {
 			return err
 		}
@@ -160,6 +179,17 @@ func call(req agent.DesktopRequest) (agent.DesktopResponse, error) {
 		return resp, errors.New(tr(resp.Error))
 	}
 	return resp, nil
+}
+
+// unknownOption rejects arguments a command does not take besides --json,
+// so a typo does not pass unnoticed.
+func unknownOption(args []string, allowed ...string) error {
+	for _, a := range args {
+		if a != "--json" && a != "-json" && !slices.Contains(allowed, a) {
+			return errors.New(tr("unknown option %q (limdm help)", a))
+		}
+	}
+	return nil
 }
 
 // jsonFlag strips --json from args.
@@ -229,11 +259,11 @@ func info(args []string) error {
 				trn(st.QueuedResults, "%d command result", "%d command results"))
 		}
 		fmt.Fprintf(w, "%s\t%d (token %s)\n", tr("Declarations"), st.Declarations, st.DeclToken)
-		row(w, tr("Updates"), st.Updates)
+		row(w, tr("Updates"), updatesText(st))
 		if st.LastUpdateRun != nil {
 			fmt.Fprintf(w, "%s\t%s\n", tr("Last update run"), when(st.LastUpdateRun))
 		}
-		fmt.Fprintf(w, "%s\t%s\n", tr("Desktop login"), st.DesktopLogin)
+		fmt.Fprintf(w, "%s\t%s\n", tr("Desktop login"), loginText(st.DesktopLogin))
 		fmt.Fprintf(w, "%s\t%s\n", tr("Remote scripts"), map[bool]string{true: tr("allowed"), false: tr("not allowed")}[st.ScriptsAllow])
 		if st.RemoteShell != "" {
 			fmt.Fprintf(w, "%s\t%s\n", tr("Remote support"), tr("session running: %s (end it: limdm support end)", st.RemoteShell))
@@ -485,16 +515,27 @@ func software(sub string, args []string) error {
 		if len(pos) == 0 {
 			return errors.New(tr("usage: limdm software search QUERY"))
 		}
-		resp, err := call(agent.DesktopRequest{Op: "search", Query: strings.Join(pos, " ")})
+		query := strings.Join(pos, " ")
+		resp, err := call(agent.DesktopRequest{Op: "search", Query: query})
 		if err != nil {
 			return err
 		}
 		if asJSON {
 			return printJSON(resp.Hits)
 		}
+		// the search leaves out what the catalog offers: point to it
+		inCatalog := catalogMatches(query)
+		for _, a := range inCatalog {
+			fmt.Println(tr("in the company catalog: %s (%s), see limdm software list", a.ID, a.Name))
+		}
 		if len(resp.Hits) == 0 {
-			fmt.Println(tr("nothing found, or everything found is in the catalog already (limdm software list)"))
+			if len(inCatalog) == 0 {
+				fmt.Println(tr("nothing found, or everything found is in the catalog already (limdm software list)"))
+			}
 			return nil
+		}
+		if len(inCatalog) > 0 {
+			fmt.Println()
 		}
 		w := table()
 		fmt.Fprintln(w, tr("FLATPAK ID\tNAME\tSUMMARY"))
@@ -609,6 +650,39 @@ func listApps(resp agent.DesktopResponse) error {
 		fmt.Fprintln(w, "\n"+tr("software centers are read only on this device: install through this catalog"))
 	}
 	return w.Flush()
+}
+
+// catalogMatches lists the catalog apps whose ID or name contains q; none
+// when the catalog cannot be read.
+func catalogMatches(q string) []agent.DesktopApp {
+	resp, err := call(agent.DesktopRequest{Op: "catalog"})
+	if err != nil {
+		return nil
+	}
+	q = strings.ToLower(q)
+	return slices.DeleteFunc(resp.Apps, func(a agent.DesktopApp) bool {
+		return !strings.Contains(strings.ToLower(a.ID), q) && !strings.Contains(strings.ToLower(a.Name), q)
+	})
+}
+
+// updatesText is the update mode and window of the agent in the user's language.
+func updatesText(st *agent.DesktopStatus) string {
+	mode := st.Updates
+	if m := map[string]string{"security": tr("security updates"), "all": tr("all updates")}[mode]; m != "" {
+		mode = m
+	}
+	if mode == "" || st.UpdateWindow == "" {
+		return mode
+	}
+	return tr("%s, window %s", mode, st.UpdateWindow)
+}
+
+// loginText is the desktop login mode in the user's language.
+func loginText(mode string) string {
+	if m := map[string]string{"off": tr("off"), "session": tr("confirmed in the session"), "login": tr("at the login screen")}[mode]; m != "" {
+		return m
+	}
+	return mode
 }
 
 // findApp resolves an app ID or name of the catalog.

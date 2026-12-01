@@ -574,8 +574,10 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /api/v1/enroll/check", s.enrollCheck) // install.sh: token valid before installing
 	mux.HandleFunc("POST /api/v1/renew", s.deviceAuth(s.renew, true))
-	mux.HandleFunc("POST /api/v1/checkin", s.deviceAuth(s.checkin, false))
-	mux.HandleFunc("POST /api/v1/poll", s.deviceAuth(s.poll, false))
+	// a device checks in every few minutes and polls every 10 to 30 seconds:
+	// the limits stop one runaway agent from taking the check in slots
+	mux.HandleFunc("POST /api/v1/checkin", s.deviceAuth(s.deviceLimit(checkinLimit, s.checkin), false))
+	mux.HandleFunc("POST /api/v1/poll", s.deviceAuth(s.deviceLimit(pollLimit, s.poll), false))
 	mux.HandleFunc("POST /api/v1/logs", s.deviceAuth(s.agentLogs, false)) // logs.go
 	mux.HandleFunc("POST /api/v1/network-cert", s.deviceAuth(s.deviceLimit(5, s.networkCert), false))
 	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(s.agentPackage, false))
@@ -655,12 +657,22 @@ func sha(s string) []byte {
 	return h[:]
 }
 
-// deviceLimit allows a device n requests per ten minutes to an endpoint that
-// makes the server call out (Flathub), so one device cannot exhaust it.
+// checkinLimit and pollLimit are the check ins (on average one per 15
+// seconds) and polls (one per 5 seconds) a device may send per ten minutes.
+const (
+	checkinLimit = 40
+	pollLimit    = 120
+)
+
+// deviceLimit allows a device n requests per ten minutes to an endpoint, so
+// one device cannot exhaust it (Flathub calls, check in slots). The agent
+// waits for Retry-After before it talks to the server again.
 func (s *Server) deviceLimit(n int, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, _ := r.Context().Value(deviceKey).(string)
 		if !s.limit.allow("dev:"+r.URL.Path+":"+id, n, 10*time.Minute) {
+			slog.Warn("device over its request limit", "device", id, "path", r.URL.Path)
+			w.Header().Set("Retry-After", "60")
 			problem(w, http.StatusTooManyRequests, "too many requests")
 			return
 		}

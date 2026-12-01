@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -32,7 +30,6 @@ const (
 	// storeReadOnlyPkla is the lock for polkit 0.105, which has localauthority
 	storeReadOnlyPkla = "/etc/polkit-1/localauthority/50-local.d/60-limdm-store-readonly.pkla"
 	catalogIconsDir   = "/var/cache/limdm/catalog"
-	searchIconsDir    = "/var/cache/limdm/search"
 	appRetry          = time.Hour // a failed required or approved app is tried again after this
 )
 
@@ -393,16 +390,19 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 				}
 				cur, ok := present[name]
 				switch {
-				case !ok:
-					if _, err := flatpakCmd(nil, 5*time.Minute, "remote-add", "--if-not-exists", name, m.URL); err != nil {
-						// flatpak keeps a remote whose key check failed: unusable, it breaks
-						// remote-ls for every remote and would hide the failure from the
-						// next cycles. Without it the next cycle tries and reports again.
-						_, _ = flatpakCmd(nil, time.Minute, "remote-delete", "--force", name)
+				case !ok || remoteKeyless(nil, name): // missing, or left without a key by a failed add
+					var existing []api.FlatpakRemoteInfo
+					if ok {
+						existing = append(existing, cur)
+					}
+					// applyRemote removes a remote whose add failed: the next cycle
+					// tries and reports again
+					if err := applyRemote(nil, api.FlatpakRemote{Name: name, URL: m.URL}, existing); err != nil {
+						delete(present, name)
 						a.problem(api.TypePackages, "adding Flatpak remote %s failed: %v", name, err)
 					} else {
 						a.event("added Flatpak remote %s", name)
-						present[name] = api.FlatpakRemoteInfo{Name: name}
+						present[name] = api.FlatpakRemoteInfo{Name: name, URL: m.URL}
 					}
 				case remoteURLChanged(cur.URL, m.URL): // IT moved the remote
 					_, _ = flatpakCmd(nil, time.Minute, "remote-modify", "--url="+m.URL, name)
@@ -412,6 +412,7 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		for name := range present {
 			setRemoteFilter(inst, c, name, managed[name], a.declaredFlatpaks())
 		}
+		a.enforceUserApps(inst, c, managed, declared)
 	}
 	// filter files of remotes that no longer need one
 	files, _ := filepath.Glob("/etc/flatpak/limdm-*.filter")
@@ -539,30 +540,39 @@ func (a *Agent) ensureRemote(name string) error {
 	return nil
 }
 
-const storeLockRule = `// Managed by LiMDM: software is installed through the LiMDM catalog only.
-polkit.addRule(function(action, subject) {
-    var denied = [
-        "org.freedesktop.packagekit.package-install",
-        "org.freedesktop.packagekit.package-install-untrusted",
-        "org.freedesktop.packagekit.package-remove",
-        "org.freedesktop.packagekit.system-update",
-        "org.freedesktop.packagekit.upgrade-system",
-        "org.freedesktop.packagekit.repair-system",
-        "org.freedesktop.packagekit.system-sources-configure",
-        "org.freedesktop.Flatpak.app-install",
-        "org.freedesktop.Flatpak.runtime-install",
-        "org.freedesktop.Flatpak.app-uninstall",
-        "org.freedesktop.Flatpak.runtime-uninstall",
-        "org.freedesktop.Flatpak.modify-repo",
-        "org.freedesktop.Flatpak.configure-remote",
-        "org.freedesktop.Flatpak.configure",
-        "org.manjaro.pamac.commit"
-    ];
-    if (denied.indexOf(action.id) >= 0 && subject.user != "root") {
-        return polkit.Result.NO;
-    }
-});
-`
+// storeLockActions are the polkit actions the store lock denies to every
+// user but root.
+var storeLockActions = []string{
+	"org.freedesktop.packagekit.package-install",
+	"org.freedesktop.packagekit.package-install-untrusted",
+	"org.freedesktop.packagekit.package-remove",
+	"org.freedesktop.packagekit.system-update",
+	"org.freedesktop.packagekit.upgrade-system",
+	"org.freedesktop.packagekit.repair-system",
+	"org.freedesktop.packagekit.system-sources-configure",
+	"org.freedesktop.Flatpak.app-install",
+	"org.freedesktop.Flatpak.runtime-install",
+	"org.freedesktop.Flatpak.install-bundle",
+	"org.freedesktop.Flatpak.app-uninstall",
+	"org.freedesktop.Flatpak.runtime-uninstall",
+	"org.freedesktop.Flatpak.modify-repo",
+	"org.freedesktop.Flatpak.configure-remote",
+	"org.freedesktop.Flatpak.configure",
+	"org.manjaro.pamac.commit",
+}
+
+// flatpakUpdateActions are denied too while an update rule installs
+// Flatpak updates: active local users may run them by default, outside
+// the rule's window and ring.
+var flatpakUpdateActions = []string{"org.freedesktop.Flatpak.app-update", "org.freedesktop.Flatpak.runtime-update"}
+
+// storeLockRule is the polkit rule of the store lock for actions.
+func storeLockRule(actions []string) string {
+	return "// Managed by LiMDM: software is installed through the LiMDM catalog only.\n" +
+		"polkit.addRule(function(action, subject) {\n    var denied = [\n        \"" +
+		strings.Join(actions, "\",\n        \"") + "\"\n    ];\n" +
+		"    if (denied.indexOf(action.id) >= 0 && subject.user != \"root\") {\n        return polkit.Result.NO;\n    }\n});\n"
+}
 
 // applyStoreLock makes GNOME Software, KDE Discover and Manjaro's pamac
 // read only, and switches off pamac's AUR builds while the lock is on.
@@ -578,11 +588,15 @@ func (a *Agent) applyStoreLock(on bool) {
 	}
 	content, pkla := "", ""
 	if on {
-		content = storeLockRule
+		actions := storeLockActions
+		if a.flatpakUpdatesManaged() {
+			actions = slices.Concat(actions, flatpakUpdateActions)
+		}
+		content = storeLockRule(actions)
 		// polkit 0.105 (Ubuntu 22.04, Mint 21, Debian before 12) reads only
 		// .pkla files and ignores the JavaScript rule
 		if exists(filepath.Dir(filepath.Dir(storeReadOnlyPkla))) {
-			pkla = storeLockPkla()
+			pkla = storeLockPkla(actions)
 		}
 	}
 	if pkla != "" {
@@ -625,14 +639,9 @@ func pamacAUR(conf string, lock bool) string {
 // storeLockPkla is storeLockRule for polkit 0.105. It cannot exempt root;
 // the agent runs package managers and flatpak as root directly, without
 // polkit.
-func storeLockPkla() string {
-	actions := regexp.MustCompile(`"(org\.(?:freedesktop|manjaro)\.[A-Za-z.-]+)"`).FindAllStringSubmatch(storeLockRule, -1)
-	var ids []string
-	for _, m := range actions {
-		ids = append(ids, m[1])
-	}
+func storeLockPkla(actions []string) string {
 	return "# Managed by LiMDM: software is installed through the LiMDM catalog only.\n[LiMDM store read only]\nIdentity=unix-user:*\nAction=" +
-		strings.Join(ids, ";") + "\nResultAny=no\nResultInactive=no\nResultActive=no\n"
+		strings.Join(actions, ";") + "\nResultAny=no\nResultInactive=no\nResultActive=no\n"
 }
 
 // cacheCatalogIcons fetches app icons for the desktop app (readable by users).
@@ -814,26 +823,14 @@ func (a *Agent) searchApps(q string) DesktopResponse {
 	if err := os.MkdirAll(searchIconsDir, 0o755); err == nil { //nolint:gosec // icons are read by the user's desktop app
 		_ = os.Chmod(searchIconsDir, 0o755) //nolint:gosec // see above, the agent runs with UMask=0077
 	}
+	pruneSearchIcons(time.Now())
 	out := make([]DesktopHit, 0, len(hits))
 	for _, h := range hits {
-		if !api.ValidFlatpakID(h.ID) {
-			continue
+		if api.ValidFlatpakID(h.ID) {
+			out = append(out, DesktopHit{FlatpakHit: h})
 		}
-		d := DesktopHit{FlatpakHit: h}
-		if h.Icon != "" {
-			f := searchIconsDir + "/" + h.ID + ".png"
-			var png []byte
-			if exists(f) {
-				d.Icon = f
-			} else if a.getBytes("/api/v1/catalog/flathub-icon?u="+url.QueryEscape(h.Icon), 512<<10, &png) == nil &&
-				bytes.HasPrefix(png, []byte("\x89PNG\r\n\x1a\n")) {
-				if _, err := writeIfChanged(f, string(png), 0o644); err == nil {
-					d.Icon = f
-				}
-			}
-		}
-		out = append(out, d)
 	}
+	a.searchIcons(out)
 	return DesktopResponse{OK: true, Hits: out}
 }
 

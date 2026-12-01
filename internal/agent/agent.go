@@ -129,6 +129,7 @@ type State struct {
 	SecuritySince       time.Time                 `json:"security_since,omitzero"`     // security updates pending since
 	ArtifactFails       map[string]artifactFail   `json:"artifact_fails,omitempty"`    // failed uploaded packages, scripts and files (applyArtifacts)
 	ArtifactApplied     map[string]string         `json:"artifact_applied,omitempty"`  // artifactID -> SHA-256 installed last
+	ClockSkew           time.Duration             `json:"clock_skew,omitempty"`        // server clock minus device clock at the last check in
 }
 
 type Agent struct {
@@ -141,8 +142,9 @@ type Agent struct {
 	pol        api.Policy
 	polView    atomic.Pointer[api.Policy] // copy of pol for other goroutines
 	desktop    *desktopServer
-	evMu       sync.Mutex           // guards state.Events and state.AppRequests: the desktop socket works from its own goroutines
-	lastSeen   map[string]time.Time // event text -> last time it was queued (repeats are dropped, see event)
+	evMu       sync.Mutex            // guards state.Events and state.AppRequests: the desktop socket works from its own goroutines
+	lastSeen   map[string]time.Time  // event text -> last time it was queued (repeats are dropped, see event)
+	drift      map[string]driftCount // repeats of drift events, reported hourly (events_drift.go)
 	store      store
 	kick       chan struct{}
 	quick      chan struct{} // commands wait: a check in without converging first (pollLoop)
@@ -179,8 +181,11 @@ type Agent struct {
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
 	lastSystem   DesktopSystem    // from the last inventory, for limdm info
 	shell        atomic.Pointer[runningShell]
-	slow         slowRunner   // scripts and updates (slow.go)
-	clockSkew    atomic.Int64 // server clock minus device clock at the last check in (serverNow)
+	slow         slowRunner     // scripts and updates (slow.go)
+	clockSkew    atomic.Int64   // server clock minus device clock at the last check in (serverNow)
+	pollNow      chan struct{}  // netWatch: poll at once after a resume or a network change
+	upd          updateDownload // agent update downloading in the background (update.go)
+	renewTried   time.Time      // last renewal after the server rejected the certificate (renewRejected)
 }
 
 // serverNow is the current time on the server's clock, so the age checks of
@@ -232,6 +237,9 @@ type swapTransport struct {
 	tc     *tls.Config
 	cur    atomic.Pointer[http.Transport]
 	direct atomic.Pointer[http.Transport] // without a proxy: the fallback when the proxy fails
+	// proxyFailed is when the proxy last failed (unix nanos): for proxyRetry
+	// requests go direct first (netwatch.go)
+	proxyFailed atomic.Int64
 }
 
 func newSwapTransport(tc *tls.Config) *swapTransport {
@@ -242,19 +250,44 @@ func newSwapTransport(tc *tls.Config) *swapTransport {
 }
 
 func (st *swapTransport) transport(tc *tls.Config, proxy func(*http.Request) (*url.URL, error)) *http.Transport {
-	return &http.Transport{TLSClientConfig: tc, Proxy: proxy, ForceAttemptHTTP2: true, DialContext: fallbackDial(),
-		TLSHandshakeTimeout: 30 * time.Second} // clients without a timeout (downloads, shell) still give up on a stuck handshake
+	dial := fallbackDial()
+	if proxy != nil {
+		dial = proxyDial(dial)
+	}
+	return &http.Transport{TLSClientConfig: tc, Proxy: proxy, ForceAttemptHTTP2: true, DialContext: dial,
+		TLSHandshakeTimeout: 30 * time.Second, // clients without a timeout (downloads, shell) still give up on a stuck handshake
+		// every request shares one HTTP/2 connection: after a roam or a lost
+		// path it is dead, and without a health check each request would
+		// wait for its own timeout until the kernel gives up (minutes)
+		HTTP2:                 &http.HTTP2Config{SendPingTimeout: 30 * time.Second, PingTimeout: 10 * time.Second},
+		ResponseHeaderTimeout: time.Minute,
+	}
 }
 
 // RoundTrip goes through the proxy, if any, and directly when the proxy
 // fails: a wrong declared proxy (a typo, or one reachable only in the
 // office) must not cut the device off from the corrected declaration.
+//
+// A failed proxy is remembered for proxyRetry: requests then go direct
+// first and use the proxy only when the direct path fails, so a laptop
+// outside the office does not wait for the proxy on every request.
 func (st *swapTransport) RoundTrip(r *http.Request) (*http.Response, error) {
-	resp, err := st.cur.Load().RoundTrip(r)
-	if err == nil || r.Context().Err() != nil {
-		return resp, err
-	}
 	if u, perr := agentProxy(r); perr != nil || u == nil {
+		return st.cur.Load().RoundTrip(r)
+	}
+	first, second := st.cur.Load(), st.direct.Load()
+	skip := proxySkipped(st.proxyFailed.Load(), time.Now())
+	if skip {
+		first, second = second, first
+	}
+	resp, err := first.RoundTrip(r)
+	if err == nil {
+		return resp, nil
+	}
+	if !skip {
+		st.proxyFailed.Store(time.Now().UnixNano())
+	}
+	if r.Context().Err() != nil {
 		return resp, err
 	}
 	r2 := r.Clone(r.Context())
@@ -268,7 +301,10 @@ func (st *swapTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 		r2.Body = b
 	}
-	if resp2, derr := st.direct.Load().RoundTrip(r2); derr == nil {
+	if resp2, derr := second.RoundTrip(r2); derr == nil {
+		if skip {
+			st.proxyFailed.Store(0) // the proxy works again
+		}
 		return resp2, nil
 	}
 	return resp, err
@@ -519,6 +555,7 @@ func forgetServerState() error {
 	}
 	out, _ := json.Marshal(st)
 	_, err = writeIfChanged(stateFile, string(out), 0o600)
+	_ = os.Remove(retiredMarker) // managed again
 	return err
 }
 
@@ -549,8 +586,10 @@ func New(log *slog.Logger) (*Agent, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
-	a := &Agent{cfg: cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1)}
+	a := &Agent{cfg: cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1),
+		pollNow: make(chan struct{}, 1)}
 	a.state = loadState(log, stateFile, stateBackup)
+	a.clockSkew.Store(int64(a.state.ClockSkew)) // command age checks right after a restart
 	// enrolled again (other server, new device ID): the previous server's
 	// command key, command IDs and unsent results do not apply any more.
 	// Checked here as well, since a running agent writes its state back
@@ -567,6 +606,8 @@ func New(log *slog.Logger) (*Agent, error) {
 	}
 	fallbackDNS.Store(a.state.FallbackDNS && !cfg.NoFallbackDNS)
 	a.retired.Store(a.state.Retired)
+	a.checkRetiredMarker()
+	resetShellLeftovers() // a session the previous agent process left open
 	a.compose()
 	_ = os.Remove(stateDir + "/wiped") // the persistent marker of 0.25: it outlived the restart
 	// the agent restarted before the erase ran: start it again
@@ -657,6 +698,8 @@ func (a *Agent) event(format string, args ...any) {
 		if len(a.lastSeen) > 2000 { // bounded: forget the window rather than grow
 			clear(a.lastSeen)
 		}
+	} else if driftEvent(msg) {
+		a.countDriftLocked(msg, now)
 	}
 	a.evMu.Unlock()
 	if repeat {
@@ -669,6 +712,10 @@ func (a *Agent) event(format string, args ...any) {
 func (a *Agent) addEvent(line string) {
 	a.evMu.Lock()
 	defer a.evMu.Unlock()
+	a.addEventLocked(line)
+}
+
+func (a *Agent) addEventLocked(line string) {
 	if len(a.state.Events) >= 500 {
 		// full while offline: drop the oldest routine line, never a tamper report
 		i := slices.IndexFunc(a.state.Events, func(e string) bool { return !strings.Contains(e, " tamper: ") })
@@ -684,6 +731,7 @@ func (a *Agent) addEvent(line string) {
 func (a *Agent) pendingEvents() []string {
 	a.evMu.Lock()
 	defer a.evMu.Unlock()
+	a.flushDriftLocked(time.Now())
 	return slices.Clone(a.state.Events)
 }
 
@@ -703,11 +751,26 @@ func (a *Agent) saveStateErr() error {
 	// the previous state becomes the backup: a write that leaves an
 	// unreadable file behind still finds the state before it
 	if prev, rerr := os.ReadFile(stateFile); rerr == nil && json.Valid(prev) && string(prev) != string(b) {
-		if _, err := writeIfChanged(stateBackup, string(prev), 0o600); err != nil {
+		if err := linkBackup(stateFile, stateBackup); err != nil {
 			a.log.Error("state backup", "err", err)
 		}
 	}
 	_, err = writeIfChanged(stateFile, string(b), 0o600)
+	return err
+}
+
+// linkBackup makes the current file the backup by a hard link: the new
+// state is then renamed over file, and the link keeps the previous one
+// without writing and syncing it a second time. Renamed into place, so a
+// backup always exists.
+func linkBackup(file, backup string) error {
+	tmp := backup + ".tmp"
+	_ = os.Remove(tmp)
+	if err := os.Link(file, tmp); err != nil {
+		return err
+	}
+	err := os.Rename(tmp, backup)
+	_ = os.Remove(tmp) // left when backup already was this file (rename of one inode onto itself)
 	return err
 }
 
@@ -728,6 +791,8 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.startSlow(ctx)
 	go a.logLoop(ctx)       // logs.go, idle without com.limdm.logging
 	go a.markAlive(ctx)     // update.go, the watchdog's rollback check
+	go heartbeat(ctx)       // heartbeat.go, systemd restarts a frozen or hung agent
+	go a.netWatch(ctx)      // netwatch.go, resume and network changes
 	a.enforceOffline(false) // before anything else: the device may have been off for a long time
 	quick := false
 	for {
@@ -864,6 +929,7 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 // the hashes of the last full cycle: the commands arrive in one round trip
 // instead of after minutes of package and inventory queries.
 func (a *Agent) cycle(ctx context.Context, quick bool) {
+	defer trackCycle()()
 	if a.maintaining.Load() && a.lastStatus != nil {
 		quick = true
 	}
@@ -940,6 +1006,9 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 		return
 	} else if err != nil {
 		a.checkinFailures++
+		if errors.Is(err, errRejected) {
+			a.renewRejected(ctx)
+		}
 		a.log.Error("checkin failed, enforcing stored declarations", "err", err)
 		a.lastError = err.Error()
 		a.enforceOffline(false)
@@ -947,6 +1016,7 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	}
 	if !resp.ServerTime.IsZero() {
 		a.clockSkew.Store(int64(time.Until(resp.ServerTime)))
+		a.state.ClockSkew = time.Until(resp.ServerTime).Round(time.Second)
 	}
 	now := time.Now()
 	a.checkinFailures = 0
@@ -1307,6 +1377,9 @@ func (a *Agent) post(ctx context.Context, path string, in, out any) error {
 		if resp.StatusCode == http.StatusGone {
 			return fmt.Errorf("%w: %w", errRetired, apiError(path, resp))
 		}
+		if resp.StatusCode == http.StatusUnauthorized {
+			return fmt.Errorf("%w: %w", errRejected, apiError(path, resp))
+		}
 		return apiError(path, resp)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
@@ -1330,6 +1403,7 @@ func (a *Agent) pollLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
+		case <-a.pollNow:
 		}
 		if a.retired.Load() {
 			wait = retiredProbe // Run probes the server for a retired device
@@ -1412,8 +1486,10 @@ func (a *Agent) maintainLoop(ctx context.Context) {
 			return
 		case now = <-t.C:
 		}
-		a.ensureHelpers()     // within a minute of a desktop login
-		a.ensureIdleLocks()   // compositors without a locker of their own
+		if !a.retired.Load() { // a retired device enforces no policy, an IT lock stays
+			a.ensureHelpers()   // within a minute of a desktop login
+			a.ensureIdleLocks() // compositors without a locker of their own
+		}
 		a.enforceDeviceLock() // a locked device stays locked
 		if p := a.polView.Load(); p != nil && windowOpened(p.Updates, prev, now) {
 			a.kickCheckin()
@@ -1442,10 +1518,13 @@ func (a *Agent) renewIdentity(ctx context.Context) {
 		return
 	}
 	c, err := loadIdentity(b)
-	if err != nil || c.Leaf == nil || (time.Until(c.Leaf.NotAfter) > renewBefore && !a.renewNow) {
+	// the server's clock decides validity: a device clock far behind
+	// would otherwise miss the window while the server rejects the certificate
+	now := a.serverNow()
+	if err != nil || c.Leaf == nil || (c.Leaf.NotAfter.Sub(now) > renewBefore && !a.renewNow) {
 		return
 	}
-	expired := time.Now().After(c.Leaf.NotAfter)
+	expired := now.After(c.Leaf.NotAfter)
 	keyPEM, csr, ev, ts, err := newIdentity(a.log, false)
 	if err == nil {
 		err = keepsTPM(c, ts)
@@ -1675,6 +1754,7 @@ func (a *Agent) runCommands(cmds []api.Command) {
 			delete(a.state.DoneCommands, id)
 		}
 	}
+	a.slow.pruneStarted(func(id int64) bool { _, ok := a.state.DoneCommands[id]; return ok })
 	if a.maintaining.Load() {
 		cmds = lockFirst(cmds)
 	}
@@ -1682,11 +1762,12 @@ func (a *Agent) runCommands(cmds []api.Command) {
 		if a.slow.busy(c.ID) { // the server repeats it until the worker's result arrives
 			continue
 		}
-		if at, done := a.state.DoneCommands[c.ID]; done && (at.Equal(c.CreatedAt) || at.After(c.CreatedAt) && at.Sub(c.CreatedAt) < 8*24*time.Hour) {
+		if at, done := a.state.DoneCommands[c.ID]; done && (at.Equal(c.CreatedAt) || at.After(c.CreatedAt) && at.Sub(c.CreatedAt) < 8*24*time.Hour) &&
+			(!slowCommand(c.Type) || !a.slowRepeat(c)) {
 			// recorded with its creation time (older states: the run time),
 			// so a reused ID after a database restore is a new command
 			// ran before, but its result never arrived (for example a reboot "now")
-			if !slices.ContainsFunc(a.state.Results, func(r api.CommandResult) bool { return r.ID == c.ID }) {
+			if !slowCommand(c.Type) && !slices.ContainsFunc(a.state.Results, func(r api.CommandResult) bool { return r.ID == c.ID }) {
 				a.state.Results = append(a.state.Results, api.CommandResult{ID: c.ID, OK: true, Output: "executed; the device restarted before the result was sent"})
 			}
 			continue
@@ -1705,7 +1786,11 @@ func (a *Agent) runCommands(cmds []api.Command) {
 		if slowCommand(c.Type) && a.slow.enqueue(c) {
 			continue // the worker reports it (takeSlowResults)
 		}
-		a.recordResult(c.Type, a.execute(c), time.Now().Round(0))
+		run := a.execute
+		if slowCommand(c.Type) {
+			run = a.runSlow // no worker or a full queue
+		}
+		a.recordResult(c.Type, run(c), time.Now().Round(0))
 		a.syncNow = true
 		a.publishDesktop() // lock, unlock, lost, message: the tray shows it now, not at the end of the cycle
 		if c.Type == "workload_action" {

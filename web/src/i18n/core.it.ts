@@ -161,6 +161,7 @@ export default {
   'result.excepted': 'eccezione',
   'result.advisory': 'consultivo',
   'result.removed': 'rimosso',
+  'result.remediated': 'corretto',
   'severity.low': 'bassa',
   'severity.medium': 'media',
   'severity.high': 'alta',

@@ -1,6 +1,10 @@
 package agent
 
-import "strings"
+import (
+	"path"
+	"slices"
+	"strings"
+)
 
 // sessionsDir holds logind's session records (systemd and elogind).
 var sessionsDir = "/run/systemd/sessions"
@@ -65,5 +69,40 @@ func remotePeer(cgroup string, otherSession bool) bool {
 	if s := logindSession(cgroup); s != nil {
 		return s["SEAT"] == ""
 	}
-	return otherSession
+	return otherSession || userJob(cgroup)
+}
+
+// userJob: the peer runs in a transient service of the user's systemd
+// manager under systemd-run's own names (run-u*, run-r*, run-p*), which
+// someone with the user's SSH key may have scheduled long before
+// (systemd-run --user --on-calendar) and which fires once no SSH session is
+// left. Desktop apps run in scopes or named services and stay local.
+// ponytail: raises the bar only; same uid code can always reach the seat
+// session (autostart, shell rc files, a named transient unit). Units in the
+// user's home are not refused: lockers that authenticate run there too.
+func userJob(cgroup string) bool {
+	for _, l := range strings.Split(cgroup, "\n") {
+		i := strings.Index(l, "/user@")
+		if i < 0 {
+			continue
+		}
+		if _, rest, ok := strings.Cut(l[i:], ".service/"); ok {
+			unit := path.Base(rest)
+			return strings.HasPrefix(unit, "run-") && strings.HasSuffix(unit, ".service")
+		}
+	}
+	return false
+}
+
+// remoteRequest is remotePeer for one request. GNOME and other desktops
+// start apps (the tray, the desktop app, a terminal, the agent's reboot
+// dialog) under user@.service, outside the seat session's scope. Such a
+// peer counts as local while the person sits at an unlocked seat session
+// (present), even when the user also has an SSH session; the sign in
+// confirmations keep the strict rule.
+func remoteRequest(cgroup, op string, other, present bool) bool {
+	if present && !slices.Contains(desktopSignInOps, op) {
+		other = false
+	}
+	return remotePeer(cgroup, other)
 }

@@ -51,7 +51,9 @@ release_access() {
     fi
 }
 release=/var/lib/limdm/uninstall-allowed
-if [ ! -f "$release" ] || [ $(( $(date +%s) - $(stat -c %Y "$release") )) -gt 3600 ]; then
+if [ ! -f /etc/limdm/device.pem ] || { [ -f /var/lib/limdm/retired ] && limdm-agent retired-release >/dev/null 2>&1; }; then
+    : # never enrolled, or retired by IT: no release needed, no server to tell
+elif [ ! -f "$release" ] || [ $(( $(date +%s) - $(stat -c %Y "$release") )) -gt 3600 ]; then
     limdm-agent tamper-report "package removal attempted without release from the console" >/dev/null 2>&1 || true
     if command -v pacman >/dev/null 2>&1; then
         # pacman ignores the exit code of this hook; limdm-agent-remove.hook
@@ -76,7 +78,7 @@ if ! [ -d /run/systemd/system ] && command -v rc-service >/dev/null 2>&1; then
     exit 0
 fi
 # lift the stop protection for this removal only (runtime drop in, gone after reboot)
-for unit in limdm-agent.service limdm-watchdog.service; do
+for unit in limdm-agent.service limdm-watchdog.service limdm-watchdog.timer; do
     mkdir -p "/run/systemd/system/$unit.d"
     printf '[Unit]\nRefuseManualStop=no\n' > "/run/systemd/system/$unit.d/release.conf"
 done

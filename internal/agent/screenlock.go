@@ -336,6 +336,9 @@ func runScreenLock(a *Agent) (string, string) {
 	if exists(dconfSettings) && !strings.Contains(readFile("/etc/dconf/profile/user"), "system-db:local") {
 		missing = append(missing, "/etc/dconf/profile/user")
 	}
+	if exists(dconfSettings) {
+		missing = append(missing, dconfProfileOverrides(graphicalSessions())...)
+	}
 	for _, s := range idleSessions(sl.seconds) {
 		switch {
 		case !s.locked:

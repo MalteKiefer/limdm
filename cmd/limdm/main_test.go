@@ -164,3 +164,40 @@ func TestAgentErrorsAreErrors(t *testing.T) {
 		t.Fatal("refusal of the agent not reported")
 	}
 }
+
+// --version works, unknown options are refused before asking the agent, a
+// search points to the catalog app it leaves out, and the update mode and
+// login mode are shown in the user's language.
+func TestCLIUsability(t *testing.T) {
+	reqs := fakeAgent(t, func(r agent.DesktopRequest) agent.DesktopResponse {
+		switch r.Op {
+		case "catalog":
+			return agent.DesktopResponse{OK: true, Apps: []agent.DesktopApp{{CatalogApp: api.CatalogApp{ID: "vlc", Name: "VLC", Mode: "available"}}}}
+		case "search":
+			return agent.DesktopResponse{OK: true, Hits: []agent.DesktopHit{{FlatpakHit: api.FlatpakHit{ID: "com.github.rafostar.Clapper", Name: "Clapper"}}}}
+		}
+		return agent.DesktopResponse{OK: true, Status: &agent.DesktopStatus{Updates: "security", UpdateWindow: "02:00-05:00", DesktopLogin: "off"}}
+	})
+	t.Cleanup(func() { lang = "en" })
+	if out := stdout(t, func() error { return run("--version", nil) }); out != agent.Version+"\n" {
+		t.Fatalf("--version: %q", out)
+	}
+	for _, c := range [][]string{{"info", "--bogus"}, {"checks", "-x"}, {"sync", "now"}} {
+		if err := run(c[0], c[1:]); err == nil || !strings.Contains(err.Error(), c[1]) {
+			t.Errorf("%v: %v", c, err)
+		}
+	}
+	if len(*reqs) != 0 {
+		t.Fatalf("refused options reached the agent: %+v", *reqs)
+	}
+	if out := stdout(t, func() error { return run("software", []string{"help"}) }); !strings.Contains(out, "software search QUERY") {
+		t.Fatalf("software help: %q", out)
+	}
+	if out := stdout(t, func() error { return run("software", []string{"search", "vlc"}) }); !strings.Contains(out, "vlc (VLC)") || !strings.Contains(out, "Clapper") {
+		t.Fatalf("search: %q", out)
+	}
+	lang = "de"
+	if out := stdout(t, func() error { return run("info", nil) }); !strings.Contains(out, "Sicherheitsupdates, Fenster 02:00-05:00") || !strings.Contains(out, "aus") {
+		t.Fatalf("info: %q", out)
+	}
+}

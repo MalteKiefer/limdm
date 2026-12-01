@@ -218,6 +218,7 @@ export default {
   'result.excepted': 'исключение',
   'result.advisory': 'рекомендация',
   'result.removed': 'удалено',
+  'result.remediated': 'исправлено',
   'severity.low': 'низкая',
   'severity.medium': 'средняя',
   'severity.high': 'высокая',

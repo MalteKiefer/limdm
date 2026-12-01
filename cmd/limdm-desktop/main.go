@@ -18,6 +18,7 @@ import (
 	"flag"
 	"fmt"
 	"html"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -27,6 +28,7 @@ import (
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/agent"
+	"github.com/maltekiefer/limdm/internal/api"
 	"github.com/maltekiefer/limdm/internal/locale"
 )
 
@@ -339,10 +341,19 @@ func main() {
 	noTray := flag.Bool("no-tray", false, "only the reminders, no tray icon")
 	msg := flag.String("message", "", "show a message from IT (started by the agent)")
 	msgTitle := flag.String("message-title", "", "title of -message")
+	msgStdin := flag.Bool("message-stdin", false, "show a message from IT read from stdin as JSON (started by the agent)")
 	rebootAt := flag.String("reboot-at", "", "offer to postpone the restart planned at this time (started by the agent)")
 	rebootDefers := flag.Int("reboot-defers", 0, "postponements left")
 	rebootMinutes := flag.Int("reboot-defer-minutes", 60, "minutes one postponement adds")
 	flag.Parse()
+	if *msgStdin {
+		var m api.Message
+		if err := json.NewDecoder(io.LimitReader(os.Stdin, 1<<20)).Decode(&m); err != nil || m.Text == "" {
+			return
+		}
+		showMessage(m.Title, m.Text)
+		return
+	}
 	if *msg != "" {
 		showMessage(*msgTitle, *msg)
 		return

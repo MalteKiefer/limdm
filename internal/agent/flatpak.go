@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -126,9 +127,18 @@ func applyRemote(user *api.Account, r api.FlatpakRemote, existing []api.FlatpakR
 			cur = &existing[i]
 		}
 	}
+	if cur != nil && remoteKeyless(user, r.Name) { // left by a failed add: unusable, add it again
+		if _, err := flatpakCmd(user, time.Minute, "remote-delete", "--force", r.Name); err != nil {
+			return err
+		}
+		cur = nil
+	}
 	if cur == nil {
 		if _, err := flatpakCmd(user, 5*time.Minute, "remote-add", "--if-not-exists", r.Name, r.URL); err != nil {
-			return err
+			// flatpak keeps a remote whose key check failed: unusable, it breaks
+			// remote-ls for every remote and would hide the failure next time
+			_, _ = flatpakCmd(user, time.Minute, "remote-delete", "--force", r.Name)
+			return fmt.Errorf("%w%s", err, keylessHint(r.URL))
 		}
 	} else if remoteURLChanged(cur.URL, r.URL) {
 		if _, err := flatpakCmd(user, time.Minute, "remote-modify", "--url="+r.URL, r.Name); err != nil {

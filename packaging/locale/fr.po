@@ -690,11 +690,89 @@ msgstr "Le noyau n'accepte pas les annonces de routeur IPv6"
 msgid "SSH server configuration and host keys are protected"
 msgstr "La configuration et les clés d'hôte du serveur SSH sont protégées"
 
+msgid "SSH login is limited to listed users or groups"
+msgstr "La connexion SSH est limitée aux utilisateurs ou groupes listés"
+
+msgid "SSH client offers no weak algorithms and hashes known hosts"
+msgstr "Le client SSH ne propose aucun algorithme faible et hache les hôtes connus"
+
 msgid "pam_unix does not accept empty passwords (nullok)"
 msgstr "pam_unix n'accepte pas les mots de passe vides (nullok)"
+
+msgid "No firmware update is pending"
+msgstr "Aucune mise à jour de micrologiciel en attente"
+
+msgid "Kernel lockdown is active"
+msgstr "Le verrouillage du noyau (lockdown) est actif"
+
+msgid "Kernel self protection settings are enabled"
+msgstr "Les réglages d'autoprotection du noyau sont activés"
+
+msgid "New accounts get password aging"
+msgstr "Les nouveaux comptes reçoivent une expiration des mots de passe"
+
+msgid "Default umask is 027 or stricter"
+msgstr "Le umask par défaut est 027 ou plus strict"
+
+msgid "Idle shells end after at most 15 minutes"
+msgstr "Les shells inactifs se terminent après 15 minutes au plus"
+
+msgid "Failed logins lock the account (pam_faillock)"
+msgstr "Les échecs de connexion verrouillent le compte (pam_faillock)"
+
+msgid "cron configuration is accessible to root only"
+msgstr "La configuration cron est accessible à root seulement"
+
+msgid "Account and group files have safe permissions"
+msgstr "Les fichiers de comptes et de groupes ont des droits sûrs"
+
+msgid "GDM shows a login banner"
+msgstr "GDM affiche une bannière de connexion"
 
 msgid "sudo always authenticates and re-authenticates within 15 minutes"
 msgstr "sudo authentifie toujours et redemande l'authentification au plus tard après 15 minutes"
 
 msgid "sudo rules require a password"
 msgstr "Les règles sudo exigent un mot de passe"
+
+msgid "IT manages this app"
+msgstr "le service informatique gère cette application"
+
+msgid "already in progress"
+msgstr "déjà en cours"
+
+msgid "invalid app"
+msgstr "application non valide"
+
+msgid "not in the catalog"
+msgstr "absente du catalogue"
+
+msgid "removing it also removes other packages"
+msgstr "la suppression retire aussi d'autres paquets"
+
+msgid "search: 2 to 80 characters"
+msgstr "recherche : 2 à 80 caractères"
+
+msgid "the agent is starting, try again in a minute"
+msgstr "l'agent démarre, réessayez dans une minute"
+
+msgid "the server did not answer the search"
+msgstr "le serveur n'a pas répondu à la recherche"
+
+msgid "this app needs approval by IT"
+msgstr "cette application doit être approuvée par le service informatique"
+
+msgid "this app needs no request"
+msgstr "cette application ne nécessite pas de demande"
+
+msgid "too many open requests, wait for the next check in"
+msgstr "trop de demandes en attente, attendez la prochaine synchronisation"
+
+msgid "Login failed: %v"
+msgstr "Échec de la connexion : %v"
+
+msgid "a confirmation is already running"
+msgstr "une confirmation est déjà en cours"
+
+msgid "too many connections, try again"
+msgstr "trop de connexions, réessayez"

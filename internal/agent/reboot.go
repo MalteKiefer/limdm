@@ -51,8 +51,11 @@ func (a *Agent) announceReboot(at time.Time, left int, d api.RebootDefer) {
 	if left <= 0 {
 		return
 	}
+	// in the user's service manager: the dialog's "postpone" is a changing
+	// request, refused from the seatless session runuser opens
 	for _, s := range graphicalSessions() {
-		_ = launchInSession(s.user, s.env, "/usr/bin/limdm-desktop", "--reboot-at="+at.Format("15:04"),
+		unit := "limdm-reboot-dialog-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+		_ = launchInManager(s.user, unit, s.env, "/usr/bin/limdm-desktop", "--reboot-at="+at.Format("15:04"),
 			"--reboot-defers="+strconv.Itoa(left), "--reboot-defer-minutes="+strconv.Itoa(d.DeferMinutes))
 	}
 }
