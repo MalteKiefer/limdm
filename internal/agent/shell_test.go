@@ -34,7 +34,7 @@ func TestPrivilegedAccounts(t *testing.T) {
 	}{
 		{"alice", nil, true}, {"erin", []string{"wheel"}, true}, {"bob", nil, false}, {"carol", nil, false}, {"mallory", nil, false},
 	} {
-		if got := doasNames(doas, c.name, c.groups...); got != c.want {
+		if got := doasNames(doas, []string{c.name}, c.groups...); got != c.want {
 			t.Errorf("doasNames(%s, %v) = %v", c.name, c.groups, got)
 		}
 	}

@@ -425,9 +425,21 @@ func googleList[T any](ctx context.Context, c *http.Client, base, field string) 
 	return nil, errors.New("too many pages")
 }
 
+// inactiveEntrySQL is true for a device user entry (address e, binding b,
+// schema.sql) that is off: the address is inactive or deleted in the
+// directory and no active person holds it now, or the entry is bound to a
+// person who is no longer active (the address went to someone else).
+func inactiveEntrySQL(e, b string) string {
+	return `(NOT EXISTS (SELECT 1 FROM dir_users WHERE active AND lower(email) = ` + e + `)
+		AND (EXISTS (SELECT 1 FROM dir_users WHERE NOT active AND lower(email) = ` + e + `)
+		OR EXISTS (SELECT 1 FROM dir_users WHERE NOT active AND previous_emails @> ARRAY[` + e + `])
+		OR EXISTS (SELECT 1 FROM dir_tombstones WHERE email = ` + e + `))
+		OR coalesce(` + b + `, '') <> '' AND NOT dir_identity_active(` + b + `))`
+}
+
 // activeUsers drops device users whose directory entry is inactive or was
 // deleted. Users that never had a directory entry (local assignments) stay.
-func activeUsers(ctx context.Context, tx pgx.Tx, users []api.User) ([]api.User, error) {
+func activeUsers(ctx context.Context, tx pgx.Tx, deviceID string, users []api.User) ([]api.User, error) {
 	if len(users) == 0 {
 		return users, nil
 	}
@@ -435,13 +447,8 @@ func activeUsers(ctx context.Context, tx pgx.Tx, users []api.User) ([]api.User, 
 	for i, u := range users {
 		emails[i] = strings.ToLower(u.Email)
 	}
-	// an address an active person holds now is theirs, even when a disabled
-	// or deleted user had it before (renamed, then the address reused)
-	rows, err := tx.Query(ctx, `SELECT e FROM unnest($1::text[]) e WHERE
-		NOT EXISTS (SELECT 1 FROM dir_users WHERE active AND lower(email) = e)
-		AND (EXISTS (SELECT 1 FROM dir_users WHERE NOT active AND lower(email) = e)
-		OR EXISTS (SELECT 1 FROM dir_users WHERE NOT active AND previous_emails @> ARRAY[e])
-		OR EXISTS (SELECT 1 FROM dir_tombstones WHERE email = e))`, emails)
+	rows, err := tx.Query(ctx, `SELECT e FROM unnest($1::text[]) e LEFT JOIN devices d ON d.id=$2 WHERE `+
+		inactiveEntrySQL("e", "d.users_bind->>e"), emails, deviceID)
 	if err != nil {
 		return nil, err
 	}

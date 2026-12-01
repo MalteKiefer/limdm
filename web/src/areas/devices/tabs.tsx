@@ -18,7 +18,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useRun, type Dialog } from './actions'
 import { useCommandEntry, usePackages, useTimeline, type DeviceDetail, type Params, type TimelineEntry } from './api'
 import { addToken } from '../../lib/query'
-import { accountActionable, checkTone, filterByName, parseAlsoRemoves, pkgValue, statusTone, usedPct } from './logic'
+import { accountActionable, accountActions, type AccountAction, checkTone, filterByName, parseAlsoRemoves, pkgValue, statusTone, usedPct } from './logic'
 
 /** The software catalog is managed by global accounts without device scope (softwareAPI on the server). */
 function useCatalogAdmin() {
@@ -791,20 +791,27 @@ function Network({ d }: { d: DeviceDetail }) {
 function Accounts({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
   const t = useT()
   const admin = useCan('admin')
-  const hd = useCan('commands') && !d.retired
+  const hd = useCan('commands') && !d.retired && !d.wiped_at
   const [system, setSystem] = useState(false)
   const [groups, setGroups] = useState(false)
   const { run } = useRun({ id: d.id, hostname: d.hostname, detail: d })
   const inv = d.inventory
   const ask = (type: string, user: string, title: MessageKey, body: MessageKey, extra: Record<string, boolean> = {}) => open({ kind: 'confirm', type, params: { username: user, ...extra }, title, body, danger: type === 'user_delete' })
-  const menu = (a: { name: string; admin: boolean }): MenuEntry[] =>
-    ([
-      admin && (a.admin ? { label: t('devices.acc.revokeAdmin'), onClick: () => run('user_admin', { username: a.name }) } : { label: t('devices.acc.makeAdmin'), onClick: () => ask('user_admin', a.name, 'devices.acc.makeAdmin', 'devices.acc.makeAdminConfirm', { admin: true }) }),
-      { label: t('devices.acc.lock'), onClick: () => ask('user_lock', a.name, 'devices.acc.lock', 'devices.acc.lockConfirm') },
-      { label: t('devices.acc.unlock'), onClick: () => run('user_unlock', { username: a.name }) },
-      { label: t('devices.acc.password'), onClick: () => open({ kind: 'user-password', user: a.name }) },
-      admin && { label: t('devices.acc.delete'), danger: true, onClick: () => ask('user_delete', a.name, 'devices.acc.delete', 'devices.acc.deleteConfirm') },
-    ] as (MenuEntry | false)[]).filter((x): x is MenuEntry => !!x)
+  const entry = (a: { name: string; admin: boolean }, x: AccountAction): MenuEntry => {
+    switch (x) {
+      case 'admin':
+        return a.admin ? { label: t('devices.acc.revokeAdmin'), onClick: () => run('user_admin', { username: a.name }) } : { label: t('devices.acc.makeAdmin'), onClick: () => ask('user_admin', a.name, 'devices.acc.makeAdmin', 'devices.acc.makeAdminConfirm', { admin: true }) }
+      case 'lock':
+        return { label: t('devices.acc.lock'), onClick: () => ask('user_lock', a.name, 'devices.acc.lock', 'devices.acc.lockConfirm') }
+      case 'unlock':
+        return { label: t('devices.acc.unlock'), onClick: () => run('user_unlock', { username: a.name }) }
+      case 'password':
+        return { label: t('devices.acc.password'), onClick: () => open({ kind: 'user-password', user: a.name }) }
+      case 'delete':
+        return { label: t('devices.acc.delete'), danger: true, onClick: () => ask('user_delete', a.name, 'devices.acc.delete', 'devices.acc.deleteConfirm') }
+    }
+  }
+  const menu = (a: { name: string; admin: boolean; sso?: boolean; removed?: boolean }): MenuEntry[] => accountActions(a, admin).map((x) => entry(a, x))
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-4">
@@ -821,7 +828,7 @@ function Accounts({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
           <Switch id="acc-sys" checked={system} onChange={setSystem} label={t('devices.acc.showSystem')} /> {t('devices.acc.showSystem')}
         </label>
         <span className="flex-1" />
-        {admin && !d.retired && !groups && (
+        {admin && !d.retired && !d.wiped_at && !groups && (
           <button type="button" className="btn btn-primary" onClick={() => open({ kind: 'user-create' })}>
             <Plus size={14} aria-hidden /> {t('devices.user.create')}
           </button>
@@ -881,7 +888,7 @@ function Accounts({ d, open }: { d: DeviceDetail; open: (x: Dialog) => void }) {
                   ),
                   ...(hd
                     ? [
-                        accountActionable(a) ? (
+                        accountActionable(a) && accountActions(a, admin).length > 0 ? (
                           <ActionMenu
                             trigger={
                               <button type="button" className="btn btn-ghost !h-7 px-1.5" aria-label={t('devices.actionsFor', { name: a.name })}>

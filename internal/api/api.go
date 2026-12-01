@@ -852,6 +852,9 @@ type Account struct {
 	SSO       bool       `json:"sso,omitempty"`
 	LastSSO   *time.Time `json:"last_sso,omitempty"`
 	PwdLocked bool       `json:"pwd_locked,omitempty"` // local password refused until the next SSO confirmation
+	// Removed: locked because it left the device's desktop user list; only
+	// an admin unlocks it (it becomes a plain local account then).
+	Removed bool `json:"removed,omitempty"`
 }
 
 // FlatpakApp is an installed Flatpak application. Installation is "system"
@@ -1067,9 +1070,18 @@ type UserCommand struct {
 
 var localUserRe = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,31}$`)
 
+// existingUserRe also matches names distributions and directories create
+// (dots, upper case): commands on existing accounts take these, user_create
+// keeps localUserRe. No colon, comma, whitespace or leading dash.
+var existingUserRe = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]{0,31}$`)
+
 // Validate checks a user command for its type.
 func (u UserCommand) Validate(typ string) error {
-	if !localUserRe.MatchString(u.Username) || u.Username == "root" {
+	re := existingUserRe
+	if typ == "user_create" {
+		re = localUserRe
+	}
+	if !re.MatchString(u.Username) || u.Username == "root" {
 		return errors.New("user name: lower case letters, digits, dash and underscore, not root")
 	}
 	if len(u.FullName) > 100 || strings.ContainsAny(u.FullName, ":\n\r\x00,") {

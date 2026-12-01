@@ -122,7 +122,11 @@ func signDeviceUsers(ctx context.Context, tx pgx.Tx, id string) error {
 	if err := json.Unmarshal(raw, &users); err != nil {
 		return err
 	}
-	_, err := tx.Exec(ctx, `UPDATE devices SET users_sig=$2 WHERE id=$1`, id, signData(api.UsersSigned(id, users, seq)))
+	sig := signData(api.UsersSigned(id, users, seq))
+	if sig == "" && itemKey != nil { // signer failed: the save rolls back, devices would refuse the list
+		return fmt.Errorf("signing the user list of device %s failed", id)
+	}
+	_, err := tx.Exec(ctx, `UPDATE devices SET users_sig=$2 WHERE id=$1`, id, sig)
 	return err
 }
 

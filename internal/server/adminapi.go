@@ -743,6 +743,7 @@ func (s *Server) apiDevicePatch(w http.ResponseWriter, r *http.Request, c apiCal
 		tag, err := tx.Exec(ctx, `UPDATE devices SET tags = CASE WHEN $2 THEN $3::text[] ELSE tags END,
 			blueprint_id = CASE WHEN $4 THEN $5::bigint ELSE blueprint_id END,
 			users = CASE WHEN $6 THEN $7::jsonb ELSE users END,
+			users_bind = CASE WHEN $6 THEN device_users_bind($7::jsonb, users_bind) ELSE users_bind END,
 			primary_user_id = CASE WHEN $8 THEN $9::bigint ELSE primary_user_id END,
 			attributes = CASE WHEN $10 THEN $11::jsonb ELSE attributes END WHERE id=$1`,
 			id, body.Tags != nil, tags, setBP, bpID, body.Users != nil, string(users), body.PrimaryUser != nil, primary, body.Attributes != nil, string(attrs))

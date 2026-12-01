@@ -1292,7 +1292,7 @@ func TestRecoveryEscrow(t *testing.T) {
 	// directory deactivation removes device accounts
 	db.Exec(ctx, `INSERT INTO dir_users(source, user_name, email, active) VALUES ('scim','gone','Gone@Example.com',false),('scim','here','here@example.com',true)`)
 	tx, _ = db.Begin(ctx)
-	us, err := activeUsers(ctx, tx, []api.User{{Username: "gone", Email: "gone@example.com"}, {Username: "here", Email: "here@example.com"}, {Username: "local", Email: "local@example.com"}})
+	us, err := activeUsers(ctx, tx, "", []api.User{{Username: "gone", Email: "gone@example.com"}, {Username: "here", Email: "here@example.com"}, {Username: "local", Email: "local@example.com"}})
 	tx.Rollback(ctx)
 	if err != nil || len(us) != 2 || us[0].Username != "here" {
 		t.Fatalf("active users: %+v %v", us, err)
@@ -1300,14 +1300,14 @@ func TestRecoveryEscrow(t *testing.T) {
 	// deleted from the directory (SCIM DELETE) counts like deactivated; provisioning again restores
 	db.Exec(ctx, `DELETE FROM dir_users WHERE email='here@example.com'`)
 	tx, _ = db.Begin(ctx)
-	us, _ = activeUsers(ctx, tx, []api.User{{Username: "here", Email: "here@example.com"}})
+	us, _ = activeUsers(ctx, tx, "", []api.User{{Username: "here", Email: "here@example.com"}})
 	tx.Rollback(ctx)
 	if len(us) != 0 {
 		t.Fatalf("deleted directory user kept: %+v", us)
 	}
 	db.Exec(ctx, `INSERT INTO dir_users(source, user_name, email, active) VALUES ('scim','here','here@example.com',true)`)
 	tx, _ = db.Begin(ctx)
-	us, _ = activeUsers(ctx, tx, []api.User{{Username: "here", Email: "here@example.com"}})
+	us, _ = activeUsers(ctx, tx, "", []api.User{{Username: "here", Email: "here@example.com"}})
 	tx.Rollback(ctx)
 	if len(us) != 1 {
 		t.Fatal("reprovisioned user still dropped")

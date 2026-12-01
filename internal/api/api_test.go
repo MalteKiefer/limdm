@@ -192,6 +192,18 @@ func TestUserAndSoftwareCommands(t *testing.T) {
 	if (UserCommand{Username: "anna"}).Validate("user_admin") != nil {
 		t.Fatal("admin change needs no password")
 	}
+	// commands on existing accounts take the names distributions create
+	// (dots, upper case); user_create keeps the strict pattern
+	for _, n := range []string{"max.mustermann", "Anna"} {
+		if err := (UserCommand{Username: n}).Validate("user_lock"); err != nil {
+			t.Errorf("%s: %v", n, err)
+		}
+	}
+	for _, n := range []string{"-r", "a b", "a:b", "a,b", "root", "1001", ".hidden", ""} {
+		if (UserCommand{Username: n}).Validate("user_unlock") == nil {
+			t.Errorf("accepted %q", n)
+		}
+	}
 	for _, r := range []SoftwareRemove{{Kind: "package", Name: "vlc"}, {Kind: "snap", Name: "firefox"}, {Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "system"},
 		{Kind: "flatpak", Name: "org.gimp.GIMP", Installation: "anna"}, {Kind: "appimage", Name: "/home/anna/Applications/Obsidian.AppImage"},
 		{Kind: "package", Name: "evince", Also: []string{"gnome-core", "libevince4"}}} {

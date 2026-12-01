@@ -53,19 +53,12 @@ func TestExplainFleet(t *testing.T) {
 		name, sql, index string
 		args             []any
 	}{
-		{"poll: disabled device users", `SELECT EXISTS (
-			SELECT 1 FROM devices d, jsonb_array_elements(d.users) u
-			WHERE d.id=$1 AND d.last_seen IS NOT NULL
-			AND NOT EXISTS (SELECT 1 FROM dir_users a WHERE a.active AND lower(a.email)=lower(u->>'email')) AND (
-				EXISTS (SELECT 1 FROM dir_users du WHERE lower(du.email)=lower(u->>'email') AND NOT du.active AND du.updated_at > d.last_seen)
-				OR EXISTS (SELECT 1 FROM dir_users du WHERE du.previous_emails @> ARRAY[lower(u->>'email')] AND NOT du.active AND du.updated_at > d.last_seen)
-				OR EXISTS (SELECT 1 FROM dir_tombstones t WHERE t.email=lower(u->>'email') AND t.removed_at > d.last_seen)))`,
+		{"poll: disabled device users", `SELECT EXISTS (SELECT 1 FROM devices d, jsonb_array_elements(d.users) u
+			WHERE d.id=$1 AND d.last_seen IS NOT NULL AND NOT (u->>'username' = ANY(d.users_disabled)) AND ` +
+			inactiveEntrySQL("lower(u->>'email')", "d.users_bind->>lower(u->>'email')") + `)`,
 			"dir_users_lower_email", []any{"d20"}},
-		{"check in: activeUsers", `SELECT e FROM unnest($1::text[]) e WHERE
-			NOT EXISTS (SELECT 1 FROM dir_users WHERE active AND lower(email) = e)
-			AND (EXISTS (SELECT 1 FROM dir_users WHERE NOT active AND lower(email) = e)
-			OR EXISTS (SELECT 1 FROM dir_users WHERE NOT active AND previous_emails @> ARRAY[e])
-			OR EXISTS (SELECT 1 FROM dir_tombstones WHERE email = e))`, "dir_users_previous_emails", []any{[]string{"u20@x.test", "old10@x.test"}}},
+		{"check in: activeUsers", `SELECT e FROM unnest($1::text[]) e LEFT JOIN devices d ON d.id=$2 WHERE ` +
+			inactiveEntrySQL("e", "d.users_bind->>e"), "dir_users_previous_emails", []any{[]string{"u20@x.test", "old10@x.test"}, "d20"}},
 		{"sign in: memberGroups", `SELECT g.name FROM dir_groups g JOIN dir_members m ON m.group_id=g.id
 			JOIN dir_users u ON u.id=m.user_id WHERE lower(u.email)=$1 AND u.active`, "dir_users_lower_email", []any{"u7@x.test"}},
 		{"enroll: same machine", `SELECT id FROM devices WHERE machine_id=$1 AND id<>$2 AND NOT retired AND tenant_id=$3`,

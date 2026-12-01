@@ -31,8 +31,8 @@ import (
 
 const deviceLockUsers = stateDir + "/device-lock-users.json"
 
-// peopleAccounts are local accounts of people: UID 1000 to 59999 with a
-// login shell.
+// peopleAccounts are local accounts of people: UID 1000 to 60000 with a
+// login shell (UID_MAX of login.defs is 60000, LocalUser allows it).
 func peopleAccounts() []string { return parsePeople(readFile("/etc/passwd")) }
 
 func parsePeople(accountDB string) []string {
@@ -43,7 +43,7 @@ func parsePeople(accountDB string) []string {
 			continue
 		}
 		uid, err := strconv.Atoi(f[2])
-		if err != nil || uid < 1000 || uid >= 60000 || strings.HasSuffix(f[6], "nologin") || strings.HasSuffix(f[6], "/false") {
+		if err != nil || uid < 1000 || uid > 60000 || strings.HasSuffix(f[6], "nologin") || strings.HasSuffix(f[6], "/false") {
 			continue
 		}
 		users = append(users, f[0])
@@ -166,6 +166,9 @@ func lockPasswords() ([]string, error) {
 // releasePasswords unlocks what lockPasswords locked; the SSO rules may keep
 // managed users locked.
 func (a *Agent) releasePasswords() ([]string, error) {
+	if a.state.OfflineLocked {
+		return nil, nil // the offline lock keeps them; enforceOffline releases them with contact
+	}
 	var errs []error
 	var released, failed []string
 	for _, u := range readLockUsers() {

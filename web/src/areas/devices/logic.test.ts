@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { enrollConf, installCommand } from './enrolltext'
-import { accountActionable, badParamLine, clipUtf8, utf8Len, connectionState, filterByName, filterRules, firewallHealth, formatAttrs, mayCommand, newerVersion, orderNotices, parseAlsoRemoves, parseAttrs, parseTags, pkgValue, runningGuests, statusTone, suggestUsername, updatesHealth, usedPct, userError } from './logic'
+import { accountActionable, accountActions, badParamLine, clipUtf8, utf8Len, connectionState, filterByName, filterRules, firewallHealth, formatAttrs, mayCommand, newerVersion, orderNotices, parseAlsoRemoves, parseAttrs, parseTags, pkgValue, runningGuests, statusTone, suggestUsername, updatesHealth, usedPct, userError } from './logic'
 
 describe('Proxmox VE guests', () => {
   it('counts running and paused VMs and containers, not other workloads', () => {
@@ -94,6 +94,17 @@ describe('devices logic', () => {
     expect(usedPct(0, 0)).toBe(0)
     expect(accountActionable({ name: 'root' })).toBe(false)
     expect(accountActionable({ name: 'jdoe', source: 'local' })).toBe(true)
+    expect(accountActionable({ name: 'max.mustermann', source: 'local' })).toBe(true)
+    expect(accountActionable({ name: 'a:b', source: 'local' })).toBe(false)
+  })
+
+  it('offers only the account actions agent and server carry out', () => {
+    expect(accountActions({ admin: false }, true)).toEqual(['admin', 'lock', 'unlock', 'password', 'delete'])
+    expect(accountActions({ admin: false }, false)).toEqual(['lock', 'unlock', 'password'])
+    expect(accountActions({ admin: true }, false)).toEqual([])
+    expect(accountActions({ admin: false, sso: true }, true)).toEqual(['lock', 'unlock'])
+    expect(accountActions({ admin: false, removed: true }, false)).toEqual(['lock'])
+    expect(accountActions({ admin: false, removed: true }, true)).toEqual(['admin', 'lock', 'delete'])
   })
 
   it('filters firewall rules by text, place, comment and service', () => {

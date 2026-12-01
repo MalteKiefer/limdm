@@ -1180,3 +1180,32 @@ ALTER TABLE devices ADD COLUMN IF NOT EXISTS wiped_at TIMESTAMPTZ;
 UPDATE devices d SET wiped_at = w.at
 FROM (SELECT device_id, max(updated_at) AS at FROM commands WHERE type = 'wipe' AND status = 'ok' GROUP BY device_id) w
 WHERE d.id = w.device_id AND d.wiped_at IS NULL;
+-- Device user entries name an address only, and addresses get reused: each
+-- entry is bound to the directory person holding its address when it was
+-- added (dir_users id, with the Google ID, since a Google sync takes over
+-- the row of a reused address; '-' a deleted person, '' none: a local
+-- assignment). An entry bound to a person who is no longer active stays
+-- off for whoever gets the address next (activeUsers, directory.go).
+CREATE OR REPLACE FUNCTION dir_identity(id BIGINT, source TEXT, external_id TEXT) RETURNS TEXT LANGUAGE sql IMMUTABLE AS $$
+    SELECT id || ':' || CASE WHEN source = 'google' THEN external_id ELSE '' END
+$$;
+CREATE OR REPLACE FUNCTION dir_holder(e TEXT) RETURNS TEXT LANGUAGE sql STABLE AS $$
+    SELECT coalesce(
+        (SELECT dir_identity(u.id, u.source, u.external_id) FROM (SELECT * FROM dir_users WHERE lower(email) = e
+            UNION ALL SELECT * FROM dir_users WHERE previous_emails @> ARRAY[e]) u
+         ORDER BY u.active DESC, lower(u.email) = e DESC, u.updated_at DESC LIMIT 1),
+        (SELECT '-' FROM dir_tombstones WHERE email = e), '')
+$$;
+CREATE OR REPLACE FUNCTION dir_identity_active(b TEXT) RETURNS BOOLEAN LANGUAGE sql STABLE AS $$
+    SELECT EXISTS (SELECT 1 FROM dir_users u WHERE u.active
+        AND u.id = CASE WHEN b ~ '^[0-9]+:' THEN split_part(b, ':', 1)::bigint END AND dir_identity(u.id, u.source, u.external_id) = b)
+$$;
+-- bindings of entries kept, new entries bound now
+CREATE OR REPLACE FUNCTION device_users_bind(users JSONB, old JSONB) RETURNS JSONB LANGUAGE sql STABLE AS $$
+    SELECT coalesce(jsonb_object_agg(e, CASE WHEN coalesce(old->>e, '') <> '' THEN old->>e ELSE dir_holder(e) END), '{}')
+    FROM (SELECT DISTINCT lower(x->>'email') e FROM jsonb_array_elements(users) x) s
+$$;
+ALTER TABLE devices ADD COLUMN IF NOT EXISTS users_bind JSONB;
+UPDATE devices SET users_bind = device_users_bind(users, '{}') WHERE users_bind IS NULL;
+ALTER TABLE devices ALTER COLUMN users_bind SET DEFAULT '{}';
+ALTER TABLE devices ALTER COLUMN users_bind SET NOT NULL;

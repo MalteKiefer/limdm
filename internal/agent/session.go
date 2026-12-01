@@ -224,7 +224,7 @@ func procSessions() []graphicalSession {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
 		var st syscall.Stat_t
-		if syscall.Stat(d, &st) != nil || st.Uid < 1000 || st.Uid >= 60000 {
+		if syscall.Stat(d, &st) != nil || st.Uid < 1000 || st.Uid > 60000 {
 			continue
 		}
 		uid := strconv.FormatUint(uint64(st.Uid), 10)

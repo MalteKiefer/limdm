@@ -97,8 +97,14 @@ var (
 // polkitRootActions give a root shell when granted: pkexec, machinectl
 // shell root@.host, systemd-run --uid=0 and the manager environment.
 // Entries ending in "." are whole namespaces.
+// Also root equivalent: libvirt management (the libvirt group counts as
+// root), creating administrator accounts, raw access to disks and
+// installing unsigned packages.
 var polkitRootActions = []string{"org.freedesktop.policykit.", "org.freedesktop.machine1.",
-	"org.freedesktop.systemd1.manage-units", "org.freedesktop.systemd1.manage-unit-files", "org.freedesktop.systemd1.set-environment"}
+	"org.freedesktop.systemd1.manage-units", "org.freedesktop.systemd1.manage-unit-files", "org.freedesktop.systemd1.set-environment",
+	"org.libvirt.unix.manage", "org.freedesktop.accounts.user-administration",
+	"org.freedesktop.udisks2.open-device", "org.freedesktop.udisks2.modify-device",
+	"org.freedesktop.packagekit.package-install-untrusted"}
 
 // polkitGrantsRoot reports whether action a (or the prefix a.*) covers one
 // of polkitRootActions.
@@ -206,6 +212,9 @@ func (d Declaration) applySecurity(p *Policy) (bool, error) {
 			if !nameRe.MatchString(r.Name) || len(r.Actions) == 0 || !slices.Contains(polkitResults, r.Result) {
 				bad("polkit rule %q: name, at least one action and a valid result are required", r.Name)
 			}
+			if r.Name == "store-readonly" { // the file of the software store lock
+				bad("polkit rule %q: the name is reserved", r.Name)
+			}
 			for _, a := range r.Actions {
 				if !polkitAction.MatchString(a) {
 					bad("polkit rule %q: invalid action %q", r.Name, a)
@@ -234,6 +243,9 @@ func (d Declaration) applySecurity(p *Policy) (bool, error) {
 		for _, r := range v.Rules {
 			if !sudoNameRe.MatchString(r.Name) || len(r.Principals) == 0 || len(r.Commands) == 0 {
 				bad("sudo rule %q: name (a-z, 0-9, _ and -), principals and commands are required", r.Name)
+			}
+			if r.Name == "defaults" { // the file of timestamp_timeout
+				bad("sudo rule %q: the name is reserved", r.Name)
 			}
 			for _, pr := range r.Principals {
 				if !principalRe.MatchString(pr) {

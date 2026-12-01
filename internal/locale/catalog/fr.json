@@ -185,6 +185,7 @@
  "not allowed from a remote session, use the device itself": "non autorisé depuis une session distante, utilisez l'appareil lui-même",
  "not allowed: only users signed in at this device, and root, may ask the agent": "non autorisé : seuls les utilisateurs connectés sur cet appareil, et root, peuvent interroger l'agent",
  "not confirmed": "non confirmé",
+ "a confirmation is already running": "une confirmation est déjà en cours",
  "not confirmed yet (limdm sso confirm)": "pas encore confirmé (limdm sso confirm)",
  "not installed": "non installé",
  "Not synced yet": "Pas encore synchronisé",
@@ -205,6 +206,7 @@
   "Reporter de %d minutes"
  ],
  "provider does not support the device authorization grant": "le fournisseur ne prend pas en charge l'autorisation d'appareil (device authorization grant)",
+ "identity provider sent an invalid verification URI or code": "le fournisseur d'identité a envoyé une adresse de vérification ou un code invalide",
  "ptrace is restricted": "ptrace est restreint",
  "Recovery Key": "Clé de récupération",
  "recovery key for %s (run: limdm recovery-key)": "clé de récupération pour %s (exécutez : limdm recovery-key)",

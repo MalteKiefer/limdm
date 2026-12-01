@@ -999,14 +999,16 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 	pending := commands
 	if !pending {
 		// a desktop user of this device was suspended or deleted in the directory
-		// since the last check in: the device locks the account at once
+		// and the last check in did not lock it yet (users_disabled: no
+		// timestamps, a directory sync commits long after it wrote), or an
+		// admin changed the list since then (users_seq: microseconds of the
+		// database clock): the device applies it at once
 		if err := s.db.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM devices d, jsonb_array_elements(d.users) u
-			WHERE d.id=$1 AND d.last_seen IS NOT NULL
-			AND NOT EXISTS (SELECT 1 FROM dir_users a WHERE a.active AND lower(a.email)=lower(u->>'email')) AND (
-				EXISTS (SELECT 1 FROM dir_users du WHERE lower(du.email)=lower(u->>'email') AND NOT du.active AND du.updated_at > d.last_seen)
-				OR EXISTS (SELECT 1 FROM dir_users du WHERE du.previous_emails @> ARRAY[lower(u->>'email')] AND NOT du.active AND du.updated_at > d.last_seen)
-				OR EXISTS (SELECT 1 FROM dir_tombstones t WHERE t.email=lower(u->>'email') AND t.removed_at > d.last_seen)))`, id).Scan(&pending); err != nil {
+			SELECT 1 FROM devices d WHERE d.id=$1 AND d.last_seen IS NOT NULL
+			AND d.users_seq > (extract(epoch from d.last_seen) * 1000000)::bigint)
+			OR EXISTS (SELECT 1 FROM devices d, jsonb_array_elements(d.users) u
+			WHERE d.id=$1 AND d.last_seen IS NOT NULL AND NOT (u->>'username' = ANY(d.users_disabled)) AND `+
+			inactiveEntrySQL("lower(u->>'email')", "d.users_bind->>lower(u->>'email')")+`)`, id).Scan(&pending); err != nil {
 			s.failAPI(w, err)
 			return
 		}
@@ -1269,7 +1271,12 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		resp.Catalog = catalog
 	}
 	resp.DeclarationsToken = api.DeclarationsToken(decls)
-	if resp.DeclarationsToken != req.DeclarationsToken {
+	if res.LoginWithheld {
+		// a set without the login item would switch SSO off on the device and
+		// lift its password locks: the agent keeps the declarations it has
+		s.log.Error("login item not deliverable, device keeps its declarations", "device", id)
+		resp.DeclarationsToken = ""
+	} else if resp.DeclarationsToken != req.DeclarationsToken {
 		resp.Declarations = decls
 	}
 	if !pol.Privacy.NetworkInfo {
@@ -1302,7 +1309,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	// people deactivated in the directory (SCIM, Google) lose their device accounts:
 	// the agent locks accounts that are no longer listed
 	listed := resp.Users
-	if resp.Users, err = activeUsers(ctx, tx, resp.Users); err != nil {
+	if resp.Users, err = activeUsers(ctx, tx, id, resp.Users); err != nil {
 		s.failAPI(w, err)
 		return
 	}

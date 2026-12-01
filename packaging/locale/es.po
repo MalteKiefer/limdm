@@ -622,6 +622,10 @@ msgid "provider does not support the device authorization grant"
 msgstr "el proveedor no admite la autorización de dispositivo (device authorization grant)"
 
 #. error text of the agent
+msgid "identity provider sent an invalid verification URI or code"
+msgstr "el proveedor de identidad envió una dirección de verificación o un código no válidos"
+
+#. error text of the agent
 msgid "not confirmed"
 msgstr "no confirmado"
 

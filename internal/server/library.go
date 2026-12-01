@@ -405,6 +405,10 @@ type resolved struct {
 	// TemplateErrors are the items whose templates did not render for the
 	// device (templates.go); their payload goes out still marked.
 	TemplateErrors []string
+	// LoginWithheld is set when a login item of the device did not verify
+	// or open: the check in keeps the declarations the agent has, since a
+	// set without it would switch SSO off and lift the password locks.
+	LoginWithheld bool
 }
 
 // resolveDevice evaluates the device's blueprint chain against its facts.
@@ -434,7 +438,7 @@ func resolveDevice(ctx context.Context, q pgx.Tx, deviceID string) (resolved, er
 		maps[i] = b.Tree
 	}
 	ids := api.Resolve(maps, facts)
-	if res.Items, err = libraryItems(ctx, q, deviceID, ids); err != nil {
+	if res.Items, res.LoginWithheld, err = libraryItems(ctx, q, deviceID, ids); err != nil {
 		return res, err
 	}
 	rendered, err := renderItems(ctx, q, deviceID, res.Items, &res.TemplateErrors)
@@ -450,15 +454,16 @@ func resolveDevice(ctx context.Context, q pgx.Tx, deviceID string) (resolved, er
 // libraryItems loads the items of a device and returns them in the order
 // of ids. Only items of the device's tenant and of the default tenant
 // (kept by global admins) resolve, so a reference across tenants that got
-// past validation never delivers another tenant's item.
-func libraryItems(ctx context.Context, q pgx.Tx, deviceID string, ids []int64) ([]api.LibraryItem, error) {
+// past validation never delivers another tenant's item. loginWithheld
+// reports a login item left out because it did not verify or open.
+func libraryItems(ctx context.Context, q pgx.Tx, deviceID string, ids []int64) (items []api.LibraryItem, loginWithheld bool, err error) {
 	if len(ids) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	rows, err := q.Query(ctx, `SELECT id, name, type, description, payload, signature FROM library_items
 		WHERE id = ANY($1) AND tenant_id IN (1, (SELECT tenant_id FROM devices WHERE id=$2))`, ids, deviceID)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	byID := map[int64]api.LibraryItem{}
 	for rows.Next() {
@@ -467,25 +472,26 @@ func libraryItems(ctx context.Context, q pgx.Tx, deviceID string, ids []int64) (
 		var sig string
 		if err := rows.Scan(&it.ID, &it.Name, &it.Type, &it.Description, &raw, &sig); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, false, err
 		}
 		it.Payload = raw
 		if !itemSignatureOK(it.Name, it.Type, raw, sig) {
 			// changed outside the console (database write, restore of a foreign
 			// backup): never delivered, and loud in the log
 			slog.Error("library item signature invalid, item not delivered", "item", it.ID, "name", it.Name)
+			loginWithheld = loginWithheld || it.Type == api.TypeLogin
 			continue
 		}
-		var err error
 		if it.Payload, err = openItemSecrets(it.Type, raw); err != nil { // sealed client secret (loginsecret.go)
 			slog.Error("library item secret cannot be opened, item not delivered", "item", it.ID, "name", it.Name, "err", err)
+			loginWithheld = true
 			continue
 		}
 		byID[it.ID] = it
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	out := make([]api.LibraryItem, 0, len(ids))
 	for _, id := range ids {
@@ -493,7 +499,7 @@ func libraryItems(ctx context.Context, q pgx.Tx, deviceID string, ids []int64) (
 			out = append(out, it)
 		}
 	}
-	return out, nil
+	return out, loginWithheld, nil
 }
 
 func scanItem(row pgx.CollectableRow) (api.LibraryItem, error) {
@@ -627,9 +633,17 @@ func (s *Server) storeItem(ctx context.Context, actor, action, note string, it *
 	if err := it.Validate(); err != nil {
 		return invalid(itemField(*it, err), err)
 	}
+	if err := loginSecretKey(it.Type, it.Payload); err != nil {
+		return invalid("payload", err)
+	}
 	sealed, _, err := sealItemSecrets(it.Type, it.Payload) // never stored, signed, versioned or audited in clear
 	if err != nil {
 		return err
+	}
+	// a sealed value copied from another server or changed by hand would be
+	// withheld at every check in: refused here instead
+	if _, err := openItemSecrets(it.Type, sealed); err != nil {
+		return invalid("payload", errors.New("client_secret: the sealed value does not open on this server, enter the secret again"))
 	}
 	var compact bytes.Buffer
 	if err := json.Compact(&compact, sealed); err != nil {

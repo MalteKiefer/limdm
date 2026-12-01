@@ -6,6 +6,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -656,12 +657,16 @@ func sso(sub string) error {
 		fmt.Println(ssoLine(resp.SSO))
 		return nil
 	case "confirm":
+		start := time.Now().Add(-2 * time.Second) // stored confirmation times may be rounded
 		resp, err := call(agent.DesktopRequest{Op: "sso-confirm"})
 		if err != nil {
 			return err
 		}
 		if resp.SSO == nil || !resp.SSO.Managed {
 			return errors.New(tr("your account is not managed by the company directory on this device"))
+		}
+		if resp.Error != "" || resp.SSO.URI == "" {
+			return errors.New(tr(cmp.Or(resp.Error, "The identity provider did not answer.")))
 		}
 		fmt.Println(tr("Open %s and enter the code %s", resp.SSO.URI, resp.SSO.Code))
 		fmt.Println(tr("waiting for the sign in (Ctrl+C stops waiting, the sign in stays valid) …"))
@@ -672,8 +677,10 @@ func sso(sub string) error {
 				return err
 			}
 			if s := st.SSO; s != nil && !s.Running {
-				if s.Error != "" {
-					return errors.New(tr(s.Error))
+				// a flow lost to an agent restart, or a login switched off,
+				// also ends with Running false: only a fresh time counts
+				if s.Error != "" || !s.Managed || s.Confirmed == nil || !s.Confirmed.After(start) {
+					return errors.New(tr(cmp.Or(s.Error, "not confirmed")))
 				}
 				fmt.Println(tr("confirmed"))
 				return nil

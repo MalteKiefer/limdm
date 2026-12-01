@@ -147,8 +147,25 @@ export const usedPct = (size: number, free: number) => (size > 0 ? Math.round(((
 /** The protective action notices: lock, lost and wipe are alarms, the rest information. */
 export const protectiveAlarm = (type: string) => type === 'lock' || type === 'lost' || type === 'wipe'
 
+/** Names the server takes for commands on existing accounts (existingUserRe in internal/api/api.go). */
+const existingUserRe = /^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/
+
 /** Accounts the helpdesk and admins may act on (the console hides the rest). */
-export const accountActionable = (a: { name: string; system?: boolean; source?: string }) => !a.system && a.name !== 'root' && a.source !== 'nss'
+export const accountActionable = (a: { name: string; system?: boolean; source?: string }) => !a.system && a.name !== 'root' && a.source !== 'nss' && existingUserRe.test(a.name)
+
+export type AccountAction = 'admin' | 'lock' | 'unlock' | 'password' | 'delete'
+
+/**
+ * The account commands the agent and server would carry out: the helpdesk
+ * never acts on admin accounts (403); accounts that left the device user
+ * list take no unlock and no new password (the agent refuses both for every
+ * role); accounts managed through that list only take lock and unlock.
+ */
+export function accountActions(a: { admin: boolean; sso?: boolean; removed?: boolean }, admin: boolean): AccountAction[] {
+  if (!admin && a.admin) return []
+  const all: AccountAction[] = a.sso ? ['lock', 'unlock'] : ['admin', 'lock', 'unlock', 'password', 'delete']
+  return all.filter((x) => (x !== 'admin' && x !== 'delete') || admin).filter((x) => !a.removed || (x !== 'unlock' && x !== 'password'))
+}
 
 /** Firewall rules whose match (tool, place, text), comment or service contains q, ignoring case. */
 export function filterRules<R extends { match: string; comment?: string; service?: string }>(rules: R[], q: string): R[] {

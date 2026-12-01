@@ -16,9 +16,15 @@ import (
 // Release undoes the software changes that would outlive the agent package
 // (agent-preremove.sh, before a deb purge deletes the source backups):
 // disabled sources come back, managed repositories and keys, holds, the
-// store lock and the Flatpak filters go. Catalog app and osquery sources
+// store lock and the Flatpak filters go, and the desktop login is undone. Catalog app and osquery sources
 // stay with their software. It runs inside the removing package
 // transaction, so nothing here waits for the package manager's lock.
+//
+// The access LiMDM granted goes too: its sudoers rules, polkit rules and the
+// sshd drop in with the key files of declared accounts, so nobody keeps root
+// through them on a device that left management. Accounts and group
+// memberships stay: the owner may sign in only through one of them, and
+// removing it could lock them out of their own device.
 func Release() error {
 	h, err := detectHost()
 	if err != nil {
@@ -28,7 +34,10 @@ func Release() error {
 	if b, err := os.ReadFile(stateFile); err == nil {
 		_ = json.Unmarshal(b, &a.state)
 	}
-	errs := []error{a.applyRepoDisable(nil)}
+	// the desktop login as if its declaration went away: the PAM hook goes
+	// and the passwords the SSO rules locked unlock (not those IT locked,
+	// nor while the device is locked)
+	errs := []error{a.disableLogin(), a.applyRepoDisable(nil)}
 	keyDir, srcDir := h.repoDirs()
 	keyPrefix, keySuffix, srcSuffix := "RPM-GPG-KEY-limdm-", "", ".repo"
 	if h.family == "debian" {
@@ -44,6 +53,7 @@ func Release() error {
 		errs = append(errs, releaseHoldsLater(h.family, a.state.Held))
 	}
 	a.applyStoreLock(false)
+	errs = append(errs, applySudo(nil), applyPolkit(nil), a.syncAuthorizedKeys(nil))
 	if filters, _ := filepath.Glob("/etc/flatpak/limdm-*.filter"); len(filters) > 0 && hasCmd("flatpak") {
 		accts, _ := nssAccounts()
 		installs := []*api.Account{nil}

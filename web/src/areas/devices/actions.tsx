@@ -377,7 +377,7 @@ function UserDialog({ target, user, onClose }: { target: Target; user?: string; 
   const [pw2, setPw2] = useState('')
   const [admin, setAdmin] = useState(false)
   const min = target.detail?.password_min ?? 12
-  const badUser = !!username && !/^[a-z_][a-z0-9_-]{0,31}$/.test(username)
+  const badUser = !user && !!username && !/^[a-z_][a-z0-9_-]{0,31}$/.test(username) // new accounts only: existing names may have dots
   const mismatch = pw2 !== '' && pw !== pw2
   const short = pw !== '' && pw.length < min
   const ok = !!username && !badUser && pw.length >= min && pw === pw2
