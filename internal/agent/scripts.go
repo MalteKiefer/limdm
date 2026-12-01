@@ -72,7 +72,13 @@ func runScript(body string, params map[string]string, timeoutMinutes int) (api.S
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	argv := append(scriptInterpreter(body), f.Name())
+	// the service runs with UMask=0077 and Nice=10: a script gets the umask
+	// and priority it has when run by hand as root, so the files it writes
+	// (configs in /etc, tools in /usr/local/bin) stay readable. The unit's
+	// bounding set still lacks CAP_SYS_TIME (ProtectClock) and kernel log
+	// access (ProtectKernelLogs); the IO priority stays idle class.
+	argv := append([]string{"/bin/sh", "-c", `umask 022; exec "$@"`, "sh"}, scriptInterpreter(body)...)
+	argv = append(argv, f.Name())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	// on timeout the whole process group: what the script started (apt-get
 	// holding the dpkg lock) must not outlive it as an orphan
@@ -91,7 +97,12 @@ func runScript(body string, params map[string]string, timeoutMinutes int) (api.S
 	out, errOut := &tailBuffer{max: api.MaxScriptOutput}, &tailBuffer{max: api.MaxScriptOutput}
 	cmd.Stdout, cmd.Stderr = out, errOut
 	cmd.WaitDelay = 5 * time.Second // a background child must not keep the pipes open forever
-	err = cmd.Run()
+	if err = cmd.Start(); err == nil {
+		// ponytail: set right after the start, a child forked within
+		// microseconds keeps nice 10
+		_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, 0)
+		err = cmd.Wait()
+	}
 	res.End = time.Now().UTC()
 	res.Stdout, res.Stderr = string(out.b), string(errOut.b)
 	if cmd.ProcessState != nil {

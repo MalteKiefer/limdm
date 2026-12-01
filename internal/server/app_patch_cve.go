@@ -173,6 +173,28 @@ func cveRelease(osID, version, like, baseCodename string) (distro, release, via 
 	return "", "", "", false
 }
 
+// manjaroKernel matches Manjaro's kernel packages, one per series.
+var manjaroKernel = regexp.MustCompile(`^linux[0-9]{2,3}$`)
+
+// sameKernelSeries: two kernel versions share major and minor ("6.12.4-1"
+// and "6.12.2.arch1-1"). Only then does the Arch fix version say anything
+// about a Manjaro kernel: an older series gets its fixes backported in
+// versions the Arch tracker never lists.
+func sameKernelSeries(a, b string) bool {
+	series := func(v string) string {
+		f := strings.SplitN(v, ".", 3)
+		if len(f) < 2 {
+			return ""
+		}
+		minor := f[1]
+		if i := strings.IndexFunc(minor, func(r rune) bool { return r < '0' || r > '9' }); i >= 0 {
+			minor = minor[:i] // "3-1" of "7.3-1"
+		}
+		return f[0] + "." + minor
+	}
+	return series(a) != "" && series(a) == series(b)
+}
+
 // alpineBranch is the secdb branch of an Alpine VERSION_ID: "3.20.3" is
 // v3.20, a development snapshot ("3.21_alpha20240923") is edge.
 func alpineBranch(version string) string {
@@ -704,16 +726,22 @@ func matchDeviceCVEs(ctx context.Context, tx pgx.Tx, id string) error {
 		// postgresql-common 278), so the source version is compared.
 		// Proxmox VE packages (pve-*, proxmox-*, the kernel included) are
 		// not Debian's and never matched against the Debian tracker.
-		rows, err := tx.Query(ctx, `SELECT p.name, p.version, CASE WHEN p.source_version <> '' THEN p.source_version ELSE p.version END, f.cve, f.fixed, f.severity
+		// Manjaro's kernels (linux612, linux73) are matched against the Arch
+		// tracker's linux and linux-lts (manjaroKernelFixed).
+		rows, err := tx.Query(ctx, `SELECT p.name, p.version, CASE WHEN p.source_version <> '' THEN p.source_version ELSE p.version END, f.package, f.cve, f.fixed, f.severity
 			FROM device_packages p
-			JOIN cve_fixes f ON f.distro=$2 AND f.release=$3 AND (f.package = CASE WHEN p.source <> '' THEN p.source ELSE p.name END OR $2 = 'arch' AND f.package = p.name)
+			JOIN cve_fixes f ON f.distro=$2 AND f.release=$3 AND (f.package = CASE WHEN p.source <> '' THEN p.source ELSE p.name END OR $2 = 'arch' AND f.package = p.name
+				OR $2 = 'arch' AND f.package IN ('linux', 'linux-lts') AND p.name ~ '^linux[0-9]{2,3}$')
 			WHERE p.device_id=$1 AND NOT ($2 = 'debian' AND (p.name ~ '^(pve|proxmox)-' OR p.source ~ '^(pve|proxmox)-'))`, id, distro, release)
 		if err != nil {
 			return err
 		}
 		cmp := versionCompare(distro)
-		var name, ver, srcVer, cve, fix, sev string
-		if _, err := pgx.ForEachRow(rows, []any{&name, &ver, &srcVer, &cve, &fix, &sev}, func() error {
+		var name, ver, srcVer, fpkg, cve, fix, sev string
+		if _, err := pgx.ForEachRow(rows, []any{&name, &ver, &srcVer, &fpkg, &cve, &fix, &sev}, func() error {
+			if fpkg != name && manjaroKernel.MatchString(name) && !sameKernelSeries(srcVer, fix) {
+				return nil
+			}
 			if cmp(srcVer, fix) < 0 {
 				add(name, cve, ver, fix, sev, via)
 			}

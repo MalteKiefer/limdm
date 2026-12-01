@@ -480,6 +480,10 @@ msgid "Operating system version is supported"
 msgstr "Версия операционной системы поддерживается"
 
 #. compliance check title sent by the agent (internal/agent/checks.go)
+msgid "Package sources verify signatures"
+msgstr "Источники пакетов проверяют подписи"
+
+#. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Password quality (minimum length 14)"
 msgstr "Качество паролей (минимальная длина 14)"
 
@@ -670,3 +674,30 @@ msgstr[2] "Будут удалены ещё %d пакетов:"
 
 msgid "Remove All"
 msgstr "Удалить все"
+
+msgid "LUKS key slots use a memory hard key derivation (Argon2)"
+msgstr "Слоты ключей LUKS используют требовательное к памяти формирование ключа (Argon2)"
+
+msgid "/tmp and /dev/shm are mounted nodev, nosuid, noexec"
+msgstr "/tmp и /dev/shm смонтированы с nodev, nosuid, noexec"
+
+msgid "Firmware meets the fwupd Host Security ID level 1"
+msgstr "Прошивка соответствует уровню 1 Host Security ID fwupd"
+
+msgid "Reverse path filtering is enabled"
+msgstr "Фильтрация обратного пути включена"
+
+msgid "IPv6 router advertisements are not accepted by the kernel"
+msgstr "Ядро не принимает объявления маршрутизаторов IPv6"
+
+msgid "SSH server configuration and host keys are protected"
+msgstr "Конфигурация и ключи хоста SSH сервера защищены"
+
+msgid "pam_unix does not accept empty passwords (nullok)"
+msgstr "pam_unix не принимает пустые пароли (nullok)"
+
+msgid "sudo always authenticates and re-authenticates within 15 minutes"
+msgstr "sudo всегда запрашивает аутентификацию и повторяет её не позже чем через 15 минут"
+
+msgid "sudo rules require a password"
+msgstr "Правила sudo требуют пароль"

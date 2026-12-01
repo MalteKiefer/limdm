@@ -15,7 +15,8 @@ import (
 // A firewall declaration without zones, outbound filtering or templates
 // must run exactly the commands it ran before those existed (0.18.1): hosts
 // with their own container rules (Docker) depend on it. The expected
-// command lists were recorded with this harness against the 0.18.1 agent.
+// command lists were recorded with this harness against the 0.18.1 agent;
+// later agents only added read only probes (marked below).
 func TestFirewallLegacyDeclarationUnchanged(t *testing.T) {
 	var f api.Firewall
 	if err := json.Unmarshal([]byte(`{"enforce":true,"allow":["22/tcp"],"rules":[{"port":"5432/tcp","from":"10.0.0.0/8"}]}`), &f); err != nil {
@@ -26,7 +27,10 @@ func TestFirewallLegacyDeclarationUnchanged(t *testing.T) {
 		want   []string
 	}{
 		{"debian", []string{
+			"systemctl is-active --quiet firewalld", // read only: a running firewall is kept as it is
+			"ufw status",
 			"systemctl is-active --quiet nftables",
+			"ufw show added", // read only: rules removed by hand come back
 			"ufw allow 22/tcp",
 			"ufw allow from 10.0.0.0/8 to any port 5432 proto tcp",
 			"ufw delete allow 8080/tcp",
@@ -34,6 +38,8 @@ func TestFirewallLegacyDeclarationUnchanged(t *testing.T) {
 			"ufw --force enable",
 		}},
 		{"rhel", []string{
+			"systemctl is-active --quiet firewalld",
+			"ufw status",
 			"systemctl enable --now firewalld",
 			"firewall-cmd --permanent --add-port=22/tcp",
 			`firewall-cmd --permanent --add-rich-rule=rule family="ipv4" source address="10.0.0.0/8" port port="5432" protocol="tcp" accept`,

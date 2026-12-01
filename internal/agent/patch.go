@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -21,7 +24,29 @@ var errUnsupported = errors.New("not supported on this distribution")
 // rings once per wave of the device's ring. A run that changed nothing is
 // logged as "no updates", never as installed.
 func (a *Agent) maintenance(now time.Time) {
-	u := a.pol.Updates
+	a.maintain(now, a.pol.Updates, a.state.UpdateGate)
+}
+
+// startMaintenance runs maintenance in the background with the policy of
+// this cycle: an upgrade can take an hour, and the check ins (with lock,
+// lost mode and wipe) must not wait for it. One run at a time; the end
+// starts a full cycle, which reports the runs.
+func (a *Agent) startMaintenance(now time.Time) {
+	if !a.maintaining.CompareAndSwap(false, true) {
+		return
+	}
+	u, gate := a.pol.Updates, a.state.UpdateGate
+	go func() {
+		defer a.kickCheckin()
+		defer a.maintaining.Store(false)
+		a.maintain(now, u, gate)
+	}()
+}
+
+// maintain is maintenance with the update policy and ring given: it may run
+// beside the check in goroutine, so the state it shares goes through evMu.
+func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) {
+	a.evMu.Lock()
 	if a.state.UpdateRuns == nil {
 		a.state.UpdateRuns = map[string]api.UpdateRun{}
 	}
@@ -33,25 +58,30 @@ func (a *Agent) maintenance(now time.Time) {
 	if len(a.state.UpdateRuns) == 0 {
 		legacy = a.state.LastUpdateRun
 	}
+	a.evMu.Unlock()
 	rules := u.EffectiveRules()
 	for _, r := range rules {
 		if r.Mode != "install" || !inWindow(now, r.Window) || !updateDay(now, r.Window, r.Days) {
 			continue
 		}
 		inWin = true
+		a.evMu.Lock()
 		last := a.state.UpdateRuns[r.Source]
+		a.evMu.Unlock()
 		if last.At.IsZero() {
 			last.At = legacy
 		}
-		due, wave := runDue(r, last, a.state.UpdateGate, now)
+		due, wave := runDue(r, last, gate, now)
 		if !due {
 			continue
 		}
 		run := a.runSource(r, now, wave, thirdPartyFree(rules, r))
+		a.evMu.Lock()
 		a.state.UpdateRuns[r.Source] = run
 		if osSuccess(run) {
 			a.state.LastUpdateRun = run.At // the last OS update run that worked (updates.security)
 		}
+		a.evMu.Unlock()
 		installed = installed || run.Result == "installed"
 	}
 	if installed && u.Autoremove {
@@ -72,13 +102,26 @@ func (a *Agent) maintenance(now time.Time) {
 
 // runDue decides whether a rule runs now (inside its window): once a day,
 // or with rings once per wave of an open ring, a failed run again a day
-// later. It returns the wave the run belongs to.
+// later. A run that failed on a package manager lock (pamac or a user's
+// pacman was busy) is tried again an hour later, still in the window.
+// It returns the wave the run belongs to.
 func runDue(r api.UpdateRule, last api.UpdateRun, g *api.UpdateGate, now time.Time) (bool, int) {
-	daily := now.Sub(last.At) > 20*time.Hour
+	daily := now.Sub(last.At) > 20*time.Hour || last.Result == "failed" && lockFailure(last.Detail) && now.Sub(last.At) > time.Hour
 	if !r.Rings || g == nil { // no ring: no gate
 		return daily, 0
 	}
 	return g.Open && (last.Wave < g.Wave || last.Result == "failed" && daily), g.Wave
+}
+
+// lockFailure: the run failed because another process held the package
+// manager's lock (pacman, apt, zypper).
+func lockFailure(detail string) bool {
+	for _, s := range []string{"unable to lock database", "Could not get lock", "System management is locked"} {
+		if strings.Contains(detail, s) {
+			return true
+		}
+	}
+	return false
 }
 
 // runSource installs one source and tells honestly what happened: the
@@ -310,9 +353,13 @@ func (a *Agent) updateStatus() *api.UpdateStatus {
 	if err != nil {
 		st.PendingError = truncate(err.Error(), 300)
 	}
-	if w, _ := a.host.aptWarn.Load().(string); w != "" {
-		st.PendingWarning = w
+	var warns []string
+	for _, v := range []*atomic.Value{&a.host.aptWarn, &a.host.flatpakWarn} {
+		if w, _ := v.Load().(string); w != "" {
+			warns = append(warns, w)
+		}
 	}
+	st.PendingWarning = truncate(strings.Join(warns, "; "), 300)
 	for _, s := range api.UpdateSources {
 		if r, ok := a.state.UpdateRuns[s]; ok {
 			st.Runs = append(st.Runs, r)
@@ -369,15 +416,23 @@ func (h *host) hold(name string, on bool) (string, error) {
 		return sh("dnf", "versionlock", map[bool]string{true: "add", false: "delete"}[on], name)
 	case "suse":
 		return zypper(time.Minute, map[bool]string{true: "addlock", false: "removelock"}[on], name)
+	case "arch":
+		// IgnorePkg like a hold set by hand: the declared holds (applyHolds,
+		// state.PacmanIgnore) neither own nor remove it
+		want, owned := []string{name}, ""
+		if !on {
+			want, owned = nil, name
+		}
+		_, err := syncINIList(pacmanConf, "options", "IgnorePkg", " ", want, owned)
+		return "", err
 	}
 	return "", errUnsupported
 }
 
 // packageDowngrade installs an older version (the given one, or the
 // highest available below the installed one) and holds the package there,
-// or the next update run would upgrade it again. Debian family and dnf
-// only: zypper, pacman and apk keep no older versions in their
-// repositories.
+// or the next update run would upgrade it again. Debian family, dnf and
+// pacman (from its package cache): zypper and apk keep no older versions.
 func (a *Agent) packageDowngrade(payload string) (string, error) {
 	var p api.PackageDowngrade
 	if err := json.Unmarshal([]byte(payload), &p); err != nil {
@@ -409,6 +464,19 @@ func (a *Agent) packageDowngrade(payload string) (string, error) {
 			target += "-" + p.Version
 		}
 		out, err = run(30*time.Minute, "dnf", "downgrade", "-y", "-q", target)
+	case "arch":
+		var file, cur string
+		pkgs, _, _ := h.installedPackages()
+		for _, ip := range pkgs {
+			if ip.Name == p.Name {
+				cur = ip.Version
+			}
+		}
+		if file, err = pacmanCachedVersion(pacmanCache, p.Name, p.Version, cur, alpmVercmp); err == nil {
+			// a .sig next to the file is checked; the cache itself is root's and
+			// holds what pacman verified when it downloaded it
+			out, err = run(30*time.Minute, "pacman", "-U", "--noconfirm", "--", file)
+		}
 	default:
 		err = errUnsupported
 	}
@@ -419,6 +487,50 @@ func (a *Agent) packageDowngrade(payload string) (string, error) {
 	}
 	hout, err := h.hold(p.Name, true)
 	return out + "\n" + hout, err
+}
+
+// pacmanCache is pacman's package cache (CacheDir), where pamac and
+// paccache keep older versions.
+const pacmanCache = "/var/cache/pacman/pkg"
+
+// alpmVercmp compares two pacman versions with pacman's own vercmp.
+func alpmVercmp(a, b string) int {
+	out, err := run(10*time.Second, "vercmp", a, b)
+	if err != nil {
+		return 0
+	}
+	n, _ := strconv.Atoi(strings.TrimSpace(out))
+	return n
+}
+
+// pacmanCachedVersion finds the cached package file of name: the given
+// version, or the highest one below the installed version. Files are
+// name-pkgver-pkgrel-arch.pkg.tar.*; the name may hold dashes itself.
+func pacmanCachedVersion(dir, name, version, cur string, cmp func(a, b string) int) (string, error) {
+	files, _ := filepath.Glob(filepath.Join(dir, name+"-*.pkg.tar.*"))
+	best, bestVer := "", ""
+	for _, f := range files {
+		base := filepath.Base(f)
+		if strings.HasSuffix(base, ".sig") {
+			continue
+		}
+		stem := base[:strings.Index(base, ".pkg.tar.")]
+		parts := strings.Split(stem, "-")
+		if len(parts) < 4 || strings.Join(parts[:len(parts)-3], "-") != name {
+			continue // another package whose name starts with name-
+		}
+		v := parts[len(parts)-3] + "-" + parts[len(parts)-2]
+		switch {
+		case version != "" && v != version:
+		case version == "" && (cur == "" || cmp(v, cur) >= 0):
+		case bestVer == "" || cmp(v, bestVer) > 0:
+			best, bestVer = f, v
+		}
+	}
+	if best == "" {
+		return "", fmt.Errorf("no older version of %s in %s", name, dir)
+	}
+	return best, nil
 }
 
 // aptPreviousVersion is the highest version apt knows below the installed one.

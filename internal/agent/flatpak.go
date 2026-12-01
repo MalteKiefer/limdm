@@ -1,10 +1,12 @@
 package agent
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -35,14 +37,21 @@ func flatpakUsers(accts []api.Account, all bool) []api.Account {
 	return res
 }
 
-// flatpakCmd runs flatpak for the system installation (user nil) or as a user.
+// flatpakCmd runs flatpak for the system installation (user nil) or as a
+// user. A user's flatpak runs with the user's uid and gid set directly:
+// runuser would open a PAM session and log two journal lines each call,
+// every inventory cycle.
 func flatpakCmd(user *api.Account, timeout time.Duration, args ...string) (string, error) {
 	if user == nil {
 		return run(timeout, "flatpak", append([]string{"--system"}, args...)...)
 	}
-	argv := append([]string{"-u", user.Name, "--", "env", "HOME=" + user.Home, "XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(user.UID),
-		"flatpak", "--user"}, args...)
-	return run(timeout, "runuser", argv...)
+	env := []string{"HOME=" + user.Home, "USER=" + user.Name, "LOGNAME=" + user.Name, "XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(user.UID)}
+	if user.UID > 0 && user.GID > 0 && user.UID <= math.MaxInt32 && user.GID <= math.MaxInt32 {
+		cred := &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}
+		return runAs(cred, env, timeout, "flatpak", append([]string{"--user"}, args...)...)
+	}
+	argv := append([]string{"-u", user.Name, "--", "env"}, env...)
+	return run(timeout, "runuser", append(append(argv, "flatpak", "--user"), args...)...)
 }
 
 func flatpakInventory(accts []api.Account) ([]api.FlatpakApp, []api.FlatpakRemoteInfo) {

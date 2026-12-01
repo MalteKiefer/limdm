@@ -70,11 +70,15 @@ func TestStartShellRefusals(t *testing.T) {
 // The support shell runs in a scope of its own, so its end reaches jobs
 // that left the process group.
 func TestShellArgv(t *testing.T) {
-	argv, unit := shellArgv("bob", true, time.Unix(0, 42))
+	argv, unit := shellArgv("bob", "", true, time.Unix(0, 42))
 	if unit != "limdm-shell-42.scope" || strings.Join(argv, " ") != "systemd-run --scope --quiet --collect --unit=limdm-shell-42.scope -- runuser -l bob" {
 		t.Fatalf("%q %q", argv, unit)
 	}
-	if argv, unit := shellArgv("bob", false, time.Now()); unit != "" || strings.Join(argv, " ") != "runuser -l bob" {
+	if argv, unit := shellArgv("bob", "", false, time.Now()); unit != "" || strings.Join(argv, " ") != "runuser -l bob" {
 		t.Fatalf("%q %q", argv, unit)
+	}
+	// the support account has nologin as its shell: runuser names one
+	if argv, _ := shellArgv(supportUser, "/bin/bash", false, time.Now()); strings.Join(argv, " ") != "runuser -s /bin/bash -l limdm-support" {
+		t.Fatalf("%q", argv)
 	}
 }

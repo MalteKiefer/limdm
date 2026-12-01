@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -20,6 +22,7 @@ import (
 
 const (
 	tamperLog        = stateDir + "/tamper.log"
+	unitOverrides    = stateDir + "/unit-overrides" // the overrides last reported, so each is reported once
 	uninstallRelease = stateDir + "/uninstall-allowed"
 	agentUnit        = "limdm-agent.service"
 	watchdogTimer    = "limdm-watchdog.timer"
@@ -127,12 +130,91 @@ func Watchdog() error {
 	if !Enrolled() {
 		return nil // nothing to protect yet
 	}
-	for _, msg := range append(ensureUnit(agentUnit, true), ensureUnit(watchdogTimer, true)...) {
+	fixed := append(ensureUnit(agentUnit, true), ensureUnit(watchdogTimer, true)...)
+	for _, msg := range append(fixed, ensureRunnable()...) {
 		if err := TamperReport("watchdog: " + msg); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// agentRun is what systemd says about the running agent beyond active: a
+// frozen cgroup and a stopped main process look active and running too.
+type agentRun struct {
+	frozen    bool
+	pid       int
+	overrides []string // unit files that replace or extend the packaged unit
+}
+
+func parseAgentRun(out string) agentRun {
+	var st agentRun
+	for _, l := range strings.Split(out, "\n") {
+		k, v, _ := strings.Cut(strings.TrimSpace(l), "=")
+		switch k {
+		case "FreezerState":
+			st.frozen = v == "frozen" || v == "freezing"
+		case "MainPID":
+			st.pid, _ = strconv.Atoi(v)
+		case "FragmentPath":
+			if v != "" && !strings.HasPrefix(v, "/usr/lib/systemd/") && !strings.HasPrefix(v, "/lib/systemd/") {
+				st.overrides = append(st.overrides, v)
+			}
+		case "DropInPaths":
+			for _, d := range strings.Fields(v) {
+				// the package removal lifts the stop protection with this one
+				if d != "/run/systemd/system/"+agentUnit+".d/release.conf" {
+					st.overrides = append(st.overrides, d)
+				}
+			}
+		}
+	}
+	return st
+}
+
+// procStopped reports a /proc/PID/stat line whose state is stopped (SIGSTOP)
+// or traced. The command name in parentheses may contain anything.
+func procStopped(stat string) bool {
+	i := strings.LastIndexByte(stat, ')')
+	if i < 0 || i+2 >= len(stat) {
+		return false
+	}
+	return stat[i+2] == 'T' || stat[i+2] == 't'
+}
+
+// ensureRunnable thaws a frozen agent and continues a stopped one: both halt
+// all management while systemd still shows the unit as running. Overrides of
+// the agent unit (drop ins, a replacing unit file) are reported once each.
+func ensureRunnable() []string {
+	if !systemd() {
+		return nil
+	}
+	out, _ := run(30*time.Second, "systemctl", "show", "--property=FreezerState,MainPID,FragmentPath,DropInPaths", agentUnit)
+	st := parseAgentRun(out)
+	var fixed []string
+	if st.frozen {
+		if _, err := sh("systemctl", "thaw", agentUnit); err == nil {
+			fixed = append(fixed, agentUnit+" was frozen, thawed")
+		}
+	}
+	if b, err := os.ReadFile("/proc/" + strconv.Itoa(st.pid) + "/stat"); st.pid > 0 && err == nil && procStopped(string(b)) {
+		if syscall.Kill(st.pid, syscall.SIGCONT) == nil {
+			fixed = append(fixed, agentUnit+" was stopped (SIGSTOP), continued")
+		}
+	}
+	msg := ""
+	if len(st.overrides) > 0 {
+		msg = agentUnit + " is overridden by " + strings.Join(st.overrides, ", ")
+	}
+	if old, _ := os.ReadFile(unitOverrides); string(old) != msg {
+		if msg != "" {
+			fixed = append(fixed, msg)
+			_ = os.WriteFile(unitOverrides, []byte(msg), 0o600)
+		} else {
+			_ = os.Remove(unitOverrides)
+		}
+	}
+	return fixed
 }
 
 // guardWatchdog is the agent's half: it keeps the watchdog timer in place.
@@ -163,6 +245,30 @@ func (a *Agent) collectTamper() {
 	if err := os.Remove(tamperLog); err != nil {
 		a.log.Error("remove tamper log", "err", err) // sent again with the next cycle
 	}
+}
+
+// packageReleaseEnv marks the "release" run of the package removal script,
+// which checks the console release and reports the removal itself.
+const packageReleaseEnv = "LIMDM_PACKAGE_RELEASE"
+
+// ReleaseCommand is the "release" command. Run by hand it strips access and
+// software controls from a managed device, so it needs the console's release
+// like a package removal and is always reported.
+func ReleaseCommand() error {
+	if os.Getenv(packageReleaseEnv) == "" && Enrolled() {
+		if !uninstallAllowed(time.Now()) {
+			_ = TamperReport("release attempted without release from the console")
+			return errors.New("refused: ask IT to allow the uninstall for this device in the console")
+		}
+		_ = TamperReport("release run by hand with release from the console")
+	}
+	return Release()
+}
+
+// uninstallAllowed: the console's release is younger than one hour.
+func uninstallAllowed(now time.Time) bool {
+	st, err := os.Stat(uninstallRelease)
+	return err == nil && now.Sub(st.ModTime()) <= time.Hour
 }
 
 // allowUninstall is the "allow_uninstall" command: removal is possible for one hour.

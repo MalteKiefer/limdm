@@ -719,10 +719,16 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 		id, serial := leaf.Subject.CommonName, leaf.SerialNumber.Text(16)
 		var current string
 		var pending *string
-		err = s.db.QueryRow(r.Context(), `SELECT cert_serial, pending_serial FROM devices WHERE id=$1 AND NOT retired`, id).Scan(&current, &pending)
+		var retired bool
+		err = s.db.QueryRow(r.Context(), `SELECT cert_serial, pending_serial, retired FROM devices WHERE id=$1`, id).Scan(&current, &pending, &retired)
 		switch {
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			s.failAPI(w, err) // a database outage is not a revoked certificate
+			return
+		case err == nil && retired:
+			// 410: the agent releases its management and stops checking in
+			// (agent retire); older agents treat it like the 403 before
+			problem(w, http.StatusGone, "certificate revoked")
 			return
 		case err == nil && serial == current:
 		case err == nil && pending != nil && serial == *pending:
@@ -950,7 +956,12 @@ func (s *Server) renew(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if (requireTPM || s.settings().Enroll.RequireTPM) && pinned != nil && !bound {
+	// a pinned attestation key binds the device for good, whatever
+	// require_tpm says: a renewal without valid evidence (a TPM failure, or
+	// root on the device asking for a file key) would quietly turn it into a
+	// device with an exportable key. The current certificate stays valid.
+	if pinned != nil && !bound {
+		s.log.Warn("renewal refused: TPM bound device without valid TPM evidence", "device", id, "evidence", req.TPM != nil, "require_tpm", requireTPM || s.settings().Enroll.RequireTPM)
 		problem(w, http.StatusForbidden, "this device needs a TPM bound key")
 		return
 	}

@@ -118,8 +118,9 @@ func TestNetworkCertsIssueRevokeCRL(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname, users) VALUES ('d1','s',now(),'pc1.evil.example','[{"username":"bob","email":"bob@example.com"}]')`); err != nil {
 		t.Fatal(err)
 	}
+	confirm := false
 	issue := func() *httptest.ResponseRecorder {
-		body, _ := json.Marshal(api.RenewRequest{CSR: testCSR(t)})
+		body, _ := json.Marshal(api.RenewRequest{CSR: testCSR(t), Confirm: confirm})
 		r := httptest.NewRequest("POST", "/api/v1/network-cert", bytes.NewReader(body))
 		r = r.WithContext(context.WithValue(r.Context(), deviceKey, "d1"))
 		w := httptest.NewRecorder()
@@ -183,13 +184,34 @@ func TestNetworkCertsIssueRevokeCRL(t *testing.T) {
 	if crl := crlOf(t); len(crl.RevokedCertificateEntries) != 1 || crl.RevokedCertificateEntries[0].SerialNumber.Cmp(cert.SerialNumber) == 0 {
 		t.Fatalf("superseded certificate not revoked: %+v", crl.RevokedCertificateEntries)
 	}
+	// a confirming agent: the old certificate stays valid until a check in
+	// reports the new serial, and an unknown serial revokes nothing
+	confirm = true
+	next := issued()
+	checkin := func(serial string) {
+		t.Helper()
+		tx, _ := db.Begin(ctx)
+		if err := confirmNetworkCert(ctx, tx, "d1", serial); err != nil {
+			t.Fatal(err)
+		}
+		tx.Commit(ctx)
+	}
+	checkin("abcdef")
+	if crl := crlOf(t); len(crl.RevokedCertificateEntries) != 1 {
+		t.Fatalf("revoked before the agent stored the new certificate: %+v", crl.RevokedCertificateEntries)
+	}
+	checkin(next.SerialNumber.Text(16))
+	if crl := crlOf(t); len(crl.RevokedCertificateEntries) != 2 || !slices.ContainsFunc(crl.RevokedCertificateEntries, func(e x509.RevocationListEntry) bool { return e.SerialNumber.Cmp(cert.SerialNumber) == 0 }) {
+		t.Fatalf("confirmed certificate did not supersede the old one: %+v", crl.RevokedCertificateEntries)
+	}
+	cert = next
 	tx, _ := db.Begin(ctx)
 	if err := revokeNetworkCerts(ctx, tx, "d1", "retired"); err != nil {
 		t.Fatal(err)
 	}
 	tx.Commit(ctx)
 	crl := crlOf(t)
-	if len(crl.RevokedCertificateEntries) != 2 || !slices.ContainsFunc(crl.RevokedCertificateEntries, func(e x509.RevocationListEntry) bool { return e.SerialNumber.Cmp(cert.SerialNumber) == 0 }) {
+	if len(crl.RevokedCertificateEntries) != 3 || !slices.ContainsFunc(crl.RevokedCertificateEntries, func(e x509.RevocationListEntry) bool { return e.SerialNumber.Cmp(cert.SerialNumber) == 0 }) {
 		t.Fatalf("revoked certificate missing from the CRL: %+v", crl.RevokedCertificateEntries)
 	}
 	// the RADIUS fetch: bearer token only after it was created
@@ -209,7 +231,7 @@ func TestNetworkCertsIssueRevokeCRL(t *testing.T) {
 	}
 	// the list the network API shows
 	certs, err := s.networkCerts(ctx, "")
-	if err != nil || len(certs) != 2 || certs[0].State() != "revoked" || certs[0].Hostname != "pc1.evil.example" {
+	if err != nil || len(certs) != 3 || certs[0].State() != "revoked" || certs[0].Hostname != "pc1.evil.example" {
 		t.Fatalf("list: %v %+v", err, certs)
 	}
 }

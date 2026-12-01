@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -40,6 +41,8 @@ type host struct {
 	aptStale atomic.Bool  // new sources: the next install refreshes the lists (set without pkgMu)
 	aptWarn  atomic.Value // string: apt-get update failed for one repository only (aptEnterpriseOnly)
 	trusted  sync.Map     // key file path -> SHA-256 of the content rpm imported (trustKeys)
+
+	flatpakWarn atomic.Value // string: Flatpak remotes whose pending updates could not be read
 
 	aptUpdated time.Time
 	archSynced time.Time // last pacman -Syu (installLocked, upgrade)
@@ -81,13 +84,19 @@ type pendingCache struct {
 
 func detectHost() (*host, error) {
 	osr := parseOSRelease(readFile("/etc/os-release"))
-	h := &host{ID: osr["ID"], Version: osr["VERSION_ID"], Name: osr["PRETTY_NAME"], Like: osr["ID_LIKE"],
+	h := &host{ID: osr["ID"], Version: osVersion(osr, readFile("/etc/lsb-release")), Name: osr["PRETTY_NAME"], Like: osr["ID_LIKE"],
 		BaseCodename: firstNonEmpty(osr["UBUNTU_CODENAME"], osr["DEBIAN_CODENAME"])}
 	h.family = familyOf(osr)
 	if h.family == "" {
 		return nil, fmt.Errorf("unsupported distribution %q", h.ID)
 	}
 	return h, nil
+}
+
+// osVersion is VERSION_ID; rolling distributions (Manjaro, Arch) have
+// none, then the release in lsb-release, then BUILD_ID.
+func osVersion(osr map[string]string, lsb string) string {
+	return firstNonEmpty(osr["VERSION_ID"], parseOSRelease(lsb)["DISTRIB_RELEASE"], osr["BUILD_ID"])
 }
 
 // familyOf maps os-release to the package family: debian (apt), fedora
@@ -151,10 +160,21 @@ const pacmanLock = "/var/lib/pacman/db.lck"
 // timeout the command's process group gets SIGTERM, SIGKILL only after
 // killGrace.
 func run(timeout time.Duration, name string, args ...string) (string, error) {
+	return runAs(nil, nil, timeout, name, args...)
+}
+
+// runAs is run with another identity (cred, nil keeps root) and extra
+// environment variables. Unlike runuser it opens no PAM session.
+func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name string, args ...string) (string, error) {
+	realDB := name == "pacman" && !slices.Contains(args, "--dbpath")
+	if realDB && len(args) > 0 && len(args[0]) > 1 && args[0][0] == '-' && strings.ContainsRune("SUR", rune(args[0][1])) {
+		// pacman fails at once on a held lock, unlike apt with DPkg::Lock::Timeout
+		waitPacmanLock(pacmanLock, 15*time.Minute, func() bool { return pacmanLockHolder("/proc") })
+	}
 	cmd := exec.CommandContext(context.Background(), name, args...) // the timeout is the timer below: SIGTERM first
 	// libzypp waits for its lock like apt's DPkg::Lock::Timeout instead of failing at once
-	cmd.Env = append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "ZYPP_LOCK_TIMEOUT=300")
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true} // the timeout reaches dpkg and other children too
+	cmd.Env = append(append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", "ZYPP_LOCK_TIMEOUT=300"), env...)
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true, Credential: cred} // the timeout reaches dpkg and other children too
 	// a background child (a script starting a daemon) keeps the output pipe
 	// open; without a bound, Wait would wait for it forever
 	cmd.WaitDelay = 5 * time.Second
@@ -191,7 +211,7 @@ func run(timeout time.Duration, name string, args ...string) (string, error) {
 		err = nil // exited fine; a background child it started keeps the output open
 	}
 	if timedOut {
-		if name == "pacman" {
+		if realDB {
 			_ = os.Remove(pacmanLock) // the pacman holding it is gone
 		}
 		err = fmt.Errorf("timed out after %v: %w", timeout, err)
@@ -200,6 +220,98 @@ func run(timeout time.Duration, name string, args ...string) (string, error) {
 		return out, fmt.Errorf("%s %s: %w: %s", name, strings.Join(args, " "), err, lastLines(out, 5))
 	}
 	return out, nil
+}
+
+// pacmanLog is pacman's transaction log.
+const pacmanLog = "/var/log/pacman.log"
+
+// syncedAfterUpgrade reports whether a sync database changed after the
+// last full upgrade pacman.log records ("starting full system upgrade",
+// pacman and pamac alike). Without such a line it reports false: the
+// install keeps its old path.
+// ponytail: pacman sets a database's mtime to the mirror's Last-Modified,
+// so a database a lagging mirror published before the last upgrade but
+// served after it is missed; ctime would catch it but is not portable here.
+func syncedAfterUpgrade(syncDir, logFile string) bool {
+	last := lastFullUpgrade(tailFile(logFile, 1<<20))
+	if last.IsZero() {
+		return false
+	}
+	dbs, _ := filepath.Glob(filepath.Join(syncDir, "*.db"))
+	for _, db := range dbs {
+		if fi, err := os.Stat(db); err == nil && fi.ModTime().After(last) {
+			return true
+		}
+	}
+	return false
+}
+
+// lastFullUpgrade finds the time of the last "starting full system
+// upgrade" in pacman.log: "[2026-12-01T06:49:00+0100] [PACMAN] …", or the
+// older "[2026-12-01 06:49] …" in local time.
+func lastFullUpgrade(log string) time.Time {
+	lines := strings.Split(log, "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := lines[i]
+		if !strings.Contains(l, "starting full system upgrade") || !strings.HasPrefix(l, "[") {
+			continue
+		}
+		ts, _, _ := strings.Cut(l[1:], "]")
+		if t, err := time.Parse("2006-01-02T15:04:05-0700", ts); err == nil {
+			return t
+		}
+		if t, err := time.ParseInLocation("2006-01-02 15:04", ts, time.Local); err == nil {
+			return t
+		}
+	}
+	return time.Time{}
+}
+
+// tailFile reads at most the last n bytes of a file.
+func tailFile(path string, n int64) string {
+	f, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer func() { _ = f.Close() }()
+	if fi, err := f.Stat(); err == nil && fi.Size() > n {
+		_, _ = f.Seek(-n, io.SeekEnd)
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, n))
+	return string(b)
+}
+
+// pacmanLockSleep is the poll interval of waitPacmanLock.
+var pacmanLockSleep = 10 * time.Second
+
+// waitPacmanLock waits up to max while a living process holds pacman's
+// database lock (pamac, yay, a user's pacman). A lock without a holder is
+// left from a crash and removed, it would block every run until someone
+// deletes it by hand.
+func waitPacmanLock(lock string, max time.Duration, held func() bool) {
+	deadline := time.Now().Add(max)
+	for exists(lock) {
+		if !held() {
+			_ = os.Remove(lock)
+			return
+		}
+		if time.Now().After(deadline) {
+			return // pacman reports the lock
+		}
+		time.Sleep(pacmanLockSleep)
+	}
+}
+
+// pacmanLockHolder reports whether a process that takes pacman's lock runs.
+func pacmanLockHolder(proc string) bool {
+	comms, _ := filepath.Glob(filepath.Join(proc, "[0-9]*", "comm"))
+	for _, c := range comms {
+		switch readTrim(c) {
+		case "pacman", "pamac", "pamac-daemon", "pamac-manager", "yay", "paru", "packagekitd", "makepkg":
+			return true
+		}
+	}
+	return false
 }
 
 // repairDpkg finishes a dpkg run that was interrupted (killed, power
@@ -322,7 +434,8 @@ func (h *host) nativePackages() ([]api.Package, error) {
 	case "arch":
 		pkgs, err := parsePacmanQ(run(time.Minute, "pacman", "-Q"))
 		for i := range pkgs { // the security tracker lists pkgbase for split packages
-			pkgs[i].Source = sourceName(pkgs[i].Name, pacmanBase(readFile(filepath.Join(pacmanLocal, pkgs[i].Name+"-"+pkgs[i].Version, "desc"))))
+			desc := readFile(filepath.Join(pacmanLocal, pkgs[i].Name+"-"+pkgs[i].Version, "desc"))
+			pkgs[i].Source, pkgs[i].Arch = sourceName(pkgs[i].Name, pacmanBase(desc)), pacmanField(desc, "ARCH")
 		}
 		return pkgs, err
 	case "alpine":
@@ -461,7 +574,15 @@ func (h *host) installLocked(pkgs ...string) error {
 		// from the databases of the last update run: no full upgrade outside
 		// the update rules. Only when they are too old for these packages (a
 		// mirror dropped the versions they list, a new name), at most daily,
-		// the full upgrade Arch requires with every database sync
+		// the full upgrade Arch requires with every database sync. Databases
+		// another tool synced after the last full upgrade (pamac's background
+		// refresh, a user's pacman -Sy) would make -S a partial upgrade:
+		// then the full upgrade right away.
+		if syncedAfterUpgrade(pacmanSync, pacmanLog) {
+			h.archSynced = time.Now()
+			_, err = run(2*time.Hour, "pacman", append([]string{"-Syu", "--noconfirm", "--needed", "--"}, pkgs...)...)
+			break
+		}
 		_, err = run(30*time.Minute, "pacman", append([]string{"-S", "--noconfirm", "--needed", "--"}, pkgs...)...)
 		if err != nil && time.Since(h.archSynced) > 24*time.Hour {
 			h.archSynced = time.Now()
@@ -676,12 +797,23 @@ func (h *host) upgrade(securityOnly bool) (string, error) {
 	return run(2*time.Hour, "dnf", args...)
 }
 
-// flatpakUpgrade updates system wide Flatpak apps and runtimes.
+// flatpakUpgrade updates the Flatpak apps and runtimes of the system
+// installation and of every user installation. A failing user installation
+// does not stop the others; its error is returned with theirs.
 func flatpakUpgrade() (string, error) {
 	if !hasCmd("flatpak") {
 		return "", nil
 	}
-	return run(time.Hour, "flatpak", "update", "-y", "--noninteractive", "--system")
+	out, err := run(time.Hour, "flatpak", "update", "-y", "--noninteractive", "--system")
+	accts, _ := nssAccounts()
+	for _, u := range flatpakUsers(accts, false) {
+		uo, uerr := flatpakCmd(&u, time.Hour, "update", "-y", "--noninteractive")
+		out += uo
+		if uerr != nil {
+			err = errors.Join(err, fmt.Errorf("%s: %w", u.Name, uerr))
+		}
+	}
+	return out, err
 }
 
 func (h *host) rebootRequired() bool {
@@ -813,10 +945,16 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 			}
 		}
 	}
+	inv.CPUCores, inv.CPUThreads = cpuCounts(readFile("/proc/cpuinfo"))
+	inv.BIOSVendor, inv.BIOSVersion = cleanDMI(readTrim("/sys/class/dmi/id/bios_vendor")), cleanDMI(readTrim("/sys/class/dmi/id/bios_version"))
 	for _, line := range strings.Split(readFile("/proc/meminfo"), "\n") {
-		if f := strings.Fields(line); len(f) >= 2 && f[0] == "MemTotal:" {
+		if f := strings.Fields(line); len(f) >= 2 && (f[0] == "MemTotal:" || f[0] == "SwapTotal:") {
 			kb, _ := strconv.ParseUint(f[1], 10, 64)
-			inv.MemoryMB = kb / 1024
+			if f[0] == "MemTotal:" {
+				inv.MemoryMB = kb / 1024
+			} else {
+				inv.SwapMB = kb / 1024
+			}
 		}
 	}
 	var st syscall.Statfs_t
@@ -856,6 +994,32 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 	}
 	enrichFromOsquery(&inv)
 	return inv
+}
+
+// cpuCounts reads physical cores and logical CPUs from /proc/cpuinfo: a
+// core is a distinct (physical id, core id) pair. Kernels without core ids
+// (most ARM) count each processor as a core.
+func cpuCounts(cpuinfo string) (cores, threads int) {
+	seen := map[string]bool{}
+	phys := ""
+	for _, line := range strings.Split(cpuinfo, "\n") {
+		k, v, ok := strings.Cut(line, ":")
+		if !ok {
+			continue
+		}
+		switch strings.TrimSpace(k) {
+		case "processor":
+			threads++
+		case "physical id":
+			phys = strings.TrimSpace(v)
+		case "core id":
+			seen[phys+"/"+strings.TrimSpace(v)] = true
+		}
+	}
+	if len(seen) == 0 {
+		return threads, threads
+	}
+	return len(seen), threads
 }
 
 // commandWithStdin runs a command with input on stdin (secrets never go into argv).
@@ -934,8 +1098,11 @@ func parseApkInfo(out string, err error) ([]api.Package, error) {
 const pacmanLocal = "/var/lib/pacman/local"
 
 // pacmanBase reads %BASE% of a local database desc file.
-func pacmanBase(desc string) string {
-	_, rest, ok := strings.Cut(desc, "%BASE%\n")
+func pacmanBase(desc string) string { return pacmanField(desc, "BASE") }
+
+// pacmanField is the first value of a %NAME% section of a local desc file.
+func pacmanField(desc, name string) string {
+	_, rest, ok := strings.Cut(desc, "%"+name+"%\n")
 	if !ok {
 		return ""
 	}

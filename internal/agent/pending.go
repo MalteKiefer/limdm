@@ -5,8 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"os/exec"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -72,21 +74,30 @@ func (h *host) markRolling(list []api.PendingUpdate) {
 }
 
 func (h *host) fetchPending() ([]api.PendingUpdate, error) {
+	list, err := h.osPending()
+	if pkgs, _, perr := h.installedPackages(); perr == nil {
+		installed := make(map[string]string, len(pkgs))
+		for _, p := range pkgs {
+			installed[p.Name] = p.Version
+		}
+		for i := range list {
+			if list[i].Current == "" && !list[i].Patch {
+				list[i].Current = installed[list[i].Name]
+			}
+		}
+	}
+	h.markRolling(list)
+	// Flatpak updates are their own source: an OS error must not hide them
+	return append(list, h.flatpakPending()...), err
+}
+
+// osPending lists the pending updates of the distribution's package manager.
+func (h *host) osPending() ([]api.PendingUpdate, error) {
 	var list []api.PendingUpdate
 	var err error
 	switch h.family {
 	case "arch":
-		// checkupdates (pacman-contrib) uses its own database copy; pacman -Sy would
-		// leave the system in a partial upgrade state
-		if !hasCmd("checkupdates") {
-			return nil, errors.New("checkupdates (pacman-contrib) missing")
-		}
-		out, cerr := run(10*time.Minute, "checkupdates")
-		var ee *exec.ExitError
-		if cerr != nil && (!errors.As(cerr, &ee) || ee.ExitCode() != 2) { // 2: nothing to update
-			return nil, cerr
-		}
-		list = parseCheckupdates(out)
+		list, err = archPending()
 	case "alpine":
 		if _, err = run(10*time.Minute, "apk", "update", "-q"); err != nil {
 			return nil, err
@@ -123,22 +134,53 @@ func (h *host) fetchPending() ([]api.PendingUpdate, error) {
 	default:
 		list, err = h.dnfPending()
 	}
-	if pkgs, _, perr := h.installedPackages(); perr == nil {
-		installed := make(map[string]string, len(pkgs))
-		for _, p := range pkgs {
-			installed[p.Name] = p.Version
-		}
-		for i := range list {
-			if list[i].Current == "" && !list[i].Patch {
-				list[i].Current = installed[list[i].Name]
-			}
-		}
-	}
-	h.markRolling(list)
+	return list, err
+}
+
+// pacmanSync is pacman's sync database directory.
+const pacmanSync = "/var/lib/pacman/sync"
+
+// archPending lists pacman updates against a private copy of the sync
+// databases, like checkupdates without its fakeroot dependency and its
+// predictable /tmp path: a pacman -Sy on the real databases would leave a
+// partial upgrade behind. The copy lives in a fresh 0700 directory under
+// the agent's state directory, so no local user can plant links in it.
+func archPending() ([]api.PendingUpdate, error) {
+	dir, err := os.MkdirTemp(stateDir, "pacman-db-")
 	if err != nil {
-		return list, err
+		return nil, err
 	}
-	return append(list, flatpakPending()...), nil
+	defer func() { _ = os.RemoveAll(dir) }() // removes the local link, not its target
+	if err := os.Symlink(pacmanLocal, filepath.Join(dir, "local")); err != nil {
+		return nil, err
+	}
+	// start from the current databases: pacman downloads only what changed
+	if err := os.Mkdir(filepath.Join(dir, "sync"), 0o700); err != nil {
+		return nil, err
+	}
+	dbs, _ := filepath.Glob(filepath.Join(pacmanSync, "*.db"))
+	for _, db := range dbs {
+		fi, serr := os.Stat(db)
+		b, rerr := os.ReadFile(db)
+		if serr != nil || rerr != nil {
+			continue
+		}
+		to := filepath.Join(dir, "sync", filepath.Base(db))
+		if os.WriteFile(to, b, 0o600) == nil { //nolint:gosec // a file name of pacman's sync directory in our private copy
+			_ = os.Chtimes(to, fi.ModTime(), fi.ModTime())
+		}
+	}
+	if _, err := run(10*time.Minute, "pacman", "-Sy", "--dbpath", dir, "--logfile", "/dev/null"); err != nil {
+		return nil, err
+	}
+	out, err := run(5*time.Minute, "pacman", "-Qu", "--dbpath", dir)
+	if exitCode(err) == 1 && strings.TrimSpace(out) == "" { // 1 without output: nothing to update
+		err = nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return parseCheckupdates(out), nil
 }
 
 // aptDistroOrigins are the apt origins of the distributions themselves;
@@ -313,7 +355,8 @@ func severityRank(s string) int {
 	return 0
 }
 
-// parseCheckupdates reads "name current -> candidate".
+// parseCheckupdates reads pacman -Qu: "name current -> candidate"; held
+// packages carry a fifth field "[ignored]" and are left out.
 func parseCheckupdates(out string) []api.PendingUpdate {
 	var list []api.PendingUpdate
 	for _, line := range strings.Split(out, "\n") {
@@ -340,21 +383,56 @@ func parseApkVersion(out string) []api.PendingUpdate {
 	return list
 }
 
-// flatpakPending lists updates of system wide Flatpaks; the remote's
-// summary is all it fetches.
-func flatpakPending() []api.PendingUpdate {
+// flatpakPending lists updates of the system installation and of every
+// user installation; the remotes' summaries are all it fetches. Each remote
+// is asked on its own: one broken remote (a failed remote-add, an expired
+// key) must not hide the updates of the others. Failures become the
+// pending warning instead of an empty list.
+func (h *host) flatpakPending() []api.PendingUpdate {
 	if !hasCmd("flatpak") {
+		h.flatpakWarn.Store("")
 		return nil
 	}
-	out, err := run(5*time.Minute, "flatpak", "remote-ls", "--updates", "--system", "--columns=application,version,origin")
-	if err != nil {
-		return nil
+	accts, _ := nssAccounts()
+	installs := []*api.Account{nil}
+	for _, u := range flatpakUsers(accts, false) {
+		installs = append(installs, &u)
 	}
 	var list []api.PendingUpdate
-	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
-		if f := flatpakColumns(line, 3); f[0] != "" && f[0] != "Application ID" {
-			list = append(list, api.PendingUpdate{Name: f[0], Candidate: f[1], Origin: f[2], Source: api.SourceFlatpak})
+	var warns []string
+	for _, inst := range installs {
+		out, err := flatpakCmd(inst, time.Minute, "remotes", "--columns=name") // enabled remotes only
+		if err != nil {
+			warns = append(warns, fmt.Sprintf("flatpak (%s): %v", installName(inst), err))
+			continue
 		}
+		for _, r := range parseFlatpakRemotes(out, "") {
+			out, err := flatpakCmd(inst, 5*time.Minute, "remote-ls", "--updates", "--columns=application,version,origin", r.Name)
+			if err != nil {
+				warns = append(warns, fmt.Sprintf("flatpak remote %s (%s): %s", r.Name, installName(inst), lastLines(out, 1)))
+				continue
+			}
+			list = append(list, parseFlatpakPending(out, inst)...)
+		}
+	}
+	h.flatpakWarn.Store(strings.Join(warns, "; "))
+	return list
+}
+
+// parseFlatpakPending reads remote-ls --updates; updates of a user
+// installation name the user next to the remote.
+func parseFlatpakPending(out string, inst *api.Account) []api.PendingUpdate {
+	var list []api.PendingUpdate
+	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
+		f := flatpakColumns(line, 3)
+		if f[0] == "" || f[0] == "Application ID" {
+			continue
+		}
+		origin := f[2]
+		if inst != nil {
+			origin += " (" + inst.Name + ")"
+		}
+		list = append(list, api.PendingUpdate{Name: f[0], Candidate: f[1], Origin: origin, Source: api.SourceFlatpak})
 	}
 	return list
 }

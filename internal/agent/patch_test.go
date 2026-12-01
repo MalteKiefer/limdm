@@ -58,6 +58,10 @@ func TestRunDue(t *testing.T) {
 		"failed, retry":      {ringed, api.UpdateRun{At: yesterday, Wave: 3, Result: "failed"}, open, true},
 		"failed, same day":   {ringed, api.UpdateRun{At: hourAgo, Wave: 3, Result: "failed"}, open, false},
 		"ring without waves": {ringed, api.UpdateRun{}, &api.UpdateGate{Open: true}, false},
+		"locked, retry":      {plain, api.UpdateRun{At: now.Add(-2 * time.Hour), Result: "failed", Detail: "error: failed to init transaction (unable to lock database)"}, nil, true},
+		"locked, just now":   {plain, api.UpdateRun{At: hourAgo, Result: "failed", Detail: "unable to lock database"}, nil, false},
+		"locked, ringed":     {ringed, api.UpdateRun{At: now.Add(-2 * time.Hour), Wave: 3, Result: "failed", Detail: "E: Could not get lock /var/lib/dpkg/lock-frontend"}, open, true},
+		"other failure":      {plain, api.UpdateRun{At: now.Add(-2 * time.Hour), Result: "failed", Detail: "error: target not found"}, nil, false},
 	} {
 		if got, _ := runDue(c.r, c.last, c.g, now); got != c.want {
 			t.Errorf("%s: %v", name, got)
@@ -83,7 +87,7 @@ func TestUpdateOutcome(t *testing.T) {
 	if !matchRepo(nil, "x") || !matchRepo([]string{"google-*"}, "google-chrome") || matchRepo([]string{"Docker"}, "docker") {
 		t.Fatal("matchRepo")
 	}
-	if l := parseCheckupdates("linux 6.12.1-1 -> 6.12.2-1\n"); len(l) != 1 || l[0].Candidate != "6.12.2-1" {
+	if l := parseCheckupdates("linux 6.12.1-1 -> 6.12.2-1\nfoo 1-1 -> 2-1 [ignored]\n"); len(l) != 1 || l[0].Candidate != "6.12.2-1" {
 		t.Fatal(l)
 	}
 	if l := parseApkVersion("Installed:                                Available:\nmusl-1.2.5-r8                           < 1.2.5-r9\n"); len(l) != 1 || l[0].Name != "musl" || l[0].Current != "1.2.5-r8" {

@@ -72,7 +72,7 @@ for (const [i, [locale, want]] of Object.entries(expected).entries()) {
         return b.textContent ?? ''
       })
       // a key as a whole word (check IDs such as updates.security_age are data, not keys)
-      expect(keys.filter((k) => text.includes(k) && new RegExp(`(^|[^\\w.-])${k.replace(/\./g, '\\.')}($|[^\\w.-])`).test(text)), `raw keys on ${p}`).toEqual([])
+      expect(keys.filter((k) => text.includes(k) && new RegExp(`(^|[^\\w.-])${k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}($|[^\\w.-])`).test(text)), `raw keys on ${p}`).toEqual([])
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       expect(wide, `horizontal overflow on ${p}`).toBeLessThanOrEqual(1)
       if (p.endsWith('tab=activity')) await expect(page.getByText(want.event)).toBeVisible()

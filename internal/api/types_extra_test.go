@@ -28,6 +28,7 @@ func caPEM(t *testing.T, isCA bool) string {
 func TestExtraTypesValidate(t *testing.T) {
 	ca, _ := json.Marshal(caPEM(t, true))
 	leaf, _ := json.Marshal(caPEM(t, false))
+	bundle, _ := json.Marshal(caPEM(t, true) + caPEM(t, true))
 	good := map[string]string{
 		TypeRepositories:  `{"repositories":[{"name":"vendor","family":"debian","url":"https://r.example/apt","suites":"stable","components":"main","key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----"}]}`,
 		TypeCertificates:  `{"certificates":[{"name":"corp-root","pem":` + string(ca) + `}]}`,
@@ -54,6 +55,7 @@ func TestExtraTypesValidate(t *testing.T) {
 		"placeholder key":       `{"repositories":[{"name":"vendor","family":"debian","url":"https://r/apt","suites":"s","key":"-----BEGIN PGP PUBLIC KEY BLOCK----- paste the signing key, or set key_file"}]}`,
 		"http repository":       `{"repositories":[{"name":"vendor","family":"debian","url":"http://r/apt","suites":"s","key":"-----BEGIN PGP PUBLIC KEY BLOCK-----"}]}`,
 		"leaf certificate":      `{"certificates":[{"name":"leaf","pem":` + string(leaf) + `}]}`,
+		"certificate bundle":    `{"certificates":[{"name":"two","pem":` + string(bundle) + `}]}`,
 		"sysctl injection":      `{"settings":{"vm.swappiness":"10\nkernel.modules_disabled = 1"}}`,
 		"weakening ssh option":  `{"options":{"PermitRootLogin":"yes"}}`,
 		"ssh value injection":   `{"options":{"Banner":"/etc/issue\nPermitRootLogin yes"}}`,
@@ -69,7 +71,7 @@ func TestExtraTypesValidate(t *testing.T) {
 		"packages both":         `{"install":["nano"],"remove":["nano"]}`,
 		"empty window":          `{"mode":"security","window":"00:00-00:00"}`,
 	}
-	types := map[string]string{"unsigned repository": TypeRepositories, "http repository": TypeRepositories, "leaf certificate": TypeCertificates,
+	types := map[string]string{"unsigned repository": TypeRepositories, "http repository": TypeRepositories, "leaf certificate": TypeCertificates, "certificate bundle": TypeCertificates,
 		"sysctl injection": TypeSysctl, "weakening ssh option": TypeSSH, "ssh value injection": TypeSSH, "dns hostname": TypeDNS,
 		"proxy quote injection": TypeProxy, "proxy command subst": TypeProxy, "proxy credentials": TypeProxy, "sysctl core pattern": TypeSysctl, "no_proxy backtick": TypeProxy, "flatpak option": TypeFlatpak, "script interval": TypeScripts,
 		"flatpak both": TypeFlatpak, "packages both": TypePackages, "empty window": TypeUpdates}

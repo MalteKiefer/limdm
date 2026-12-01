@@ -619,8 +619,14 @@ function Config({ d }: { d: DeviceDetail }) {
               </thead>
               <tbody>
                 {certs.map((c) => (
-                  <tr key={c.sha256} className="border-t border-line">
-                    <td className="py-1.5 pr-3">{c.name}</td>
+                  <tr key={c.name + c.sha256} className="border-t border-line">
+                    <td className="py-1.5 pr-3">
+                      <span className="inline-flex flex-wrap items-center gap-2">
+                        {c.name}
+                        {c.status === 'missing' && <Badge tone="bad">{t('devices.cfg.certMissing')}</Badge>}
+                        {c.status === 'unmanaged' && <Badge tone="warn">{t('devices.cfg.certLocal')}</Badge>}
+                      </span>
+                    </td>
                     <td className="py-1.5 pr-3 font-mono text-meta">{c.subject}</td>
                     <td className="py-1.5 pr-3 whitespace-nowrap">{dateTime(c.not_after)}</td>
                     <td className="py-1.5 font-mono text-meta" title={c.sha256}>

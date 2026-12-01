@@ -2,15 +2,20 @@ package agent
 
 import (
 	"fmt"
+	"io"
+	"os"
 	"regexp"
 	"strings"
 	"time"
 )
 
-// maxDiagnostics bounds a diagnostics bundle; each section keeps its newest lines.
+// maxDiagnostics bounds a diagnostics bundle; each section keeps its newest
+// lines. The section limits add up to less than the bundle limit, so no
+// section is cut away by the final bound.
 const (
 	maxDiagnostics = 512 << 10
-	maxSection     = 240 << 10
+	maxSection     = 190 << 10
+	maxFileSection = 16 << 10
 )
 
 var (
@@ -23,6 +28,11 @@ var (
 	queryToken   = regexp.MustCompile(`(?i)([?&](?:key|sig|signature|auth|code|state|access_token|id_token|x-amz-signature|x-amz-credential|x-goog-signature)=)[^&\s"'#]+`)
 	knownToken   = regexp.MustCompile(`\b(?:eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]*|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{20,})`)
 	recoveryKey  = regexp.MustCompile(`\b[0-9A-Za-z]{4,8}(-[0-9A-Za-z]{4,8}){5,}\b`) // LiMDM and BitLocker style recovery keys
+	// secrets passed as separate command line arguments, as sudo and
+	// auditd log the command: --password X, mysql -pX, curl -u user:pass
+	cliSecret = regexp.MustCompile(`(?i)(\s--?(?:password|passwd|passphrase|pass|token|secret|api-?key|client-secret)\s+)("[^"]*"|'[^']*'|[^\s"';]+)`)
+	mysqlPass = regexp.MustCompile(`(\b(?:mysql|mysqldump|mysqladmin|mariadb[\w-]*)\b[^\n;]*?\s-p)([^\s;]+)`)
+	userPass  = regexp.MustCompile(`(\s(?:-u|--user)(?:\s+|=)[^\s:;]+:)([^\s;]+)`)
 
 	// authFailure marks lines of failed logins. Their user fields hold what
 	// was typed as the user name, often a password typed one field early.
@@ -31,11 +41,18 @@ var (
 )
 
 // redact masks what may be a credential in log text: private keys,
-// key=value pairs with secret names, authorization headers, tokens in URLs
-// and well known token formats, recovery keys, and the user fields of failed
-// logins (pam_unix, sshd, login, sudo).
-func redact(s string) string {
+// key=value pairs with secret names, secrets on command lines,
+// authorization headers, tokens in URLs and well known token formats,
+// recovery keys, and the user fields of failed logins (pam_unix, sshd,
+// login, sudo).
+func redact(s string) string { return redactAs(s, masked) }
+
+// redactAs is redact with masked as the replacement text.
+func redactAs(s, masked string) string {
 	s = pemPrivate.ReplaceAllString(s, "[private key removed]")
+	s = cliSecret.ReplaceAllString(s, "${1}"+masked)
+	s = mysqlPass.ReplaceAllString(s, "${1}"+masked)
+	s = userPass.ReplaceAllString(s, "${1}"+masked)
 	s = secretAssign.ReplaceAllString(s, "${1}"+masked)
 	s = authHeader.ReplaceAllString(s, "${1}"+masked)
 	s = authScheme.ReplaceAllString(s, "${1}"+masked)
@@ -70,18 +87,52 @@ func tail(s string, n int) string {
 func (a *Agent) collectDiagnostics() string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "LiMDM diagnostics\nagent %s, %s, collected %s\n", Version, a.host.Name, time.Now().UTC().Format(time.RFC3339))
+	journal := func(args ...string) []string {
+		return append([]string{"journalctl"}, append(args, "-o", "short-iso", "--no-pager", "-q")...)
+	}
 	for _, sec := range []struct {
 		title string
-		args  []string
+		argv  []string
+		max   int
 	}{
-		{"agent journal (limdm-agent, limdm-watchdog, last 2000 lines)", []string{"-u", agentUnit, "-u", "limdm-watchdog.service", "-n", "2000"}},
-		{"system warnings and errors (this boot, last 1000 lines)", []string{"-b", "-p", "warning", "-n", "1000"}},
+		{"agent journal (limdm-agent, limdm-watchdog, last 2000 lines)", journal("-u", agentUnit, "-u", "limdm-watchdog.service", "-n", "2000"), maxSection},
+		{"system warnings and errors (this boot, last 1000 lines)", journal("-b", "-p", "warning", "-n", "1000"), 120 << 10},
+		{"system errors (previous boot, last 300 lines)", journal("-b", "-1", "-p", "err", "-n", "300"), 40 << 10},
+		{"failed units", []string{"systemctl", "--failed", "--no-pager", "--plain"}, 8 << 10},
+		{"disk space", []string{"df", "-h"}, 16 << 10},
 	} {
-		out, err := run(time.Minute, "journalctl", append(sec.args, "-o", "short-iso", "--no-pager", "-q")...)
+		if !hasCmd(sec.argv[0]) {
+			continue // no systemctl and journalctl on Alpine (OpenRC)
+		}
+		out, err := run(time.Minute, sec.argv[0], sec.argv[1:]...)
 		if err != nil {
 			out += "\n" + err.Error()
 		}
-		fmt.Fprintf(&b, "\n===== %s =====\n%s\n", sec.title, tail(redact(out), maxSection))
+		fmt.Fprintf(&b, "\n===== %s =====\n%s\n", sec.title, tail(redact(out), sec.max))
+	}
+	// the package manager's own log; and the log shipping state (cursors,
+	// daily volume, dropped lines)
+	for _, f := range []string{"/var/log/pacman.log", "/var/log/dpkg.log", "/var/log/apt/history.log", "/var/log/dnf5.log", "/var/log/dnf.log",
+		"/var/log/zypp/history", "/var/log/apk.log", logDir + "/state.json"} {
+		if s := readTail(f, maxFileSection); s != "" {
+			fmt.Fprintf(&b, "\n===== %s =====\n%s\n", f, redact(s))
+		}
 	}
 	return tail(b.String(), maxDiagnostics)
+}
+
+// readTail is the end of a file (at most n bytes, cut at a line start).
+func readTail(p string, n int64) string {
+	f, err := os.Open(p)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		return ""
+	} else if st.Size() > n {
+		_, _ = f.Seek(st.Size()-n, io.SeekStart)
+	}
+	b, _ := io.ReadAll(io.LimitReader(f, n))
+	return tail(string(b), int(n)-1)
 }

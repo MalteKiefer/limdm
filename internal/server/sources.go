@@ -32,7 +32,9 @@ func (s *Server) sourceTemplate(ctx context.Context, deviceID, file, mode string
 		}
 	}
 	base := filepath.Base(file)
-	if len(entries) == 0 || strings.HasPrefix(base, "limdm-") {
+	// pacman repositories share pacman.conf: switching off the file would
+	// switch off every repository, so they are listed, not templated
+	if len(entries) == 0 || strings.HasPrefix(base, "limdm-") || entries[0].Type == "pacman" {
 		return api.LibraryItem{}, errors.New("unknown or managed source")
 	}
 	type repoT struct {

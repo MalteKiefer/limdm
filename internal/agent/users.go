@@ -389,7 +389,12 @@ func privileged(name string) string {
 	return ""
 }
 
+// sudoersFiles are the files @includedir /etc/sudoers.d reads: sudo skips
+// names that end in ~ or contain a dot.
 func sudoersFiles() []string {
 	m, _ := filepath.Glob("/etc/sudoers.d/*")
-	return m
+	return slices.DeleteFunc(m, func(f string) bool {
+		n := filepath.Base(f)
+		return strings.HasSuffix(n, "~") || strings.Contains(n, ".")
+	})
 }

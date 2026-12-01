@@ -195,6 +195,21 @@ const (
 	grubDebianScript = "/etc/grub.d/01_limdm_password"
 	grubFedoraUser   = "/boot/grub2/user.cfg"
 	grubLinuxScript  = "/etc/grub.d/10_linux"
+	// pacman replaces 10_linux on a grub upgrade and 98-install-grub.hook
+	// regenerates grub.cfg right away; this hook runs before it (hooks run
+	// in file name order) and puts --unrestricted back
+	grubPacmanHook = "/etc/pacman.d/hooks/90-limdm-grub.hook"
+	grubHookBody   = managedHeader + `[Trigger]
+Type = Package
+Operation = Install
+Operation = Upgrade
+Target = grub
+
+[Action]
+Description = Keeping the default GRUB entries bootable without the password (LiMDM)
+When = PostTransaction
+Exec = /usr/bin/sed -i '/^CLASS=/s/--class os"$/--class os --unrestricted"/' ` + grubLinuxScript + `
+`
 )
 
 // applyBootloader turns the editors of systemd-boot, Limine and extlinux off
@@ -256,6 +271,15 @@ func (a *Agent) applyGrub(b *api.Bootloader, editors int) error {
 				return err
 			}
 			changed = true
+		}
+	}
+	if a.host.family == "arch" {
+		hook := ""
+		if b != nil && b.Unrestricted {
+			hook = grubHookBody
+		}
+		if _, err := writeOrRemove(grubPacmanHook, hook, 0o644); err != nil {
+			return err
 		}
 	}
 	if !changed {

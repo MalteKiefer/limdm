@@ -307,6 +307,31 @@ func parseFirewalld(zones, policies, defZone string, managed map[string]bool) ([
 	return rules, pol
 }
 
+// fwRuntime marks firewalld rules that exist only in the runtime
+// configuration (firewall-cmd without --permanent): they filter now and are
+// gone after a reload or reboot.
+const fwRuntime = "runtime"
+
+// firewalldRuntimeOnly are the rules of the runtime configuration that the
+// permanent one lacks. Interfaces in the default zone are left out: that is
+// where NetworkManager puts every connection without a zone of its own.
+func firewalldRuntimeOnly(permanent []api.FirewallInvRule, zones, policies, defZone string, managed map[string]bool) []api.FirewallInvRule {
+	have := map[string]bool{}
+	for _, r := range permanent {
+		have[r.Raw] = true
+	}
+	rt, _ := parseFirewalld(zones, policies, defZone, managed)
+	var out []api.FirewallInvRule
+	for _, r := range rt {
+		if have[r.Raw] || r.Action == "bind" && r.Iface != "" && r.Zone == defZone {
+			continue
+		}
+		r.Chain, r.Comment = fwRuntime, "runtime only, not in the permanent configuration"
+		out = append(out, r)
+	}
+	return out
+}
+
 // parseRichRule reads the fields of a firewalld rich rule.
 func parseRichRule(rule string) api.FirewallInvRule {
 	var r api.FirewallInvRule
@@ -735,7 +760,12 @@ func (a *Agent) collectFirewall() api.FirewallInventory {
 			fail(err)
 		}
 		policies, _ := cmdOut("firewall-cmd", "--permanent", "--list-all-policies") // firewalld 0.9 and newer
-		rules, inv.Policy = parseFirewalld(zones, policies, inv.DefaultZone, firewalldManaged(a.state.FirewallRules, inv.DefaultZone))
+		managed := firewalldManaged(a.state.FirewallRules, inv.DefaultZone)
+		rules, inv.Policy = parseFirewalld(zones, policies, inv.DefaultZone, managed)
+		if rtZones, err := cmdOut("firewall-cmd", "--list-all-zones"); err == nil {
+			rtPolicies, _ := cmdOut("firewall-cmd", "--list-all-policies")
+			rules = append(rules, firewalldRuntimeOnly(rules, rtZones, rtPolicies, inv.DefaultZone, managed)...)
+		}
 		rules = append(rules, extraRules(&inv, func(r api.FirewallInvRule) bool { return strings.HasSuffix(r.Table, " firewalld") })...)
 	case ufwActive:
 		inv.Backend, inv.Active, inv.Policy = "ufw", true, ufwPol
@@ -833,7 +863,11 @@ func removeArgs(r api.FirewallInvRule) (string, []string, error) {
 		if !ok || !strings.HasPrefix(place, "--zone=") && !strings.HasPrefix(place, "--policy=") || !strings.HasPrefix(opt, "--add-") {
 			return "", nil, errors.New("not a firewalld rule text")
 		}
-		return "firewall-cmd", []string{"--permanent", place, "--remove-" + strings.TrimPrefix(opt, "--add-")}, nil
+		args := []string{place, "--remove-" + strings.TrimPrefix(opt, "--add-")}
+		if r.Chain == fwRuntime {
+			return "firewall-cmd", args, nil
+		}
+		return "firewall-cmd", append([]string{"--permanent"}, args...), nil
 	case "nftables":
 		fam, table, ok := strings.Cut(r.Table, " ")
 		if _, err := strconv.Atoi(r.Handle); !ok || err != nil || r.Chain == "" {
@@ -878,7 +912,7 @@ func (a *Agent) enforceFirewallRemove(f api.Firewall) {
 			a.problem(api.TypeFirewall, "firewall: removing %s: %v", r.Match, err)
 			continue
 		}
-		reload = reload || r.Source == "firewalld"
+		reload = reload || r.Source == "firewalld" && r.Chain != fwRuntime
 		removed++
 		a.fwNotes = append(a.fwNotes, "removed: "+r.Match)
 		a.event("firewall rule removed by policy: %s", r.Match)
@@ -920,7 +954,7 @@ func (a *Agent) firewallRemoveRule(payload string) (string, error) {
 		return "", err
 	}
 	out, err := sh(name, args...)
-	if err == nil && r.Source == "firewalld" {
+	if err == nil && r.Source == "firewalld" && r.Chain != fwRuntime {
 		_, err = sh("firewall-cmd", "--reload")
 	}
 	a.sentFwHash = "" // report the new state at the next check in

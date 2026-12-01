@@ -8,3 +8,18 @@ RefuseManualStop=yes
 Type=oneshot
 ExecStart=/usr/lib/limdm/limdm-watchdog.sh
 UMask=0077
+# It only talks to systemd, writes its state and, for a rollback, the
+# binaries in /usr/bin; no network.
+ProtectSystem=strict
+ReadWritePaths=/var/lib/limdm /usr/bin
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallArchitectures=native
+LockPersonality=yes
+RestrictRealtime=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectClock=yes

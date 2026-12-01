@@ -91,7 +91,7 @@ func readJournal(cursor string, units []string, prio int) ([]api.LogLine, string
 	}
 	out, _, err := runLogCmd("journalctl", args, 8<<20)
 	if err != nil {
-		return nil, "", err // a cursor the journal no longer has: restart at the end
+		return nil, "", err // collect restarts at the end when the cursor was rejected
 	}
 	lines, cur := parseJournal(out)
 	if cur == "" {
@@ -101,7 +101,9 @@ func readJournal(cursor string, units []string, prio int) ([]api.LogLine, string
 }
 
 // journalFields are the journal fields kept with a line.
-var journalFields = []string{"SYSLOG_IDENTIFIER", "_PID", "_COMM", "_TRANSPORT", "CONTAINER_NAME"}
+// _UID, _EXE and _SYSTEMD_USER_UNIT are set by journald and tell lines a
+// user forged with logger -t from the lines of the real service.
+var journalFields = []string{"SYSLOG_IDENTIFIER", "_PID", "_COMM", "_TRANSPORT", "CONTAINER_NAME", "_UID", "_EXE", "_SYSTEMD_USER_UNIT"}
 
 // parseJournal reads journalctl -o json output: complete lines only, at
 // most logPassMax, and the cursor of the last one read.
@@ -503,11 +505,53 @@ func readFileFrom(f *os.File, unit string, cur fileCursor, final bool) ([]api.Lo
 		}
 		msg := strings.TrimRight(string(b[:i]), "\r")
 		if msg != "" {
-			lines = append(lines, api.LogLine{Time: now, Source: api.LogSourceFile, Unit: unit, Priority: guessPriority(msg, 6),
+			lines = append(lines, api.LogLine{Time: lineTime(msg, now), Source: api.LogSourceFile, Unit: unit, Priority: guessPriority(msg, 6),
 				Message: strings.ToValidUTF8(msg, "?"), Cursor: fmt.Sprintf("%d:%d", cur.Inode, off)})
 		}
 		off += int64(min(i+1, len(b)))
 		b = b[min(i+1, len(b)):]
 	}
 	return lines, off, nil
+}
+
+// lineTime reads the event time a file line starts with: ISO 8601 with or
+// without zone (dnf, dpkg, zypper, most daemons), pacman's [ISO 8601] or
+// the syslog form "Dec  1 06:08:45" (local time, the year guessed). Lines
+// without one, or with one more than a day ahead, get now, the read time.
+func lineTime(msg string, now time.Time) time.Time {
+	s := strings.TrimPrefix(msg, "[")
+	if len(s) >= 19 && s[4] == '-' && s[7] == '-' && (s[10] == 'T' || s[10] == ' ') {
+		end := 19
+		for end < len(s) && strings.IndexByte("0123456789.:+-Z", s[end]) >= 0 {
+			end++
+		}
+		v := s[:10] + "T" + s[11:end]
+		for _, layout := range []string{time.RFC3339Nano, "2006-01-02T15:04:05.999999999Z0700"} {
+			if t, err := time.Parse(layout, v); err == nil {
+				return plausible(t, now)
+			}
+		}
+		if t, err := time.ParseInLocation("2006-01-02T15:04:05.999999999", v, time.Local); err == nil {
+			return plausible(t, now)
+		}
+		return now
+	}
+	if len(s) >= 15 {
+		if t, err := time.ParseInLocation(time.Stamp, s[:15], time.Local); err == nil {
+			t = time.Date(now.Year(), t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), 0, time.Local)
+			if t.After(now.Add(24 * time.Hour)) { // December lines read in January
+				t = t.AddDate(-1, 0, 0)
+			}
+			return plausible(t, now)
+		}
+	}
+	return now
+}
+
+// plausible keeps a parsed time unless it lies more than a day ahead.
+func plausible(t, now time.Time) time.Time {
+	if t.After(now.Add(24 * time.Hour)) {
+		return now
+	}
+	return t.UTC()
 }

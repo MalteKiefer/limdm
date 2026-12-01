@@ -39,7 +39,9 @@ const (
 func lockMinutes(seconds int) int { return max(1, (seconds+59)/60) }
 
 // dconfLockFiles covers GNOME (also Budgie), Cinnamon and MATE in one
-// database; keys of absent desktops are ignored.
+// database; keys of absent desktops are ignored. Removable media are
+// neither mounted, opened nor run automatically and notifications stay off
+// the lock screen (CIS 1.7.6 to 1.7.9).
 func dconfLockFiles(seconds int) (settings, locks string) {
 	settings = managedHeader + fmt.Sprintf(`[org/gnome/desktop/session]
 idle-delay=uint32 %[1]d
@@ -72,6 +74,14 @@ disable-lock-screen=false
 
 [org/mate/lockdown]
 disable-lock-screen=false
+
+[org/gnome/desktop/media-handling]
+automount=false
+automount-open=false
+autorun-never=true
+
+[org/gnome/desktop/notifications]
+show-in-lock-screen=false
 `, seconds, lockMinutes(seconds))
 	locks = managedHeader + `/org/gnome/desktop/session/idle-delay
 /org/gnome/desktop/screensaver/lock-enabled
@@ -86,6 +96,10 @@ disable-lock-screen=false
 /org/gnome/desktop/lockdown/disable-lock-screen
 /org/cinnamon/desktop/lockdown/disable-lock-screen
 /org/mate/lockdown/disable-lock-screen
+/org/gnome/desktop/media-handling/automount
+/org/gnome/desktop/media-handling/automount-open
+/org/gnome/desktop/media-handling/autorun-never
+/org/gnome/desktop/notifications/show-in-lock-screen
 `
 	return
 }

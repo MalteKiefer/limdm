@@ -22,3 +22,43 @@ func TestTamperPending(t *testing.T) {
 		}
 	}
 }
+
+// A frozen or stopped agent looks active to systemd; overrides of its unit
+// are reported, the drop in of the package removal is not.
+func TestParseAgentRun(t *testing.T) {
+	for _, c := range []struct {
+		name, out string
+		frozen    bool
+		pid       int
+		overrides int
+	}{
+		{"healthy", "FreezerState=running\nMainPID=5622\nFragmentPath=/usr/lib/systemd/system/limdm-agent.service\nDropInPaths=\n", false, 5622, 0},
+		{"frozen", "FreezerState=frozen\nMainPID=12\nFragmentPath=/lib/systemd/system/limdm-agent.service\n", true, 12, 0},
+		{"removal drop in", "FreezerState=running\nMainPID=1\nDropInPaths=/run/systemd/system/limdm-agent.service.d/release.conf\n", false, 1, 0},
+		{"exec override", "DropInPaths=/etc/systemd/system/limdm-agent.service.d/override.conf /run/systemd/system/limdm-agent.service.d/release.conf\n", false, 0, 1},
+		{"replaced unit", "FragmentPath=/etc/systemd/system/limdm-agent.service\n", false, 0, 1},
+	} {
+		st := parseAgentRun(c.out)
+		if st.frozen != c.frozen || st.pid != c.pid || len(st.overrides) != c.overrides {
+			t.Errorf("%s: got %+v", c.name, st)
+		}
+	}
+}
+
+func TestProcStopped(t *testing.T) {
+	for _, c := range []struct {
+		stat string
+		want bool
+	}{
+		{"5622 (limdm-agent) S 1 5622", false},
+		{"5622 (limdm-agent) T 1 5622", true},
+		{"5622 (limdm-agent) t 1 5622", true},
+		{"5622 (a) T (b) R 1 5622", false}, // the name may contain ") T"
+		{"garbage", false},
+		{"5622 (limdm-agent)", false},
+	} {
+		if got := procStopped(c.stat); got != c.want {
+			t.Errorf("%q: stopped %v, want %v", c.stat, got, c.want)
+		}
+	}
+}

@@ -133,7 +133,7 @@ type liveShell struct {
 	outW              *io.PipeWriter
 	agentUp           chan struct{} // closed when the device connected
 	done              chan struct{} // closed when the session ended
-	activity          chan struct{} // console input, resets the idle timer
+	activity          chan struct{} // console input or device output, resets the idle timer (touch)
 	stored            chan struct{} // closed once the end is in the database
 
 	mu             sync.Mutex
@@ -477,6 +477,14 @@ func (s *Server) shellWS(w http.ResponseWriter, r *http.Request) {
 	ws.Close(truncate(reason, 120))
 }
 
+// touch resets the idle timer of the session (watchShell).
+func (l *liveShell) touch() {
+	select {
+	case l.activity <- struct{}{}:
+	default:
+	}
+}
+
 // consoleFrame turns a browser message into a frame for the device:
 // {"i":"keys"} or {"r":[cols,rows]}.
 func consoleFrame(l *liveShell, msg []byte) error {
@@ -488,10 +496,7 @@ func consoleFrame(l *liveShell, msg []byte) error {
 		return err
 	}
 	if m.I != "" {
-		select {
-		case l.activity <- struct{}{}:
-		default:
-		}
+		l.touch()
 		return api.WriteShellFrame(l.inW, api.ShellInput, []byte(m.I))
 	}
 	if m.R[0] > 0 && m.R[1] > 0 {
@@ -537,6 +542,7 @@ func (s *Server) shellAgent(w http.ResponseWriter, r *http.Request) {
 		for {
 			n, err := r.Body.Read(buf)
 			if n > 0 {
+				l.touch() // a long job printing output is not idle
 				l.record(buf[:n])
 				if _, werr := l.outW.Write(buf[:n]); werr != nil {
 					return // ended

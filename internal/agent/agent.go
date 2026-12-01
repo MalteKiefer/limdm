@@ -28,6 +28,7 @@ import (
 	"net/url"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -107,6 +108,7 @@ type State struct {
 	UserLocked          map[string]bool           `json:"user_locked,omitempty"`    // accounts IT locked with user_lock; the SSO rules leave them locked
 	UpdateResult        *api.UpdateResult         `json:"update_result,omitempty"`  // agent update outcome not yet reported
 	OfflineLocked       bool                      `json:"offline_locked,omitempty"`
+	Retired             bool                      `json:"retired,omitempty"`      // IT retired the device: management released, the agent idles (retire)
 	FallbackDNS         bool                      `json:"fallback_dns,omitempty"` // server allows the DNS over HTTPS fallback
 	DNFProxy            string                    `json:"dnf_proxy,omitempty"`    // proxy= value LiMDM wrote to dnf.conf (dnf4)
 	SUSEProxy           *sysconfigOwned           `json:"suse_proxy,omitempty"`   // keys LiMDM manages in /etc/sysconfig/proxy
@@ -119,6 +121,7 @@ type State struct {
 	ManagedFileSums     map[string]string         `json:"managed_file_sums,omitempty"` // path -> SHA-256 of the content written; removal only when it still matches
 	FirewallRules       []fwRule                  `json:"firewall_rules,omitempty"`    // rules LiMDM added
 	FirewallEgress      string                    `json:"firewall_egress,omitempty"`   // ufw outgoing default LiMDM set: deny or allow
+	CATrustStale        bool                      `json:"ca_trust_stale,omitempty"`    // CA anchors changed, the trust store rebuild has not succeeded yet
 	LocalUsers          map[string]localUserState `json:"local_users,omitempty"`       // accounts com.limdm.localusers manages
 	Hostname            *hostState                `json:"hostname,omitempty"`          // com.limdm.hostname (hostname.go)
 	UpdateRuns          map[string]api.UpdateRun  `json:"update_runs,omitempty"`       // last run per update source
@@ -160,7 +163,10 @@ type Agent struct {
 	osqueryTried                time.Time // last osquery install attempt
 	syncNow                     bool
 	wipeSent                    atomic.Bool    // every result, the wipe's too, reached the server (wipeReboot waits for it)
+	retired                     atomic.Bool    // state.Retired for pollLoop
+	maintaining                 atomic.Bool    // update runs work in the background (startMaintenance)
 	renewNow, renewNetNow       bool           // the server asked for new certificates (CA rotation)
+	netCertErr                  string         // last network certificate failure, reported once until it changes
 	proxySet                    bool           // a proxy declaration set the environment of this process
 	wl                          *api.Workloads // last workload inventory and when it was read (workloads.go)
 	wlAt                        time.Time
@@ -173,6 +179,7 @@ type Agent struct {
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
 	lastSystem   DesktopSystem    // from the last inventory, for limdm info
 	shell        atomic.Pointer[runningShell]
+	slow         slowRunner   // scripts and updates (slow.go)
 	clockSkew    atomic.Int64 // server clock minus device clock at the last check in (serverNow)
 }
 
@@ -484,7 +491,7 @@ func postEnroll(c *http.Client, server string, er api.EnrollRequest) (api.Enroll
 // the new record's data signed at lower sequence numbers. Update ring waves
 // count per tenant: an old wave number would block the new ring's waves.
 var enrollmentKeys = []string{"command_key", "command_key_prev", "command_key_prev_until", "done_commands",
-	"escrowed", "escrow_notified", "signed_seq", "users", "catalog", "signed_data", "update_runs", "update_gate"}
+	"escrowed", "escrow_notified", "signed_seq", "users", "catalog", "signed_data", "update_runs", "update_gate", "retired"}
 
 // resetEnrollment is forgetServerState for the state in memory; unsent
 // results go too.
@@ -493,6 +500,7 @@ func (s *State) resetEnrollment() {
 	s.Escrowed, s.EscrowNotified, s.SignedSeq, s.Users = nil, time.Time{}, nil, nil
 	s.Catalog, s.SignedData = nil, false
 	s.UpdateRuns, s.UpdateGate = nil, nil
+	s.Retired = false
 }
 
 // forgetServerState drops what belonged to the previous enrollment (enrollmentKeys).
@@ -503,6 +511,7 @@ func forgetServerState() error {
 	}
 	var st map[string]json.RawMessage
 	if json.Unmarshal(b, &st) != nil {
+		_ = os.Remove(stateBackup)
 		return os.Remove(stateFile)
 	}
 	for _, k := range enrollmentKeys {
@@ -541,12 +550,7 @@ func New(log *slog.Logger) (*Agent, error) {
 		return nil, err
 	}
 	a := &Agent{cfg: cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1)}
-	if b, err := os.ReadFile(stateFile); err == nil {
-		if err := json.Unmarshal(b, &a.state); err != nil {
-			log.Warn("state file unreadable, starting from defaults", "err", err)
-			a.state = State{}
-		}
-	}
+	a.state = loadState(log, stateFile, stateBackup)
 	// enrolled again (other server, new device ID): the previous server's
 	// command key, command IDs and unsent results do not apply any more.
 	// Checked here as well, since a running agent writes its state back
@@ -562,6 +566,7 @@ func New(log *slog.Logger) (*Agent, error) {
 		a.state.Declarations = api.DefaultDeclarations()
 	}
 	fallbackDNS.Store(a.state.FallbackDNS && !cfg.NoFallbackDNS)
+	a.retired.Store(a.state.Retired)
 	a.compose()
 	_ = os.Remove(stateDir + "/wiped") // the persistent marker of 0.25: it outlived the restart
 	// the agent restarted before the erase ran: start it again
@@ -573,6 +578,34 @@ func New(log *slog.Logger) (*Agent, error) {
 		go a.wipeReboot()
 	}
 	return a, nil
+}
+
+// stateBackup is the last state written before the current one: a state
+// file that does not parse (an edit by hand, a damaged file system) must
+// not drop the pinned command key, the sequence numbers and the executed
+// command IDs, which would open the pin to trust on first use again.
+const stateBackup = stateFile + ".bak"
+
+// loadState reads the first file that parses (the state file, then its
+// backup); a file that does not parse is kept beside it for inspection.
+func loadState(log *slog.Logger, files ...string) State {
+	for _, p := range files {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var st State
+		if err := json.Unmarshal(b, &st); err != nil {
+			log.Error("state file unreadable", "file", p, "err", err)
+			_ = os.WriteFile(p+".broken", b, 0o600) //nolint:gosec // p is one of the fixed state paths
+			continue
+		}
+		if p == stateBackup {
+			log.Warn("state restored from the backup", "file", p)
+		}
+		return st
+	}
+	return State{}
 }
 
 // compose rebuilds the effective policy from the stored declarations.
@@ -667,6 +700,13 @@ func (a *Agent) saveStateErr() error {
 	if err != nil {
 		return err
 	}
+	// the previous state becomes the backup: a write that leaves an
+	// unreadable file behind still finds the state before it
+	if prev, rerr := os.ReadFile(stateFile); rerr == nil && json.Valid(prev) && string(prev) != string(b) {
+		if _, err := writeIfChanged(stateBackup, string(prev), 0o600); err != nil {
+			a.log.Error("state backup", "err", err)
+		}
+	}
 	_, err = writeIfChanged(stateFile, string(b), 0o600)
 	return err
 }
@@ -685,10 +725,19 @@ func (a *Agent) Run(ctx context.Context) error {
 	a.publishDesktop()
 	go a.serveDesktop(ctx)
 	go a.pollLoop(ctx)
+	a.startSlow(ctx)
 	go a.logLoop(ctx)       // logs.go, idle without com.limdm.logging
+	go a.markAlive(ctx)     // update.go, the watchdog's rollback check
 	a.enforceOffline(false) // before anything else: the device may have been off for a long time
 	quick := false
 	for {
+		if a.retired.Load() {
+			if !a.retiredWait(ctx) {
+				a.saveState()
+				return nil
+			}
+			continue
+		}
 		a.cycle(ctx, quick)
 		// a quick check in that ran commands reports their results at once
 		if quick && a.checkinFailures == 0 && len(a.state.Results) > 0 {
@@ -725,8 +774,13 @@ func (a *Agent) Run(ctx context.Context) error {
 // exist and be younger than the check in interval. Pending commands every
 // few seconds would otherwise starve the full cycle (converging, inventory,
 // certificate renewal).
+//
+// While update runs work in the background every check in is quick: a full
+// cycle would wait for the package manager (installs, pending updates)
+// and with it the lock, lost mode and wipe commands; the end of the runs
+// starts the full cycle.
 func (a *Agent) quickAllowed() bool {
-	return a.lastStatus != nil && time.Since(a.lastFullAt) < a.checkinInterval()
+	return a.lastStatus != nil && (time.Since(a.lastFullAt) < a.checkinInterval() || a.maintaining.Load())
 }
 
 // checkinInterval is the declared time between full check ins.
@@ -793,7 +847,7 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 	for i := range inv.Accounts {
 		inv.Accounts[i].Removed = a.state.DirRemoved[inv.Accounts[i].Name]
 	}
-	inv.Certificates = certInfo(a.pol.Extra.Certificates)
+	inv.Certificates = a.certInfo()
 	inv.WireGuardKeys = wireguardKeys(a.pol.Extra.Network)
 	inv.HostnameInfo = a.hostnameInfo(a.pol.Privacy)
 	a.applyCatalog(inv.Flatpaks)
@@ -810,9 +864,18 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 // the hashes of the last full cycle: the commands arrive in one round trip
 // instead of after minutes of package and inventory queries.
 func (a *Agent) cycle(ctx context.Context, quick bool) {
+	if a.maintaining.Load() && a.lastStatus != nil {
+		quick = true
+	}
+	quick = quick && a.quickAllowed()
+	if !quick {
+		// after the check in and its commands, also when the server is
+		// unreachable: updates install offline too
+		defer a.startMaintenance(time.Now())
+	}
 	defer a.saveState()
 	defer a.publishDesktop()
-	quick = quick && a.quickAllowed()
+	a.takeSlowResults()
 	// quick cycles too: the wake signal (tamper-report, recovery-key) asks
 	// for one, and the package scripts stop the agent right after
 	a.takeEscrowRequests()
@@ -831,6 +894,9 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	if b, err := os.ReadFile(caFile); err == nil {
 		sum := sha256.Sum256(b)
 		req.CAHash = hex.EncodeToString(sum[:])
+	}
+	if c := netCert(); c != nil {
+		req.NetCertSerial = c.SerialNumber.Text(16) // the server revokes the certificates it replaced
 	}
 	if a.state.Catalog != nil {
 		req.CatalogHash = a.state.Catalog.Hash
@@ -869,7 +935,10 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	}
 
 	var resp api.CheckinResponse
-	if err := a.post(ctx, "/api/v1/checkin", req, &resp); err != nil {
+	if err := a.post(ctx, "/api/v1/checkin", req, &resp); errors.Is(err, errRetired) {
+		a.retire(err)
+		return
+	} else if err != nil {
 		a.checkinFailures++
 		a.log.Error("checkin failed, enforcing stored declarations", "err", err)
 		a.lastError = err.Error()
@@ -1068,7 +1137,7 @@ func (a *Agent) enforce() {
 			a.event("installed osquery %s", osqueryVersion())
 		}
 	}
-	a.maintenance(time.Now())
+	// update runs (maintenance) start at the end of the cycle, see startMaintenance
 }
 
 // inWindow reports whether now falls into "HH:MM-HH:MM" (may wrap midnight).
@@ -1102,16 +1171,18 @@ func (a *Agent) execute(c api.Command) api.CommandResult {
 	case "sync":
 		out = "ok"
 	case "update":
+		if a.maintaining.Load() {
+			// it would wait for the package manager and hold up every command after it
+			err = errors.New("update runs are installing in the background; the next window or command runs again")
+			break
+		}
 		out, err = a.host.upgrade(false)
 		if fo, ferr := flatpakUpgrade(); ferr != nil {
 			out += "\nflatpak: " + ferr.Error()
 		} else if fo != "" {
 			out += "\n" + lastLines(fo, 10)
 		}
-		out = cleanUpgradeOutput(out)
-		if err == nil {
-			a.state.LastUpdateRun = time.Now().Round(0)
-		}
+		out = cleanUpgradeOutput(out) // LastUpdateRun: recordResult
 	case "package_hold":
 		out, err = a.packageHold(c.Payload)
 	case "package_downgrade":
@@ -1233,19 +1304,23 @@ func (a *Agent) post(ctx context.Context, path string, in, out any) error {
 			a.busy.note(err)
 			return err
 		}
+		if resp.StatusCode == http.StatusGone {
+			return fmt.Errorf("%w: %w", errRetired, apiError(path, resp))
+		}
 		return apiError(path, resp)
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(out)
 }
 
-// pollLoop asks the server every minute whether commands wait, so a reboot,
+// pollLoop asks the server every pollEvery whether commands wait, so a reboot,
 // lock or wipe does not wait for the next full check in: a pending answer
 // starts a quick check in (cycle) that fetches the commands without
 // converging first. For fastPollFor after such an answer it asks every
 // requestPoll, so follow ups (an unlock after a lock) arrive within seconds.
 // It runs on its own clock: desktop upkeep runs in maintainLoop and can
 // never delay it. A random offset spreads devices; after failures it waits
-// longer (up to 5 minutes) and returns to one minute with the first answer.
+// longer (up to 5 minutes) and returns to pollEvery with the first answer.
+// A retired device (errRetired) does not poll.
 func (a *Agent) pollLoop(ctx context.Context) {
 	go a.maintainLoop(ctx)
 	wait, failures := pollJitter(), 0
@@ -1255,6 +1330,10 @@ func (a *Agent) pollLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-time.After(wait):
+		}
+		if a.retired.Load() {
+			wait = retiredProbe // Run probes the server for a retired device
+			continue
 		}
 		var resp api.PollResponse
 		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
@@ -1302,10 +1381,12 @@ var (
 )
 
 // requestPoll is the poll interval while a user's app request waits for
-// IT, so the answer arrives within seconds; requestPollMax bounds it.
+// IT, so the answer arrives within seconds; requestPollMax bounds it: a
+// request IT does not answer within the hour is answered at the normal
+// poll interval, not at three times the fleet's poll load for a day.
 const (
 	requestPoll    = 10 * time.Second
-	requestPollMax = 24 * time.Hour
+	requestPollMax = time.Hour
 )
 
 // requestPolling reports whether a request open since since (unix seconds)
@@ -1365,9 +1446,12 @@ func (a *Agent) renewIdentity(ctx context.Context) {
 		return
 	}
 	expired := time.Now().After(c.Leaf.NotAfter)
-	keyPEM, csr, ev, _, err := newIdentity(a.log, false)
+	keyPEM, csr, ev, ts, err := newIdentity(a.log, false)
+	if err == nil {
+		err = keepsTPM(c, ts)
+	}
 	if err != nil {
-		a.log.Error("renew", "err", err)
+		a.event("certificate renewal failed: %v", err)
 		return
 	}
 	var resp api.EnrollResponse
@@ -1392,6 +1476,17 @@ func (a *Agent) renewIdentity(ctx context.Context) {
 	a.client.CloseIdleConnections()
 	a.renewNow = false
 	a.event("client certificate renewed")
+}
+
+// keepsTPM refuses to renew a TPM bound identity with a file key: a
+// passing TPM error (or anyone asking for a renewal) would otherwise move
+// the device key into an exportable file. The current certificate stays,
+// the next cycle tries again.
+func keepsTPM(cur tls.Certificate, next *tpmSigner) error {
+	if _, tpm := cur.PrivateKey.(*tpmSigner); tpm && next == nil {
+		return errors.New("the device key is in the TPM, which is not usable now; keeping the current certificate")
+	}
+	return nil
 }
 
 // samePublicKey: the certificate belongs to the key next to it. tls.X509KeyPair
@@ -1444,7 +1539,10 @@ func Enrolled() bool {
 // allow_scripts, allow_remote_shell) and removes it afterwards: the token must
 // not stay on disk.
 func EnrollFromConfig(path string) error {
-	b, err := os.ReadFile(path)
+	if err := secureEnrollFile(path, enrollOwner); err != nil {
+		return err
+	}
+	b, err := readEnrollConfig(path)
 	if err != nil {
 		return err
 	}
@@ -1469,6 +1567,61 @@ func EnrollFromConfig(path string) error {
 		return err
 	}
 	return os.Remove(path)
+}
+
+// enrollOwner owns the enrollment file: root (tests use their own user).
+var enrollOwner uint32
+
+// secureEnrollFile refuses an enrollment file that is not a regular file
+// owned by uid (root): anyone else could point the device at their own
+// server. A file readable by others (mass deployment tooling, a 0755
+// /etc/limdm made before the package) is tightened to 0600, its directory
+// /etc/limdm to 0700, so the token is not readable while enrollment waits.
+func secureEnrollFile(path string, uid uint32) error {
+	st, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !st.Mode().IsRegular() || !ok || sys.Uid != uid {
+		return fmt.Errorf("%s: refused, it must be a regular file owned by root", path)
+	}
+	if st.Mode().Perm()&0o077 != 0 {
+		if err := os.Chmod(path, 0o600); err != nil {
+			return err
+		}
+	}
+	if dir := filepath.Dir(path); dir == configDir {
+		if dst, err := os.Stat(dir); err == nil && dst.Mode().Perm()&0o077 != 0 {
+			return os.Chmod(dir, 0o700) //nolint:gosec // a directory, owner only
+		}
+	}
+	return nil
+}
+
+// readEnrollConfig reads the enrollment file. It carries a token that
+// enrolls devices into a tenant: a file another user owns or may write is
+// refused (someone else chose the server), one others may read is limited
+// to its owner before use.
+func readEnrollConfig(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o022 != 0 || !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s must be a file owned by root and writable only by root", path)
+	}
+	if fi.Mode().Perm()&0o044 != 0 {
+		if err := f.Chmod(0o600); err != nil {
+			return nil, err
+		}
+	}
+	return io.ReadAll(io.LimitReader(f, 64<<10))
 }
 
 // powerDelay is the remaining delay in minutes: the admin's delay counts from
@@ -1522,7 +1675,13 @@ func (a *Agent) runCommands(cmds []api.Command) {
 			delete(a.state.DoneCommands, id)
 		}
 	}
+	if a.maintaining.Load() {
+		cmds = lockFirst(cmds)
+	}
 	for _, c := range cmds {
+		if a.slow.busy(c.ID) { // the server repeats it until the worker's result arrives
+			continue
+		}
 		if at, done := a.state.DoneCommands[c.ID]; done && (at.Equal(c.CreatedAt) || at.After(c.CreatedAt) && at.Sub(c.CreatedAt) < 8*24*time.Hour) {
 			// recorded with its creation time (older states: the run time),
 			// so a reused ID after a database restore is a new command
@@ -1543,7 +1702,10 @@ func (a *Agent) runCommands(cmds []api.Command) {
 			a.state.Results = append(a.state.Results, api.CommandResult{ID: c.ID, Output: "not executed: " + err.Error()})
 			continue
 		}
-		a.state.Results = append(a.state.Results, a.execute(c))
+		if slowCommand(c.Type) && a.slow.enqueue(c) {
+			continue // the worker reports it (takeSlowResults)
+		}
+		a.recordResult(c.Type, a.execute(c), time.Now().Round(0))
 		a.syncNow = true
 		a.publishDesktop() // lock, unlock, lost, message: the tray shows it now, not at the end of the cycle
 		if c.Type == "workload_action" {
@@ -1552,6 +1714,23 @@ func (a *Agent) runCommands(cmds []api.Command) {
 			a.kickCheckin()
 		}
 	}
+}
+
+// lockFirst moves lock, unlock, lost mode and found ahead of the other
+// commands, each group in its own order: while update runs work in the
+// background a package command waits for the package manager, and a lock
+// for a stolen device must not wait behind it. A wipe keeps its place: a
+// script sent before it may still be meant to run first.
+func lockFirst(cmds []api.Command) []api.Command {
+	lock := func(c api.Command) int {
+		if slices.Contains([]string{"lock", "unlock", "lost", "found"}, c.Type) {
+			return 0
+		}
+		return 1
+	}
+	out := slices.Clone(cmds)
+	slices.SortStableFunc(out, func(x, y api.Command) int { return lock(x) - lock(y) })
+	return out
 }
 
 // getBytes fetches a small file from the server over mTLS.

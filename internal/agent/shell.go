@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"os/exec"
 	"os/user"
 	"strconv"
@@ -25,6 +26,10 @@ import (
 // allow_remote_shell; one session at a time.
 
 const supportUser = "limdm-support"
+
+// supportHome is the home of the support account; it is emptied after
+// every session.
+const supportHome = "/var/lib/" + supportUser
 
 type runningShell struct {
 	cancel context.CancelCauseFunc
@@ -67,15 +72,19 @@ func (a *Agent) startShell(c api.Command) (string, error) {
 }
 
 // shellAccount resolves the local account; empty means the support account,
-// created on first use (system account, locked password).
+// created on first use (system account, locked password, no login shell)
+// and opened for the session (prepareSupportAccount).
 func shellAccount(name string, allowRoot bool) (string, error) {
 	if name == "" {
 		name = supportUser
 		if _, err := user.Lookup(name); err != nil {
-			if _, err := sh("useradd", "--system", "--create-home", "--home-dir", "/var/lib/"+supportUser,
-				"--shell", "/bin/bash", "--comment", "LiMDM remote support", supportUser); err != nil {
+			if _, err := sh("useradd", "--system", "--create-home", "--home-dir", supportHome,
+				"--shell", nologinShell(), "--comment", "LiMDM remote support", supportUser); err != nil {
 				return "", fmt.Errorf("create the support account: %w", err)
 			}
+		}
+		if err := prepareSupportAccount(); err != nil {
+			return "", err
 		}
 	}
 	u, err := user.Lookup(name)
@@ -102,6 +111,9 @@ func (a *Agent) runShell(ctx context.Context, rs *runningShell, sc api.ShellComm
 	if err == nil {
 		err = context.Cause(ctx)
 	}
+	if account == supportUser {
+		resetSupportAccount()
+	}
 	a.event("remote shell as %s opened by %s ended: %v", account, sc.By, err)
 	notifyAs(company, normal, "Remote support session ended", "The terminal opened by %s has ended.", sc.By)
 }
@@ -114,7 +126,14 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		return err
 	}
 	defer master.Close()
-	argv, unit := shellArgv(account, hasCmd("systemd-run"), time.Now())
+	shell := ""
+	if account == supportUser { // its login shell is nologin
+		shell = "/bin/sh"
+		if exists("/bin/bash") {
+			shell = "/bin/bash"
+		}
+	}
+	argv, unit := shellArgv(account, shell, hasCmd("systemd-run"), time.Now())
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGHUP) } // the whole session, see below
 	cmd.Env = []string{"TERM=xterm-256color", "LANG=C.UTF-8", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"}
@@ -154,10 +173,27 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		}
 	}()
 
+	// idle means neither input nor output: a long upgrade or journalctl -f
+	// that keeps printing is not idle
+	idle := time.Duration(sc.IdleMinutes) * time.Minute
+	idleT := time.AfterFunc(idle, func() { stop(errors.New("idle timeout")) })
+	defer idleT.Stop()
 	pr, pw := io.Pipe()
 	go func() { // PTY output → server
-		_, err := io.Copy(pw, master)
-		pw.CloseWithError(err)
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := master.Read(buf)
+			if n > 0 {
+				idleT.Reset(idle)
+				if _, werr := pw.Write(buf[:n]); werr != nil {
+					err = werr
+				}
+			}
+			if err != nil {
+				pw.CloseWithError(err)
+				return
+			}
+		}
 	}()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.Server+"/api/v1/shell/"+sc.Session, pr)
 	if err != nil {
@@ -176,9 +212,6 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 	// PAM ran by now; read while runuser lives, it may exit before the end
 	// ponytail: a session opened later than this is found only if runuser still runs at the end
 	session = processSession(cmd.Process.Pid)
-	idle := time.Duration(sc.IdleMinutes) * time.Minute
-	idleT := time.AfterFunc(idle, func() { stop(errors.New("idle timeout")) })
-	defer idleT.Stop()
 	go func() { // server → PTY
 		for {
 			typ, p, err := api.ReadShellFrame(resp.Body)
@@ -204,14 +237,61 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 
 // shellArgv is the command of a support shell: runuser, inside a scope of
 // its own when systemd-run exists, so the end of the session reaches every
-// process it started. unit is that scope ("" without systemd).
-func shellArgv(account string, systemd bool, now time.Time) (argv []string, unit string) {
+// process it started. unit is that scope ("" without systemd). shell
+// replaces the account's login shell ("" keeps it).
+func shellArgv(account, shell string, systemd bool, now time.Time) (argv []string, unit string) {
 	argv = []string{"runuser", "-l", account}
+	if shell != "" {
+		argv = []string{"runuser", "-s", shell, "-l", account}
+	}
 	if !systemd {
 		return argv, ""
 	}
 	unit = fmt.Sprintf("limdm-shell-%d.scope", now.UnixNano())
 	return append([]string{"systemd-run", "--scope", "--quiet", "--collect", "--unit=" + unit, "--"}, argv...), unit
+}
+
+// nologinShell is the shell of the support account: no SSH login, no
+// command over SSH.
+func nologinShell() string {
+	for _, p := range []string{"/usr/sbin/nologin", "/sbin/nologin"} {
+		if exists(p) {
+			return p
+		}
+	}
+	return "/bin/false"
+}
+
+// prepareSupportAccount opens the support account for a session. Accounts
+// of older agents had /bin/bash as their shell; they get nologin now.
+func prepareSupportAccount() error {
+	if _, err := sh("usermod", "--shell", nologinShell(), "--expiredate", "", supportUser); err != nil {
+		return fmt.Errorf("prepare the support account: %w", err)
+	}
+	return nil
+}
+
+// resetSupportAccount closes the support account after a session, so
+// nothing a session left behind keeps access: no processes, an empty home
+// (SSH keys, user units), no crontab, no lingering user manager, and an
+// expired account until the next session. Best effort: each step on its own.
+func resetSupportAccount() {
+	_, _ = sh("pkill", "-KILL", "-u", supportUser)
+	_, _ = sh("crontab", "-r", "-u", supportUser)
+	if hasCmd("loginctl") {
+		_, _ = sh("loginctl", "disable-linger", supportUser)
+	}
+	// only the home this agent created: an account an administrator made
+	// by hand may point anywhere
+	if u, err := user.Lookup(supportUser); err == nil && u.HomeDir == supportHome {
+		uid, _ := strconv.Atoi(u.Uid)
+		gid, _ := strconv.Atoi(u.Gid)
+		_ = os.RemoveAll(supportHome)
+		if os.Mkdir(supportHome, 0o700) == nil {
+			_ = os.Chown(supportHome, uid, gid)
+		}
+	}
+	_, _ = sh("usermod", "--expiredate", "1", supportUser)
 }
 
 // processSession is the logind session a process runs in, "" for none.
