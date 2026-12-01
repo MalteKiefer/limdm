@@ -37,15 +37,20 @@ func (a *Agent) startMaintenance(now time.Time) {
 	}
 	u, gate := a.pol.Updates, a.state.UpdateGate
 	go func() {
-		defer a.kickCheckin()
 		defer a.maintaining.Store(false)
-		a.maintain(now, u, gate)
+		// a run changed packages: report it with a full cycle. Without a run
+		// nothing changed, and a kick would start the next full cycle at
+		// once, forever.
+		if a.maintain(now, u, gate) {
+			a.kickCheckin()
+		}
 	}()
 }
 
 // maintain is maintenance with the update policy and ring given: it may run
 // beside the check in goroutine, so the state it shares goes through evMu.
-func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) {
+// It reports whether an update run took place.
+func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) (ran bool) {
 	a.evMu.Lock()
 	if a.state.UpdateRuns == nil {
 		a.state.UpdateRuns = map[string]api.UpdateRun{}
@@ -76,6 +81,7 @@ func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) {
 			continue
 		}
 		run := a.runSource(r, now, wave, thirdPartyFree(rules, r))
+		ran = true
 		a.evMu.Lock()
 		a.state.UpdateRuns[r.Source] = run
 		if osSuccess(run) {
@@ -98,6 +104,7 @@ func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) {
 			a.problem(api.TypeUpdates, "reboot after updates: %v", err)
 		}
 	}
+	return ran
 }
 
 // runDue decides whether a rule runs now (inside its window): once a day,
