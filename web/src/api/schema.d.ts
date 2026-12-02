@@ -4325,6 +4325,11 @@ export interface components {
                 four_eyes: boolean;
                 /** @description The device's policy allows remote shells (com.limdm.agent remote_shell). */
                 policy: boolean;
+                /**
+                 * @description Who the device asks before a session: user asks the person signed in at the device before a session in their own account (and refuses it when they have no local desktop session), always also before support and root sessions while somebody is signed in, never asks nobody.
+                 * @enum {string}
+                 */
+                consent: "user" | "always" | "never";
             };
             four_eyes_commands: string[];
             four_eyes_recovery: boolean;
@@ -4615,6 +4620,8 @@ export interface components {
             allow_root?: boolean;
             max_minutes?: number;
             idle_minutes?: number;
+            /** @description Blueprints may switch off the consent of the user signed in at the device (com.limdm.agent remote_shell_consent never). Off: devices always ask before a shell in a user's account. */
+            consent_optional?: boolean;
         };
         OpsSettings: {
             /** @enum {string} */

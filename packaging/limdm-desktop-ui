@@ -1051,7 +1051,8 @@ class DialogApp(Adw.Application):
                 dlg.add_response("other", sp["other"])
             dlg.add_response("ok", sp.get("yes") or _("OK"))
             dlg.set_response_appearance("ok", Adw.ResponseAppearance.SUGGESTED)
-            dlg.set_default_response("ok")
+            # safe_default: Enter answers no, a key typed elsewhere grants nothing
+            dlg.set_default_response("cancel" if sp.get("safe_default") else "ok")
             dlg.set_close_response("cancel")
         else:
             dlg.add_response("ok", _("Close"))

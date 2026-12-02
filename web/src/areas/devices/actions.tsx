@@ -720,6 +720,7 @@ function ShellDialog({ target, onClose }: { target: Target; onClose: () => void 
           </p>
         )}
         <Text label={t('devices.shell.user')} help={t(s?.allow_root ? 'devices.shell.userHelpRoot' : 'devices.shell.userHelp')} value={user} onChange={setUser} mono autoFocus />
+        {s && s.consent !== 'never' && <p className="text-meta text-muted">{t(s.consent === 'always' ? 'devices.shell.consentAlways' : 'devices.shell.consentUser')}</p>}
         {s?.four_eyes && <p className="text-meta text-muted">{t('devices.shell.fourEyes')}</p>}
       </form>
     </Modal>

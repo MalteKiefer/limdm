@@ -70,15 +70,8 @@ func graphicalEnv(uid, audit string) []string {
 	return nil
 }
 
-// launchInSession starts a program as user in their graphical session and
-// does not wait for it (dialogs stay open until the user answers; an
-// unanswered one closes after an hour).
-func launchInSession(user string, env []string, prog string, args ...string) error {
-	_, err := startInSession(time.Hour, user, env, prog, args...)
-	return err
-}
-
-// startInSession is launchInSession with a lifetime; 0 runs until it exits.
+// startInSession starts a program as user in their graphical session and
+// does not wait for it; life > 0 ends it after that long, 0 runs it until it exits.
 // It returns the process, which ends when the program ends.
 func startInSession(life time.Duration, user string, env []string, prog string, args ...string) (*os.Process, error) {
 	return startWithInput(life, nil, user, env, prog, args...)
@@ -527,12 +520,18 @@ func runInManager(user, unit string, env []string, life time.Duration, prog stri
 }
 
 // launchInManager starts a dialog in the user's service manager and does
-// not wait for it; without systemd it falls back to launchInSession.
+// not wait for it; without systemd it falls back to startInSession.
 func launchInManager(user, unit string, env []string, prog string, args ...string) error {
+	return launchInManagerFor(user, unit, env, time.Hour, prog, args...)
+}
+
+// launchInManagerFor is launchInManager with the dialog's lifetime.
+func launchInManagerFor(user, unit string, env []string, life time.Duration, prog string, args ...string) error {
 	if hasCmd("systemd-run") {
-		if err := runInManager(user, unit, env, time.Hour, prog, args...); err == nil {
+		if err := runInManager(user, unit, env, life, prog, args...); err == nil {
 			return nil
 		}
 	}
-	return launchInSession(user, env, prog, args...)
+	_, err := startInSession(life, user, env, prog, args...)
+	return err
 }

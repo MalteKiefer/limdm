@@ -179,6 +179,8 @@ export default {
   'devices.shell.userHelp': 'Vide : le compte limdm-support. Les comptes administrateur ne sont pas autorisés.',
   'devices.shell.userHelpRoot': 'Vide : le compte limdm-support. root est autorisé.',
   'devices.shell.fourEyes': 'L’approbation (quatre yeux) s’applique : le premier démarrage dépose une demande sous Approbations.',
+  'devices.shell.consentUser': 'Une session dans le compte d’un utilisateur ne démarre qu’après son accord sur l’appareil dans la minute ; sans sa session de bureau locale, elle est refusée. Le compte de support et root n’ont pas besoin d’accord.',
+  'devices.shell.consentAlways': 'La personne connectée sur l’appareil doit donner son accord dans la minute, pour tout compte. Si personne n’est connecté, la session démarre aussitôt ; une session dans le compte d’un utilisateur nécessite sa session de bureau locale.',
   'devices.shell.start': 'Démarrer la session',
   'devices.shell.approval': 'La session attend l’approbation d’un second administrateur',
   'devices.shell.title': 'Shell distant',

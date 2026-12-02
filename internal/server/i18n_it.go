@@ -1455,6 +1455,7 @@ var itCatalog = map[string]string{
 	"remote not found":                                                    "remote non trovato",
 	"remote shell as %s opened by %s":                                     "shell remota come %s aperta da %s",
 	"remote shell as %s opened by %s ended: %v":                           "shell remota come %s aperta da %s terminata: %v",
+	"remote shell as %s requested by %s not opened: %v":                   "shell remota come %s richiesta da %s non aperta: %v",
 	"remote shell is not enabled for your role":                           "la shell remota non è attivata per il tuo ruolo",
 	"remote shell sessions are started from the console":                  "le sessioni di shell remota si avviano dalla console",
 	"remote shell: maximum duration 5 to 480 minutes, idle timeout 1 to 120 minutes and not longer than the maximum": "shell remota: durata massima da 5 a 480 minuti, timeout di inattività da 1 a 120 minuti e non più lungo del massimo",
@@ -1663,4 +1664,9 @@ var itCatalog = map[string]string{
 	"this command is sent to one device at a time": "questo comando viene inviato a un dispositivo alla volta",
 	"type the number of devices to confirm":        "digita il numero di dispositivi per confermare",
 	"the catalog app is paused":                    "l'app del catalogo è in pausa",
+	"Consent for remote shells":                    "Consenso per le shell remote",
+	"User accounts":                                "Account utente",
+	"Always":                                       "Sempre",
+	"Never":                                        "Mai",
+	"When the person signed in at the device must agree before a remote shell starts. User accounts (default): sessions in their own account; they need a local desktop session, otherwise the session is refused. Always: also the support account and root while somebody is signed in. Never: only when Settings, Remote shell make consent optional. Needs agents 0.39.0 or later.": "Quando la persona collegata al dispositivo deve acconsentire prima che parta una shell remota. Account utente (predefinito): sessioni nel suo account; serve la sua sessione desktop locale, altrimenti la sessione viene rifiutata. Sempre: anche l'account di supporto e root finché qualcuno è collegato. Mai: solo se Impostazioni, Shell remota rendono facoltativo il consenso. Richiede agenti 0.39.0 o successivi.",
 }

@@ -1455,6 +1455,7 @@ var ruCatalog = map[string]string{
 	"remote not found":                                                    "удалённый репозиторий не найден",
 	"remote shell as %s opened by %s":                                     "удалённая оболочка от имени %s открыта пользователем %s",
 	"remote shell as %s opened by %s ended: %v":                           "удалённая оболочка от имени %s, открытая пользователем %s, завершена: %v",
+	"remote shell as %s requested by %s not opened: %v":                   "удалённая оболочка от имени %s, запрошенная %s, не открыта: %v",
 	"remote shell is not enabled for your role":                           "удалённая оболочка не включена для вашей роли",
 	"remote shell sessions are started from the console":                  "сеансы удалённой оболочки запускаются из консоли",
 	"remote shell: maximum duration 5 to 480 minutes, idle timeout 1 to 120 minutes and not longer than the maximum": "удалённая оболочка: максимальная длительность от 5 до 480 минут, время простоя от 1 до 120 минут и не больше максимальной длительности",
@@ -1663,4 +1664,9 @@ var ruCatalog = map[string]string{
 	"this command is sent to one device at a time": "эта команда отправляется одному устройству за раз",
 	"type the number of devices to confirm":        "введите число устройств для подтверждения",
 	"the catalog app is paused":                    "приложение каталога приостановлено",
+	"Consent for remote shells":                    "Согласие на удалённый shell",
+	"User accounts":                                "Учётные записи пользователей",
+	"Always":                                       "Всегда",
+	"Never":                                        "Никогда",
+	"When the person signed in at the device must agree before a remote shell starts. User accounts (default): sessions in their own account; they need a local desktop session, otherwise the session is refused. Always: also the support account and root while somebody is signed in. Never: only when Settings, Remote shell make consent optional. Needs agents 0.39.0 or later.": "Когда человек, вошедший на устройстве, должен согласиться перед запуском удалённого shell. Учётные записи пользователей (по умолчанию): сеансы в его собственной учётной записи; нужен его локальный сеанс рабочего стола, иначе сеанс отклоняется. Всегда: также учётная запись поддержки и root, пока кто-то вошёл. Никогда: только если в Настройках, Удалённый shell согласие сделано необязательным. Нужны агенты 0.39.0 или новее.",
 }

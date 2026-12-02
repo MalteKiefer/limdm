@@ -108,7 +108,7 @@ type DesktopSystem struct {
 
 // DesktopRequest and DesktopResponse are the socket protocol (one JSON line each).
 type DesktopRequest struct {
-	Op         string `json:"op"` // status | info | sync | escrow | escrow-unknown | catalog | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end | sso-status | sso-confirm | pam-auth
+	Op         string `json:"op"` // status | info | sync | escrow | escrow-unknown | catalog | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end | shell-consent | sso-status | sso-confirm | pam-auth
 	App        string `json:"app,omitempty"`
 	Query      string `json:"query,omitempty"`   // search
 	Flatpak    string `json:"flatpak,omitempty"` // app-request-new
@@ -122,6 +122,9 @@ type DesktopRequest struct {
 	// Also (app-remove) are the additional packages the user confirmed
 	// after a refusal listed them.
 	Also []string `json:"also,omitempty"`
+	// Token and Allow answer a remote shell consent dialog (shell-consent).
+	Token string `json:"token,omitempty"`
+	Allow bool   `json:"allow,omitempty"`
 
 	remote bool // set by the socket handler: the peer runs in a remote (SSH) session
 }
@@ -418,7 +421,7 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 // a remote session (SSH) is refused them. shell-end is among them: a remote
 // support session is ended by the person at the device, not by anyone who
 // can log in over SSH as that user.
-var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "escrow-unknown", "sso-confirm", "pam-auth", "reboot-defer", "shell-end"}
+var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "escrow-unknown", "sso-confirm", "pam-auth", "reboot-defer", "shell-end", "shell-consent"}
 
 // desktopSignInOps keep the strict rule for peers outside a session scope:
 // any remote or seatless session of the user makes them remote. Escrowing a
@@ -427,6 +430,11 @@ var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "a
 // login of the same user must not reach it. shell-end stays relaxed: while a
 // support shell runs as the user, that shell is the other session, and the
 // person at the device must still be able to end it.
+// The consent to a remote shell is not: it guards the account against IT,
+// not against the user, and an SSH login of the user already has the
+// account. Under the strict rule any SSH session of the user (an admin's
+// own login) would block the answer of the person at the screen; the
+// changing op rule still refuses an answer sent from an SSH session.
 var desktopSignInOps = []string{"sso-confirm", "pam-auth", "escrow"}
 
 func (d *desktopServer) handle(c *net.UnixConn) {
@@ -601,6 +609,11 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 			name = u.Username
 		}
 		return d.a.storeAction(strings.TrimPrefix(req.Op, "app-"), req.App, name, req.Note, req.Also)
+	case "shell-consent":
+		if !d.a.consent.answer(req.Token, itoa(uid), req.Allow) {
+			return DesktopResponse{Error: "the request is no longer open"}
+		}
+		return DesktopResponse{OK: true}
 	case "shell-end":
 		if !d.a.endShell("ended on the device by uid " + itoa(uid)) {
 			return DesktopResponse{Error: "no remote support session is running"}

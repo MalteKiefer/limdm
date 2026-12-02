@@ -179,6 +179,8 @@ export default {
   'devices.shell.userHelp': 'Vuoto: l’account limdm-support. Gli account amministratore non sono consentiti.',
   'devices.shell.userHelpRoot': 'Vuoto: l’account limdm-support. root è consentito.',
   'devices.shell.fourEyes': 'Vale il principio dei quattro occhi: la prima richiesta diventa una richiesta in Approvazioni.',
+  'devices.shell.consentUser': 'Una sessione nell’account di un utente parte solo dopo che questi acconsente sul dispositivo entro un minuto; senza la sua sessione desktop locale viene rifiutata. L’account di supporto e root non richiedono consenso.',
+  'devices.shell.consentAlways': 'La persona collegata al dispositivo deve acconsentire entro un minuto, per qualsiasi account. Se non c’è nessuno, la sessione parte subito; una sessione nell’account di un utente richiede la sua sessione desktop locale.',
   'devices.shell.start': 'Avvia sessione',
   'devices.shell.approval': 'La sessione attende l’approvazione di un secondo admin',
   'devices.shell.title': 'Shell remota',

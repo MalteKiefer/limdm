@@ -184,6 +184,7 @@ type Agent struct {
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
 	lastSystem   DesktopSystem    // from the last inventory, for limdm info
 	shell        atomic.Pointer[runningShell]
+	consent      consentHub     // remote shell consent dialogs waiting for an answer
 	slow         slowRunner     // scripts and updates (slow.go)
 	clockSkew    atomic.Int64   // server clock minus device clock at the last check in (serverNow)
 	pollNow      chan struct{}  // netWatch: poll at once after a resume or a network change

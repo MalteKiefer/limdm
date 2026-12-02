@@ -4,6 +4,20 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.39.0 (2026-12-02)
+
+Remote shells now ask the person at the device before IT opens a terminal in their account.
+
+### Security
+- **Breaking**: A remote shell in a person's own account (uid 1000 and up) starts only after that person agrees in a dialog on their local desktop session. No answer within 60 seconds, a locked screen or a decline ends the session, and the console terminal and the transcript show why. Without a local desktop session of that person (headless servers, a user who is not signed in) such a session is refused; use the support account or, where allowed, root. The support account and root need no consent by default, so headless servers keep working.
+- The consent answer counts only from the person's local session on the device: the agent refuses it from SSH and other remote sessions of the same user, and only the users asked may answer. The dialog's default answer is Decline, so a key pressed while typing elsewhere grants nothing.
+- The device notification "Remote support session started" now appears when the shell actually starts, after the consent.
+
+### Added
+- New Agent setting remote_shell_consent (com.limdm.agent): user accounts (default), always (also the support account and root while somebody is signed in) or never. Blueprints that set it need agents 0.39.0 or later; older agents refuse the Agent declaration with this field.
+- New server setting under Settings, Remote shell: "Blueprints may switch off the user's consent" (consent_optional, off by default). Only with it on does remote_shell_consent never take effect, so consent stays mandatory company wide unless an administrator opts out, for example for servers. Agents before 0.39.0 refuse shell sessions while it is on.
+- The remote shell dialog in the console says when the device will ask for consent, and the device API reports the effective mode as shell.consent.
+
 ## 0.38.0 (2026-12-02)
 
 This release fixes the findings of the first live audit on a Fedora 45 Workstation device (SELinux enforcing, firewalld, dnf5, GNOME on GDM): bulk actions for retired devices in the console, installation and enrollment on stock Fedora, the root causes of the compliance results on Fedora, dnf5 software handling and the local attack surface. Every finding was confirmed by an independent review. The failing compliance checks on a fresh Fedora install were confirmed to be the real device state, not missing permissions, paths, packages or SELinux denials of the agent. Sign in (PAM and SSO) was not part of this audit.

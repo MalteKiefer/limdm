@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -61,6 +62,11 @@ func (a *Agent) startShell(c api.Command) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	// a refusal here ends the session in the console with its reason
+	ask, refuse := consentTargets(api.ShellConsent(a.pol.RemoteShellConsent, sc.ConsentOptional), account, personAccount(account), graphicalSessions())
+	if refuse != "" {
+		return "", errors.New(refuse)
+	}
 	ctx, cancel := context.WithCancelCause(context.Background())
 	rs := &runningShell{cancel: cancel, info: fmt.Sprintf("%s, user %s, since %s", sc.By, account, time.Now().Format("15:04"))}
 	if !a.shell.CompareAndSwap(nil, rs) {
@@ -68,7 +74,10 @@ func (a *Agent) startShell(c api.Command) (string, error) {
 		return "", errors.New("a remote shell session is already running")
 	}
 	company := a.company()
-	go a.runShell(ctx, rs, sc, account, company)
+	go a.runShell(ctx, rs, sc, account, company, ask)
+	if len(ask) > 0 {
+		return "remote shell session as " + account + " waits for the user's consent", nil
+	}
 	return "remote shell session started as " + account, nil
 }
 
@@ -108,28 +117,95 @@ func shellAccount(name string, allowRoot bool) (string, error) {
 	return name, nil
 }
 
-func (a *Agent) runShell(ctx context.Context, rs *runningShell, sc api.ShellCommand, account, company string) {
+func (a *Agent) runShell(ctx context.Context, rs *runningShell, sc api.ShellCommand, account, company string, ask []graphicalSession) {
 	defer a.shell.CompareAndSwap(rs, nil)
 	ctx, cancel := context.WithTimeoutCause(ctx, time.Duration(sc.MaxMinutes)*time.Minute, errors.New("maximum duration reached"))
 	defer cancel()
-	a.event("remote shell as %s opened by %s", account, sc.By)
-	notifyAs(company, urgent, "Remote support session started",
-		"%s (%s) opened a terminal on this device as %s. It ends after at most %d minutes. To end it now, run: limdm support end",
-		company, sc.By, account, sc.MaxMinutes)
-	err := a.relayShell(ctx, rs.cancel, sc, account)
+	opened := false
+	err := a.relayShell(ctx, rs.cancel, sc, account, ask, func() {
+		opened = true
+		a.event("remote shell as %s opened by %s", account, sc.By)
+		notifyAs(company, urgent, "Remote support session started",
+			"%s (%s) opened a terminal on this device as %s. It ends after at most %d minutes. To end it now, run: limdm support end",
+			company, sc.By, account, sc.MaxMinutes)
+	})
 	if err == nil {
 		err = context.Cause(ctx)
 	}
 	if account == supportUser {
 		resetSupportAccount()
 	}
+	if !opened {
+		a.event("remote shell as %s requested by %s not opened: %v", account, sc.By, err)
+		return
+	}
 	a.event("remote shell as %s opened by %s ended: %v", account, sc.By, err)
 	notifyAs(company, normal, "Remote support session ended", "The terminal opened by %s has ended.", sc.By)
 }
 
-// relayShell runs the login shell and copies between the PTY and the server
-// until ctx ends or one side closes.
-func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc api.ShellCommand, account string) error {
+// relayShell connects to the server, waits for the consent of ask (nil: no
+// dialog), then runs the login shell and copies between the PTY and the
+// server until ctx ends or one side closes. opened runs once the shell
+// starts. While the dialog waits, the console sees a status line; the
+// transcript keeps it.
+func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc api.ShellCommand, account string, ask []graphicalSession, opened func()) error {
+	pr, pw := io.Pipe()
+	defer func() { _ = pw.Close() }()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.Server+"/api/v1/shell/"+sc.Session, pr)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/octet-stream")
+	// no client timeout: the session lasts up to MaxMinutes, ctx bounds it
+	resp, err := (&http.Client{Transport: a.client.Transport}).Do(req) //nolint:bodyclose // closed by the defer below
+	if err != nil {
+		return fmt.Errorf("connect to the server: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return apiError("/api/v1/shell", resp)
+	}
+	// server → PTY; input before the shell runs (while the dialog waits)
+	// is dropped
+	var (
+		ptyMu sync.Mutex
+		pty   *os.File
+		idleT *time.Timer
+	)
+	go func() {
+		for {
+			typ, p, err := api.ReadShellFrame(resp.Body)
+			if err != nil {
+				stop(errors.New("the session was ended by the server or in the console"))
+				return
+			}
+			ptyMu.Lock()
+			master, idle := pty, idleT
+			ptyMu.Unlock()
+			if master == nil {
+				continue
+			}
+			switch typ {
+			case api.ShellInput:
+				idle.Reset(time.Duration(sc.IdleMinutes) * time.Minute)
+				if _, err := master.Write(p); err != nil {
+					stop(err)
+					return
+				}
+			case api.ShellResize:
+				_ = setWinsize(master, uint16(p[0])<<8|uint16(p[1]), uint16(p[2])<<8|uint16(p[3]))
+			}
+		}
+	}()
+	if len(ask) > 0 {
+		_, _ = fmt.Fprintf(pw, "limdm: waiting up to %d seconds for the user at the device to agree to a session as %s ...\r\n", int(shellConsentWait.Seconds()), account)
+		if err := a.askShellConsent(ctx, ask, sc.By, account, sc.MaxMinutes); err != nil {
+			_, _ = fmt.Fprintf(pw, "limdm: no session: %v\r\n", err)
+			return err
+		}
+		_, _ = fmt.Fprintf(pw, "limdm: the user agreed, starting the shell\r\n")
+	}
+
 	master, slave, err := openPTY()
 	if err != nil {
 		return err
@@ -157,6 +233,7 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 		slave.Close()
 		return fmt.Errorf("start the shell: %w", err)
 	}
+	opened()
 	// the priority of a root login, not the service's Nice=10 (like
 	// runScript). The service's capability bounding set stays.
 	_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, 0)
@@ -193,15 +270,17 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 	// idle means neither input nor output: a long upgrade or journalctl -f
 	// that keeps printing is not idle
 	idle := time.Duration(sc.IdleMinutes) * time.Minute
-	idleT := time.AfterFunc(idle, func() { stop(errors.New("idle timeout")) })
-	defer idleT.Stop()
-	pr, pw := io.Pipe()
+	idleTimer := time.AfterFunc(idle, func() { stop(errors.New("idle timeout")) })
+	defer idleTimer.Stop()
+	ptyMu.Lock()
+	pty, idleT = master, idleTimer
+	ptyMu.Unlock()
 	go func() { // PTY output → server
 		buf := make([]byte, 32<<10)
 		for {
 			n, err := master.Read(buf)
 			if n > 0 {
-				idleT.Reset(idle)
+				idleTimer.Reset(idle)
 				if _, werr := pw.Write(buf[:n]); werr != nil {
 					err = werr
 				}
@@ -212,42 +291,13 @@ func (a *Agent) relayShell(ctx context.Context, stop context.CancelCauseFunc, sc
 			}
 		}
 	}()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.cfg.Server+"/api/v1/shell/"+sc.Session, pr)
-	if err != nil {
-		return err
+	// the logind session pam_systemd opens for runuser, read while runuser
+	// lives (it may exit before the end); PAM needs a moment after the start
+	// ponytail: a session opened later than 2 s is found only if runuser still runs at the end
+	for i := 0; i < 10 && session == "" && ctx.Err() == nil; i++ {
+		time.Sleep(200 * time.Millisecond)
+		session = processSession(cmd.Process.Pid)
 	}
-	req.Header.Set("Content-Type", "application/octet-stream")
-	// no client timeout: the session lasts up to MaxMinutes, ctx bounds it
-	resp, err := (&http.Client{Transport: a.client.Transport}).Do(req) //nolint:bodyclose // closed by the defer below
-	if err != nil {
-		return fmt.Errorf("connect to the server: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return apiError("/api/v1/shell", resp)
-	}
-	// PAM ran by now; read while runuser lives, it may exit before the end
-	// ponytail: a session opened later than this is found only if runuser still runs at the end
-	session = processSession(cmd.Process.Pid)
-	go func() { // server → PTY
-		for {
-			typ, p, err := api.ReadShellFrame(resp.Body)
-			if err != nil {
-				stop(errors.New("the session was ended by the server or in the console"))
-				return
-			}
-			switch typ {
-			case api.ShellInput:
-				idleT.Reset(idle)
-				if _, err := master.Write(p); err != nil {
-					stop(err)
-					return
-				}
-			case api.ShellResize:
-				_ = setWinsize(master, uint16(p[0])<<8|uint16(p[1]), uint16(p[2])<<8|uint16(p[3]))
-			}
-		}
-	}()
 	<-ctx.Done()
 	return nil
 }

@@ -1455,6 +1455,7 @@ var esCatalog = map[string]string{
 	"remote not found":                                                    "remoto no encontrado",
 	"remote shell as %s opened by %s":                                     "shell remoto como %s abierto por %s",
 	"remote shell as %s opened by %s ended: %v":                           "shell remoto como %s abierto por %s finalizado: %v",
+	"remote shell as %s requested by %s not opened: %v":                   "shell remoto como %s solicitado por %s no abierto: %v",
 	"remote shell is not enabled for your role":                           "el shell remoto no está habilitado para su rol",
 	"remote shell sessions are started from the console":                  "las sesiones de shell remoto se inician desde la consola",
 	"remote shell: maximum duration 5 to 480 minutes, idle timeout 1 to 120 minutes and not longer than the maximum": "shell remoto: duración máxima de 5 a 480 minutos, tiempo de inactividad de 1 a 120 minutos y no mayor que la duración máxima",
@@ -1663,4 +1664,9 @@ var esCatalog = map[string]string{
 	"this command is sent to one device at a time": "este comando se envía a un dispositivo cada vez",
 	"type the number of devices to confirm":        "escriba el número de dispositivos para confirmar",
 	"the catalog app is paused":                    "la app del catálogo está en pausa",
+	"Consent for remote shells":                    "Consentimiento para shells remotos",
+	"User accounts":                                "Cuentas de usuario",
+	"Always":                                       "Siempre",
+	"Never":                                        "Nunca",
+	"When the person signed in at the device must agree before a remote shell starts. User accounts (default): sessions in their own account; they need a local desktop session, otherwise the session is refused. Always: also the support account and root while somebody is signed in. Never: only when Settings, Remote shell make consent optional. Needs agents 0.39.0 or later.": "Cuándo la persona que ha iniciado sesión en el dispositivo debe aceptar antes de que empiece un shell remoto. Cuentas de usuario (predeterminado): sesiones en su propia cuenta; necesita su sesión de escritorio local, si no la sesión se rechaza. Siempre: también la cuenta de soporte y root mientras alguien haya iniciado sesión. Nunca: solo si Ajustes, Shell remoto hacen opcional el consentimiento. Requiere agentes 0.39.0 o posteriores.",
 }

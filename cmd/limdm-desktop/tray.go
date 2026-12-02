@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"os/user"
 	"strings"
 	"time"
 
@@ -283,6 +284,26 @@ func offerRebootDefer(at string, left, minutes int) {
 		d.message(tr("Restart not postponed"), tr(r.Error), true)
 	default:
 		d.message(tr("Restart postponed"), fmt.Sprintf(tr("The device restarts at %s."), r.RebootAt), false)
+	}
+}
+
+// askShellConsent asks whether IT may open a remote shell; the agent waits
+// for the answer and treats no answer within a minute as a no.
+func askShellConsent(token, by, account string, minutes int) {
+	resp, _ := call(agent.DesktopRequest{Op: "status"})
+	d := dialogsFor(resp)
+	company := firstNonEmpty(resp.Company, "IT")
+	body := tr("%s (%s) wants to open a terminal on this device as %s, for at most %d minutes. You can end it at any time.", company, by, account, minutes)
+	if u, err := user.Current(); err == nil && u.Username == account {
+		body = tr("%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.", company, by, minutes)
+	}
+	allow := d.askWith(tr("Allow remote support?"), body, tr("Allow"), tr("Decline"), true)
+	r, err := call(agent.DesktopRequest{Op: "shell-consent", Token: token, Allow: allow})
+	switch {
+	case err != nil:
+		d.message(tr("Answer not delivered"), err.Error(), true)
+	case r.Error != "":
+		d.message(tr("Answer not delivered"), tr(r.Error), true)
 	}
 }
 

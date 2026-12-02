@@ -64,22 +64,27 @@ var Types = map[string]string{
 // Policy is the effective state the agent enforces, composed from declarations.
 // A zero section means "not managed".
 type Policy struct {
-	CheckinSeconds    int               `json:"checkin_seconds"`
-	OfflineLockHours  int               `json:"offline_lock_hours"`         // lock the device when the server was unreachable this long, 0 = off
-	RemoteShell       bool              `json:"remote_shell,omitempty"`     // remote shell sessions allowed (com.limdm.agent)
-	WorkloadControl   bool              `json:"workload_control,omitempty"` // containers and VMs may be started, stopped, restarted (com.limdm.agent)
-	Compliance        Compliance        `json:"compliance"`
-	Updates           Updates           `json:"updates"`
-	Packages          Packages          `json:"packages"`
-	Services          Services          `json:"services"`
-	Files             []File            `json:"files"`
-	Firewall          Firewall          `json:"firewall"`
-	MinOSVersion      map[string]string `json:"min_os_version"`
-	ScreenLockSeconds int               `json:"screen_lock_seconds"`
-	ScreenLock        ScreenLock        `json:"screen_lock"`
-	Login             Login             `json:"login"`
-	Privacy           Privacy           `json:"privacy"`
-	Extra             ExtraPolicy       `json:"extra"`
+	CheckinSeconds   int  `json:"checkin_seconds"`
+	OfflineLockHours int  `json:"offline_lock_hours"`         // lock the device when the server was unreachable this long, 0 = off
+	RemoteShell      bool `json:"remote_shell,omitempty"`     // remote shell sessions allowed (com.limdm.agent)
+	WorkloadControl  bool `json:"workload_control,omitempty"` // containers and VMs may be started, stopped, restarted (com.limdm.agent)
+	// RemoteShellConsent: when the signed in user must agree to a remote
+	// shell (com.limdm.agent): "" or "user" for sessions in their own
+	// account, "always" also for the support account and root, "never" only
+	// where the server settings make consent optional.
+	RemoteShellConsent string            `json:"remote_shell_consent,omitempty"`
+	Compliance         Compliance        `json:"compliance"`
+	Updates            Updates           `json:"updates"`
+	Packages           Packages          `json:"packages"`
+	Services           Services          `json:"services"`
+	Files              []File            `json:"files"`
+	Firewall           Firewall          `json:"firewall"`
+	MinOSVersion       map[string]string `json:"min_os_version"`
+	ScreenLockSeconds  int               `json:"screen_lock_seconds"`
+	ScreenLock         ScreenLock        `json:"screen_lock"`
+	Login              Login             `json:"login"`
+	Privacy            Privacy           `json:"privacy"`
+	Extra              ExtraPolicy       `json:"extra"`
 }
 
 type agentPayload struct {
@@ -89,7 +94,13 @@ type agentPayload struct {
 	// WorkloadControl lets the console start, stop and restart containers
 	// and VMs on devices (workload_action); off by default.
 	WorkloadControl bool `json:"workload_control,omitempty"`
+	// RemoteShellConsent: user (default), always or never; needs agents
+	// 0.39.0 or later, older ones refuse the declaration.
+	RemoteShellConsent string `json:"remote_shell_consent,omitempty"`
 }
+
+// ShellConsentModes are the values of remote_shell_consent.
+var ShellConsentModes = []string{"user", "always", "never"}
 
 type Compliance struct {
 	Level     int      `json:"level"`              // 1 = CIS Level 1 baseline, 2 = Level 2 strict
@@ -373,7 +384,11 @@ func (d Declaration) apply(p *Policy) error {
 		if v.OfflineLockHours < 0 || v.OfflineLockHours > 8760 {
 			bad("offline_lock_hours must be 0 (off) up to 8760")
 		}
+		if v.RemoteShellConsent != "" && !slices.Contains(ShellConsentModes, v.RemoteShellConsent) {
+			bad("remote_shell_consent must be user, always or never")
+		}
 		p.CheckinSeconds, p.OfflineLockHours, p.RemoteShell, p.WorkloadControl = v.CheckinSeconds, v.OfflineLockHours, v.RemoteShell, v.WorkloadControl
+		p.RemoteShellConsent = v.RemoteShellConsent
 	case TypeCompliance:
 		if err := strict(d.Payload, &p.Compliance); err != nil {
 			return err

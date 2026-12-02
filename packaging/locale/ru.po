@@ -941,3 +941,6 @@ msgstr "не синхронизировано: "
 
 msgid "clock offset to the server: "
 msgstr "расхождение часов с сервером: "
+
+msgid "the request is no longer open"
+msgstr "запрос больше не открыт"

@@ -163,6 +163,8 @@ export default {
   'settings.shell.enabled': 'Разрешить удалённые оболочки (администраторы)',
   'settings.shell.helpdesk': 'Роль helpdesk может начинать сеансы',
   'settings.shell.root': 'Сеансы могут работать от root',
+  'settings.shell.consentOptional': 'Blueprint могут отключать согласие пользователя',
+  'settings.shell.consentOptionalHelp': 'Выкл.: устройства всегда спрашивают вошедшего человека перед shell в его учётной записи. Вкл.: настройка агента «Согласие на удалённый shell» может быть «Никогда», например для серверов.',
   'settings.shell.max': 'Максимальная длительность (минут)',
   'settings.shell.idle': 'Тайм-аут бездействия (минут)',
   'settings.shell.emptyDefault': 'Пусто: 60 и 15 минут.',

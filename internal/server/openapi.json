@@ -17026,6 +17026,15 @@
                   "policy": {
                     "type": "boolean",
                     "description": "The device's policy allows remote shells (com.limdm.agent remote_shell)."
+                  },
+                  "consent": {
+                    "type": "string",
+                    "enum": [
+                      "user",
+                      "always",
+                      "never"
+                    ],
+                    "description": "Who the device asks before a session: user asks the person signed in at the device before a session in their own account (and refuses it when they have no local desktop session), always also before support and root sessions while somebody is signed in, never asks nobody."
                   }
                 },
                 "required": [
@@ -17035,7 +17044,8 @@
                   "max_minutes",
                   "idle_minutes",
                   "four_eyes",
-                  "policy"
+                  "policy",
+                  "consent"
                 ]
               },
               "four_eyes_commands": {
@@ -18185,6 +18195,10 @@
           },
           "idle_minutes": {
             "type": "integer"
+          },
+          "consent_optional": {
+            "type": "boolean",
+            "description": "Blueprints may switch off the consent of the user signed in at the device (com.limdm.agent remote_shell_consent never). Off: devices always ask before a shell in a user's account."
           }
         },
         "required": []
