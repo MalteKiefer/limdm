@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // ---- chpasswd ----
@@ -162,9 +163,18 @@ func runSuRestricted(a *Agent) (string, string) {
 	case !found:
 		return na, "no PAM su configuration"
 	case len(bad) > 0:
-		return fail, "no auth required pam_wheel.so use_uid in " + strings.Join(bad, ", ") + " (anyone who knows the root password can use su)"
+		return fail, "no auth required pam_wheel.so use_uid in " + strings.Join(bad, ", ") + suExposure(shadowHash("root"))
 	}
 	return pass, ""
+}
+
+// suExposure says who can use an unrestricted su: with root locked
+// (Fedora, Ubuntu) nobody until root gets a password.
+func suExposure(rootHash string) string {
+	if !usableHash(rootHash) {
+		return " (root is locked; su would be open to everyone once root gets a password)"
+	}
+	return " (anyone who knows the root password can use su)"
 }
 
 // ---- faillock per service ----
@@ -239,6 +249,9 @@ func runFaillock(a *Agent) (string, string) {
 	if len(pamLines(all.String(), "pam_faillock.so")) > 0 {
 		gaps = append(gaps, svc...)
 	}
+	if len(gaps) > 0 && authselectManaged() {
+		gaps = append(gaps, "authselect enable-feature with-faillock")
+	}
 	if len(gaps) > 0 {
 		return fail, strings.Join(gaps, "; ")
 	}
@@ -248,9 +261,10 @@ func runFaillock(a *Agent) (string, string) {
 // ---- pam_umask ----
 
 // pamUmaskGaps lists session pam_umask lines that weaken the umask: an
-// umask= argument weaker than 027, or usergroups (also enabled by
-// USERGROUPS_ENAB yes when the umask comes from login.defs), which copies
-// the owner bits to the group for user private groups (027 becomes 007).
+// umask= argument weaker than 027, or the usergroups argument, which
+// copies the owner bits to the group for user private groups (027
+// becomes 007). pam_umask never reads USERGROUPS_ENAB (Linux PAM 1.7: only
+// UMASK from login.defs), so only the argument counts.
 func pamUmaskGaps(defs map[string]string, files map[string]string) []string {
 	var gaps []string
 	for _, f := range sortedKeys(files) {
@@ -266,9 +280,8 @@ func pamUmaskGaps(defs map[string]string, files map[string]string) []string {
 				gaps = append(gaps, "pam_umask umask="+mask+" in "+f)
 				continue
 			}
-			ug := slices.Contains(fl, "usergroups") || !explicit && strings.EqualFold(defs["USERGROUPS_ENAB"], "yes")
 			n, err := strconv.ParseUint(mask, 8, 32)
-			if !ug || err != nil {
+			if !slices.Contains(fl, "usergroups") || err != nil {
 				continue
 			}
 			if eff := n&^0o070 | (n>>3)&0o070; eff&0o027 != 0o027 {
@@ -286,9 +299,11 @@ func usableHash(h string) bool {
 }
 
 // accountAgingGaps lists accounts with a usable password whose aging
-// breaks CIS 5.4.1.1 to 5.4.1.5: max 1 to 365, min at least 1, warn at
-// least 7, inactive 0 to 45 days.
-func accountAgingGaps(shadow [][]string) []string {
+// breaks CIS 5.4.1.1 to 5.4.1.6: max 1 to 365, min at least 1, warn at
+// least 7, inactive 0 to 45 days and a last change date that is set
+// (empty turns aging off, shadow(5)) and not after today (days since
+// 1970).
+func accountAgingGaps(shadow [][]string, today int) []string {
 	var out []string
 	or := func(s string) string {
 		if s == "" {
@@ -301,6 +316,12 @@ func accountAgingGaps(shadow [][]string) []string {
 			continue
 		}
 		var p []string
+		switch n := atoiOr(f[2], -1); {
+		case f[2] == "":
+			p = append(p, "last change never set, aging off")
+		case n > today:
+			p = append(p, "last change "+f[2]+" in the future")
+		}
 		if n := atoiOr(f[4], -1); n < 1 || n > 365 {
 			p = append(p, "max "+or(f[4]))
 		}
@@ -348,11 +369,15 @@ func runAging(a *Agent) (string, string) {
 		}
 		gaps = append(gaps, "INACTIVE="+v+" in /etc/default/useradd (want 0 to 45, useradd -D -f 45)")
 	}
-	if acc := accountAgingGaps(shadowEntries()); len(acc) > 0 {
+	if acc := accountAgingGaps(shadowEntries(), int(time.Now().Unix()/86400)); len(acc) > 0 {
+		hint := "chage --maxdays 365 --mindays 1 --warndays 7 --inactive 45"
+		if strings.Contains(strings.Join(acc, ","), "last change") {
+			hint += ", with --lastday $(date +%F) where the last change is unset or in the future"
+		}
 		if len(acc) > 10 {
 			acc = append(acc[:10], fmt.Sprintf("and %d more", len(acc)-10))
 		}
-		gaps = append(gaps, "accounts "+strings.Join(acc, ", ")+" (chage --maxdays 365 --mindays 1 --warndays 7 --inactive 45)")
+		gaps = append(gaps, "accounts "+strings.Join(acc, ", ")+" ("+hint+")")
 	}
 	switch {
 	case len(gaps) > 0:
@@ -382,8 +407,8 @@ func hashGaps(defs map[string]string, defsFiles []string, pam map[string]string)
 	}
 	for _, f := range sortedKeys(pam) {
 		for _, l := range pamPhaseLines(pam[f], "password", "pam_unix.so") {
-			for _, w := range []string{"md5", "bigcrypt", "descrypt"} {
-				if slices.Contains(strings.Fields(l), w) {
+			for _, w := range strings.Fields(l) {
+				if slices.Contains(pamUnixHashes, w) && !slices.Contains(strongPamHashes, w) {
 					gaps = append(gaps, "pam_unix "+w+" in "+f)
 				}
 			}
@@ -392,11 +417,35 @@ func hashGaps(defs map[string]string, defsFiles []string, pam map[string]string)
 	return gaps
 }
 
+// pamUnixHashes are the hash options of pam_unix; CIS 5.3.3.4.3 allows
+// sha512 and yescrypt (gost_yescrypt is yescrypt with a GOST hash).
+var (
+	pamUnixHashes   = []string{"md5", "bigcrypt", "descrypt", "sha256", "sha512", "blowfish", "gost_yescrypt", "yescrypt"}
+	strongPamHashes = []string{"sha512", "yescrypt", "gost_yescrypt"}
+)
+
+// weakHashAccounts lists accounts with a usable password not stored as
+// SHA512 ($6$) or yescrypt ($y$, $gy$); they need a password change.
+func weakHashAccounts(shadow [][]string) []string {
+	var out []string
+	for _, f := range shadow {
+		h := f[1]
+		if usableHash(h) && !strings.HasPrefix(h, "$6$") && !strings.HasPrefix(h, "$y$") && !strings.HasPrefix(h, "$gy$") {
+			out = append(out, f[0])
+		}
+	}
+	return out
+}
+
 // runPasswordHash reports only: the hash method applies to the next
 // password change.
 func runPasswordHash(a *Agent) (string, string) {
 	defs, files := loginDefsMerged()
-	if gaps := hashGaps(defs, files, readAll(pamStackFiles(pamStackDirs))); len(gaps) > 0 {
+	gaps := hashGaps(defs, files, readAll(pamStackFiles(pamStackDirs)))
+	if acc := weakHashAccounts(shadowEntries()); len(acc) > 0 {
+		gaps = append(gaps, "accounts with a weak password hash (set a new password): "+strings.Join(acc, ", "))
+	}
+	if len(gaps) > 0 {
 		return fail, strings.Join(gaps, ", ")
 	}
 	return pass, ""

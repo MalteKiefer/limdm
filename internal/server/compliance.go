@@ -113,7 +113,7 @@ func (s *Server) enforceCompliance(ctx context.Context, tx pgx.Tx, deviceID stri
 }
 
 func (s *Server) queuePolicyCommand(ctx context.Context, tx pgx.Tx, deviceID, typ string, locked bool) error {
-	if _, err := s.insertCommand(ctx, tx, deviceID, typ, "", "policy"); errors.Is(err, errDeviceWiped) {
+	if _, err := s.insertCommand(ctx, tx, deviceID, typ, "", "policy"); errors.Is(err, errDeviceWiped) || errors.Is(err, errDeviceRetired) {
 		return nil // nothing left to lock
 	} else if err != nil {
 		return err
@@ -176,12 +176,17 @@ var webhookClient = notifyClient
 // time come from the insert, the signature covers them with the payload.
 // Every path (console, admin API, four eyes approval) queues through here,
 // so a wipe revokes the device's network certificates on all of them, and
-// a wiped device gets nothing more (errDeviceWiped).
+// a wiped or retired device gets nothing more (errDeviceWiped,
+// errDeviceRetired). The row lock orders the insert against a concurrent
+// retire or wipe, whose expireCommands then sees the new command.
 func (s *Server) insertCommand(ctx context.Context, tx pgx.Tx, deviceID, typ, payload, by string) (int64, error) {
 	c := api.Command{Type: typ, Payload: payload}
-	var wiped bool
-	if err := tx.QueryRow(ctx, `SELECT wiped_at IS NOT NULL FROM devices WHERE id=$1`, deviceID).Scan(&wiped); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var wiped, retired bool
+	if err := tx.QueryRow(ctx, `SELECT wiped_at IS NOT NULL, retired FROM devices WHERE id=$1 FOR NO KEY UPDATE`, deviceID).Scan(&wiped, &retired); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return 0, err
+	}
+	if retired {
+		return 0, errDeviceRetired
 	}
 	if wiped {
 		return 0, errDeviceWiped

@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"path/filepath"
 	"strings"
 )
 
@@ -25,17 +24,7 @@ func vendorConf(main, dir, ext string) []string {
 	if dir == "" {
 		return out
 	}
-	byName := map[string]string{}
-	for _, d := range []string{"/usr/etc/" + dir, "/etc/" + dir} {
-		files, _ := filepath.Glob(confRoot + d + "/*" + ext)
-		for _, f := range files {
-			byName[filepath.Base(f)] = f
-		}
-	}
-	for _, n := range sortedKeys(byName) {
-		out = append(out, byName[n])
-	}
-	return out
+	return append(out, mergedDropIns(ext, confRoot+"/usr/etc/"+dir, confRoot+"/etc/"+dir)...)
 }
 
 // loginDefsMerged is login.defs as shadow reads it (openSUSE keeps the
@@ -77,12 +66,6 @@ func onOr(v string, def bool) bool {
 func (d rpmDefaults) effective(gpg, repo, pkg string) (pkgOn, metaOn bool) {
 	g := onOr(gpg, onOr(d.gpg, false))
 	return onOr(pkg, onOr(d.pkg, g)), onOr(repo, onOr(d.repo, d.zypp && g))
-}
-
-// dnfDefaults reads dnf.conf; gpgcheck is off when it is unset.
-func dnfDefaults() rpmDefaults {
-	c := readFile("/etc/dnf/dnf.conf")
-	return rpmDefaults{gpg: iniKey(c, "gpgcheck"), repo: iniKey(c, "repo_gpgcheck"), pkg: iniKey(c, "pkg_gpgcheck")}
 }
 
 // zyppDefaults merges [main] of zypp.conf and its drop-ins as libzypp does;

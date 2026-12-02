@@ -282,10 +282,14 @@ var esCatalog = map[string]string{
 	"Access to su is restricted (pam_wheel)":                           "El acceso a su está restringido (pam_wheel)",
 	"No shared root password grants admin rights":                      "Ninguna contraseña de root compartida otorga derechos de administrador",
 	"System crypto policy excludes SHA1":                               "La política criptográfica del sistema excluye SHA1",
+	"System crypto policy is not LEGACY":                               "La política criptográfica del sistema no es LEGACY",
 	"Failed logins lock the account (pam_faillock)":                    "Los inicios de sesión fallidos bloquean la cuenta (pam_faillock)",
 	"cron configuration is accessible to root only":                    "La configuración de cron solo es accesible para root",
 	"Account and group files have safe permissions":                    "Los archivos de cuentas y grupos tienen permisos seguros",
 	"GDM shows a login banner":                                         "GDM muestra un aviso de inicio de sesión",
+	"Account and group databases are consistent":                       "Las bases de cuentas y grupos son coherentes",
+	"polkit grants no root rights without a password":                  "polkit no concede derechos de root sin contraseña",
+	"Login banners reveal no system details and are protected":         "Los avisos de inicio de sesión no revelan detalles del sistema y están protegidos",
 	"sudo reauthentication is not disabled, expires within 15 minutes": "La reautenticación de sudo no está desactivada globalmente y caduca en un máximo de 15 minutos",
 	"sudo rules require a password":                                    "Las reglas de sudo exigen una contraseña",
 	"Disk encryption recovery keys are escrowed":                       "Las claves de recuperación del cifrado de disco están depositadas",
@@ -1159,6 +1163,9 @@ var esCatalog = map[string]string{
 	"disabled":                                         "desactivado",
 	"disabled %s":                                      "se desactivó %s",
 	"disabled Flatpak remote %s (%s)":                  "se desactivó el remoto Flatpak %s (%s)",
+
+	"unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)": "remoto Flatpak no gestionado %s (%s) conservado: %d refs instaladas (%s)",
+
 	"discord: a webhook URL (https://discord.com/api/webhooks/…)": "discord: una URL de webhook (https://discord.com/api/webhooks/…)",
 	"documented exception (risk accepted)":                        "excepción documentada (riesgo aceptado)",
 	"done":                                                        "hecho",
@@ -1652,4 +1659,8 @@ var esCatalog = map[string]string{
 	"This app needs four eyes approval to open up; change it in the catalog editor.":                                                                 "Esta app necesita aprobación de cuatro ojos para abrirse; cámbiela en el editor del catálogo.",
 	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "La app del catálogo con este Flatpak está en pausa o fuera del ámbito del dispositivo; cámbiela primero en el catálogo.",
 	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Esta fuente usa un metalink o una mirrorlist; las fuentes gestionadas necesitan una baseurl. Cree en su lugar un elemento de fuente de paquetes con la baseurl del repositorio.",
+	// console-retired
+	"this command is sent to one device at a time": "este comando se envía a un dispositivo cada vez",
+	"type the number of devices to confirm":        "escriba el número de dispositivos para confirmar",
+	"the catalog app is paused":                    "la app del catálogo está en pausa",
 }

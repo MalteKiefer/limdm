@@ -105,10 +105,13 @@ export function useCommand(id: string) {
   })
 }
 
+/** What a bulk action did: devices handled, approvals filed, skipped by reason, failed ids. */
+export type BulkResult = Partial<Record<'devices' | 'approvals' | 'skipped_wiped' | 'skipped_retired' | 'skipped_active' | 'skipped_cooldown' | 'skipped_catalog', number>> & { status: string; failed?: string[] }
+
 export function useBulk() {
   const done = useDone()
   return useMutation({
-    mutationFn: (b: { ids: string[]; action: string; params?: Params }) => unwrap(api.POST('/api/v1/devices/bulk', { body: b })),
+    mutationFn: (b: { ids: string[]; action: string; params?: Params }) => unwrap(api.POST('/api/v1/devices/bulk', { body: b })) as Promise<BulkResult>,
     onSuccess: done,
   })
 }
@@ -123,7 +126,11 @@ export function usePatch() {
 
 export function useRetire(id: string) {
   const done = useDone()
-  return useMutation({ mutationFn: () => unwrap(api.POST('/api/v1/devices/{id}/retire', { params: { path: { id } } })), onSuccess: done })
+  return useMutation({
+    // 202 with an approval id under four eyes, else the retired device
+    mutationFn: async (body: { confirm: string; reason?: string }) => 'approval_id' in ((await unwrap(api.POST('/api/v1/devices/{id}/retire', { params: { path: { id } }, body }))) as object),
+    onSuccess: done,
+  })
 }
 
 export function useDelete(id: string) {

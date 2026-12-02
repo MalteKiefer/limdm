@@ -4,6 +4,73 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.38.0 (2026-12-02)
+
+This release fixes the findings of the first live audit on a Fedora 45 Workstation device (SELinux enforcing, firewalld, dnf5, GNOME on GDM): bulk actions for retired devices in the console, installation and enrollment on stock Fedora, the root causes of the compliance results on Fedora, dnf5 software handling and the local attack surface. Every finding was confirmed by an independent review. The failing compliance checks on a fresh Fedora install were confirmed to be the real device state, not missing permissions, paths, packages or SELinux denials of the agent. Sign in (PAM and SSO) was not part of this audit.
+
+### Security
+- The server refuses to queue any command for a retired device on every path, closing a race in which a bulk action could leave pending commands for a device retired at the same moment.
+- **Breaking**: Retiring a device requires typing its host name (API: JSON body with confirm), and with four eyes on it becomes an approval request another admin decides.
+- **Breaking**: The bulk endpoint only sends commands whose payload is the same for every device (sync, update, reboot, shutdown, lock, unlock, message, script, app install and removal, diagnostics); account, firewall, package and uninstall release commands go to one device at a time.
+- The tamper check now reports packaged agent binaries whose file capabilities differ from the package (rpm -V flag P), so a setcap backdoor on limdm or limdm-desktop is no longer missed.
+- The agent no longer treats any process named limdm-desktop as the running desktop helper; only the packaged /usr/bin/limdm-desktop counts, so a renamed program cannot keep the helper from starting.
+- A local session user can no longer flood the agent journal through the desktop socket: the "does not know the disk passphrase" event is accepted once per user and volume per hour.
+- `/install.sh` rejects a CA answer that contains more than one certificate.
+
+### Added
+- Devices can be retired or deleted in bulk from the device list, confirmed by typing the number of devices; the side sheet of a retired device offers Delete.
+- Bulk requests accept an Idempotency-Key, bulk sync skips devices still in the sync cooldown, and the bulk bar is disabled while a request runs, so a double click no longer queues commands twice.
+- Bulk restart accepts a delay in minutes, so signed in users are warned before the reboot.
+- Assigning a blueprint to many devices is now a single bulk request instead of one request and one list reload per device.
+- **Breaking**: New check files.banner reports login banners that reveal the OS or kernel (the Fedora default /etc/issue), are empty, or have unsafe owner or mode; declare com.limdm.banner to comply. CIS 5.1.5 (sshd Banner) moved there from ssh.baseline and reports Banner none as a failure instead of passing silently.
+- **Breaking**: New check accounts.integrity reports CIS 7.2.x account database problems (non shadowed passwords, duplicate IDs or names, a non empty shadow group, home directories missing or open to others).
+- New report only check accounts.polkit flags local polkit rules or .pkla files that grant run0 or pkexec root without a password, and members of the empower group.
+- New report only L1 check crypto.legacy fails when the system crypto policy is LEGACY (CIS RHEL 1.6.1).
+- The agent detects image based systems (Fedora Silverblue, Kinoite, bootc). The installers refuse them with a clear message, and patch runs and self updates report them as unsupported instead of failing with dnf errors.
+
+### Changed
+- **Breaking**: Bulk actions on a selection that includes retired devices now act on the active devices and report how many retired ones were skipped, instead of refusing the whole selection. The bulk bar hides command actions when only retired devices are selected and names the number it will skip. Tags apply to retired devices too. The bulk response reports skipped devices by reason (skipped_wiped, skipped_retired, skipped_active, skipped_cooldown, skipped_catalog), with skipped as their total.
+- **Breaking**: Changing the blueprint, desktop users or primary user of a retired device through PATCH /api/v1/devices/{id} is refused with 409; tags and attributes stay editable.
+- **Breaking**: Agent installs and self updates on Fedora and RHEL no longer install weak dependencies (Recommends), as already on apt and zypper. The agent installs the tools it needs itself. The agent rpm no longer pulls the dnf4 Python stack onto dnf5 Fedora 41 and newer: it recommends dnf5-plugins there and dnf-plugins-core only on dnf4 hosts.
+- **Breaking**: accounts.aging fails accounts whose last password change date is unset (Fedora installer accounts, aging disabled) or in the future, and the hint includes chage --lastday.
+- **Breaking**: accounts.pwquality honours pam_pwquality module arguments and checks minclass, dictcheck, maxrepeat and enforce_for_root as well as minlen.
+- **Breaking**: accounts.hash fails pam_unix sha256, blowfish and other non SHA512/yescrypt options, and lists accounts still stored with a weak hash.
+- **Breaking**: logging.auditd fails while a task,never audit rule is loaded, and its remediation comments that rule out of Fedora's and RHEL's stock /etc/audit/rules.d/audit.rules, because the rule kept every LiMDM audit rule from recording anything.
+- **Breaking**: os.supported uses SUPPORT_END from os-release for every distribution without distro-info data, so Fedora, openSUSE and CentOS Stream releases past their end of life fail, with a warning 30 days before.
+- **Breaking**: crypto.policy also requires NO-HMAC-SHA1 (DEFAULT:NO-SHA1 alone kept HMAC-SHA1), accepts the BSI policy, and its hint names the missing subpolicies.
+- **Breaking**: On Fedora the boot loader declaration reports a problem when it asks for a superuser other than root or for password protected booting, which Fedora's GRUB setup does not support, and boot.password says that only editing is protected.
+- **Breaking**: On Fedora and RHEL the repository inventory and packages.signatures cover every repository dnf loads, including /usr/share/dnf5/repos.d, /etc/distro.repos.d, the libdnf5 configuration drop ins and repos.override.d. Signature checks switched off there fail, and the vendor pkg_gpgcheck default counts as verified.
+- **Breaking**: Fedora devices are listed as not covered in the vulnerability view, because Fedora advisories carry no CVE references.
+- **Breaking**: When an update rule installs OS or Flatpak updates, local users can no longer install those updates themselves through PackageKit or Flatpak, and GNOME Software no longer downloads or offers updates, even with stores_read_only off.
+- **Breaking**: On Fedora 41 and later, declared package holds use dnf versionlock instead of excludepkgs, so held packages stay visible to dnf and their pending security updates are reported.
+
+### Fixed
+- A bulk action that fails on some devices completes the others and lists the failed devices, instead of reporting a total failure after an unknown part was done.
+- Installing or removing a paused catalog app is refused, and bulk app commands skip devices whose catalog does not contain the app instead of reporting them as sent.
+- The bulk response counts each device once even when the request repeats an id, and the German console no longer calls wiped devices deleted in the bulk notice.
+- Fedora and RHEL devices no longer raise a false tamper alert for the systemd package's global drop in 10-timeout-abort.conf. Vendor drop ins that set only stop timeout behavior are accepted; drop ins in /etc and /run always count.
+- Files and directories the agent creates under /etc get their SELinux policy label (for example systemd_conf_t for /etc/systemd/coredump.conf.d) instead of inheriting etc_t; existing ones are relabeled when the agent next rewrites them.
+- `/install.sh` and `install-agent.sh` install a missing openssl command from the distribution, as on stock Fedora Workstation, Alpine or minimal Debian, instead of aborting with a wrong 'not supported' message. `/install.sh` does this only after the server accepted the token.
+- The installers choose the package format from /etc/os-release like the agent does, so a Fedora host with Fedora's own apt package installed no longer takes the deb path.
+- An unreachable osquery repository no longer aborts the agent installation on dnf and apt systems. osquery is installed separately and the agent retries it later.
+- On dnf systems that already have osquery's own repository or a Fleet repository, the installers and the agent no longer add a second LiMDM osquery repository. The installer writes the same repository file as the agent.
+- Installation and enrollment print one consistent next step: none after upgrading an enrolled device, and enrollment hints that use `--token-file -` instead of a token on the command line.
+- GDM banner and hidden user list no longer create a minimal /etc/dconf/profile/gdm that shadows the vendor profile. On Fedora the greeter keeps reading the local, site and distro databases (authselect smartcard and fingerprint settings), and a previously written minimal copy is removed.
+- accounts.umask no longer reports a non existent 0002 or 0007 umask from USERGROUPS_ENAB, and it shows the umask that running user sessions actually use.
+- accounts.nullok and accounts.faillock name the authselect feature to enable on authselect systems. sssd-shadowutils no longer keeps a stock Fedora device in FAIL while no account has an empty password.
+- accounts.su states that root is locked, and what that means, instead of claiming anyone with the root password can use su.
+- mac.enabled and mac.enforcing catch selinux=0 or enforcing=0 in Boot Loader Specification entries (for example set with grubby --update-kernel=DEFAULT), in /etc/default/grub and in grubenv kernelopts, and name the file that carries the argument.
+- With firewall enforce on, firewall.active reports firewalld zone openings the agent leaves in place (such as FedoraWorkstation 1025-65535) as a failed remediation, with the firewall-cmd commands to close them.
+- firmware.updates no longer fails on Fedora for a disabled fwupd-refresh.timer while the firmware metadata is current.
+- kernel.coredumps reads systemd-coredump's Storage across all systemd configuration directories, so a later vendor or runtime drop in that turns storage back on is caught.
+- Declared package source disables work for Fedora repository files in /usr/share/dnf5/repos.d through a repos.override.d file, and a disable for a missing file is reported.
+- A dnf update run that collides with PackageKit, dnf5daemon or another dnf transaction is retried an hour later inside the window instead of the next day.
+- only_managed_remotes no longer disables an unmanaged Flatpak remote that still has installed apps or runtimes, so they keep getting updates. The agent reports such remotes instead.
+- updates.security_age no longer restarts its clock when a single refresh returns an empty update list.
+- The package inventory on rpm hosts with osquery includes source package names for advisory matching.
+- `limdm-agent check` evaluates updates.security and updates.security_age instead of reporting NA.
+- The software store lock also blocks GNOME Software installs through dnf5daemon and the Fedora third party repository switch on Fedora 45.
+
 ## 0.37.0 (2026-12-01)
 
 This release fixes the findings of the first live audit of the Void Linux support (0.36.0) on a Void Linux GNOME device: the desktop helper without a user service manager, the root causes of the compliance results on Void, the runit lifecycle, xbps software handling and the local attack surface. Every finding was confirmed by an independent review. The failing compliance checks on a fresh Void install were confirmed to be the real device state (Void defaults), not missing permissions, paths or packages of the agent. Sign in (PAM and SSO) was not part of this audit.

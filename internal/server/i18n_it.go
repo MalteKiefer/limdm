@@ -282,10 +282,14 @@ var itCatalog = map[string]string{
 	"Access to su is restricted (pam_wheel)":                           "L’accesso a su è limitato (pam_wheel)",
 	"No shared root password grants admin rights":                      "Nessuna password di root condivisa concede diritti di amministratore",
 	"System crypto policy excludes SHA1":                               "La policy crittografica di sistema esclude SHA1",
+	"System crypto policy is not LEGACY":                               "La policy crittografica di sistema non è LEGACY",
 	"Failed logins lock the account (pam_faillock)":                    "Gli accessi falliti bloccano l'account (pam_faillock)",
 	"cron configuration is accessible to root only":                    "La configurazione di cron è accessibile solo a root",
 	"Account and group files have safe permissions":                    "I file di account e gruppi hanno permessi sicuri",
 	"GDM shows a login banner":                                         "GDM mostra un banner di accesso",
+	"Account and group databases are consistent":                       "I database di account e gruppi sono coerenti",
+	"polkit grants no root rights without a password":                  "polkit non concede diritti root senza password",
+	"Login banners reveal no system details and are protected":         "I banner di accesso non rivelano dettagli del sistema e sono protetti",
 	"sudo reauthentication is not disabled, expires within 15 minutes": "La riautenticazione sudo non è disattivata globalmente e scade entro 15 minuti",
 	"sudo rules require a password":                                    "Le regole sudo richiedono una password",
 	"Disk encryption recovery keys are escrowed":                       "Le chiavi di ripristino della crittografia del disco sono depositate",
@@ -1159,6 +1163,9 @@ var itCatalog = map[string]string{
 	"disabled":                                         "disattivato",
 	"disabled %s":                                      "disattivato %s",
 	"disabled Flatpak remote %s (%s)":                  "disattivato remote Flatpak %s (%s)",
+
+	"unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)": "remote Flatpak non gestito %s (%s) mantenuto: %d ref installati (%s)",
+
 	"discord: a webhook URL (https://discord.com/api/webhooks/…)": "discord: un URL webhook (https://discord.com/api/webhooks/…)",
 	"documented exception (risk accepted)":                        "eccezione documentata (rischio accettato)",
 	"done":                                                        "completato",
@@ -1652,4 +1659,8 @@ var itCatalog = map[string]string{
 	"This app needs four eyes approval to open up; change it in the catalog editor.":                                                                 "Questa app richiede l’approvazione a quattro occhi per essere aperta; modificala nell’editor del catalogo.",
 	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "L’app del catalogo con questo Flatpak è in pausa o fuori dall’ambito del dispositivo; modificala prima nel catalogo.",
 	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Questa sorgente usa un metalink o una mirrorlist; le sorgenti gestite richiedono una baseurl. Crea invece un elemento sorgente pacchetti con la baseurl del repository.",
+	// console-retired
+	"this command is sent to one device at a time": "questo comando viene inviato a un dispositivo alla volta",
+	"type the number of devices to confirm":        "digita il numero di dispositivi per confermare",
+	"the catalog app is paused":                    "l'app del catalogo è in pausa",
 }

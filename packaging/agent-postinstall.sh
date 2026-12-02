@@ -3,6 +3,9 @@
 # pacman and apk run it as post install and, configured in .goreleaser.yml,
 # as post upgrade hook; xbps runs it as INSTALL post (packaging/void/INSTALL).
 set -e
+# hint: how to enroll; scripts/install-agent.sh sets LIMDM_INSTALLER=1 and
+# prints its own, so a run shows one hint
+hint() { [ "${LIMDM_INSTALLER:-}" = 1 ] || echo "LiMDM: not enrolled; run: limdm-agent enroll --server URL --fingerprint FP --token-file - (or place /etc/limdm/enroll.conf and run: $1)"; }
 # package managers keep the mode of a directory that existed before (mass
 # deployment tooling placing enroll.conf): the token must not be readable
 chmod 0700 /etc/limdm /var/lib/limdm 2>/dev/null || true
@@ -22,7 +25,7 @@ if ! [ -d /run/systemd/system ] && command -v sv >/dev/null 2>&1 && [ -d /etc/sv
     elif [ -f /etc/limdm/enroll.conf ] && limdm-agent enroll --config /etc/limdm/enroll.conf; then
         enable_runit
     else
-        echo "LiMDM: place /etc/limdm/enroll.conf, run limdm-agent enroll --config /etc/limdm/enroll.conf, then: ln -s /etc/sv/limdm-agent /etc/sv/limdm-watchdog /var/service/"
+        hint "limdm-agent enroll --config /etc/limdm/enroll.conf"
     fi
     exit 0
 fi
@@ -35,7 +38,7 @@ if ! [ -d /run/systemd/system ] && command -v rc-update >/dev/null 2>&1; then
         rc-update add limdm-agent default >/dev/null 2>&1 || true
         rc-service limdm-agent start >/dev/null 2>&1 || true
     else
-        echo "LiMDM: place /etc/limdm/enroll.conf and run: rc-update add limdm-agent default && rc-service limdm-agent start"
+        hint "rc-update add limdm-agent default && rc-service limdm-agent start"
     fi
     exit 0
 fi
@@ -55,5 +58,5 @@ elif [ -f /etc/limdm/enroll.conf ]; then
         echo "LiMDM: enrollment with /etc/limdm/enroll.conf failed; fix it and run: systemctl enable --now limdm-agent"
     fi
 else
-    echo "LiMDM: place /etc/limdm/enroll.conf and run: systemctl enable --now limdm-agent"
+    hint "systemctl enable --now limdm-agent"
 fi

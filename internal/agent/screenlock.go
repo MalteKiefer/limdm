@@ -145,7 +145,7 @@ func swayLockFile(seconds int) string {
 }
 
 func gdmFiles() (profile, settings string) {
-	profile = "user-db:user\nsystem-db:gdm\nfile-db:/usr/share/gdm/greeter-dconf-defaults\n"
+	profile = gdmProfileMinimal
 	settings = managedHeader + "[org/gnome/login-screen]\ndisable-user-list=true\n"
 	return
 }
@@ -203,8 +203,8 @@ func lockTargets(sl screenLockPolicy) map[string]string {
 	if !sl.manageLogin {
 		return t
 	}
-	if sl.hideUsers && (hasCmd("gdm") || hasCmd("gdm3") || exists("/usr/sbin/gdm") || exists("/usr/sbin/gdm3")) {
-		t[gdmProfile], t[gdmSettings] = gdmFiles()
+	if gdmHidesUsers(sl) { // the profile is ensureGDMProfile's
+		_, t[gdmSettings] = gdmFiles()
 	}
 	if hasCmd("sddm") && (sl.hideUsers || !sl.allowAutologin) {
 		t[sddmConf] = sddmFile(sl)
@@ -213,6 +213,10 @@ func lockTargets(sl screenLockPolicy) map[string]string {
 		t[lightdmConf] = lightdmFile(sl)
 	}
 	return t
+}
+
+func gdmHidesUsers(sl screenLockPolicy) bool {
+	return sl.manageLogin && sl.hideUsers && gdmInstalled()
 }
 
 // gdmAutologinFile is GDM's daemon configuration (Fedora, Debian/Ubuntu).
@@ -330,6 +334,9 @@ func runScreenLock(a *Agent) (string, string) {
 			missing = append(missing, f)
 		}
 	}
+	if gdmHidesUsers(sl) && !gdmProfileOK() {
+		missing = append(missing, gdmProfile)
+	}
 	if !sl.allowAutologin {
 		missing = append(missing, autologinOn()...)
 	}
@@ -369,6 +376,11 @@ func fixScreenLock(a *Agent) error {
 		if changed && strings.HasPrefix(f, "/etc/dconf/") {
 			dconfChanged = true
 		}
+	}
+	if gdmHidesUsers(sl) {
+		changed, err := ensureGDMProfile()
+		errs = append(errs, err)
+		dconfChanged = dconfChanged || changed
 	}
 	removed, err := removeStaleLockFiles(lockTargets(sl))
 	errs = append(errs, err, dconfUpdate(dconfChanged || removed, exists(dconfSettings)))

@@ -343,7 +343,7 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 		return
 	}
 	a.applyRemotes(c)
-	a.applyStoreLock(c.StoresReadOnly)
+	a.applyStoreLock(c.StoresReadOnly, true)
 	fl := installedFlatpaks(flatpaks)
 	var due []api.CatalogApp
 	for _, app := range c.Apps {
@@ -446,10 +446,24 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		for _, r := range parseFlatpakRemotes(out, "") {
 			present[r.Name] = r
 		}
+		var origins map[string][]string // installed refs by remote, listed once when needed
 		for name, r := range present {
 			m, ok := managed[name]
+			unmanaged := !ok && c.OnlyManagedRemotes && !declared[scope+"/"+name]
+			if unmanaged {
+				if origins == nil {
+					out, _ := flatpakCmd(inst, time.Minute, "list", "--columns=ref,origin")
+					origins = flatpakOrigins(out)
+				}
+				// a disabled origin freezes its apps silently (no update, no
+				// pending entry): the remote stays until they are gone
+				if refs := origins[name]; len(refs) > 0 {
+					a.event("unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)", name, installName(inst), len(refs), strings.Join(refs[:min(len(refs), 5)], ", "))
+					continue
+				}
+			}
 			switch {
-			case ok && m.State == "blocked", !ok && c.OnlyManagedRemotes && !declared[scope+"/"+name]:
+			case ok && m.State == "blocked", unmanaged:
 				if !r.Disabled {
 					if _, err := flatpakCmd(inst, time.Minute, "remote-modify", "--disable", name); err == nil {
 						a.event("disabled Flatpak remote %s (%s)", name, installName(inst))
@@ -598,6 +612,18 @@ func installName(inst *api.Account) string {
 	return inst.Name
 }
 
+// flatpakOrigins reads "flatpak list --columns=ref,origin": the installed
+// refs of each remote.
+func flatpakOrigins(out string) map[string][]string {
+	m := map[string][]string{}
+	for _, line := range strings.Split(out, "\n") {
+		if f := strings.Fields(line); len(f) == 2 {
+			m[f[1]] = append(m[f[1]], f[0])
+		}
+	}
+	return m
+}
+
 // ensureRemote makes the remote of a Flatpak source available system wide.
 func (a *Agent) ensureRemote(name string) error {
 	if !hasCmd("flatpak") {
@@ -662,6 +688,28 @@ var storeLockActions = []string{
 	"org.freedesktop.Flatpak.configure-remote",
 	"org.freedesktop.Flatpak.configure",
 	"org.manjaro.pamac.commit",
+	// dnf5daemon: GNOME Software on Fedora 45 installs through it, wheel
+	// users without a password; the prefix covers actions added later
+	"org.rpm.dnf.v0.rpm.execute_transaction",
+	"org.rpm.dnf.v0.rpm.execute_trusted_transaction",
+	"org.rpm.dnf.v0.rpm.Repo.conf_write",
+	"org.rpm.dnf.v0.rpm.Repo.confirm_key",
+	"org.rpm.dnf.v0.base.Config.override",
+	"org.rpm.dnf.v0.*",
+	// Fedora's third party repositories switch (GNOME Software, initial setup)
+	"org.fedoraproject.thirdparty.run",
+	"org.fedoraproject.thirdparty.opt-out",
+}
+
+// osUpdateActions are denied while an update rule installs OS updates,
+// also without the store lock: active local users may install every OS
+// update through GNOME Software or KDE Discover by default, outside the
+// rule's window, ring and reboot policy.
+var osUpdateActions = []string{
+	"org.freedesktop.packagekit.system-update",
+	"org.freedesktop.packagekit.upgrade-system",
+	"org.freedesktop.packagekit.trigger-offline-update",
+	"org.freedesktop.packagekit.trigger-offline-upgrade",
 }
 
 // flatpakUpdateActions are denied too while an update rule installs
@@ -669,17 +717,62 @@ var storeLockActions = []string{
 // the rule's window and ring.
 var flatpakUpdateActions = []string{"org.freedesktop.Flatpak.app-update", "org.freedesktop.Flatpak.runtime-update"}
 
-// storeLockRule is the polkit rule of the store lock for actions.
+// storeLockRule is the polkit rule of the store lock for actions; an
+// action ending in * stands for every action with that prefix.
 func storeLockRule(actions []string) string {
-	return "// Managed by LiMDM: software is installed through the LiMDM catalog only.\n" +
+	return "// Managed by LiMDM: software is installed and updated through LiMDM only.\n" +
 		"polkit.addRule(function(action, subject) {\n    var denied = [\n        \"" +
 		strings.Join(actions, "\",\n        \"") + "\"\n    ];\n" +
-		"    if (denied.indexOf(action.id) >= 0 && subject.user != \"root\") {\n        return polkit.Result.NO;\n    }\n});\n"
+		"    var hit = denied.some(function(d) {\n        return d.slice(-1) == \"*\" ? action.id.indexOf(d.slice(0, -1)) == 0 : action.id == d;\n    });\n" +
+		"    if (hit && subject.user != \"root\") {\n        return polkit.Result.NO;\n    }\n});\n"
+}
+
+// storeLockSet is what the store lock denies: everything with the lock
+// on, and the OS and Flatpak update actions while update rules install
+// them.
+func storeLockSet(on, osUpdates, flatpakUpdates bool) []string {
+	var actions []string
+	if on {
+		actions = slices.Clone(storeLockActions)
+	} else if osUpdates {
+		actions = slices.Clone(osUpdateActions)
+	}
+	if flatpakUpdates {
+		actions = append(actions, flatpakUpdateActions...)
+	}
+	return actions
+}
+
+// GNOME Software downloads and offers every update on its own: with the
+// store lock or an update rule that installs OS updates its update page
+// goes, so no install nobody may run is offered.
+const (
+	gnomeSoftwareDconf      = "/etc/dconf/db/local.d/60-limdm-software"
+	gnomeSoftwareDconfLocks = "/etc/dconf/db/local.d/locks/60-limdm-software"
+)
+
+// applyGnomeSoftwareDconf writes or removes the GNOME Software update
+// settings where dconf is in use; it never installs dconf for them.
+func applyGnomeSoftwareDconf(on bool) error {
+	settings, locks := "", ""
+	if on && hasCmd("dconf") {
+		settings = managedHeader + "[org/gnome/software]\ndownload-updates=false\nallow-updates=false\n"
+		locks = managedHeader + "/org/gnome/software/download-updates\n/org/gnome/software/allow-updates\n"
+	}
+	c1, e1 := writeOrRemove(gnomeSoftwareDconf, settings, 0o644)
+	c2, e2 := writeOrRemove(gnomeSoftwareDconfLocks, locks, 0o644)
+	if err := errors.Join(e1, e2); err != nil || !c1 && !c2 || !hasCmd("dconf") {
+		return err
+	}
+	return dconfUpdate(true, settings != "")
 }
 
 // applyStoreLock makes GNOME Software, KDE Discover and Manjaro's pamac
 // read only, and switches off pamac's AUR builds while the lock is on.
-func (a *Agent) applyStoreLock(on bool) {
+// With rules (false when LiMDM lets go of the device) users may not run
+// the OS or Flatpak updates the update rules install either.
+func (a *Agent) applyStoreLock(on, rules bool) {
+	osUpdates := rules && a.pol.Updates.Installs()
 	if b, err := os.ReadFile(pamacConf); err == nil {
 		if next := pamacAUR(string(b), on); next != string(b) {
 			if _, err := writeIfChanged(pamacConf, next, 0o644); err != nil {
@@ -689,12 +782,11 @@ func (a *Agent) applyStoreLock(on bool) {
 			}
 		}
 	}
+	if err := applyGnomeSoftwareDconf(on || osUpdates); err != nil {
+		a.event("store lock: %v", err)
+	}
 	content, pkla := "", ""
-	if on {
-		actions := storeLockActions
-		if a.flatpakUpdatesManaged() {
-			actions = slices.Concat(actions, flatpakUpdateActions)
-		}
+	if actions := storeLockSet(on, osUpdates, rules && a.flatpakUpdatesManaged()); len(actions) > 0 {
 		content = storeLockRule(actions)
 		// polkit 0.105 (Ubuntu 22.04, Mint 21, Debian before 12) reads only
 		// .pkla files and ignores the JavaScript rule

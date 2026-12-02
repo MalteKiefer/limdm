@@ -56,10 +56,11 @@ func TestRestoreCgroupLimits(t *testing.T) {
 // Changed or missing packaged files count, configuration files do not.
 func TestVerifyIssues(t *testing.T) {
 	out := "??5??????   /usr/bin/limdm-agent\nmissing     /usr/bin/limdm\n??5?????? c /etc/limdm/x.conf\nS.5....T.    /usr/lib/limdm/limdm-watchdog.sh\n.M.......    /usr/bin/limdm-desktop\n" +
-		".....U...    /usr/lib/limdm/limdm-desktop-ui\n......G..    /var/lib/limdm\n.M....... c /etc/xdg/autostart/limdm-desktop.desktop\n.......T.    /usr/bin/limdm-tray\n\n"
+		".....U...    /usr/lib/limdm/limdm-desktop-ui\n......G..    /var/lib/limdm\n.M....... c /etc/xdg/autostart/limdm-desktop.desktop\n.......T.    /usr/bin/limdm-tray\n........P    /usr/bin/limdm\n\n"
 	want := []string{"/usr/bin/limdm-agent differs from the packaged file", "/usr/bin/limdm differs from the packaged file",
 		"/usr/lib/limdm/limdm-watchdog.sh differs from the packaged file", "/usr/bin/limdm-desktop has another mode or owner than packaged",
-		"/usr/lib/limdm/limdm-desktop-ui has another mode or owner than packaged", "/var/lib/limdm has another mode or owner than packaged"}
+		"/usr/lib/limdm/limdm-desktop-ui has another mode or owner than packaged", "/var/lib/limdm has another mode or owner than packaged",
+		"/usr/bin/limdm has other capabilities than packaged"}
 	if got := verifyIssues(out); !reflect.DeepEqual(got, want) {
 		t.Errorf("got %q, want %q", got, want)
 	}

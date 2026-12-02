@@ -45,14 +45,21 @@ func releaseEOL(csv, version string, esm bool) (end time.Time, ok bool) {
 	return end, ok
 }
 
-// osEOL checks the running Debian or Ubuntu release against its end of
-// security support: fail after it, a warning in the detail 30 days before.
+// osEOL checks the running release against its end of security support:
+// distro-info for Debian and Ubuntu, else SUPPORT_END of os-release (Fedora,
+// openSUSE, CentOS Stream and others). Fail after it, a warning in the
+// detail 30 days before.
 func (h *host) osEOL(now time.Time) (status, detail string) {
-	if h.ID != "ubuntu" && h.ID != "debian" {
-		return "", ""
-	}
 	esm := h.ID == "ubuntu" && exists(proMachineToken)
-	end, ok := releaseEOL(readFile(distroInfoDir+"/"+h.ID+".csv"), h.Version, esm)
+	var end time.Time
+	ok := false
+	if h.ID == "ubuntu" || h.ID == "debian" {
+		end, ok = releaseEOL(readFile(distroInfoDir+"/"+h.ID+".csv"), h.Version, esm)
+	}
+	if !ok {
+		t, err := time.Parse(time.DateOnly, strings.TrimSpace(h.supportEnd))
+		end, ok = t, err == nil
+	}
 	if !ok {
 		return "", ""
 	}

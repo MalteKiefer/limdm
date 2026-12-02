@@ -55,5 +55,6 @@ func selinuxHostGaps(enforcing bool) []string {
 	if enforcing && hasCmd("semodule") {
 		modules, _ = sh("semodule", "-lfull")
 	}
-	return selinuxGaps(readFile(selinuxConfig), readFile("/proc/cmdline")+" "+readFile("/etc/kernel/cmdline"), modules, enforcing)
+	return append(selinuxGaps(readFile(selinuxConfig), readFile("/proc/cmdline")+" "+readFile("/etc/kernel/cmdline"), modules, enforcing),
+		nextBootSELinuxGaps(bootCmdlines(), enforcing)...)
 }

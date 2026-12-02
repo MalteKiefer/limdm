@@ -30,7 +30,15 @@ func (h *host) repoPath(name string) string {
 		return "/etc/apt/sources.list"
 	case h.family == "debian" && (strings.HasSuffix(name, ".list") || strings.HasSuffix(name, ".sources")):
 		return "/etc/apt/sources.list.d/" + name
-	case (h.family == "fedora" || h.family == "suse") && strings.HasSuffix(name, ".repo"):
+	case h.family == "fedora" && strings.HasSuffix(name, ".repo"):
+		// a file of /usr/share/dnf5/repos.d (Fedora 45) or /etc/distro.repos.d
+		// belongs to its package: a repos.override.d file switches it off
+		p := dnfYumReposDir + "/" + name
+		if !exists(p) && hasCmd("dnf5") && (dnfVendorRepoFile(name) != "" || exists(dnfOverridePath(name))) {
+			return dnfOverridePath(name)
+		}
+		return p
+	case h.family == "suse" && strings.HasSuffix(name, ".repo"):
 		_, dir := h.repoDirs()
 		return dir + "/" + name
 	case h.family == "void" && strings.HasSuffix(name, ".conf") && (exists(xbpsEtcConf+"/"+name) || exists(xbpsShareConf+"/"+name)):
@@ -128,8 +136,17 @@ func (a *Agent) applyRepoDisable(files []string) error {
 				content, backup, err = string(share), xbpsMaskBackup, nil
 			}
 		}
+		if errors.Is(err, os.ErrNotExist) && strings.HasPrefix(path, dnfOverrideDir+"/") {
+			if src := dnfVendorRepoFile(name); src != "" {
+				content, backup, err = dnfOverrideSource(readFile(src)), dnfOverrideBackup, nil
+			}
+		}
+		if errors.Is(err, os.ErrNotExist) {
+			a.event("package source %s not disabled: %v", name, err)
+			continue
+		}
 		if err != nil || strings.HasPrefix(content, disabledMark) {
-			continue // missing or already off
+			continue // unreadable or already off
 		}
 		if err := os.MkdirAll(repoBackupDir, 0o700); err != nil {
 			errs = append(errs, err)
@@ -156,7 +173,7 @@ func (a *Agent) applyRepoDisable(files []string) error {
 		if path != "" && strings.HasPrefix(readFile(path), disabledMark) {
 			orig, err := os.ReadFile(b)
 			switch {
-			case err == nil && string(orig) == xbpsMaskBackup:
+			case err == nil && (string(orig) == xbpsMaskBackup || string(orig) == dnfOverrideBackup):
 				err = os.Remove(path)
 			case err == nil:
 				_, err = writeIfChanged(path, string(orig), 0o644)

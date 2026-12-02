@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -140,7 +141,7 @@ func TestPamUmaskGaps(t *testing.T) {
 		gaps      int
 	}{
 		{"UMASK 027\nUSERGROUPS_ENAB no", "session optional pam_umask.so", 0},
-		{"UMASK 027\nUSERGROUPS_ENAB yes", "session optional pam_umask.so", 1},            // 007
+		{"UMASK 027\nUSERGROUPS_ENAB yes", "session optional pam_umask.so silent", 0},     // pam_umask ignores USERGROUPS_ENAB (Fedora 45)
 		{"UMASK 027\nUSERGROUPS_ENAB no", "session optional pam_umask.so usergroups", 1},  // 007
 		{"UMASK 027\nUSERGROUPS_ENAB yes", "session optional pam_umask.so umask=077", 0},  // explicit umask turns off login.defs usergroups
 		{"UMASK 077", "session optional pam_umask.so usergroups umask=022", 1},            // su on Void
@@ -160,9 +161,12 @@ func TestAccountAgingGaps(t *testing.T) {
 		strings.Split("locked:!:20000:0:99999:7:::", ":"),
 		strings.Split("nopw:*:20000:0:99999:7:::", ":"),
 		strings.Split("short:$6$c", ":"),
+		strings.Split("anaconda:$y$d::1:365:7:30::", ":"), // Fedora installer: aging off
+		strings.Split("future:$y$e:30000:1:365:7:30::", ":"),
 	}
-	g := accountAgingGaps(shadow)
-	if len(g) != 1 || g[0] != "root (max 99999, min 0, inactive unset)" {
+	g := accountAgingGaps(shadow, 20500)
+	want := []string{"root (max 99999, min 0, inactive unset)", "anaconda (last change never set, aging off)", "future (last change 30000 in the future)"}
+	if !slices.Equal(g, want) {
 		t.Fatal(g)
 	}
 	if v := useraddInactive("GROUP=100\nINACTIVE=-1\n"); v != "-1" {
@@ -173,6 +177,10 @@ func TestAccountAgingGaps(t *testing.T) {
 func TestHashGaps(t *testing.T) {
 	pam := map[string]string{"/etc/pam.d/a": "password required pam_unix.so sha512\n", "/etc/pam.d/b": "password sufficient pam_unix.so md5 shadow\nauth required pam_unix.so md5\n"}
 	if g := hashGaps(loginDefs("ENCRYPT_METHOD YESCRYPT"), nil, pam); len(g) != 1 || g[0] != "pam_unix md5 in /etc/pam.d/b" {
+		t.Fatal(g)
+	}
+	pam = map[string]string{"/etc/pam.d/c": "password sufficient pam_unix.so sha256 shadow\npassword sufficient pam_unix.so gost_yescrypt\n"}
+	if g := hashGaps(loginDefs("ENCRYPT_METHOD YESCRYPT"), nil, pam); len(g) != 1 || g[0] != "pam_unix sha256 in /etc/pam.d/c" {
 		t.Fatal(g)
 	}
 	if g := hashGaps(loginDefs("ENCRYPT_METHOD SHA512"), nil, map[string]string{}); len(g) != 0 {

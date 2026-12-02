@@ -611,7 +611,9 @@ func TestIntegration(t *testing.T) {
 	if code := call(dev2, "/api/v1/checkin", api.CheckinRequest{}, nil); code != 200 {
 		t.Fatalf("fresh certificate rejected: %d", code)
 	}
-	if code, _ := ui("POST", "/api/v1/devices/"+er.DeviceID+"/retire", "", adminSess); code != http.StatusOK {
+	var retireHost string
+	db.QueryRow(ctx, `SELECT hostname FROM devices WHERE id=$1`, er.DeviceID).Scan(&retireHost)
+	if code, _ := ui("POST", "/api/v1/devices/"+er.DeviceID+"/retire", `{"confirm":"`+retireHost+`"}`, adminSess); code != http.StatusOK {
 		t.Fatalf("retire: %d", code)
 	}
 	// 410 Gone: the agent releases its management (agent retire)

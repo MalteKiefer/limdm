@@ -198,12 +198,13 @@ func TestVulnerabilities(t *testing.T) {
 	}
 
 	// coverage: the Debian device has no current data until an import is
-	// recorded; the Fedora device names its CVEs itself
-	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities/summary", ``); code != 200 || !strings.Contains(body, `"no_data":[{"id":"d1","hostname":"alpha"}]`) {
+	// recorded; the Fedora device has no CVE source at all (its advisories
+	// carry Bugzilla references only)
+	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities/summary", ``); code != 200 || !strings.Contains(body, `"no_data":[{"id":"d1","hostname":"alpha"},{"id":"d2","hostname":"beta"}]`) {
 		t.Fatalf("uncovered: %d %s", code, body)
 	}
 	exec(`INSERT INTO cve_feeds(distro, fetched_at) VALUES ('debian', now())`)
-	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities/summary", ``); code != 200 || !strings.Contains(body, `"no_data":[]`) {
+	if code, body := call(dashAuditor, "GET", "/api/v1/vulnerabilities/summary", ``); code != 200 || !strings.Contains(body, `"no_data":[{"id":"d2","hostname":"beta"}]`) {
 		t.Fatalf("covered: %d %s", code, body)
 	}
 	exec(`UPDATE cve_feeds SET fetched_at = now() - interval '8 days' WHERE distro='debian'`)

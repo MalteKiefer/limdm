@@ -744,6 +744,9 @@ msgstr "Aucun mot de passe root partagé n’accorde de droits d’administratio
 msgid "System crypto policy excludes SHA1"
 msgstr "La politique cryptographique du système exclut SHA1"
 
+msgid "System crypto policy is not LEGACY"
+msgstr "La politique cryptographique du système n’est pas LEGACY"
+
 msgid "Failed logins lock the account (pam_faillock)"
 msgstr "Les échecs de connexion verrouillent le compte (pam_faillock)"
 
@@ -755,6 +758,15 @@ msgstr "Les fichiers de comptes et de groupes ont des droits sûrs"
 
 msgid "GDM shows a login banner"
 msgstr "GDM affiche une bannière de connexion"
+
+msgid "Account and group databases are consistent"
+msgstr "Les bases de comptes et de groupes sont cohérentes"
+
+msgid "polkit grants no root rights without a password"
+msgstr "polkit n’accorde aucun droit root sans mot de passe"
+
+msgid "Login banners reveal no system details and are protected"
+msgstr "Les bannières de connexion ne révèlent aucun détail du système et sont protégées"
 
 msgid "sudo reauthentication is not disabled, expires within 15 minutes"
 msgstr "La réauthentification sudo n'est pas désactivée globalement et expire au plus tard après 15 minutes"

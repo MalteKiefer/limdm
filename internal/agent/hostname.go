@@ -336,13 +336,10 @@ func editHosts(content, short, fqdn string) string {
 	return join(append(lines, hostsBegin, entry, hostsEnd))
 }
 
-// writeEtc writes a world readable file in /etc and restores its SELinux
-// label (an atomic rename leaves the label of the directory).
+// writeEtc writes a world readable file in /etc; writeIfChanged restores
+// its SELinux label (an atomic rename leaves the label of the directory).
 func writeEtc(path, content string) error {
-	changed, err := writeIfChanged(path, content, 0o644)
-	if changed && err == nil && hasCmd("restorecon") {
-		_, _ = hostCmd(30*time.Second, "restorecon", path)
-	}
+	_, err := writeIfChanged(path, content, 0o644)
 	return err
 }
 

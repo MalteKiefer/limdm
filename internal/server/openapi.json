@@ -4810,7 +4810,7 @@
       "post": {
         "operationId": "retireDevice",
         "summary": "Retire a device and revoke its certificates",
-        "description": "Warning: revokes the device certificates; the device stops being managed. Audited as device.retire. Role admin.",
+        "description": "Warning: revokes the device certificates; the device stops being managed and cannot come back without a new enrollment. confirm repeats the host name. With four eyes it becomes an approval request (202). Audited as device.retire. Role admin.",
         "parameters": [
           {
             "name": "id",
@@ -4822,6 +4822,30 @@
             "description": "Device id"
           }
         ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "confirm": {
+                    "type": "string",
+                    "description": "The device's host name"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "description": "Reason of a four eyes request, up to 500 characters"
+                  }
+                },
+                "required": [
+                  "confirm"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "The retired device",
@@ -4829,6 +4853,24 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Device"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Four eyes: the approval request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "approval_id": {
+                      "type": "integer"
+                    },
+                    "status": {
+                      "type": "string"
+                    }
+                  }
                 }
               }
             }
@@ -4846,6 +4888,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
             "$ref": "#/components/responses/Problem"
           },
           "429": {
@@ -5369,7 +5414,7 @@
       "post": {
         "operationId": "bulkDevices",
         "summary": "Run one action on many devices",
-        "description": "Warning: acts on many devices at once. action: command:<type> (not lost or wipe), agent-update, tag-add, tag-remove. params are the fields of the command (as createCommand) or tag. Commands under four eyes become one approval per device. Roles admin and helpdesk (helpdesk: its commands only). Commands and agent updates skip wiped devices (skipped); 409 when every selected device was wiped.",
+        "description": "Warning: acts on many devices at once. action: command:<type> (sync, update, reboot, shutdown, lock, unlock, message, script, app_install, app_remove, diagnostics), agent-update, tag-add, tag-remove, blueprint (params.blueprint_id, empty or 0 for the default), retire, delete (both with params.confirm set to the number of devices they act on). params are the fields of the command (as createCommand), tag, blueprint_id, confirm or reason. Commands and retire under four eyes become one approval per device. Roles admin and helpdesk (helpdesk: its commands only). Tags apply to every device; commands and agent updates skip retired and wiped devices, blueprint and retire skip retired ones, delete acts on retired ones only; sync skips devices in the sync cooldown, app commands devices outside the app's scope. 409 when no selected device is left. Each device is its own step: failed lists the devices whose step failed, the others were done. Send an Idempotency-Key to make a retry safe.",
         "requestBody": {
           "required": true,
           "content": {
@@ -5397,14 +5442,39 @@
                     },
                     "devices": {
                       "type": "integer",
-                      "description": "Devices the commands were queued for"
+                      "description": "Devices the action was done or requested for"
                     },
                     "approvals": {
                       "type": "integer"
                     },
                     "skipped": {
                       "type": "integer",
-                      "description": "Wiped devices skipped by a command or agent update"
+                      "description": "All skipped devices"
+                    },
+                    "skipped_wiped": {
+                      "type": "integer"
+                    },
+                    "skipped_retired": {
+                      "type": "integer"
+                    },
+                    "skipped_active": {
+                      "type": "integer",
+                      "description": "Delete: devices not retired"
+                    },
+                    "skipped_cooldown": {
+                      "type": "integer",
+                      "description": "Sync: devices asked to sync within the cooldown"
+                    },
+                    "skipped_catalog": {
+                      "type": "integer",
+                      "description": "App commands: devices whose catalog lacks the app"
+                    },
+                    "failed": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "description": "Devices whose step failed"
                     }
                   },
                   "required": [

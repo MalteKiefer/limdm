@@ -231,7 +231,10 @@ func TestAppDevicesAPI(t *testing.T) {
 		t.Fatalf("delete before retire: %d", code)
 	}
 	db.Exec(ctx, `INSERT INTO compliance_changes(device_id, at, check_id, status) VALUES ('d2', now() - interval '1 day', 'fw', 'fail')`)
-	if code, _ := call(admin, "POST", "/api/v1/devices/d2/retire", ""); code != 200 {
+	if code, _ := call(admin, "POST", "/api/v1/devices/d2/retire", `{"confirm":"gamma"}`); code != 422 {
+		t.Fatalf("retire with the wrong host name: %d", code)
+	}
+	if code, _ := call(admin, "POST", "/api/v1/devices/d2/retire", `{"confirm":"Beta"}`); code != 200 {
 		t.Fatalf("retire: %d", code)
 	}
 	if _, state, _, err := s.historyState(ctx, session{Role: "admin"}, time.Now().Add(time.Hour), "d2"); err != nil || len(state) != 0 {

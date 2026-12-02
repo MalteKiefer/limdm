@@ -50,15 +50,30 @@ RELEASE_KEY='[[.ReleaseKey]]' # Ed25519 public release key (hex) of this server
 VERSION='[[.Version]]' # newest version approved on this server; empty: the latest release
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
-# The release signature needs OpenSSL 3: Ed25519 verification of raw input
-# (pkeyutl -rawin). Older systems are not supported, there is no way around it.
-openssl_ok() {
-    command -v openssl >/dev/null 2>&1 || return 1
-    case "$(openssl version 2>/dev/null)" in "OpenSSL "[3-9].*|"OpenSSL "[1-9][0-9].*) ;; *) return 1 ;; esac
-    case "$(openssl pkeyutl -help 2>&1)" in *-rawin*) ;; *) return 1 ;; esac
+# os_family FILE: the package family from os-release ID and ID_LIKE, as the
+# agent decides it (familyOf); the package managers present count only on
+# unknown systems: Fedora packages apt-get, dnf is installable on Arch and SUSE.
+os_family() {
+    like=" $([ -f "$1" ] && . "$1"; printf '%s %s' "${ID:-}" "${ID_LIKE:-}") "
+    case "$like" in
+        *" debian "*|*" ubuntu "*) echo debian ;;
+        *" suse "*|*" opensuse "*|*" sles "*) echo suse ;;
+        *" fedora "*|*" rhel "*|*" centos "*) echo fedora ;;
+        *" arch "*|*" manjaro "*) echo arch ;;
+        *" alpine "*) echo alpine ;;
+        *" void "*) echo void ;;
+        *) for m in apt-get:debian zypper:suse dnf:fedora pacman:arch apk:alpine xbps-install:void; do
+               if command -v "${m%:*}" >/dev/null 2>&1; then echo "${m#*:}"; break; fi
+           done ;;
+    esac
+    return 0
 }
-openssl_ok || { echo "this system is not supported by the LiMDM agent (OpenSSL 3 required)" >&2; exit 1; }
-for c in sha256sum awk; do command -v "$c" >/dev/null 2>&1 || { echo "$c is required" >&2; exit 1; }; done
+family=$(os_family /etc/os-release)
+[ -n "$family" ] || { echo "unsupported distribution: needs apt-get, dnf, zypper, pacman, apk or xbps-install" >&2; exit 1; }
+# image based systems (Fedora Silverblue, Kinoite, bootc, Endless OS): the
+# package manager cannot change the booted deployment
+[ ! -e /run/ostree-booted ] || { echo "image based system (ostree): the package manager cannot install the LiMDM agent into the booted deployment; rpm-ostree and bootc systems are not supported yet" >&2; exit 1; }
+for c in sha256sum awk base64; do command -v "$c" >/dev/null 2>&1 || { echo "$c is required" >&2; exit 1; }; done
 # curl, or GNU wget where curl is missing (Ubuntu Desktop ships only wget)
 if command -v curl >/dev/null 2>&1; then http=curl
 elif wget --version 2>/dev/null | grep -q 'GNU Wget'; then http=wget
@@ -88,19 +103,18 @@ case "$(uname -m)" in
     aarch64|arm64) arch=arm64 ;;
     *) echo "unsupported architecture $(uname -m)" >&2; exit 1 ;;
 esac
-# SUSE by os-release before dnf: the dnf stack is installable on openSUSE too
+# the package format by os-release (os_family above), as the agent decides it
 suse=0
-if command -v apt-get >/dev/null 2>&1; then ext=deb
-elif command -v zypper >/dev/null 2>&1 && grep -qsE '^ID(_LIKE)?=.*suse' /etc/os-release; then ext=rpm suse=1
-elif command -v dnf >/dev/null 2>&1; then ext=rpm
-elif command -v zypper >/dev/null 2>&1; then ext=rpm suse=1 # other zypper systems
-elif command -v pacman >/dev/null 2>&1; then ext=pkg.tar.zst
-elif command -v apk >/dev/null 2>&1; then ext=apk
-elif command -v xbps-install >/dev/null 2>&1; then ext=xbps
-    # Void Linux: separate packages for musl
-    case "$(xbps-uhelper arch)" in *-musl) arch="$arch-musl" ;; esac
-else echo "needs apt-get, dnf, zypper, pacman, apk or xbps-install; other systems: install the tar.gz release manually" >&2; exit 1
-fi
+case "$family" in
+    debian) ext=deb ;;
+    suse) ext=rpm suse=1 ;;
+    fedora) ext=rpm ;;
+    arch) ext=pkg.tar.zst ;;
+    alpine) ext=apk ;;
+    void) ext=xbps
+        # Void Linux: separate packages for musl
+        case "$(xbps-uhelper arch)" in *-musl) arch="$arch-musl" ;; esac ;;
+esac
 
 # check_token SERVER FINGERPRINT TOKEN: asks the server whether it accepts
 # the enrollment token now (no use is consumed), before anything is
@@ -118,7 +132,13 @@ check_token() {
     if [ "${rc:-0}" -ne 0 ]; then
         echo "LiMDM server $1 unreachable, nothing installed: $(cat "$d/err")" >&2; rm -rf "$d"; exit 1
     fi
-    fp=$(openssl x509 -in "$d/ca.pem" -outform DER 2>/dev/null | sha256sum | cut -d ' ' -f 1)
+    # exactly one certificate: curl trusts every certificate in the file, the
+    # pin covers one. Its DER, the base64 body, must hash to the pin; this
+    # needs no openssl command, which is installed after the token check.
+    fp=
+    if [ "$(grep -c -e '-----BEGIN' "$d/ca.pem")" = 1 ]; then
+        fp=$(sed -n '/-----BEGIN CERTIFICATE-----/,/-----END CERTIFICATE-----/{/-----/d;p;}' "$d/ca.pem" | tr -d '\r\n ' | base64 -d 2>/dev/null | sha256sum | cut -d ' ' -f 1)
+    fi
     if [ "$fp" != "$(printf '%s' "$2" | tr -d ':' | tr 'A-F' 'a-f')" ]; then
         echo "the CA of $1 does not match the pinned fingerprint $2, nothing installed" >&2; rm -rf "$d"; exit 1
     fi
@@ -183,6 +203,32 @@ else
     echo "set LIMDM_TOKEN or place /etc/limdm/enroll.conf" >&2; exit 1
 fi
 
+# The release signature needs OpenSSL 3: Ed25519 verification of raw input
+# (pkeyutl -rawin). Older systems are not supported, there is no way around it.
+openssl_ok() {
+    command -v openssl >/dev/null 2>&1 || return 1
+    case "$(openssl version 2>/dev/null)" in "OpenSSL "[3-9].*|"OpenSSL "[1-9][0-9].*) ;; *) return 1 ;; esac
+    case "$(openssl pkeyutl -help 2>&1)" in *-rawin*) ;; *) return 1 ;; esac
+}
+# only now, after the token check: nothing is installed before the server
+# accepted the token. Desktop and minimal images (Fedora Workstation, Alpine, Debian containers)
+# ship the library
+# without the openssl command; the package dependency comes
+# too late, the signature is checked before the agent package is installed
+if ! command -v openssl >/dev/null 2>&1; then
+    echo "installing the openssl command for the release signature check" >&2
+    case "$family" in
+        debian) apt-get update -qq || :; DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends openssl ;;
+        fedora) dnf install -y -q --setopt=install_weak_deps=False openssl ;;
+        suse) zypper --non-interactive install --no-recommends openssl-3 || zypper --non-interactive install --no-recommends openssl ;;
+        arch) pacman -S --needed --noconfirm openssl ;;
+        alpine) apk add --no-interactive openssl ;;
+        void) xbps-install -Sy openssl ;;
+    esac || :
+    command -v openssl >/dev/null 2>&1 || { echo "the openssl command is missing and could not be installed: install the openssl package and run again" >&2; exit 1; }
+fi
+openssl_ok || { echo "this system is not supported by the LiMDM agent: OpenSSL 3 or newer required, found $(openssl version 2>/dev/null)" >&2; exit 1; }
+
 if [ -n "$VERSION" ]; then
     tag="v$VERSION" # no GitHub API call: it allows 60 requests an hour per address
 else
@@ -235,8 +281,10 @@ Architectures: amd64 arm64
 Signed-By: /etc/apt/keyrings/limdm-osquery.asc
 SRC
     fi
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold osquery "$tmp/$pkg"
+    # an unreachable osquery repository never blocks the agent: it retries osquery hourly
+    apt-get update -qq || echo "apt-get update failed for some sources" >&2
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q osquery || echo "osquery not installed, the agent retries it" >&2
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold "$tmp/$pkg"
 elif [ "$suse" = 1 ]; then
     # SUSE: rpm trusts the key first, so zypper does not ask; the agent rpm is
     # unsigned, its SHA-256 was checked against the release sums above.
@@ -262,18 +310,27 @@ REPO
     zypper --non-interactive install --no-recommends osquery || echo "osquery not installed, the agent retries it" >&2
     zypper --non-interactive install --allow-unsigned-rpm --no-recommends "$tmp/$pkg"
 else
-    install -d -m 0755 /etc/pki/rpm-gpg
-    printf '%s\n' "$key" > /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
-    cat > /etc/yum.repos.d/limdm-osquery.repo <<'REPO'
+    # osquery or its repository set up already (Fleet, osquery's own docs):
+    # no second repository for the same URL. The content is the agent's.
+    if ! command -v osqueryi >/dev/null 2>&1 && ! grep -rqs --exclude=limdm-osquery.repo pkg.osquerypackages.com /etc/yum.repos.d; then
+        install -d -m 0755 /etc/pki/rpm-gpg
+        printf '%s\n' "$key" > /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
+        cat > /etc/yum.repos.d/limdm-osquery.repo <<'REPO'
 # Managed by LiMDM. Local changes are overwritten.
 [limdm-osquery]
 name=osquery
 baseurl=https://pkg.osquerypackages.com/rpm/$basearch/
 enabled=1
 gpgcheck=1
+repo_gpgcheck=0
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
 REPO
-    dnf install -y -q osquery "$tmp/$pkg"
+    fi
+    # an unreachable osquery repository never blocks the agent: it retries
+    # osquery hourly. No weak dependencies: Recommends would pull the dnf4
+    # stack and firewalld; the agent installs what it needs itself
+    dnf install -y -q --setopt=install_weak_deps=False osquery || echo "osquery not installed, the agent retries it" >&2
+    dnf install -y -q --setopt=install_weak_deps=False "$tmp/$pkg"
 fi
 # the package enrolls in its post install script and says how to finish when that fails
 if [ ! -f /etc/limdm/device.pem ]; then

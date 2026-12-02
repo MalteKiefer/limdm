@@ -3,7 +3,7 @@
 // saved views, bulk actions and the side sheet. The whole view state lives
 // in the URL (q, sort, sel).
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { Bot, Download, FileCode2, Layers, Lock, LockOpen, Monitor, MoreHorizontal, Package, Plus, Power, RefreshCw, Server, Tag } from 'lucide-react'
+import { Bot, Download, FileCode2, Layers, Lock, LockOpen, Monitor, MoreHorizontal, Package, Plus, Power, RefreshCw, Server, Tag, Trash2, Unplug } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useCan } from '../../api/me'
 import { BulkActionBar, ColumnChooser, DataGrid, useColumnVisibility, type GridColumn, type RowSelectionState } from '../../components/datagrid'
@@ -19,7 +19,7 @@ import { useT, type MessageKey } from '../../i18n'
 import { ago, bytes, dateTime, fmt } from '../../i18n/format'
 import { addToken } from '../../lib/query'
 import { ScriptFields, scriptParams, scriptValid, DeviceDialog, useDeviceMenu, type Dialog } from './actions'
-import { useBulk, useCatalogApps, useDetail, useDeviceList, useFacets, usePatch, useTimeline, type Device, type Params } from './api'
+import { useBulk, useCatalogApps, useDetail, useDeviceList, useFacets, useTimeline, type BulkResult, type Device, type Params } from './api'
 import { pkgValue, statusTone } from './logic'
 
 const facetKeys = ['status', 'os', 'agent', 'blueprint', 'tag'] as const
@@ -49,7 +49,7 @@ export function DevicesPage() {
   }))
   const chooser = columns.filter((c) => c.id !== 'hostname').map((c) => ({ id: c.id as string, label: c.meta?.label ?? '' }))
   // Only listed rows: a selection made under another filter must not reach hidden devices.
-  const selected = rows.filter((r) => selection[r.id]).map((r) => r.id)
+  const selected = rows.filter((r) => selection[r.id])
   return (
     <div className="flex flex-col gap-[var(--gap)]">
       <PageHeader
@@ -147,7 +147,7 @@ export function DevicesPage() {
           )}
         </div>
       </div>
-      <BulkBar ids={selected} onClear={() => setSelection({})} />
+      <BulkBar rows={selected} onClear={() => setSelection({})} />
     </div>
   )
 }
@@ -228,6 +228,7 @@ function DeviceSheet({ d, onClose, onPrev, onNext }: { d: Device; onClose: () =>
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const target = { id: d.id, hostname: d.hostname, retired: d.retired, wiped: !!d.wiped_at, detail: detail.data }
   const menu = useDeviceMenu(target, setDialog)
+  const admin = useCan('admin')
   const failing = (detail.data?.check_results ?? []).filter((c) => c.status === 'fail') as { id: string; title: string; detail?: string }[]
   return (
     <SideSheet
@@ -246,6 +247,11 @@ function DeviceSheet({ d, onClose, onPrev, onNext }: { d: Device; onClose: () =>
           <Link to="/devices/$id" params={{ id: d.id }} className="btn btn-primary">
             {t('devices.sheet.open')}
           </Link>
+          {d.retired && admin && (
+            <button type="button" className="btn btn-danger" onClick={() => setDialog({ kind: 'delete' })}>
+              <Trash2 size={14} aria-hidden /> {t('devices.delete.title')}
+            </button>
+          )}
           {menu.length > 0 && (
             <ActionMenu
               trigger={
@@ -306,98 +312,199 @@ function DeviceSheet({ d, onClose, onPrev, onNext }: { d: Device; onClose: () =>
   )
 }
 
-type BulkDialog = 'reboot' | 'lock' | 'script' | 'tags' | 'apps' | 'blueprint' | null
+type BulkDialog = 'reboot' | 'lock' | 'script' | 'tags' | 'apps' | 'blueprint' | 'retire' | 'delete' | null
 
-/** Actions for the selected devices; risky ones ask first, scripts may become approvals. */
-function BulkBar({ ids, onClear }: { ids: string[]; onClear: () => void }) {
+/** The toasts of a bulk result: what was done, then each reason devices were skipped, then failures. */
+function bulkToasts(t: ReturnType<typeof useT>, res: BulkResult, done: string) {
+  toast(res.status === 'approval' ? t('devices.bulk.approvals', { count: res.approvals ?? 0 }) : done)
+  const skipped: [number | undefined, MessageKey][] = [
+    [res.skipped_wiped, 'devices.bulk.skippedWiped'],
+    [res.skipped_retired, 'devices.bulk.skippedRetired'],
+    [res.skipped_active, 'devices.bulk.skippedActive'],
+    [res.skipped_cooldown, 'devices.bulk.skippedCooldown'],
+    [res.skipped_catalog, 'devices.bulk.skippedCatalog'],
+  ]
+  for (const [count, key] of skipped) if (count) toast(t(key, { count }))
+  if (res.failed?.length) toast(t('devices.bulk.failed', { count: res.failed.length }), 'error')
+}
+
+/**
+ * Actions for the selected devices; risky ones ask first, scripts and retire may become approvals.
+ * Retired devices keep tags and delete: the server skips them for everything else and says how many.
+ */
+function BulkBar({ rows, onClear }: { rows: Device[]; onClear: () => void }) {
   const t = useT()
   const admin = useCan('admin')
   const commands = useCan('commands')
   const bulk = useBulk()
   const [dialog, setDialog] = useState<BulkDialog>(null)
   if (!commands) return null
-  const send = (action: string, params?: Params) =>
+  const ids = rows.map((r) => r.id)
+  const retired = rows.filter((r) => r.retired).length
+  const active = rows.length - retired
+  const busy = bulk.isPending
+  const send = (action: string, params?: Params, done?: (count: number) => string) =>
     bulk.mutate(
       { ids, action, params },
       {
-        onSuccess: (r) => {
-          const res = r as { status: string; approvals?: number; devices?: number; skipped?: number }
-          toast(res.status === 'approval' ? t('devices.bulk.approvals', { count: res.approvals ?? 0 }) : t('devices.bulk.queued', { count: res.devices ?? ids.length }))
-          if (res.skipped) toast(t('devices.bulk.skippedWiped', { count: res.skipped }))
+        onSuccess: (res) => {
+          bulkToasts(t, res, done ? done(res.devices ?? 0) : t('devices.bulk.queued', { count: res.devices ?? 0 }))
           setDialog(null)
           onClear()
         },
         onError: (e) => toast(errorText(e), 'error'),
       },
     )
+  const more = [
+    active > 0 && { label: t('devices.bulk.agent'), icon: Bot, onClick: () => send('agent-update') },
+    active > 0 && { label: t('devices.bulk.apps'), icon: Package, onClick: () => setDialog('apps') },
+    active > 0 && { label: t('devices.cmd.script'), icon: FileCode2, onClick: () => setDialog('script') },
+    { label: t('devices.bulk.tags'), icon: Tag, onClick: () => setDialog('tags') },
+    active > 0 && { label: t('devices.bulk.blueprint'), icon: Layers, onClick: () => setDialog('blueprint') },
+    active > 0 && { label: t('devices.bulk.retire'), icon: Unplug, danger: true, onClick: () => setDialog('retire') },
+    retired > 0 && { label: t('devices.bulk.delete'), icon: Trash2, danger: true, onClick: () => setDialog('delete') },
+  ].filter((x) => !!x)
   return (
     <>
       <BulkActionBar count={ids.length} onClear={onClear}>
-        <button type="button" className="btn" onClick={() => send('command:sync')}>
-          <RefreshCw size={14} aria-hidden /> {t('devices.cmd.sync')}
-        </button>
-        <button type="button" className="btn" onClick={() => send('command:update')}>
-          <Download size={14} aria-hidden /> {t('devices.cmd.update')}
-        </button>
-        <button type="button" className="btn" onClick={() => setDialog('reboot')}>
-          <Power size={14} aria-hidden /> {t('devices.cmd.rebootNow')}
-        </button>
-        <button type="button" className="btn" onClick={() => setDialog('lock')}>
-          <Lock size={14} aria-hidden /> {t('devices.cmd.lock')}
-        </button>
-        <button type="button" className="btn" onClick={() => send('command:unlock')}>
-          <LockOpen size={14} aria-hidden /> {t('devices.cmd.unlock')}
-        </button>
+        {active > 0 ? (
+          <>
+            <button type="button" className="btn" disabled={busy} onClick={() => send('command:sync')}>
+              <RefreshCw size={14} aria-hidden /> {t('devices.cmd.sync')}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => send('command:update')}>
+              <Download size={14} aria-hidden /> {t('devices.cmd.update')}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setDialog('reboot')}>
+              <Power size={14} aria-hidden /> {t('devices.cmd.rebootNow')}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => setDialog('lock')}>
+              <Lock size={14} aria-hidden /> {t('devices.cmd.lock')}
+            </button>
+            <button type="button" className="btn" disabled={busy} onClick={() => send('command:unlock')}>
+              <LockOpen size={14} aria-hidden /> {t('devices.cmd.unlock')}
+            </button>
+            {retired > 0 && <span className="self-center text-meta whitespace-nowrap text-muted">{t('devices.bulk.retiredHint', { count: retired })}</span>}
+          </>
+        ) : (
+          <span className="self-center text-meta text-muted">{t('devices.bulk.onlyRetired')}</span>
+        )}
         {admin && (
           <ActionMenu
             align="start"
             trigger={
-              <button type="button" className="btn">
+              <button type="button" className="btn" disabled={busy}>
                 <MoreHorizontal size={14} aria-hidden /> {t('devices.bulk.more')}
               </button>
             }
-            items={[
-              { label: t('devices.bulk.agent'), icon: Bot, onClick: () => send('agent-update') },
-              { label: t('devices.bulk.apps'), icon: Package, onClick: () => setDialog('apps') },
-              { label: t('devices.cmd.script'), icon: FileCode2, onClick: () => setDialog('script') },
-              { label: t('devices.bulk.tags'), icon: Tag, onClick: () => setDialog('tags') },
-              { label: t('devices.bulk.blueprint'), icon: Layers, onClick: () => setDialog('blueprint') },
-            ]}
+            items={more}
           />
         )}
       </BulkActionBar>
-      {(dialog === 'reboot' || dialog === 'lock') && (
+      {dialog === 'reboot' && <BulkReboot count={active} busy={busy} onClose={() => setDialog(null)} onRun={(minutes) => send('command:reboot', { minutes })} />}
+      {dialog === 'lock' && (
         <Modal
           open
           onClose={() => setDialog(null)}
-          title={t(dialog === 'reboot' ? 'devices.cmd.rebootNow' : 'devices.cmd.lock')}
+          title={t('devices.cmd.lock')}
           footer={
             <>
               <button type="button" className="btn" onClick={() => setDialog(null)}>
                 {t('common.cancel')}
               </button>
-              <button type="button" className="btn btn-primary" disabled={bulk.isPending} onClick={() => send(`command:${dialog}`, dialog === 'reboot' ? { minutes: 0 } : undefined)}>
-                {t(dialog === 'reboot' ? 'devices.cmd.rebootNow' : 'devices.cmd.lock')}
+              <button type="button" className="btn btn-primary" disabled={busy} onClick={() => send('command:lock')}>
+                {t('devices.cmd.lock')}
               </button>
             </>
           }
         >
-          <p>{t(dialog === 'reboot' ? 'devices.bulk.rebootConfirm' : 'devices.bulk.lockConfirm', { count: ids.length })}</p>
+          <p>{t('devices.bulk.lockConfirm', { count: active })}</p>
         </Modal>
       )}
-      {dialog === 'script' && <BulkScript count={ids.length} busy={bulk.isPending} onClose={() => setDialog(null)} onRun={(p) => send('command:script', p)} />}
-      {dialog === 'tags' && <BulkTags busy={bulk.isPending} onClose={() => setDialog(null)} onRun={(op, tag) => send(op, { tag })} />}
-      {dialog === 'apps' && <BulkApps busy={bulk.isPending} onClose={() => setDialog(null)} onRun={(op, app) => send(`command:${op}`, { app })} />}
-      {dialog === 'blueprint' && (
-        <BulkBlueprint
-          ids={ids}
-          onClose={() => {
-            setDialog(null)
-            onClear()
-          }}
+      {dialog === 'script' && <BulkScript count={active} busy={busy} onClose={() => setDialog(null)} onRun={(p) => send('command:script', p)} />}
+      {dialog === 'tags' && <BulkTags busy={busy} onClose={() => setDialog(null)} onRun={(op, tag) => send(op, { tag })} />}
+      {dialog === 'apps' && <BulkApps busy={busy} onClose={() => setDialog(null)} onRun={(op, app) => send(`command:${op}`, { app })} />}
+      {dialog === 'blueprint' && <BulkBlueprint busy={busy} onClose={() => setDialog(null)} onRun={(bp) => send('blueprint', { blueprint_id: bp }, (count) => t('devices.bulk.blueprintDone', { count }))} />}
+      {(dialog === 'retire' || dialog === 'delete') && (
+        <BulkConfirm
+          kind={dialog}
+          count={dialog === 'retire' ? active : retired}
+          busy={busy}
+          onClose={() => setDialog(null)}
+          onRun={(p) => send(dialog, p, (count) => t(dialog === 'retire' ? 'devices.bulk.retired' : 'devices.bulk.deleted', { count }))}
         />
       )}
     </>
+  )
+}
+
+/** Reboot with an optional delay; 0 reboots at once, a delay warns the signed in users first. */
+function BulkReboot({ count, busy, onClose, onRun }: { count: number; busy: boolean; onClose: () => void; onRun: (minutes: number) => void }) {
+  const t = useT()
+  const [minutes, setMinutes] = useState('0')
+  const n = Number(minutes)
+  const bad = minutes.trim() === '' || !Number.isInteger(n) || n < 0 || n > 1440
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={t('devices.cmd.rebootNow')}
+      description={t('devices.bulk.rebootConfirm', { count })}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form="bulk-reboot" className="btn btn-primary" disabled={busy || bad}>
+            {t('devices.cmd.rebootNow')}
+          </button>
+        </>
+      }
+    >
+      <form id="bulk-reboot" onSubmit={(e) => (e.preventDefault(), onRun(n))}>
+        <Field label={t('devices.f.minutes')} help={t('devices.bulk.rebootDelayHelp')} error={bad ? t('devices.f.minutesRange') : undefined}>
+          {({ id, describedBy, invalid }) => <input id={id} type="number" min={0} max={1440} className="field w-32" aria-describedby={describedBy} aria-invalid={invalid || undefined} value={minutes} onChange={(e) => setMinutes(e.target.value)} />}
+        </Field>
+      </form>
+    </Modal>
+  )
+}
+
+/** Retire or delete many devices: typing their number confirms it; a retire may become one request per device. */
+function BulkConfirm({ kind, count, busy, onClose, onRun }: { kind: 'retire' | 'delete'; count: number; busy: boolean; onClose: () => void; onRun: (p: Params) => void }) {
+  const t = useT()
+  const [confirm, setConfirm] = useState('')
+  const [reason, setReason] = useState('')
+  const ok = confirm.trim() === String(count)
+  const title = t(kind === 'retire' ? 'devices.bulk.retire' : 'devices.bulk.delete')
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={title}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            {t('common.cancel')}
+          </button>
+          <button type="submit" form="bulk-confirm" className="btn btn-danger" disabled={busy || !ok}>
+            {title}
+          </button>
+        </>
+      }
+    >
+      <form id="bulk-confirm" className="flex flex-col gap-4" onSubmit={(e) => (e.preventDefault(), onRun({ confirm: confirm.trim(), ...(reason ? { reason } : {}) }))}>
+        <p className="text-body">{t(kind === 'retire' ? 'devices.bulk.retireHelp' : 'devices.bulk.deleteHelp', { count })}</p>
+        <Field label={t('devices.bulk.confirmCount', { count })}>
+          {({ id }) => <input id={id} className="field w-32 font-mono" inputMode="numeric" autoComplete="off" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoFocus />}
+        </Field>
+        {kind === 'retire' && (
+          <Field label={t('devices.f.reason')} help={t('devices.f.reasonHelp')}>
+            {({ id, describedBy }) => <input id={id} className="field" aria-describedby={describedBy} value={reason} maxLength={500} onChange={(e) => setReason(e.target.value)} />}
+          </Field>
+        )}
+      </form>
+    </Modal>
   )
 }
 
@@ -497,26 +604,10 @@ function BulkApps({ busy, onClose, onRun }: { busy: boolean; onClose: () => void
   )
 }
 
-/** Assigns a blueprint to every selected device (PATCH each, as the details dialog does). */
-function BulkBlueprint({ ids, onClose }: { ids: string[]; onClose: () => void }) {
+/** Assigns one blueprint to the selected devices in one bulk request (retired ones are skipped). */
+function BulkBlueprint({ busy, onClose, onRun }: { busy: boolean; onClose: () => void; onRun: (blueprint: string) => void }) {
   const t = useT()
-  const patch = usePatch()
   const [bp, setBp] = useState('0')
-  const [busy, setBusy] = useState(false)
-  const run = async () => {
-    setBusy(true)
-    let failed = 0
-    for (const id of ids) {
-      try {
-        await patch.mutateAsync({ id, body: { blueprint_id: Number(bp) > 0 ? Number(bp) : null } })
-      } catch {
-        failed++
-      }
-    }
-    setBusy(false)
-    toast(failed ? t('devices.bulk.blueprintFailed', { count: failed }) : t('devices.bulk.blueprintDone', { count: ids.length }), failed ? 'error' : 'ok')
-    onClose()
-  }
   return (
     <Modal
       open
@@ -527,7 +618,7 @@ function BulkBlueprint({ ids, onClose }: { ids: string[]; onClose: () => void })
           <button type="button" className="btn" onClick={onClose}>
             {t('common.cancel')}
           </button>
-          <button type="button" className="btn btn-primary" onClick={() => void run()} disabled={busy}>
+          <button type="button" className="btn btn-primary" onClick={() => onRun(bp)} disabled={busy}>
             {t('devices.bulk.assign')}
           </button>
         </>

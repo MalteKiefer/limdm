@@ -389,6 +389,9 @@ func (a *Agent) deliverPending(sessions []graphicalSession) {
 	}
 }
 
+// desktopHelperBinary is the packaged desktop helper.
+const desktopHelperBinary = "/usr/bin/limdm-desktop"
+
 // trayHelper reports whether the process in procDir (/proc/PID) is the
 // desktop helper's tray, not one of its message or restart dialogs, and
 // whether it runs a binary a package upgrade has replaced since.
@@ -404,8 +407,14 @@ func trayHelper(procDir string) (tray, stale bool) {
 			return false, false // a dialog the agent started: it ends by itself
 		}
 	}
+	// the packaged binary only: a copy of any program named limdm-desktop
+	// would otherwise keep the agent from starting the helper
 	exe, _ := os.Readlink(procDir + "/exe")
-	return true, strings.HasSuffix(exe, " (deleted)")
+	stale = strings.HasSuffix(exe, " (deleted)")
+	if strings.TrimSuffix(exe, " (deleted)") != desktopHelperBinary {
+		return false, false
+	}
+	return true, stale
 }
 
 // helperGrace is how long a new login session is left to XDG autostart:

@@ -73,11 +73,15 @@ func (a *Agent) release(keepLocks bool) error {
 	errs = append(errs, e1, e2)
 	switch h.family {
 	case "fedora", "arch": // config files only
+		if h.family == "fedora" && hasCmd("dnf5") { // versionlock: dnf may need the lock of the transaction removing the agent
+			errs = append(errs, a.dropDNFExclude(), releaseHoldsLater(h.family, a.state.Held))
+			break
+		}
 		errs = append(errs, a.applyHolds(nil))
 	case "debian", "suse", "void":
 		errs = append(errs, releaseHoldsLater(h.family, a.state.Held))
 	}
-	a.applyStoreLock(false)
+	a.applyStoreLock(false, false)
 	// the distribution's own updates take over again: unattended-upgrades
 	// runs daily, snapd refreshes without LiMDM's hold or timer
 	errs = append(errs, a.applyDistroAutoUpgrade(api.Updates{}), a.applySnapRefresh(api.Updates{}))
@@ -212,6 +216,8 @@ func releaseHoldsLater(family string, names []string) error {
 		cmd = "zypper --non-interactive removelock --"
 	case "void":
 		cmd = "xbps-pkgdb -m unhold --"
+	case "fedora": // dnf5 versionlock
+		cmd = "dnf versionlock delete"
 	}
 	if family == "void" && !systemd() {
 		// xbps-remove holds the lock while it runs the agent's REMOVE script

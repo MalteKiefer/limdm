@@ -229,6 +229,10 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	if err := api.VerifySums(ed25519.PublicKey(pub), u.Sums, u.SumsSig); err != nil {
 		return releaseError{err}
 	}
+	if ostreeBooted() {
+		a.failedUpdate = u.Version // reported once per version, not every check in
+		return errOstree
+	}
 	file := api.PackageName(u.Version, a.host.packageArch(), packageFormat(a.host.family))
 	if !api.PackageRe.MatchString(file) {
 		return releaseError{errors.New("invalid package name")}
@@ -334,8 +338,9 @@ func localInstall(family, pkg string) []string {
 		return []string{"sh", "-c", xbpsLocalInstall, "sh", pkg, xbpsPkgver(pkg)}
 	}
 	// dnf reinstall refuses a version that is not installed, install one
-	// older than the installed (an artifact rolled back)
-	return []string{"sh", "-c", `dnf reinstall -y -q "$1" || dnf install -y -q "$1" || dnf downgrade -y -q "$1"`, "sh", pkg}
+	// older than the installed (an artifact rolled back). No weak
+	// dependencies, as with apt and zypper
+	return []string{"sh", "-c", `o=--setopt=install_weak_deps=False; dnf reinstall -y -q $o "$1" || dnf install -y -q $o "$1" || dnf downgrade -y -q $o "$1"`, "sh", pkg}
 }
 
 func (a *Agent) downloadPackage(ctx context.Context, version, file, dst, wantHex string) error {

@@ -38,7 +38,7 @@ func (s *Server) appDevicesRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/shell-sessions/{sid}", s.need("read", s.apiShellSession))
 	m.HandleFunc("GET /api/v1/shell-sessions/{sid}/transcript", s.need("audit", s.apiShellTranscript))
 	m.HandleFunc("POST /api/v1/shell-sessions/{sid}/end", s.need("helpdesk", s.apiShellEnd))
-	m.HandleFunc("POST /api/v1/devices/bulk", s.need("helpdesk", s.apiDevicesBulk))
+	m.HandleFunc("POST /api/v1/devices/bulk", s.need("helpdesk", s.idempotent(s.apiDevicesBulk)))
 	m.HandleFunc("GET /api/v1/devices/primary-users", s.need("admin", s.apiPrimaryUsers))
 	m.HandleFunc("GET /api/v1/devices/catalog-apps", s.need("read", s.apiDeviceCatalogApps))
 	m.HandleFunc("GET /api/v1/enrollment-tokens", s.need("read", s.apiEnrollTokens))
@@ -574,14 +574,42 @@ func (s *Server) apiDiagnosticsDownload(w http.ResponseWriter, r *http.Request, 
 	s.diagnosticsDownload(w, r, c.sess())
 }
 
+// apiDeviceRetire retires a device; it cannot be undone, so confirm repeats
+// its host name, and with four eyes another admin decides (device.retire).
 func (s *Server) apiDeviceRetire(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	id := r.PathValue("id")
+	var body struct {
+		Confirm string `json:"confirm"`
+		Reason  string `json:"reason"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
 	retired, ok := s.deviceFound(w, r, c, id)
 	if !ok {
 		return
 	}
 	if retired {
 		problem(w, http.StatusConflict, "the device is retired")
+		return
+	}
+	var host string
+	if err := s.db.QueryRow(r.Context(), `SELECT hostname FROM devices WHERE id=$1`, id).Scan(&host); err != nil {
+		s.apiActionFail(w, err)
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(body.Confirm), host) {
+		problemField(w, http.StatusUnprocessableEntity, "confirm", "type the host name to confirm")
+		return
+	}
+	if s.settings().FourEyes {
+		aid, err := s.requestApproval(r.Context(), c.sess(), "device.retire", id, struct{}{}, strings.TrimSpace(body.Reason))
+		if err != nil {
+			s.apiFail(w, err)
+			return
+		}
+		w.Header().Set("Location", "/api/v1/approvals/"+strconv.FormatInt(aid, 10))
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{"approval_id": aid, "status": "pending"})
 		return
 	}
 	if err := s.retireDevice(r.Context(), c.actor(), id); err != nil {
@@ -871,21 +899,19 @@ func (s *Server) apiDevicesBulk(w http.ResponseWriter, r *http.Request, c apiCal
 	}
 	fr := r.Clone(r.Context())
 	fr.Form, fr.PostForm = form, form
-	n, skipped, err := s.bulkAction(fr, c.sess(), body.IDs, body.Action)
+	res, err := s.bulkAction(fr, c.sess(), body.IDs, body.Action)
 	var ue *userError
 	switch {
 	case errors.As(err, &ue) && ue.Status == http.StatusForbidden:
 		s.deny(w, r, c, ue.Msg)
-	case errors.Is(err, errDeviceWiped):
-		problem(w, http.StatusConflict, errDeviceWiped.Msg)
+	case errors.As(err, &ue) && ue.Status == http.StatusConflict:
+		problem(w, http.StatusConflict, ue.Msg)
 	case errors.As(err, &ue):
 		problemField(w, http.StatusUnprocessableEntity, "params", ue.Msg)
 	case err != nil:
 		s.apiFail(w, err)
-	case n > 0:
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "approval", "approvals": n, "skipped": skipped})
 	default:
-		writeJSONStatus(w, http.StatusAccepted, map[string]any{"status": "queued", "devices": len(body.IDs) - skipped, "skipped": skipped})
+		writeJSONStatus(w, http.StatusAccepted, res)
 	}
 }
 

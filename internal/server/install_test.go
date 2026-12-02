@@ -92,7 +92,7 @@ func TestInstallScriptVoid(t *testing.T) {
 		os.Symlink(uname, filepath.Join(bin, "uname"))
 		os.WriteFile(filepath.Join(bin, "xbps-install"), []byte("#!/bin/sh\n"), 0o700)
 		os.WriteFile(filepath.Join(bin, "xbps-uhelper"), []byte("#!/bin/sh\necho "+xarch+"\n"), 0o700)
-		c := exec.Command(sh, "-c", script[start:end]+"\necho \"$ext $arch\"")
+		c := exec.Command(sh, "-c", "family=void\n"+script[start:end]+"\necho \"$ext $arch\"")
 		c.Env = []string{"PATH=" + bin}
 		out, err := c.Output()
 		got := strings.TrimSpace(string(out))
@@ -127,7 +127,7 @@ func TestInstallScriptsNeedOpenSSL3(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, script := range map[string]string{"install.sh": w.Body.String(), "install-agent.sh": string(agentScript)} {
-		if strings.Contains(script, "SKIP_SIGNATURE") || !strings.Contains(script, `openssl_ok || { echo "this system is not supported by the LiMDM agent (OpenSSL 3 required)"`) {
+		if strings.Contains(script, "SKIP_SIGNATURE") || !strings.Contains(script, `openssl_ok || { echo "this system is not supported by the LiMDM agent: OpenSSL 3 or newer required`) {
 			t.Fatalf("%s: OpenSSL 3 check missing or a skip path left", name)
 		}
 		start := strings.Index(script, "openssl_ok() {")

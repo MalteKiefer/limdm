@@ -263,102 +263,6 @@ var deviceFilters = []struct{ Key, Label, Where string }{
 	{"failing", "Failing check", `d.checks @> jsonb_build_array(jsonb_build_object('id', $1::text, 'status', 'fail'))`},
 }
 
-// bulkAction runs one action ("command:<type>", "agent-update", "tag-add",
-// "tag-remove") on 1 to 1000 devices of the caller's scope, with the form
-// fields of r as parameters (tag, payload, reason, ...). Commands that need
-// four eyes become one approval request per device; their count is
-// returned. Commands and agent updates skip wiped devices, the second
-// count; when every device is wiped the action is refused. Refusals are
-// userErrors. The console list and the admin API share it.
-func (s *Server) bulkAction(r *http.Request, sess session, ids []string, action string) (approvals, skipped int, err error) {
-	ctx := r.Context()
-	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-	if len(ids) == 0 || len(ids) > 1000 {
-		return 0, 0, &userError{http.StatusBadRequest, "select 1 to 1000 devices"}
-	}
-	var known int
-	var wiped []string
-	cond, sargs := scopeCond(sess, 1)
-	if err := s.db.QueryRow(ctx, `SELECT count(*), coalesce(array_agg(d.id) FILTER (WHERE d.wiped_at IS NOT NULL), '{}') FROM devices d WHERE d.id = ANY($1) AND NOT d.retired AND `+cond,
-		append([]any{ids}, sargs...)...).Scan(&known, &wiped); err != nil || known != len(ids) {
-		return 0, 0, &userError{http.StatusBadRequest, "unknown or retired device selected"}
-	}
-	op, typ, _ := strings.Cut(action, ":")
-	if op == "command" || op == "agent-update" { // tags stay editable
-		ids = slices.DeleteFunc(ids, func(id string) bool { return slices.Contains(wiped, id) })
-		if len(ids) == 0 {
-			return 0, 0, errDeviceWiped
-		}
-		skipped = len(wiped)
-	}
-	n, err := s.bulkRun(r, sess, ids, op, typ)
-	return n, skipped, err
-}
-
-// bulkRun runs the action of bulkAction on the checked devices.
-func (s *Server) bulkRun(r *http.Request, sess session, ids []string, op, typ string) (int, error) {
-	ctx := r.Context()
-	switch op {
-	case "tag-add", "tag-remove":
-		if sess.Role != "admin" {
-			return 0, &userError{http.StatusForbidden, "this action requires the admin role"}
-		}
-		tags, err := parseTags(r.FormValue("tag"))
-		if err != nil || len(tags) != 1 {
-			return 0, &userError{http.StatusBadRequest, "one tag: up to 32 letters, digits, dot, dash, underscore"}
-		}
-		sql := `UPDATE devices SET tags = array_append(tags, $2) WHERE id = $1 AND NOT $2 = ANY(tags)`
-		if op == "tag-remove" {
-			sql = `UPDATE devices SET tags = array_remove(tags, $2) WHERE id = $1`
-		}
-		for _, id := range ids {
-			if err := s.auditAction(ctx, sess.Email, "device."+op, id, tags[0], func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, sql, id, tags[0])
-				return err
-			}); err != nil {
-				return 0, err
-			}
-		}
-	case "agent-update":
-		if sess.Role != "admin" {
-			return 0, &userError{http.StatusForbidden, "this action requires the admin role"}
-		}
-		for _, id := range ids {
-			if err := s.auditAction(ctx, sess.Email, "agent_update.request", id, "", func(tx pgx.Tx) error {
-				_, err := tx.Exec(ctx, `UPDATE devices SET update_requested=true, update_target='' WHERE id=$1`, id)
-				return err
-			}); err != nil {
-				return 0, err
-			}
-		}
-	case "command":
-		if typ == "lost" || typ == "wipe" || typ == "workload_action" {
-			return 0, &userError{http.StatusBadRequest, "lost mode, wipe and workload actions are sent to one device at a time"}
-		}
-		payload, code, msg := s.commandPayload(r, sess, ids[0], typ)
-		if code != 0 {
-			return 0, &userError{code, msg}
-		}
-		if s.needsApproval(typ, payload) { // bulk scripts: one four eyes request per device
-			for _, id := range ids {
-				if _, err := s.requestApproval(ctx, sess, "command", id, commandApproval{Type: typ, Payload: payload}, strings.TrimSpace(r.FormValue("reason"))); err != nil {
-					return 0, err
-				}
-			}
-			return len(ids), nil
-		}
-		for _, id := range ids {
-			if err := s.queueCommand(ctx, sess.Email, id, typ, payload); err != nil {
-				return 0, err
-			}
-			s.notifyCommand(sess.Email, id, typ)
-		}
-	default:
-		return 0, &userError{http.StatusBadRequest, "unknown action"}
-	}
-	return 0, nil
-}
-
 func firstNonEmpty(v ...string) string {
 	for _, s := range v {
 		if s != "" {
@@ -580,10 +484,13 @@ func (s *Server) commandPayload(r *http.Request, sess session, id, typ string) (
 		b, _ := json.Marshal(sr)
 		payload = string(b)
 	case typ == "app_install" || typ == "app_remove":
-		var ok bool
+		var enabled bool
 		app := r.FormValue("app")
-		if err := s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM catalog_apps WHERE slug=$1)`, app).Scan(&ok); err != nil || !ok {
+		if err := s.db.QueryRow(r.Context(), `SELECT enabled FROM catalog_apps WHERE slug=$1`, app).Scan(&enabled); err != nil {
 			return "", http.StatusBadRequest, "unknown catalog app"
+		}
+		if !enabled { // in no device's catalog: every agent refuses it
+			return "", http.StatusBadRequest, "the catalog app is paused"
 		}
 		payload = app
 	case typ != "script":
@@ -617,17 +524,25 @@ func parseTags(text string) ([]string, error) {
 // network certificates are revoked, its history stays.
 func (s *Server) retireDevice(ctx context.Context, actor, id string) error {
 	return s.auditAction(ctx, actor, "device.retire", id, "client certificate revoked", func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE devices SET retired=true, cert_serial='', pending_serial=NULL WHERE id=$1`, id); err != nil {
-			return err
-		}
-		if err := expireCommands(ctx, tx, id); err != nil { // no secret waits for a device that cannot come back
-			return err
-		}
-		if err := retireHistory(ctx, tx, id); err != nil { // comphistory.go
-			return err
-		}
-		return revokeNetworkCerts(ctx, tx, id, "retired")
+		_, err := retireTx(ctx, tx, id)
+		return err
 	})
+}
+
+// retireTx retires the device in tx; ok is false when it was retired or
+// deleted already.
+func retireTx(ctx context.Context, tx pgx.Tx, id string) (ok bool, err error) {
+	tag, err := tx.Exec(ctx, `UPDATE devices SET retired=true, cert_serial='', pending_serial=NULL WHERE id=$1 AND NOT retired`, id)
+	if err != nil || tag.RowsAffected() == 0 {
+		return false, err
+	}
+	if err := expireCommands(ctx, tx, id); err != nil { // no secret waits for a device that cannot come back
+		return false, err
+	}
+	if err := retireHistory(ctx, tx, id); err != nil { // comphistory.go
+		return false, err
+	}
+	return true, revokeNetworkCerts(ctx, tx, id, "retired")
 }
 
 // ---- enrollment tokens ----

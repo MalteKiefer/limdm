@@ -21,6 +21,7 @@ export function risk(a: Pick<Approval, 'action' | 'payload'>): Risk {
     case 'command':
       return commandType(a) === 'wipe' ? 3 : 2
     case 'recovery.view':
+    case 'device.retire':
     case 'user.add':
     case 'user.update':
     case 'user.reset':

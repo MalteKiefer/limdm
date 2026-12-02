@@ -65,6 +65,7 @@ var EventFormats = map[string]string{
 	"wipe_power_off_failed":                            "wipe power off failed: %s: %v",
 	"disabled":                                         "disabled %s",
 	"disabled_flatpak_remote":                          "disabled Flatpak remote %s (%s)",
+	"unmanaged_flatpak_remote_kept":                    "unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)",
 	"enabled":                                          "enabled %s",
 	"enabled_flatpak_remote":                           "enabled Flatpak remote %s (%s)",
 	"escrow_requests":                                  "escrow requests: %v",

@@ -179,9 +179,12 @@ nfpms:
       # second package manager stack onto SUSE
       # openssl: the release signature needs OpenSSL 3 (install.sh); SUSE
       # names the package openssl-3, a rich dependency accepts either
+      # dnf plugins (needs-restarting, versionlock): dnf5 provides "dnf" on
+      # Fedora 41 and newer and has them in dnf5-plugins; dnf-plugins-core
+      # belongs to dnf4 (RHEL 9) and would pull the whole dnf4 Python stack
       rpm:
         dependencies: [systemd, util-linux, cryptsetup, kmod, "(openssl >= 3 or openssl-3)", nftables, audit, nvme-cli, hdparm]
-        recommends: [osquery, "(iproute if dnf)", "(procps-ng if dnf)", "(gnupg2 if dnf)", firewalld, "(dnf-plugins-core if dnf)"]
+        recommends: [osquery, "(iproute if dnf)", "(procps-ng if dnf)", "(gnupg2 if dnf)", firewalld, "(dnf-plugins-core if python3-dnf)", "(dnf5-plugins if dnf5)"]
         suggests: [zenity, kdialog, libnotify, dconf, flatpak, python3-gobject, gtk4, libadwaita]
       # osquery is not packaged for Arch and Alpine; the agent uses its native inventory there.
       # nfpm writes no optdepends for pacman or apk: what remediation and declared

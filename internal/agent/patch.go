@@ -135,9 +135,13 @@ func runDue(r api.UpdateRule, last api.UpdateRun, g *api.UpdateGate, now time.Ti
 }
 
 // lockFailure: the run failed because another process held the package
-// manager's lock (pacman, apt, zypper, xbps).
+// manager's lock (pacman, apt, zypper, xbps, dnf).
 func lockFailure(detail string) bool {
-	for _, s := range []string{"unable to lock database", "Could not get lock", "System management is locked", "lock the pkgdb"} {
+	// dnf5 does not wait for rpm's transaction lock: GNOME Software's
+	// PackageKit or dnf5daemon transaction makes it fail with the generic
+	// "Rpm transaction failed"; dnf4 says "Waiting for process with pid"
+	for _, s := range []string{"unable to lock database", "Could not get lock", "System management is locked", "lock the pkgdb",
+		"Failed to obtain rpm transaction lock", "Another transaction is in progress", "Waiting for process with pid", "Rpm transaction failed"} {
 		if strings.Contains(detail, s) {
 			return true
 		}
@@ -292,6 +296,8 @@ func (h *host) installSource(r api.UpdateRule, allThird bool) (string, error) {
 		return flatpakUpgrade() // without flatpak: nothing to update
 	case h.transactional():
 		return "", errTransactional
+	case ostreeBooted():
+		return "", errOstree
 	case r.Source == api.SourceOSSecurity && (h.family != "fedora" || allThird):
 		return h.upgrade(true)
 	case h.family == "arch" || h.family == "alpine" || h.family == "void" || h.rolling():
@@ -362,14 +368,30 @@ func (h *host) upgradeSelected(sel []api.PendingUpdate) (string, error) {
 	return run(2*time.Hour, "dnf", append([]string{"upgrade", "-y", "-q", "--refresh"}, specs...)...)
 }
 
+// securityClearGrace is how long the pending list must stay free of
+// security updates before the age clock restarts: one empty refresh (a
+// lagging mirror, a repository skipped by skip_if_unavailable) must not
+// reset it. An OS update run of the agent since the clock started resets
+// it at once.
+// ponytail: a time based debounce, comparing installed versions with the tracked updates would be exact.
+const securityClearGrace = 3 * time.Hour
+
 // securitySince tracks since when security updates are pending without a
 // break.
 func (a *Agent) securitySince(sec int, now time.Time) time.Time {
 	switch {
 	case sec == 0:
-		a.state.SecuritySince = time.Time{}
+		if a.state.SecurityClearSince.IsZero() {
+			a.state.SecurityClearSince = now.Round(0)
+		}
+		if now.Sub(a.state.SecurityClearSince) >= securityClearGrace || a.state.LastUpdateRun.After(a.state.SecuritySince) {
+			a.state.SecuritySince = time.Time{}
+		}
 	case a.state.SecuritySince.IsZero():
 		a.state.SecuritySince = now.Round(0)
+		a.state.SecurityClearSince = time.Time{}
+	default:
+		a.state.SecurityClearSince = time.Time{}
 	}
 	return a.state.SecuritySince
 }
@@ -648,8 +670,17 @@ func updateGap(u api.Updates) time.Duration {
 // /etc/apk/world, not holds.
 func (a *Agent) applyHolds(hold []string) error {
 	hold = slices.Sorted(slices.Values(hold))
-	switch a.host.family {
-	case "debian", "suse", "void":
+	family := a.host.family
+	if family == "fedora" && hasCmd("dnf5") {
+		// dnf5: versionlock, as the hold command does; the excludepkgs of
+		// older agents hid the package and its security updates from dnf
+		if err := a.dropDNFExclude(); err != nil {
+			return err
+		}
+		family = "versionlock"
+	}
+	switch family {
+	case "debian", "suse", "void", "versionlock":
 		if len(hold) == 0 && len(a.state.Held) == 0 {
 			return nil
 		}
@@ -725,9 +756,55 @@ func (a *Agent) applyHolds(hold []string) error {
 	return nil
 }
 
+// dropDNFExclude removes the excludepkgs holds LiMDM wrote for dnf.
+func (a *Agent) dropDNFExclude() error {
+	_, e1 := writeOrRemove(dnf5Hold, "", 0o644)
+	var e2 error
+	if a.state.DNFExclude != "" && exists(dnfConf) {
+		var owned string
+		if owned, e2 = syncINIList(dnfConf, "main", "excludepkgs", ",", nil, a.state.DNFExclude); e2 == nil {
+			a.state.DNFExclude = owned
+		}
+	}
+	return errors.Join(e1, e2)
+}
+
+// dnfVersionlock is dnf5's versionlock file.
+const dnfVersionlock = "/etc/dnf/versionlock.toml"
+
+// parseVersionlock lists the package names of a dnf5 versionlock file
+// ([[packages]] entries with name = "...").
+func parseVersionlock(toml string) []string {
+	var out []string
+	in := false
+	for _, line := range strings.Split(toml, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "[") {
+			in = line == "[[packages]]"
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !in || !ok || strings.TrimSpace(k) != "name" {
+			continue
+		}
+		v, _, _ = strings.Cut(strings.TrimSpace(v), "#")
+		if n := strings.Trim(strings.TrimSpace(v), `"'`); n != "" && !slices.Contains(out, n) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // holds lists the held packages: apt-mark holds, zypper package locks,
-// xbps holds.
+// xbps holds, dnf5 versionlocks.
 func (h *host) holds() ([]string, error) {
+	if h.family == "fedora" {
+		b, err := os.ReadFile(dnfVersionlock)
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return parseVersionlock(string(b)), err
+	}
 	if h.family == "void" {
 		out, err := run(time.Minute, "xbps-query", "-H")
 		return parseXbpsHolds(out), err
@@ -743,7 +820,8 @@ func (h *host) holds() ([]string, error) {
 	return parseZypperLocks(out), nil
 }
 
-// setHolds holds or releases packages (apt-mark, zypper locks, xbps-pkgdb).
+// setHolds holds or releases packages (apt-mark, zypper locks, xbps-pkgdb,
+// dnf versionlock).
 func (h *host) setHolds(on bool, names []string) error {
 	var err error
 	switch h.family {
@@ -751,6 +829,8 @@ func (h *host) setHolds(on bool, names []string) error {
 		_, err = xbps(time.Minute, "xbps-pkgdb", append([]string{"-m", map[bool]string{true: "hold", false: "unhold"}[on], "--"}, names...)...)
 	case "suse":
 		_, err = zypper(time.Minute, append([]string{map[bool]string{true: "addlock", false: "removelock"}[on], "--"}, names...)...)
+	case "fedora": // dnf5; the names are validated (pkgNameRe), no option
+		_, err = sh("dnf", append([]string{"versionlock", map[bool]string{true: "add", false: "delete"}[on]}, names...)...)
 	default:
 		_, err = sh("apt-mark", append([]string{map[bool]string{true: "hold", false: "unhold"}[on], "--"}, names...)...)
 	}

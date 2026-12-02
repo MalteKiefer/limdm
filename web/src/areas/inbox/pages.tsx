@@ -241,7 +241,7 @@ function Prop({ label, children }: { label: string; children: ReactNode }) {
   )
 }
 
-const deviceAction = (a: Approval) => a.action === 'command' || a.action === 'recovery.view' || a.action === 'remote_shell'
+const deviceAction = (a: Approval) => a.action === 'command' || a.action === 'recovery.view' || a.action === 'remote_shell' || a.action === 'device.retire'
 
 function ApprovalDetail({ a, onDone }: { a: Approval; onDone: (credentials?: string) => void }) {
   const t = useT()

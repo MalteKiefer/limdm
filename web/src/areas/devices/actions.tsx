@@ -588,27 +588,27 @@ function DesktopUsers({ users, onChange, accounts }: { users: DesktopUser[]; onC
   )
 }
 
+/** Retire cannot be undone: the host name confirms it, under four eyes a second admin decides. */
 function RetireDialog({ target, onClose }: { target: Target; onClose: () => void }) {
   const t = useT()
   const retire = useRetire(target.id)
+  const [confirm, setConfirm] = useState('')
+  const [reason, setReason] = useState('')
+  const ok = confirm.trim().toLowerCase() === target.hostname.toLowerCase()
   return (
-    <Modal
-      open
-      onClose={onClose}
-      title={t('devices.cmd.retire')}
-      description={target.hostname}
-      footer={
-        <>
-          <button type="button" className="btn" onClick={onClose}>
-            {t('common.cancel')}
-          </button>
-          <button type="button" className="btn btn-danger" disabled={retire.isPending} onClick={() => retire.mutate(undefined, { onSuccess: () => (toast(t('devices.retire.done')), onClose()), onError: (e) => toast(errorText(e), 'error') })}>
-            {t('devices.retire.go')}
-          </button>
-        </>
-      }
-    >
-      <p>{t('devices.retire.help')}</p>
+    <Modal open onClose={onClose} title={t('devices.cmd.retire')} description={target.hostname} footer={<Foot form="dlg-retire" onClose={onClose} label={t('devices.retire.go')} danger busy={retire.isPending} disabled={!ok} />}>
+      <form
+        id="dlg-retire"
+        className="flex flex-col gap-4"
+        onSubmit={(e) => {
+          e.preventDefault()
+          retire.mutate({ confirm, ...(reason ? { reason } : {}) }, { onSuccess: (approval) => (toast(approval ? t('devices.toast.approval') : t('devices.retire.done')), onClose()), onError: (er) => toast(errorText(er), 'error') })
+        }}
+      >
+        <p className="text-body">{t('devices.retire.help')}</p>
+        <Text label={<ConfirmHostLabel host={target.hostname} />} value={confirm} onChange={setConfirm} required mono autoFocus />
+        <Reason show={fourEyes(target.detail, 'wipe')} value={reason} onChange={setReason} />
+      </form>
     </Modal>
   )
 }

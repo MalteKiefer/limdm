@@ -747,6 +747,9 @@ msgstr "Общий пароль root не даёт прав администра
 msgid "System crypto policy excludes SHA1"
 msgstr "Системная криптополитика исключает SHA1"
 
+msgid "System crypto policy is not LEGACY"
+msgstr "Системная криптополитика не LEGACY"
+
 msgid "Failed logins lock the account (pam_faillock)"
 msgstr "Неудачные входы блокируют учётную запись (pam_faillock)"
 
@@ -758,6 +761,15 @@ msgstr "Файлы учётных записей и групп имеют без
 
 msgid "GDM shows a login banner"
 msgstr "GDM показывает баннер входа"
+
+msgid "Account and group databases are consistent"
+msgstr "Базы учётных записей и групп согласованы"
+
+msgid "polkit grants no root rights without a password"
+msgstr "polkit не даёт прав root без пароля"
+
+msgid "Login banners reveal no system details and are protected"
+msgstr "Баннеры входа не раскрывают сведений о системе и защищены"
 
 msgid "sudo reauthentication is not disabled, expires within 15 minutes"
 msgstr "Повторная аутентификация sudo не отключена глобально и истекает не позже чем через 15 минут"

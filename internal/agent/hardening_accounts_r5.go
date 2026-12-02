@@ -56,12 +56,29 @@ func runSharedRoot(a *Agent) (string, string) {
 	return pass, ""
 }
 
-// cryptoPolicySHA1Free: FUTURE or a NO-SHA1 subpolicy drop SHA1 MACs and
-// signatures from OpenSSL, GnuTLS, NSS, libssh and OpenSSH at once.
-func cryptoPolicySHA1Free(p string) bool {
+// cryptoSHA1Modules drop SHA1 hashes and signatures (NO-SHA1) and HMAC-SHA1
+// (NO-HMAC-SHA1, NO-SHA1 leaves the MACs) from OpenSSL, GnuTLS, NSS,
+// libssh and OpenSSH at once.
+var cryptoSHA1Modules = []string{"NO-SHA1", "NO-HMAC-SHA1"}
+
+// cryptoSHA1Missing lists the subpolicies p still needs to be SHA1 free:
+// none for FUTURE and BSI (BSI TR-02102), which have no SHA1 apart from
+// DNSSEC.
+func cryptoSHA1Missing(p string) []string {
 	parts := strings.Split(strings.TrimSpace(p), ":")
-	return parts[0] == "FUTURE" || slices.Contains(parts[1:], "NO-SHA1")
+	if parts[0] == "FUTURE" || parts[0] == "BSI" {
+		return nil
+	}
+	var miss []string
+	for _, m := range cryptoSHA1Modules {
+		if !slices.Contains(parts[1:], m) {
+			miss = append(miss, m)
+		}
+	}
+	return miss
 }
+
+func cryptoPolicySHA1Free(p string) bool { return len(cryptoSHA1Missing(p)) == 0 }
 
 // runCryptoPolicy reports only: dropping SHA1 system wide can break old
 // repository keys and TLS peers.
@@ -77,5 +94,29 @@ func runCryptoPolicy(a *Agent) (string, string) {
 	if cryptoPolicySHA1Free(p) {
 		return pass, p
 	}
-	return fail, p + " allows SHA1 (MACs, signatures); update-crypto-policies --set " + p + ":NO-SHA1 after checking old repository keys and TLS peers"
+	return fail, p + " allows SHA1 (MACs, signatures); update-crypto-policies --set " + p + ":" + strings.Join(cryptoSHA1Missing(p), ":") +
+		" (or BSI) after checking old repository keys and TLS peers"
+}
+
+// cryptoPolicyLegacy: the LEGACY base policy allows TLS 1.0 and 1.1, SHA1
+// signatures and 1024 bit RSA (CIS RHEL 1.6.1).
+func cryptoPolicyLegacy(p string) bool {
+	return strings.Split(strings.TrimSpace(p), ":")[0] == "LEGACY"
+}
+
+// runCryptoLegacy reports only: a LEGACY policy is usually set for an old
+// peer, switching back could cut that connection.
+func runCryptoLegacy(a *Agent) (string, string) {
+	if !hasCmd("update-crypto-policies") {
+		return na, "no system crypto policy"
+	}
+	out, err := sh("update-crypto-policies", "--show")
+	p := strings.TrimSpace(out)
+	if err != nil || p == "" {
+		return fail, "update-crypto-policies --show failed"
+	}
+	if cryptoPolicyLegacy(p) {
+		return fail, p + " allows TLS 1.0 and 1.1, SHA1 signatures and 1024 bit RSA; update-crypto-policies --set DEFAULT after checking the peers it was set for"
+	}
+	return pass, p
 }
