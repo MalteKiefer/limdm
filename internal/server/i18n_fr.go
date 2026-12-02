@@ -1455,6 +1455,7 @@ var frCatalog = map[string]string{
 	"remote not found":                                                    "dépôt distant introuvable",
 	"remote shell as %s opened by %s":                                     "shell distant en tant que %s ouvert par %s",
 	"remote shell as %s opened by %s ended: %v":                           "shell distant en tant que %s ouvert par %s terminé : %v",
+	"remote shell as %s requested by %s not opened: %v":                   "shell distant en tant que %s demandé par %s non ouvert : %v",
 	"remote shell is not enabled for your role":                           "le shell distant n'est pas activé pour votre rôle",
 	"remote shell sessions are started from the console":                  "les sessions de shell distant sont démarrées depuis la console",
 	"remote shell: maximum duration 5 to 480 minutes, idle timeout 1 to 120 minutes and not longer than the maximum": "shell distant : durée maximale de 5 à 480 minutes, délai d'inactivité de 1 à 120 minutes et pas plus long que la durée maximale",
@@ -1663,4 +1664,9 @@ var frCatalog = map[string]string{
 	"this command is sent to one device at a time": "cette commande est envoyée à un appareil à la fois",
 	"type the number of devices to confirm":        "saisissez le nombre d'appareils pour confirmer",
 	"the catalog app is paused":                    "l'app du catalogue est en pause",
+	"Consent for remote shells":                    "Accord pour les shells distants",
+	"User accounts":                                "Comptes utilisateur",
+	"Always":                                       "Toujours",
+	"Never":                                        "Jamais",
+	"When the person signed in at the device must agree before a remote shell starts. User accounts (default): sessions in their own account; they need a local desktop session, otherwise the session is refused. Always: also the support account and root while somebody is signed in. Never: only when Settings, Remote shell make consent optional. Needs agents 0.39.0 or later.": "Quand la personne connectée sur l'appareil doit donner son accord avant le démarrage d'un shell distant. Comptes utilisateur (par défaut) : sessions dans son propre compte ; il faut sa session de bureau locale, sinon la session est refusée. Toujours : aussi le compte de support et root tant que quelqu'un est connecté. Jamais : seulement si Paramètres, Shell distant rendent l'accord facultatif. Nécessite des agents 0.39.0 ou plus récents.",
 }

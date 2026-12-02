@@ -410,8 +410,8 @@ export function RemoteShell() {
             <SectionHead title={t('settings.nav.shell')} sub={t('settings.shell.sub')} />
             <SettingsForm
               readOnly={ro}
-              schema={z.object({ enabled: z.boolean(), helpdesk: z.boolean(), allow_root: z.boolean(), max_minutes: minutes(5, 480), idle_minutes: minutes(1, 120) })}
-              values={{ enabled: !!rs.enabled, helpdesk: !!rs.helpdesk, allow_root: !!rs.allow_root, max_minutes: rs.max_minutes || NaN, idle_minutes: rs.idle_minutes || NaN }}
+              schema={z.object({ enabled: z.boolean(), helpdesk: z.boolean(), allow_root: z.boolean(), consent_optional: z.boolean(), max_minutes: minutes(5, 480), idle_minutes: minutes(1, 120) })}
+              values={{ enabled: !!rs.enabled, helpdesk: !!rs.helpdesk, allow_root: !!rs.allow_root, consent_optional: !!rs.consent_optional, max_minutes: rs.max_minutes || NaN, idle_minutes: rs.idle_minutes || NaN }}
               onSave={(v) => save('remote_shell', { remote_shell: { ...v, max_minutes: v.max_minutes || 0, idle_minutes: v.idle_minutes || 0 } })}
             >
               {(f) => (
@@ -419,6 +419,7 @@ export function RemoteShell() {
                   <Toggle form={f} name="enabled" label={t('settings.shell.enabled')} />
                   <Toggle form={f} name="helpdesk" label={t('settings.shell.helpdesk')} />
                   <Toggle form={f} name="allow_root" label={t('settings.shell.root')} />
+                  <Toggle form={f} name="consent_optional" label={t('settings.shell.consentOptional')} help={t('settings.shell.consentOptionalHelp')} />
                   <TextField form={f} name="max_minutes" type="number" label={t('settings.shell.max')} placeholder="60" help={t('settings.shell.emptyDefault')} />
                   <TextField form={f} name="idle_minutes" type="number" label={t('settings.shell.idle')} placeholder="15" help={t('settings.shell.emptyDefault')} />
                 </FormSection>

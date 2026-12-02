@@ -189,6 +189,9 @@ type apiShellSettings struct {
 	Idle      int  `json:"idle_minutes"`
 	FourEyes  bool `json:"four_eyes"`
 	Policy    bool `json:"policy"` // the device's policy allows remote shells (com.limdm.agent remote_shell)
+	// Consent: who the device asks before a session (api.ShellConsent):
+	// user (sessions in a user's account), always or never
+	Consent string `json:"consent"`
 }
 
 type apiDiagnostics struct {
@@ -249,14 +252,14 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 	}
 	res, err := resolveDevice(ctx, tx, id)
 	var exempt func(string) bool
-	shellPolicy := false
+	shellPolicy, shellConsent := false, ""
 	if err == nil {
 		if decls, derr := effectiveDeclarations(ctx, tx, id); derr == nil {
 			pol, _ := api.Compose(decls)
 			if pol.Extra.DiskEncryption != nil {
 				exempt = pol.Extra.DiskEncryption.Excluded
 			}
-			shellPolicy = pol.RemoteShell
+			shellPolicy, shellConsent = pol.RemoteShell, pol.RemoteShellConsent
 		}
 	}
 	_ = tx.Rollback(ctx) // free the connection before the next queries (see device)
@@ -374,7 +377,8 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 	set := s.settings()
 	maxM, idleM := set.RemoteShell.Limits()
 	d.Shell = apiShellSettings{Enabled: set.RemoteShell.Enabled, Allowed: set.RemoteShell.allows(c.Role) && c.can("helpdesk"),
-		AllowRoot: set.RemoteShell.rootFor(c.Role), Max: maxM, Idle: idleM, FourEyes: set.FourEyesShell, Policy: shellPolicy}
+		AllowRoot: set.RemoteShell.rootFor(c.Role), Max: maxM, Idle: idleM, FourEyes: set.FourEyesShell, Policy: shellPolicy,
+		Consent: api.ShellConsent(shellConsent, set.RemoteShell.ConsentOptional)}
 	d.FourEyesCommands = []string{}
 	for _, t := range []string{"wipe", "lost", "script", "package_downgrade", "firewall_remove_rule"} {
 		if s.needsApproval(t, "") {

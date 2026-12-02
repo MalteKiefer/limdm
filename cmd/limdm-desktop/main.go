@@ -84,6 +84,9 @@ type dialogSpec struct {
 	Other   string      `json:"other,omitempty"` // a third answer (exit code 4)
 	Rows    [][2]string `json:"rows,omitempty"`
 	Pre     string      `json:"pre,omitempty"`
+	// SafeDefault makes the cancel answer the default (Enter, Escape):
+	// a key pressed while typing elsewhere must not grant access.
+	SafeDefault bool `json:"safe_default,omitempty"`
 }
 
 // dialogOther is the exit code of a native dialog for its third answer
@@ -167,7 +170,12 @@ func (d *dialogs) kdialogArgs(extra ...string) []string {
 const iconDisk = "drive-harddisk-encrypted"
 
 func (d *dialogs) ask(heading, body, yes, no string) bool {
-	if _, code, handled := d.nativeDialog(dialogSpec{Kind: "ask", Heading: heading, Body: body, Yes: yes, No: no}); handled {
+	return d.askWith(heading, body, yes, no, false)
+}
+
+// askWith is ask; safe makes "no" the default answer.
+func (d *dialogs) askWith(heading, body, yes, no string, safe bool) bool {
+	if _, code, handled := d.nativeDialog(dialogSpec{Kind: "ask", Heading: heading, Body: body, Yes: yes, No: no, SafeDefault: safe}); handled {
 		return code == 0
 	}
 	if d.tool == "" {
@@ -175,7 +183,11 @@ func (d *dialogs) ask(heading, body, yes, no string) bool {
 	}
 	var cmd *exec.Cmd
 	if d.zenity {
-		cmd = exec.CommandContext(ctx, d.tool, d.zenityArgs("--question", iconDisk, "--text="+d.text(heading, body), "--ok-label="+yes, "--cancel-label="+no)...)
+		args := []string{"--question", iconDisk, "--text=" + d.text(heading, body), "--ok-label=" + yes, "--cancel-label=" + no}
+		if safe {
+			args = append(args, "--default-cancel")
+		}
+		cmd = exec.CommandContext(ctx, d.tool, d.zenityArgs(args[0], args[1], args[2:]...)...)
 	} else {
 		cmd = exec.CommandContext(ctx, d.tool, d.kdialogArgs("--yes-label", yes, "--no-label", no, "--yesno", d.text(heading, body))...)
 	}
@@ -406,7 +418,15 @@ func main() {
 	rebootAt := flag.String("reboot-at", "", "offer to postpone the restart planned at this time (started by the agent)")
 	rebootDefers := flag.Int("reboot-defers", 0, "postponements left")
 	rebootMinutes := flag.Int("reboot-defer-minutes", 60, "minutes one postponement adds")
+	consent := flag.String("shell-consent", "", "ask whether IT may open a remote shell (started by the agent)")
+	consentBy := flag.String("shell-by", "", "who asks for the remote shell")
+	consentAccount := flag.String("shell-account", "", "the account the remote shell runs as")
+	consentMinutes := flag.Int("shell-minutes", 60, "maximum duration of the remote shell")
 	flag.Parse()
+	if *consent != "" {
+		askShellConsent(*consent, *consentBy, *consentAccount, *consentMinutes)
+		return
+	}
 	if *msgStdin {
 		var m api.Message
 		if err := json.NewDecoder(io.LimitReader(os.Stdin, 1<<20)).Decode(&m); err != nil || m.Text == "" {

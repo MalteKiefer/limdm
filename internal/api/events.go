@@ -137,6 +137,7 @@ var EventFormats = map[string]string{
 	"remediated":                                       "remediated %s",
 	"remediation_failed":                               "remediation %s failed: %v",
 	"remote_shell_as_opened_by":                        "remote shell as %s opened by %s",
+	"remote_shell_as_requested_by_not_opened":          "remote shell as %s requested by %s not opened: %v",
 	"remote_shell_as_opened_by_ended":                  "remote shell as %s opened by %s ended: %v",
 	"removed_on_it_s_request":                          "removed %s %s on IT's request",
 	"removed_flatpak":                                  "removed %s (Flatpak %s)",

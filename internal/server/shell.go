@@ -38,6 +38,10 @@ type RemoteShellSettings struct {
 	AllowRoot   bool `json:"allow_root,omitempty"` // sessions of admins may run as root (rootFor)
 	MaxMinutes  int  `json:"max_minutes,omitempty"`
 	IdleMinutes int  `json:"idle_minutes,omitempty"`
+	// ConsentOptional lets a blueprint switch off the consent of the user
+	// signed in at the device (com.limdm.agent remote_shell_consent never).
+	// Off: every device asks before a shell in a user's account.
+	ConsentOptional bool `json:"consent_optional,omitempty"`
 }
 
 // Limits returns the effective maximum duration and idle timeout in minutes.
@@ -280,7 +284,7 @@ func (s *Server) startShell(ctx context.Context, sess session, id, localUser str
 	maxM, idleM := set.Limits()
 	allowRoot := set.rootFor(sess.Role) // signed into the command: the agent enforces it too
 	cmd := api.ShellCommand{Session: randToken(32), User: strings.TrimSpace(localUser), AllowRoot: allowRoot,
-		By: sess.Email, MaxMinutes: maxM, IdleMinutes: idleM}
+		By: sess.Email, MaxMinutes: maxM, IdleMinutes: idleM, ConsentOptional: set.ConsentOptional}
 	if cmd.User == "root" && !allowRoot {
 		return "", "root", nil
 	}

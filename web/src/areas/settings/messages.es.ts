@@ -163,6 +163,8 @@ export default {
   'settings.shell.enabled': 'Permitir shells remotos (admins)',
   'settings.shell.helpdesk': 'El rol helpdesk puede iniciar sesiones',
   'settings.shell.root': 'Las sesiones pueden ejecutarse como root',
+  'settings.shell.consentOptional': 'Los blueprints pueden desactivar el consentimiento del usuario',
+  'settings.shell.consentOptionalHelp': 'Desactivado: los dispositivos siempre preguntan a la persona conectada antes de un shell en su propia cuenta. Activado: el ajuste del agente Consentimiento para shells remotos puede ser Nunca, por ejemplo para servidores.',
   'settings.shell.max': 'Duración máxima (minutos)',
   'settings.shell.idle': 'Tiempo de inactividad (minutos)',
   'settings.shell.emptyDefault': 'Vacío: 60 y 15 minutos.',

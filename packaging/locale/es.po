@@ -938,3 +938,6 @@ msgstr "no sincronizado: "
 
 msgid "clock offset to the server: "
 msgstr "desfase del reloj con el servidor: "
+
+msgid "the request is no longer open"
+msgstr "la solicitud ya no está abierta"

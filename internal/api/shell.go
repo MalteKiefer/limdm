@@ -21,6 +21,10 @@ type ShellCommand struct {
 	By          string `json:"by"`                   // console user, shown on the device
 	MaxMinutes  int    `json:"max_minutes"`
 	IdleMinutes int    `json:"idle_minutes"`
+	// ConsentOptional: the server settings let a blueprint switch the
+	// user's consent off (remote_shell_consent never). Sent only when set:
+	// agents before 0.39.0 refuse unknown fields.
+	ConsentOptional bool `json:"consent_optional,omitempty"`
 }
 
 var shellSessionRe = regexp.MustCompile(`^[A-Za-z0-9_-]{32,64}$`)
@@ -89,4 +93,15 @@ func ResizePayload(cols, rows uint16) []byte {
 	binary.BigEndian.PutUint16(b, cols)
 	binary.BigEndian.PutUint16(b[2:], rows)
 	return b
+}
+
+// ShellConsent is the effective consent mode of a device: its policy's
+// remote_shell_consent, where "never" counts only when the server settings
+// make consent optional; anything else asks for sessions in user accounts.
+func ShellConsent(mode string, optional bool) string {
+	switch {
+	case mode == "always", mode == "never" && optional:
+		return mode
+	}
+	return "user"
 }

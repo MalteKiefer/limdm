@@ -163,6 +163,8 @@ export default {
   'settings.shell.enabled': 'Autoriser les shells distants (administrateurs)',
   'settings.shell.helpdesk': 'Le rôle Helpdesk peut démarrer des sessions',
   'settings.shell.root': 'Les sessions peuvent s’exécuter en root',
+  'settings.shell.consentOptional': 'Les blueprints peuvent désactiver l’accord de l’utilisateur',
+  'settings.shell.consentOptionalHelp': 'Désactivé : les appareils demandent toujours à la personne connectée avant un shell dans son propre compte. Activé : le réglage de l’agent Accord pour les shells distants peut valoir Jamais, par exemple pour les serveurs.',
   'settings.shell.max': 'Durée maximale (minutes)',
   'settings.shell.idle': 'Inactivité avant fin (minutes)',
   'settings.shell.emptyDefault': 'Vide : 60 et 15 minutes.',

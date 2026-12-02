@@ -432,5 +432,12 @@
  "%d messages (limdm messages)": [
   "%d mensaje (limdm messages)",
   "%d mensajes (limdm messages)"
- ]
+ ],
+ "Allow remote support?": "¿Permitir la asistencia remota?",
+ "Allow": "Permitir",
+ "Decline": "Rechazar",
+ "Answer not delivered": "Respuesta no entregada",
+ "the request is no longer open": "la solicitud ya no está abierta",
+ "%s (%s) wants to open a terminal on this device as %s, for at most %d minutes. You can end it at any time.": "%s (%s) quiere abrir un terminal en este dispositivo como %s, durante %d minutos como máximo. Puede terminarlo en cualquier momento.",
+ "%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.": "%s (%s) quiere abrir un terminal en su cuenta en este dispositivo, durante %d minutos como máximo. Mientras esté abierto puede ver y cambiar sus archivos. Puede terminarlo en cualquier momento."
 }

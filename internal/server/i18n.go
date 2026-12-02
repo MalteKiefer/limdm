@@ -1157,6 +1157,7 @@ var deCatalog = map[string]string{
 	"remote not found":                                                    "Remote nicht gefunden",
 	"remote shell as %s opened by %s":                                     "Remote Shell als %s geöffnet von %s",
 	"remote shell as %s opened by %s ended: %v":                           "Remote Shell als %s geöffnet von %s beendet: %v",
+	"remote shell as %s requested by %s not opened: %v":                   "Remote Shell als %s angefordert von %s nicht geöffnet: %v",
 	"remote shell is not enabled for your role":                           "Remote Shell ist für Ihre Rolle nicht aktiviert",
 	"remote shell sessions are started from the console":                  "Remote Shell Sitzungen werden aus der Konsole gestartet",
 	"removed %s %s on IT's request":                                       "%s %s auf Anforderung der IT entfernt",
