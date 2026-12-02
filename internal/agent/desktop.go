@@ -430,9 +430,12 @@ var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "a
 // login of the same user must not reach it. shell-end stays relaxed: while a
 // support shell runs as the user, that shell is the other session, and the
 // person at the device must still be able to end it.
-// The consent to a remote shell is among them too: an SSH login of the
-// user must not let a session into the account on its own.
-var desktopSignInOps = []string{"sso-confirm", "pam-auth", "escrow", "shell-consent"}
+// The consent to a remote shell is not: it guards the account against IT,
+// not against the user, and an SSH login of the user already has the
+// account. Under the strict rule any SSH session of the user (an admin's
+// own login) would block the answer of the person at the screen; the
+// changing op rule still refuses an answer sent from an SSH session.
+var desktopSignInOps = []string{"sso-confirm", "pam-auth", "escrow"}
 
 func (d *desktopServer) handle(c *net.UnixConn) {
 	defer c.Close()

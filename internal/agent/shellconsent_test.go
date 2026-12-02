@@ -82,7 +82,11 @@ func TestConsentHub(t *testing.T) {
 	if h.answer(tok, "1000", true) {
 		t.Fatal("a closed request was answered")
 	}
-	if !slices.Contains(desktopSignInOps, "shell-consent") || !slices.Contains(desktopChangingOps, "shell-consent") {
+	if !slices.Contains(desktopChangingOps, "shell-consent") {
 		t.Fatal("shell-consent must be refused from remote sessions")
+	}
+	// the person at the screen answers while an SSH login of the same user exists
+	if remoteRequest("0::/user.slice/user-1000.slice/user@1000.service/app.slice/limdm-shell-consent-1.service", "shell-consent", true, true) {
+		t.Fatal("an SSH session of the user blocked the answer from the desktop")
 	}
 }
