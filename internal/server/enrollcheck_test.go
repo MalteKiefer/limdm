@@ -169,6 +169,10 @@ func TestInstallScriptChecksToken(t *testing.T) {
 	tc.Certificates = []tls.Certificate{*cert}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/v1/ca", func(w http.ResponseWriter, r *http.Request) { w.Write(s.tlsCA().pem) })
+	// the pinned CA followed by another: curl would trust both
+	mux.HandleFunc("GET /bundle/api/v1/ca", func(w http.ResponseWriter, r *http.Request) {
+		w.Write(append(append([]byte{}, s.tlsCA().pem...), s.tlsCA().pem...))
+	})
 	mux.HandleFunc("POST /api/v1/enroll/check", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ Token string }
 		json.NewDecoder(r.Body).Decode(&req)
@@ -207,6 +211,7 @@ func TestInstallScriptChecksToken(t *testing.T) {
 		for name, c := range map[string]struct{ server, fp, token, want string }{
 			"refused":     {srv.URL, fp, "lmt_bad", "refused by " + srv.URL + " (invalid or expired token)"},
 			"pin":         {srv.URL, strings.Repeat("0", 64), "lmt_good", "does not match the pinned fingerprint"},
+			"bundle":      {srv.URL + "/bundle", fp, "lmt_good", "does not match the pinned fingerprint"},
 			"unreachable": {"https://127.0.0.1:1", fp, "lmt_good", "unreachable"},
 		} {
 			if out, err := run(c.server, c.fp, c.token); err == nil || !strings.Contains(out, c.want) || !strings.Contains(out, "nothing installed") {

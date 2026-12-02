@@ -211,6 +211,24 @@ type desktopServer struct {
 	searches []time.Time            // recent searches, for the rate limit
 	flows    map[string]*ssoFlow    // confirmations in the session, per user
 	conns    map[uint32]int         // open socket connections per uid (connLimit)
+	unknown  map[string]time.Time   // last escrow-unknown event per uid and volume
+}
+
+// unknownOnce reports whether uid's escrow-unknown for volume uuid is the
+// first in an hour: a local user must not make the root agent write a
+// journal line per request (journald then drops the agent's own lines).
+func (d *desktopServer) unknownOnce(uid uint32, uuid string, now time.Time) bool {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	key := itoa(uid) + " " + uuid
+	if t, ok := d.unknown[key]; ok && now.Sub(t) < time.Hour {
+		return false
+	}
+	if d.unknown == nil || len(d.unknown) > 1000 { // bounded: forget rather than grow
+		d.unknown = map[string]time.Time{}
+	}
+	d.unknown[key] = now
+	return true
 }
 
 // Limits of the desktop socket, which every local uid may connect to.
@@ -621,7 +639,9 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		if u, err := user.LookupId(name); err == nil {
 			name = u.Username
 		}
-		d.a.event("%s does not know the disk passphrase of %s", name, need[i].Device)
+		if d.unknownOnce(uid, req.UUID, time.Now()) {
+			d.a.event("%s does not know the disk passphrase of %s", name, need[i].Device)
+		}
 		return DesktopResponse{OK: true}
 	case "escrow":
 		var vol *DesktopVolume

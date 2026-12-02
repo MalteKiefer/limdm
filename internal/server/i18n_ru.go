@@ -282,10 +282,14 @@ var ruCatalog = map[string]string{
 	"Access to su is restricted (pam_wheel)":                           "Доступ к su ограничен (pam_wheel)",
 	"No shared root password grants admin rights":                      "Общий пароль root не даёт прав администратора",
 	"System crypto policy excludes SHA1":                               "Системная криптополитика исключает SHA1",
+	"System crypto policy is not LEGACY":                               "Системная криптополитика не LEGACY",
 	"Failed logins lock the account (pam_faillock)":                    "Неудачные входы блокируют учётную запись (pam_faillock)",
 	"cron configuration is accessible to root only":                    "Конфигурация cron доступна только root",
 	"Account and group files have safe permissions":                    "Файлы учётных записей и групп имеют безопасные права",
 	"GDM shows a login banner":                                         "GDM показывает баннер входа",
+	"Account and group databases are consistent":                       "Базы учётных записей и групп согласованы",
+	"polkit grants no root rights without a password":                  "polkit не даёт прав root без пароля",
+	"Login banners reveal no system details and are protected":         "Баннеры входа не раскрывают сведений о системе и защищены",
 	"sudo reauthentication is not disabled, expires within 15 minutes": "Повторная аутентификация sudo не отключена глобально и истекает не позже чем через 15 минут",
 	"sudo rules require a password":                                    "Правила sudo требуют пароль",
 	"Disk encryption recovery keys are escrowed":                       "Ключи восстановления шифрования дисков депонированы",
@@ -1159,6 +1163,9 @@ var ruCatalog = map[string]string{
 	"disabled":                                         "отключено",
 	"disabled %s":                                      "отключено: %s",
 	"disabled Flatpak remote %s (%s)":                  "отключён удалённый репозиторий Flatpak %s (%s)",
+
+	"unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)": "неуправляемый удалённый репозиторий Flatpak %s (%s) сохранён: установлено ссылок: %d (%s)",
+
 	"discord: a webhook URL (https://discord.com/api/webhooks/…)": "discord: URL вебхука (https://discord.com/api/webhooks/…)",
 	"documented exception (risk accepted)":                        "задокументированное исключение (риск принят)",
 	"done":                                                        "готово",
@@ -1652,4 +1659,8 @@ var ruCatalog = map[string]string{
 	"This app needs four eyes approval to open up; change it in the catalog editor.":                                                                 "Этому приложению нужно одобрение по принципу четырёх глаз, чтобы открыть его; измените его в редакторе каталога.",
 	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "Приложение каталога с этим Flatpak приостановлено или вне области устройства; сначала измените его в каталоге.",
 	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Этот источник использует metalink или mirrorlist; управляемым источникам нужен baseurl. Вместо этого создайте элемент источника пакетов с baseurl репозитория.",
+	// console-retired
+	"this command is sent to one device at a time": "эта команда отправляется одному устройству за раз",
+	"type the number of devices to confirm":        "введите число устройств для подтверждения",
+	"the catalog app is paused":                    "приложение каталога приостановлено",
 }

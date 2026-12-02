@@ -33,6 +33,7 @@ type host struct {
 	// DEBIAN_CODENAME) let the server match derivatives against the CVE
 	// data of their base distribution.
 	Like, BaseCodename string
+	supportEnd         string // SUPPORT_END of os-release (YYYY-MM-DD), see osEOL
 
 	// pkgMu runs package manager calls one at a time: catalog installs run
 	// in the background next to the check in's own installs and upgrades
@@ -97,7 +98,7 @@ type pendingCache struct {
 func detectHost() (*host, error) {
 	osr := parseOSRelease(readFile("/etc/os-release"))
 	h := &host{ID: osr["ID"], Version: osVersion(osr, readFile("/etc/lsb-release")), Name: osr["PRETTY_NAME"], Like: osr["ID_LIKE"],
-		BaseCodename: firstNonEmpty(osr["UBUNTU_CODENAME"], osr["DEBIAN_CODENAME"])}
+		BaseCodename: firstNonEmpty(osr["UBUNTU_CODENAME"], osr["DEBIAN_CODENAME"]), supportEnd: osr["SUPPORT_END"]}
 	h.family = familyOf(osr)
 	if h.family == "" {
 		return nil, fmt.Errorf("unsupported distribution %q", h.ID)
@@ -421,9 +422,11 @@ func writeIfChanged(path, content string, mode os.FileMode) (bool, error) {
 		}
 		return false, nil
 	}
+	created := missingDirs(filepath.Dir(path))
 	if err := mkdirReadable(filepath.Dir(path)); err != nil {
 		return false, err
 	}
+	defer func() { relabelEtc(append(created, path)) }()
 	tmp, err := os.CreateTemp(filepath.Dir(path), ".limdm-*")
 	if err != nil {
 		return false, err

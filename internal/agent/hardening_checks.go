@@ -51,15 +51,7 @@ func coreDumpGaps() []string {
 		gaps = append(gaps, g)
 	}
 	if systemd() {
-		dropins, _ := filepath.Glob("/etc/systemd/coredump.conf.d/*.conf")
-		slices.Sort(dropins)
-		storage := ""
-		for _, f := range append([]string{"/etc/systemd/coredump.conf"}, dropins...) {
-			if v := iniValue(readFile(f), "Coredump", "Storage"); v != "" {
-				storage = v
-			}
-		}
-		if storage != "none" {
+		if systemdStorage("", "coredump.conf", "Coredump") != "none" {
 			gaps = append(gaps, "systemd-coredump stores core dumps (Storage is not none)")
 		}
 	}
@@ -274,10 +266,8 @@ func runNullok(a *Agent) (string, string) {
 			}
 		}
 	}
-	if len(bad) > 0 {
-		return fail, "pam_unix nullok in " + strings.Join(bad, ", ")
-	}
-	return pass, ""
+	empty := slices.ContainsFunc(shadowEntries(), func(f []string) bool { return f[1] == "" })
+	return nullokResult(bad, empty, authselectManaged())
 }
 
 // ---- mounts ----

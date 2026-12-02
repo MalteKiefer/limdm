@@ -710,6 +710,13 @@ func (s *Server) apiDevicePatch(w http.ResponseWriter, r *http.Request, c apiCal
 		problem(w, http.StatusNotFound, "device not found")
 		return
 	}
+	// a retired record keeps its bookkeeping (tags, attributes); a blueprint
+	// or a signed user list reaches no device any more
+	var retired bool
+	if err := s.db.QueryRow(ctx, `SELECT retired FROM devices WHERE id=$1`, id).Scan(&retired); err == nil && retired && (setBP || body.Users != nil || body.PrimaryUser != nil) {
+		problem(w, http.StatusConflict, errDeviceRetired.Msg)
+		return
+	}
 	if setBP && string(body.BlueprintID) != "null" {
 		if err := json.Unmarshal(body.BlueprintID, &bpID); err != nil {
 			problemField(w, http.StatusUnprocessableEntity, "blueprint_id", "blueprint_id must be a number or null")

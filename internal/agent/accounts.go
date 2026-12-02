@@ -12,7 +12,8 @@ import (
 // adminGroups grant root via sudo on Debian, Ubuntu (sudo, admin) and Fedora (wheel).
 var adminGroups = []string{"sudo", "wheel", "admin"}
 
-// repos reads apt sources (one line .list and deb822 .sources) or dnf and zypper .repo files.
+// repos reads apt sources (one line .list and deb822 .sources), zypper
+// .repo files or the repositories dnf loads (dnfRepos).
 func (h *host) repos() []api.Repo {
 	if h.family == "debian" {
 		var out []api.Repo
@@ -33,12 +34,12 @@ func (h *host) repos() []api.Repo {
 	if h.family == "void" {
 		return xbpsRepos()
 	}
+	if h.family == "fedora" {
+		return dnfRepos()
+	}
 	_, dir := h.repoDirs()
 	files, _ := filepath.Glob(dir + "/*.repo")
-	def := dnfDefaults()
-	if h.family == "suse" {
-		def = zyppDefaults()
-	}
+	def := zyppDefaults()
 	var out []api.Repo
 	for _, f := range files {
 		out = append(out, parseYumRepo(readFile(f), f, def)...)

@@ -59,6 +59,9 @@ func (h *host) ensureOsquery() error {
 // do-release-upgrade) switches third party sources off, and osquery would
 // stay at its old version for good.
 func (h *host) ensureOsqueryRepo() error {
+	if h.family == "fedora" && rpmHasOsquerySource("/etc/yum.repos.d") {
+		return nil // set up already (osquery's own repository, Fleet): no duplicate
+	}
 	if h.family == "debian" && aptHasOsquerySource("/etc/apt") {
 		// set up already (Fleet, osquery's own docs): a second entry for the
 		// same URI with another Signed-By breaks every apt run
@@ -115,6 +118,40 @@ func aptHasOsquerySource(dir string) bool {
 		b, err := os.ReadFile(f)
 		if err == nil && aptSourceHas(string(b), strings.HasSuffix(base, ".sources"), "pkg.osquerypackages.com") {
 			return true
+		}
+	}
+	return false
+}
+
+// rpmHasOsquerySource reports whether an enabled repository other than
+// LiMDM's own in dir (/etc/yum.repos.d) points at the osquery repository.
+func rpmHasOsquerySource(dir string) bool {
+	files, _ := filepath.Glob(filepath.Join(dir, "*.repo"))
+	for _, f := range files {
+		if filepath.Base(f) == "limdm-osquery.repo" {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		if err != nil {
+			continue
+		}
+		// per section: a URL line and no enabled=0; the final "[" ends the last one
+		found, enabled := false, true
+		for _, l := range append(strings.Split(string(b), "\n"), "[") {
+			l = strings.TrimSpace(l)
+			k, v, _ := strings.Cut(l, "=")
+			switch {
+			case strings.HasPrefix(l, "["):
+				if found && enabled {
+					return true
+				}
+				found, enabled = false, true
+			case strings.HasPrefix(l, "#") || strings.HasPrefix(l, ";"):
+			case strings.TrimSpace(k) == "enabled":
+				enabled = strings.TrimSpace(v) != "0"
+			default:
+				found = found || strings.Contains(l, "pkg.osquerypackages.com")
+			}
 		}
 	}
 	return false
@@ -691,7 +728,7 @@ func (h *host) osqueryPackages() ([]api.Package, error) {
 	if h.family != "debian" {
 		// with the epoch as rpm compares versions; gpg-pubkey entries are keys, not packages
 		q = "SELECT name, CASE WHEN epoch NOT IN ('', '0') THEN epoch || ':' ELSE '' END || version || '-' || release AS version," +
-			" CASE WHEN arch = '(none)' THEN '' ELSE arch END AS arch FROM rpm_packages WHERE name != 'gpg-pubkey'"
+			" CASE WHEN arch = '(none)' THEN '' ELSE arch END AS arch, source FROM rpm_packages WHERE name != 'gpg-pubkey'"
 	}
 	rows, err := osq(q)
 	if err != nil {
@@ -702,6 +739,10 @@ func (h *host) osqueryPackages() ([]api.Package, error) {
 	}
 	pkgs := make([]api.Package, 0, len(rows))
 	for _, r := range rows {
+		if h.family != "debian" { // the source rpm file name, as the native collector reads it
+			pkgs = append(pkgs, api.Package{Name: r["name"], Version: r["version"], Arch: r["arch"], Source: sourceName(r["name"], srpmName(r["source"]))})
+			continue
+		}
 		pkgs = append(pkgs, api.Package{Name: r["name"], Version: r["version"], Arch: r["arch"], Source: sourceName(r["name"], r["source"]),
 			SourceVersion: sourceVersion(r["version"], r["source"], "")})
 	}

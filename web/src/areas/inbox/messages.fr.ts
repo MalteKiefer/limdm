@@ -39,6 +39,7 @@ export default {
   'inbox.action.settings.save': 'Modification des paramètres (affaiblit les quatre yeux)',
   'inbox.action.token.add': 'Jeton d’API admin',
   'inbox.action.artifact.upload': 'Paquet téléversé',
+  'inbox.action.device.retire': 'Retirer l’appareil',
   'inbox.cmd.wipe': 'Effacer l’appareil',
   'inbox.cmd.lost': 'Mode perdu',
   'inbox.cmd.script': 'Exécuter un script',

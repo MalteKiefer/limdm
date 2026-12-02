@@ -648,10 +648,14 @@ var deCatalog = map[string]string{
 	"Access to su is restricted (pam_wheel)":                           "Der Zugriff auf su ist eingeschränkt (pam_wheel)",
 	"No shared root password grants admin rights":                      "Kein gemeinsames root Passwort vergibt Adminrechte",
 	"System crypto policy excludes SHA1":                               "Die systemweite Kryptorichtlinie schließt SHA1 aus",
+	"System crypto policy is not LEGACY":                               "Die systemweite Kryptorichtlinie ist nicht LEGACY",
 	"Failed logins lock the account (pam_faillock)":                    "Fehlgeschlagene Anmeldungen sperren das Konto (pam_faillock)",
 	"cron configuration is accessible to root only":                    "Die cron Konfiguration ist nur für root zugänglich",
 	"Account and group files have safe permissions":                    "Konto und Gruppendateien haben sichere Berechtigungen",
 	"GDM shows a login banner":                                         "GDM zeigt einen Anmeldehinweis",
+	"Account and group databases are consistent":                       "Konten und Gruppendatenbanken sind konsistent",
+	"polkit grants no root rights without a password":                  "polkit vergibt keine root Rechte ohne Passwort",
+	"Login banners reveal no system details and are protected":         "Anmeldehinweise verraten keine Systemdetails und sind geschützt",
 	"sudo reauthentication is not disabled, expires within 15 minutes": "sudo Authentifizierung ist nicht global abgeschaltet und läuft nach spätestens 15 Minuten ab",
 	"sudo rules require a password":                                    "sudo Regeln verlangen ein Passwort",
 	"Disk encryption recovery keys are escrowed":                       "Wiederherstellungsschlüssel der Festplattenverschlüsselung sind hinterlegt",
@@ -1269,4 +1273,10 @@ var deCatalog = map[string]string{
 	"This app needs four eyes approval to open up; change it in the catalog editor.":                                                                 "Diese App braucht eine Vier Augen Freigabe, um sie zu öffnen; im Katalog Editor ändern.",
 	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "Die Katalog App mit diesem Flatpak ist pausiert oder außerhalb des Bereichs des Geräts; zuerst im Katalog ändern.",
 	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Diese Quelle nutzt einen Metalink oder eine Mirrorlist; verwaltete Quellen brauchen eine baseurl. Stattdessen ein Paketquellen Element mit der baseurl des Repositorys anlegen.",
+	// console-retired
+	"this command is sent to one device at a time": "Dieser Befehl wird jeweils an ein Gerät gesendet",
+	"type the number of devices to confirm":        "Zur Bestätigung die Anzahl der Geräte eingeben",
+	"the catalog app is paused":                    "Die Katalog App ist pausiert",
+
+	"unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)": "nicht verwaltetes Flatpak Remote %s (%s) bleibt: %d installierte Refs (%s)",
 }

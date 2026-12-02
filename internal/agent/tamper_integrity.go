@@ -100,8 +100,9 @@ func packageVerify() []string {
 
 // verifyIssues reads "dpkg --verify" or "rpm -V" output: a changed digest
 // (third flag 5) or a missing file, and with rpm a changed mode (M), owner
-// (U) or group (G): a world writable watchdog script or a setuid binary is
-// a way to root. Configuration files are left out.
+// (U), group (G) or file capabilities (P): a world writable watchdog script,
+// a setuid binary or one with cap_setuid is a way to root. Configuration
+// files are left out.
 func verifyIssues(out string) []string {
 	var issues []string
 	for _, l := range strings.Split(out, "\n") {
@@ -114,6 +115,8 @@ func verifyIssues(out string) []string {
 			issues = append(issues, f[len(f)-1]+" differs from the packaged file")
 		case len(f[0]) >= 7 && (f[0][1] == 'M' || f[0][5] == 'U' || f[0][6] == 'G'):
 			issues = append(issues, f[len(f)-1]+" has another mode or owner than packaged")
+		case len(f[0]) >= 9 && f[0][8] == 'P':
+			issues = append(issues, f[len(f)-1]+" has other capabilities than packaged")
 		}
 	}
 	return issues
@@ -204,7 +207,8 @@ func unitFiles(out string) (frag string, dropins []string) {
 // overridesOf lists what replaces, changes or extends a packaged unit:
 // a unit file outside the package directories, a packaged file with other
 // content, and drop ins other than the package removal's release (while
-// released) and the agent's own proxy environment.
+// released), the agent's own proxy environment and harmless vendor drop
+// ins for all services.
 func overridesOf(unit, want, frag string, dropins []string, released bool, read func(string) string) []string {
 	var out []string
 	switch {
@@ -220,11 +224,43 @@ func overridesOf(unit, want, frag string, dropins []string, released bool, read 
 		case d == releaseDropInPath(unit) && read(d) == releaseDropIn:
 			out = append(out, unit+" is overridden by "+d+" without a release from the console, removed")
 		case unit == agentUnit && d == proxyUnit && ownProxyDropIn(read(d)):
+		case vendorDropIn(d, read(d)):
 		default:
 			out = append(out, unit+" is overridden by "+d)
 		}
 	}
 	return out
+}
+
+// harmlessDropInKeys leave the guard alone: how systemd ends a service that
+// does not stop in time.
+var harmlessDropInKeys = map[string]bool{"TimeoutStopFailureMode": true, "TimeoutAbortSec": true}
+
+// vendorDropIn: a drop in for all services or timers in the package
+// directories (/usr/lib/systemd/system/service.d/10-timeout-abort.conf of
+// Fedora's systemd) that sets only harmless keys. Drop ins in /etc and /run,
+// and ones for the agent's units by name, always count.
+func vendorDropIn(path, content string) bool {
+	dir := filepath.Dir(path)
+	if dir != "/usr/lib/systemd/system/service.d" && dir != "/lib/systemd/system/service.d" &&
+		dir != "/usr/lib/systemd/system/timer.d" && dir != "/lib/systemd/system/timer.d" {
+		return false
+	}
+	keys := 0
+	for _, l := range strings.Split(content, "\n") {
+		l = strings.TrimSpace(l)
+		switch {
+		case l == "" || l[0] == '#' || l[0] == ';' || l == "[Service]" || l == "[Timer]":
+		default:
+			k, _, ok := strings.Cut(l, "=")
+			// a trailing backslash continues the value on the next line
+			if !ok || !harmlessDropInKeys[strings.TrimSpace(k)] || strings.HasSuffix(l, "\\") {
+				return false
+			}
+			keys++
+		}
+	}
+	return keys > 0
 }
 
 func releaseDropInPath(unit string) string { return "/run/systemd/system/" + unit + ".d/release.conf" }

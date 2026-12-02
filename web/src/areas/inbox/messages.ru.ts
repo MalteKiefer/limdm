@@ -44,6 +44,7 @@ export default {
   'inbox.action.settings.save': 'Изменение настроек (ослабляет принцип четырёх глаз)',
   'inbox.action.token.add': 'Токен Admin API',
   'inbox.action.artifact.upload': 'Загруженный пакет',
+  'inbox.action.device.retire': 'Вывод устройства из эксплуатации',
   'inbox.cmd.wipe': 'Стереть устройство',
   'inbox.cmd.lost': 'Режим потери',
   'inbox.cmd.script': 'Выполнить скрипт',

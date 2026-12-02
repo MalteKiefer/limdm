@@ -257,6 +257,17 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 					return err
 				}
 				notices = append(notices, func() { s.notifyCommand(a.RequestedBy, a.Target, c.Type) })
+			case "device.retire": // apiDeviceRetire and bulk retire under four eyes
+				ok, err := retireTx(ctx, tx, a.Target)
+				if err != nil {
+					return err
+				}
+				if !ok {
+					return errApproval("the device is retired or deleted")
+				}
+				if err := audit(ctx, tx, a.RequestedBy, "device.retire", a.Target, fmt.Sprintf("client certificate revoked (approval #%d by %s)", a.ID, sess.Email)); err != nil {
+					return err
+				}
 			case "user.update":
 				var c userChange
 				if err := json.Unmarshal(a.Payload, &c); err != nil {

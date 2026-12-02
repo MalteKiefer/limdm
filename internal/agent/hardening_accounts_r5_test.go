@@ -40,7 +40,8 @@ func TestSharedRootGap(t *testing.T) {
 }
 
 func TestCryptoPolicySHA1Free(t *testing.T) {
-	for p, want := range map[string]bool{"DEFAULT": false, "DEFAULT:NO-SHA1": true, "FUTURE\n": true, "LEGACY:AD-SUPPORT": false, "DEFAULT:OSPP:NO-SHA1": true} {
+	for p, want := range map[string]bool{"DEFAULT": false, "DEFAULT:NO-SHA1": false, "DEFAULT:NO-SHA1:NO-HMAC-SHA1": true, "FUTURE\n": true, "BSI": true,
+		"LEGACY:AD-SUPPORT": false, "DEFAULT:OSPP:NO-SHA1": false, "DEFAULT:OSPP:NO-HMAC-SHA1:NO-SHA1": true} {
 		if cryptoPolicySHA1Free(p) != want {
 			t.Errorf("%q", p)
 		}

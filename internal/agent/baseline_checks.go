@@ -48,14 +48,18 @@ func runFirmwareUpdates(a *Agent) (string, string) {
 		return na, "fwupd not installed"
 	}
 	var gaps []string
-	if systemd() && unitStatus(fwupdRefreshTimer).file == "disabled" {
-		gaps = append(gaps, fwupdRefreshTimer+" disabled, the update metadata is never refreshed")
-	}
+	// a disabled timer counts only without current metadata: on Fedora
+	// GNOME Software refreshes it and the timer is off by preset
 	var remotes fwupdRemotes
-	if fwupdJSON(&remotes, "get-remotes") {
-		if g := fwupdMetadataGap(remotes, time.Now()); g != "" {
-			gaps = append(gaps, g)
+	if !fwupdJSON(&remotes, "get-remotes") {
+		if systemd() && unitStatus(fwupdRefreshTimer).file == "disabled" {
+			gaps = append(gaps, fwupdRefreshTimer+" disabled, the update metadata is never refreshed")
 		}
+	} else if g := fwupdMetadataGap(remotes, time.Now()); g != "" {
+		if systemd() && unitStatus(fwupdRefreshTimer).file == "disabled" {
+			g += " (" + fwupdRefreshTimer + " disabled)"
+		}
+		gaps = append(gaps, g)
 	}
 	var r fwupdUpdates
 	if !fwupdJSON(&r, "get-updates") {
@@ -326,6 +330,10 @@ func runUmask(a *Agent) (string, string) {
 	defs, defsFiles := loginDefsMerged()
 	gaps, found := umaskGaps(defs, defsFiles, readAll(shellProfiles()))
 	gaps = append(gaps, pamUmaskGaps(defs, readAll(pamStackFiles(pamStackDirs)))...)
+	// the umask sessions really run with (systemd user manager UMask=)
+	if s := weakSessionUmasks("/proc", atoiOr(defs["UID_MIN"], 1000)); len(s) > 0 {
+		gaps = append(gaps, "running sessions with umask "+strings.Join(capList(s, 5), ", ")+" (until the next login after a change)")
+	}
 	switch {
 	case len(gaps) > 0:
 		return fail, strings.Join(gaps, ", ") + " (want 027 or stricter)"
@@ -557,25 +565,20 @@ func applyGDMBanner(issue string) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(readFile(gdmProfile), "system-db:gdm") {
-		profile, _ := gdmFiles()
-		c, err := writeIfChanged(gdmProfile, profile, 0o644)
-		if err != nil {
-			return err
-		}
-		changed = changed || c
+	c, err := ensureGDMProfile()
+	if err != nil {
+		return err
 	}
-	return dconfUpdate(changed, false)
+	return dconfUpdate(changed || c, false)
 }
 
 func runLoginBanner(a *Agent) (string, string) {
 	if !gdmInstalled() {
 		return na, "no GDM"
 	}
-	profile := readFile(gdmProfile) + readFile("/usr/share/dconf/profile/gdm")
 	files, _ := filepath.Glob("/etc/dconf/db/gdm.d/*")
 	for _, f := range files {
-		if strings.Contains(readFile(f), "banner-message-enable=true") && strings.Contains(profile, "system-db:gdm") {
+		if strings.Contains(readFile(f), "banner-message-enable=true") && gdmProfileOK() {
 			return pass, "banner in " + f
 		}
 	}

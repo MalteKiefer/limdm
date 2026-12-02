@@ -39,6 +39,7 @@ export default {
   'inbox.action.settings.save': 'Cambio de ajustes (debilita los cuatro ojos)',
   'inbox.action.token.add': 'Token de API de administración',
   'inbox.action.artifact.upload': 'Paquete subido',
+  'inbox.action.device.retire': 'Retirar dispositivo',
   'inbox.cmd.wipe': 'Borrar dispositivo',
   'inbox.cmd.lost': 'Modo perdido',
   'inbox.cmd.script': 'Ejecutar script',

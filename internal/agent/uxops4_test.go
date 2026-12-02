@@ -26,6 +26,8 @@ func TestTrayHelper(t *testing.T) {
 		{"message dialog", "limdm-desktop", "/usr/bin/limdm-desktop\x00--message-stdin\x00", "/usr/bin/limdm-desktop (deleted)", false, false},
 		{"restart dialog", "limdm-desktop", "/usr/bin/limdm-desktop\x00--reboot-at\x0012:00\x00", "/usr/bin/limdm-desktop", false, false},
 		{"other program", "bash", "bash\x00", "/usr/bin/bash", false, false},
+		{"renamed copy", "limdm-desktop", "/home/u/limdm-desktop\x00", "/home/u/limdm-desktop", false, false},
+		{"renamed deleted copy", "limdm-desktop", "/tmp/limdm-desktop\x00", "/tmp/limdm-desktop (deleted)", false, false},
 	} {
 		dir := t.TempDir()
 		if err := errors.Join(os.WriteFile(filepath.Join(dir, "comm"), []byte(c.comm+"\n"), 0o600),

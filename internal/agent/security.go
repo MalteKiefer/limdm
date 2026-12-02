@@ -239,8 +239,10 @@ func (a *Agent) applyGrub(b *api.Bootloader, editors int) error {
 		} else if !strings.HasPrefix(readFile(grubFedoraUser), managedHeader) {
 			return nil // set by an administrator, not ours to remove
 		}
-		_, err := writeOrRemove(grubFedoraUser, content, 0o600)
-		return err
+		if _, err := writeOrRemove(grubFedoraUser, content, 0o600); err != nil || b == nil {
+			return err
+		}
+		return fedoraGrubUnsupported(b)
 	}
 	if _, err := os.Stat("/etc/grub.d"); err != nil {
 		if b == nil || editors > 0 {
@@ -341,7 +343,8 @@ func grubResult(a *Agent) (string, string) {
 		return pass, where
 	}
 	if a.host.family == "fedora" && exists("/boot/grub2") {
-		return result(strings.Contains(readFile(grubFedoraUser), "GRUB2_PASSWORD=grub.pbkdf2."), "GRUB password set in "+grubFedoraUser)
+		return result(strings.Contains(readFile(grubFedoraUser), "GRUB2_PASSWORD=grub.pbkdf2."),
+			"GRUB password set in "+grubFedoraUser+" (superuser root, protects editing, the boot entries start without it)")
 	}
 	_, path := grubConfig(a.host.family)
 	if cfg := readFile(path); cfg != "" && a.host.family != "fedora" {

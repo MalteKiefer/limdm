@@ -21,6 +21,10 @@ func (e *userError) Error() string { return e.Msg }
 // details remain.
 var errDeviceWiped = &userError{http.StatusConflict, "the device was wiped; retire or delete it"}
 
+// errDeviceRetired refuses a command or assignment to a retired device:
+// only its tags, attributes and the deletion of the record remain.
+var errDeviceRetired = &userError{http.StatusConflict, "the device is retired"}
+
 // fieldError is a validation error (422) of one field of the request; the
 // admin API names it in the problem details (errors: [{field, message}]).
 type fieldError struct {

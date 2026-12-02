@@ -38,7 +38,7 @@ type check struct {
 // CatalogVersion identifies the check catalog and its framework mapping. It
 // is reported with every result; raise it whenever a check, its level or a
 // reference changes, so evidence can be tied to the mapping it was made with.
-const CatalogVersion = "2026.12.4"
+const CatalogVersion = "2026.12.5"
 
 // cisBenchmark is the benchmark edition the CIS recommendation numbers refer
 // to. The titles are shared by the Debian and RHEL family benchmarks, whose
@@ -257,7 +257,7 @@ var catalog = []check{
 			"5.1.16 Ensure sshd MaxAuthTries is configured", "5.1.13 Ensure sshd LoginGraceTime is configured", "5.1.10 Ensure sshd HostbasedAuthentication is disabled",
 			"5.1.11 Ensure sshd IgnoreRhosts is enabled", "5.1.21 Ensure sshd PermitUserEnvironment is disabled", "5.1.7 Ensure sshd ClientAliveInterval and ClientAliveCountMax are configured",
 			"5.1.18 Ensure sshd MaxStartups is configured", "5.1.17 Ensure sshd MaxSessions is configured",
-			"5.1.14 Ensure sshd LogLevel is configured", "5.1.22 Ensure sshd UsePAM is enabled", "5.1.5 Ensure sshd Banner is configured")},
+			"5.1.14 Ensure sshd LogLevel is configured", "5.1.22 Ensure sshd UsePAM is enabled")},
 	// reported only: an access list written by the agent could lock out
 	// accounts the admin relies on
 	{ID: "ssh.access", Title: "SSH login is limited to listed users or groups", Level: 1,
@@ -272,9 +272,13 @@ var catalog = []check{
 	{ID: "ssh.client_crypto", Title: "SSH client offers no weak algorithms and hashes known hosts", Level: 2,
 		Refs: refs(l(bsiLinux, bsiCrypto, bsiCryptoAlgo), l("A.8.24")),
 		Run:  runSSHClientCrypto, Fix: fixSSHClientCrypto},
+	// reported only: a LEGACY policy is usually set for an old peer
+	{ID: "crypto.legacy", Title: "System crypto policy is not LEGACY", Level: 1,
+		Refs: refs(l(bsiCrypto, bsiCryptoAlgo), l("A.8.24"), "1.6.1 Ensure system wide crypto policy is not legacy"),
+		Run:  runCryptoLegacy},
 	// reported only: dropping SHA1 system wide can break old repository keys and TLS peers
 	{ID: "crypto.policy", Title: "System crypto policy excludes SHA1", Level: 2,
-		Refs: refs(l(bsiCrypto, bsiCryptoAlgo), l("A.8.24"), "1.6.1 Ensure system wide crypto policy is not legacy"),
+		Refs: refs(l(bsiCrypto, bsiCryptoAlgo), l("A.8.24")),
 		Run:  runCryptoPolicy},
 	{ID: "ssh.strict", Title: "SSH allows keys only and no forwarding", Level: 2, Group: "sshd",
 		// the single options instead of DisableForwarding: OpenSSH before 8.4 (RHEL 8) rejects it
@@ -288,6 +292,11 @@ var catalog = []check{
 	{ID: "accounts.uid0", Title: "Only root has UID 0", Level: 1,
 		Refs: refs(l(bsiIAM, bsiLinux), l("A.8.2"), "5.4.2.1 Ensure root is the only UID 0 account"),
 		Run:  runUID0},
+	// reported only: renumbering accounts and changing homes are admin decisions
+	{ID: "accounts.integrity", Title: "Account and group databases are consistent", Level: 1,
+		Refs: refs(l(bsiIAM, bsiLinux), l("A.5.16", "A.8.2"), "7.2.1 Ensure accounts in /etc/passwd use shadowed passwords", "7.2.3 Ensure all groups in /etc/passwd exist in /etc/group",
+			"7.2.4-7.2.7 Ensure no duplicate UIDs, GIDs, user or group names exist", "7.2.8 Ensure shadow group is empty", "7.2.9-7.2.10 Ensure local interactive user home directories are configured"),
+		Run: runIntegrity},
 	{ID: "accounts.admins", Title: "Admin rights only for centrally approved users", Level: 1,
 		Refs: refs(l(bsiIAM, bsiClient, bsiAdminAuth), l("A.5.15", "A.5.18", "A.8.2")),
 		Run:  runAdmins},
@@ -328,12 +337,21 @@ var catalog = []check{
 	{ID: "files.system_perms", Title: "Account and group files have safe permissions", Level: 1,
 		Refs: refs(l(bsiLinux, bsiIAM), l("A.8.2", "A.8.9"), "7.1.1-7.1.10 Ensure permissions on /etc/passwd, /etc/group, /etc/shadow, /etc/gshadow, their backups, /etc/shells and /etc/security/opasswd are configured"),
 		Run:  runSystemFilePerms, Fix: func(*Agent) error { return fixPerms(systemFilePerms) }},
+	// reported only: the texts come from the banner declaration
+	{ID: "files.banner", Title: "Login banners reveal no system details and are protected", Level: 1,
+		Refs: refs(l(bsiLinux, bsiClient), l("A.5.10", "A.8.9"), "1.6.1-1.6.3 Ensure message of the day and the local and remote login warning banners are configured properly",
+			"1.6.4-1.6.6 Ensure access to /etc/motd, /etc/issue and /etc/issue.net is configured", "5.1.5 Ensure sshd Banner is configured"),
+		Run: runBanners},
 	{ID: "accounts.sudo_auth", Title: "sudo reauthentication is not disabled, expires within 15 minutes", Level: 1,
 		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.5 Ensure re-authentication for privilege escalation is not disabled globally", "5.2.6 Ensure sudo authentication timeout is configured correctly"),
 		Run:  runSudoAuth},
 	{ID: "accounts.sudo_nopasswd", Title: "sudo rules require a password", Level: 2,
 		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.4 Ensure users must provide password for privilege escalation"),
 		Run:  runSudoNopasswd},
+	// reported only: polkit rules belong to the admin
+	{ID: "accounts.polkit", Title: "polkit grants no root rights without a password", Level: 2,
+		Refs: refs(l(bsiIAM, bsiLinux, bsiAdminAuth), l("A.8.2", "A.8.5"), "5.2.4 Ensure users must provide password for privilege escalation"),
+		Run:  runPolkit},
 	{ID: "auth.sso", Title: "Desktop login through the central identity provider", Level: 1,
 		Refs: refs(l(bsiIAM), l("A.5.16", "A.8.5")),
 		Run:  runSSO, Fix: func(a *Agent) error { return errors.Join(a.installPAM(), disableAutologin()) }},
@@ -1217,7 +1235,13 @@ func fixFirewall(a *Agent) error {
 	if !a.pol.Firewall.Enforce {
 		return errors.New("firewall enforce is off")
 	}
-	return a.applyFirewall()
+	if err := a.applyFirewall(); err != nil {
+		return err
+	}
+	if a.host.family != "alpine" && a.host.family != "void" && unitActive("firewalld") {
+		return firewalldLeftOpen(firewalldOpenZones())
+	}
+	return nil
 }
 
 func (a *Agent) applyFirewall() error {
@@ -1511,19 +1535,71 @@ func commentKeys(conf string, keys []string) string {
 	return strings.Join(lines, "\n")
 }
 
-func pwqualityValue(key string) string {
-	// libpwquality reads the drop-ins first and the main file last: it wins
-	files, _ := filepath.Glob("/etc/security/pwquality.conf.d/*.conf")
-	files = append(files, pwqualityMain)
-	val := ""
-	for _, f := range files {
-		for _, line := range strings.Split(readFile(f), "\n") {
-			if k, v, ok := strings.Cut(line, "="); ok && strings.TrimSpace(k) == key && !strings.HasPrefix(strings.TrimSpace(k), "#") {
-				val = strings.TrimSpace(v)
+// pwqualitySettings merges the pwquality configuration (contents in the
+// order libpwquality reads them: drop-ins first, the main file last) with
+// the pam_pwquality arguments of the password stack, which win. Bare keys
+// (enforce_for_root) map to "".
+func pwqualitySettings(conf, pamLines []string) map[string]string {
+	m := map[string]string{}
+	for _, c := range conf {
+		for _, l := range strings.Split(c, "\n") {
+			if l = strings.TrimSpace(l); l != "" && !strings.HasPrefix(l, "#") {
+				k, v, _ := strings.Cut(l, "=")
+				m[strings.TrimSpace(k)] = strings.TrimSpace(v)
 			}
 		}
 	}
-	return val
+	for _, l := range pamLines {
+		f := strings.Fields(l)
+		i := slices.IndexFunc(f, func(s string) bool { return strings.HasSuffix(s, "pam_pwquality.so") })
+		for _, a := range f[i+1:] {
+			k, v, _ := strings.Cut(a, "=")
+			m[k] = v
+		}
+	}
+	return m
+}
+
+// pwqualityGaps checks the settings fixPWQuality writes (CIS 5.3.3.2.x):
+// minlen 14, three character classes (minclass or negative credits),
+// dictcheck not off, maxrepeat 1 to 3 and enforce_for_root.
+func pwqualityGaps(m map[string]string) []string {
+	var gaps []string
+	if n := atoiOr(m["minlen"], 8); n < 14 {
+		gaps = append(gaps, fmt.Sprintf("minlen=%d (want >= 14)", n))
+	}
+	credits := 0
+	for _, k := range []string{"dcredit", "ucredit", "lcredit", "ocredit"} {
+		if atoiOr(m[k], 0) < 0 {
+			credits++
+		}
+	}
+	if atoiOr(m["minclass"], 0) < 3 && credits < 3 {
+		gaps = append(gaps, "minclass="+m["minclass"]+" (want >= 3)")
+	}
+	if v, ok := m["dictcheck"]; ok && atoiOr(v, 1) == 0 {
+		gaps = append(gaps, "dictcheck=0")
+	}
+	if n := atoiOr(m["maxrepeat"], 0); n < 1 || n > 3 {
+		gaps = append(gaps, "maxrepeat="+m["maxrepeat"]+" (want 1 to 3)")
+	}
+	if _, ok := m["enforce_for_root"]; !ok {
+		gaps = append(gaps, "enforce_for_root not set")
+	}
+	return gaps
+}
+
+// pwqualityPamLines are the pam_pwquality lines of the passwd service, or
+// of the shared stacks where there is none.
+func pwqualityPamLines() []string {
+	if pamServiceFile("passwd") != "" {
+		return pamPhaseLines(pamService("passwd"), "password", "pam_pwquality.so")
+	}
+	var out []string
+	for _, f := range []string{"/etc/pam.d/common-password", "/etc/pam.d/system-auth", "/etc/pam.d/base-password"} {
+		out = append(out, pamPhaseLines(readFile(f), "password", "pam_pwquality.so")...)
+	}
+	return out
 }
 
 // pwqualityStack is the shared password stack the agent edits itself where
@@ -1562,11 +1638,17 @@ func runPWQuality(a *Agent) (string, string) {
 	if !passwdHasPWQuality() {
 		return fail, "pam_pwquality not in the password stack of the passwd service (" + pamServiceFile("passwd") + ")"
 	}
-	n, _ := strconv.Atoi(pwqualityValue("minlen"))
-	if n < 14 {
-		return fail, fmt.Sprintf("minlen=%d (want >= 14)", n)
+	// libpwquality reads the drop-ins first and the main file last: it wins
+	files, _ := filepath.Glob("/etc/security/pwquality.conf.d/*.conf")
+	var conf []string
+	for _, f := range append(files, pwqualityMain) {
+		conf = append(conf, readFile(f))
 	}
-	return pass, fmt.Sprintf("minlen=%d", n)
+	m := pwqualitySettings(conf, pwqualityPamLines())
+	if gaps := pwqualityGaps(m); len(gaps) > 0 {
+		return fail, strings.Join(gaps, ", ")
+	}
+	return pass, "minlen=" + m["minlen"]
 }
 
 // pwqualityPkg provides pam_pwquality; Fedora ships it with pam.
@@ -1758,13 +1840,20 @@ var journaldConfDirs = []string{"/etc/systemd", "/run/systemd", "/usr/local/lib/
 // order (a name in a higher directory masks the same name in a lower one);
 // the last one wins.
 func journaldStorageIn(root string) string {
+	return strings.ToLower(systemdStorage(root, "journald.conf", "Journal"))
+}
+
+// systemdStorage reads Storage in section of the systemd configuration name
+// (journald.conf, coredump.conf) below root the way systemd merges it, see
+// journaldStorageIn.
+func systemdStorage(root, name, section string) string {
 	var files []string
 	byName := map[string]string{}
 	for _, d := range journaldConfDirs {
-		if f := filepath.Join(root, d, "journald.conf"); len(files) == 0 && exists(f) {
+		if f := filepath.Join(root, d, name); len(files) == 0 && exists(f) {
 			files = append(files, f)
 		}
-		drop, _ := filepath.Glob(filepath.Join(root, d, "journald.conf.d", "*.conf"))
+		drop, _ := filepath.Glob(filepath.Join(root, d, name+".d", "*.conf"))
 		for _, f := range drop {
 			if _, ok := byName[filepath.Base(f)]; !ok {
 				byName[filepath.Base(f)] = f
@@ -1777,8 +1866,8 @@ func journaldStorageIn(root string) string {
 	}
 	v := ""
 	for _, f := range files {
-		if s := iniValue(readFile(f), "Journal", "Storage"); s != "" {
-			v = strings.ToLower(s)
+		if s := iniValue(readFile(f), section, "Storage"); s != "" {
+			v = s
 		}
 	}
 	return v
@@ -2057,6 +2146,9 @@ func runAuditd(a *Agent) (string, string) {
 	if miss := auditKeysMissing(out, keys); len(miss) > 0 {
 		return fail, "LiMDM audit rules not loaded (" + strings.Join(miss, ", ") + "), a reboot loads them when the configuration is immutable"
 	}
+	if auditNeverTask(out) {
+		return fail, "a task,never audit rule is loaded (Fedora and RHEL ship it in " + auditRulesDir + "/audit.rules), so no syscall or watch rule records anything; a reboot unloads it once it is disabled there"
+	}
 	if !auditImmutable() {
 		return fail, "audit configuration is not immutable (-e 2)"
 	}
@@ -2078,6 +2170,9 @@ func fixAuditd(a *Agent) error {
 		return err
 	}
 	if _, err := writeIfChanged(auditFinalFile, auditFinal, 0o640); err != nil {
+		return err
+	}
+	if err := disableAuditNeverTask(auditRulesDir); err != nil {
 		return err
 	}
 	if err := svc("enable-now", "auditd"); err != nil {

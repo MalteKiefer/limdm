@@ -128,6 +128,7 @@ type State struct {
 	UpdateRuns          map[string]api.UpdateRun  `json:"update_runs,omitempty"`       // last run per update source
 	UpdateGate          *api.UpdateGate           `json:"update_gate,omitempty"`       // the device's update ring as the server last sent it
 	SecuritySince       time.Time                 `json:"security_since,omitzero"`     // security updates pending since
+	SecurityClearSince  time.Time                 `json:"security_clear,omitzero"`     // no security update pending since (securitySince)
 	ArtifactFails       map[string]artifactFail   `json:"artifact_fails,omitempty"`    // failed uploaded packages, scripts and files (applyArtifacts)
 	ArtifactApplied     map[string]string         `json:"artifact_applied,omitempty"`  // artifactID -> SHA-256 installed last
 	ClockSkew           time.Duration             `json:"clock_skew,omitempty"`        // server clock minus device clock at the last check in
@@ -563,7 +564,7 @@ func forgetServerState() error {
 
 func New(log *slog.Logger) (*Agent, error) {
 	if _, err := os.Stat(configFile); err != nil {
-		return nil, fmt.Errorf("not enrolled (%w); run: limdm-agent enroll --server URL --fingerprint FP --token TOKEN", err)
+		return nil, fmt.Errorf("not enrolled (%w); run: limdm-agent enroll --server URL --fingerprint FP --token-file -", err)
 	}
 	cfg, tc, cfgErr := loadConfigBackup(log, configFile, caFile)
 	if cfg == nil {
@@ -1544,7 +1545,7 @@ func (a *Agent) renewIdentity(ctx context.Context) {
 		a.event("certificate renewal failed: %v", err)
 		if expired {
 			// the server accepts expired certificates for renewal only within a grace period
-			a.log.Error("client certificate expired and renewal failed; re-enroll with: limdm-agent enroll --server URL --fingerprint FP --token TOKEN",
+			a.log.Error("client certificate expired and renewal failed; re-enroll with: limdm-agent enroll --server URL --fingerprint FP --token-file -",
 				"expired", c.Leaf.NotAfter)
 		}
 		return
@@ -1608,6 +1609,9 @@ func Report(w io.Writer, level int) error {
 	if level > 0 {
 		a.pol.Compliance.Level = level
 	}
+	// a fresh process has no pending update list: wait for it, or the
+	// patch checks only say it is being collected
+	_, _ = h.pendingList()
 	for _, r := range a.evaluate() {
 		fmt.Fprintf(w, "%-9s L%d %-26s %s  %s\n", strings.ToUpper(r.Status), r.Level, r.ID, r.Title, r.Detail)
 	}

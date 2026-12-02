@@ -10,7 +10,8 @@
 # the package, with the release public key in LIMDM_RELEASE_PUBLIC_KEY (the
 # RELEASE_KEY line of your server's /install.sh). There is no way to skip it:
 # packages you build yourself are signed with your own release key.
-# Needs OpenSSL 3 (Ed25519 verification); older systems are not supported.
+# Needs OpenSSL 3 (Ed25519 verification), older systems are not supported;
+# a missing openssl command is installed from the distribution first.
 # On apt, dnf and zypper systems it adds the official osquery repository, trusting only the embedded signing key
 # (fingerprint 1484 120A C4E9 F8A1 A577  AEEE 97A8 0C63 C9D8 B80B), then installs
 # osquery and the given agent package. Enroll afterwards with `limdm-agent enroll`.
@@ -19,6 +20,29 @@ set -eu
 pkg=${1:?usage: install-agent.sh <limdm-agent package file>}
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -f "$pkg" ] || { echo "package $pkg not found" >&2; exit 1; }
+# os_family FILE: the package family from os-release ID and ID_LIKE, as the
+# agent decides it (familyOf); the package managers present count only on
+# unknown systems: Fedora packages apt-get, dnf is installable on Arch and SUSE.
+os_family() {
+    like=" $([ -f "$1" ] && . "$1"; printf '%s %s' "${ID:-}" "${ID_LIKE:-}") "
+    case "$like" in
+        *" debian "*|*" ubuntu "*) echo debian ;;
+        *" suse "*|*" opensuse "*|*" sles "*) echo suse ;;
+        *" fedora "*|*" rhel "*|*" centos "*) echo fedora ;;
+        *" arch "*|*" manjaro "*) echo arch ;;
+        *" alpine "*) echo alpine ;;
+        *" void "*) echo void ;;
+        *) for m in apt-get:debian zypper:suse dnf:fedora pacman:arch apk:alpine xbps-install:void; do
+               if command -v "${m%:*}" >/dev/null 2>&1; then echo "${m#*:}"; break; fi
+           done ;;
+    esac
+    return 0
+}
+family=$(os_family /etc/os-release)
+[ -n "$family" ] || { echo "unsupported distribution: needs apt-get, dnf, zypper, pacman, apk or xbps-install" >&2; exit 1; }
+# image based systems (Fedora Silverblue, Kinoite, bootc, Endless OS): the
+# package manager cannot change the booted deployment
+[ ! -e /run/ostree-booted ] || { echo "image based system (ostree): the package manager cannot install the LiMDM agent into the booted deployment; rpm-ostree and bootc systems are not supported yet" >&2; exit 1; }
 # The release signature needs OpenSSL 3: Ed25519 verification of raw input
 # (pkeyutl -rawin). Older systems are not supported, there is no way around it.
 openssl_ok() {
@@ -26,7 +50,22 @@ openssl_ok() {
     case "$(openssl version 2>/dev/null)" in "OpenSSL "[3-9].*|"OpenSSL "[1-9][0-9].*) ;; *) return 1 ;; esac
     case "$(openssl pkeyutl -help 2>&1)" in *-rawin*) ;; *) return 1 ;; esac
 }
-openssl_ok || { echo "this system is not supported by the LiMDM agent (OpenSSL 3 required)" >&2; exit 1; }
+# desktop and minimal images (Fedora Workstation, Alpine, Debian containers)
+# ship the library without the openssl command; the package dependency comes
+# too late, the signature is checked before the agent package is installed
+if ! command -v openssl >/dev/null 2>&1; then
+    echo "installing the openssl command for the release signature check" >&2
+    case "$family" in
+        debian) apt-get update -qq || :; DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends openssl ;;
+        fedora) dnf install -y -q --setopt=install_weak_deps=False openssl ;;
+        suse) zypper --non-interactive install --no-recommends openssl-3 || zypper --non-interactive install --no-recommends openssl ;;
+        arch) pacman -S --needed --noconfirm openssl ;;
+        alpine) apk add --no-interactive openssl ;;
+        void) xbps-install -Sy openssl ;;
+    esac || :
+    command -v openssl >/dev/null 2>&1 || { echo "the openssl command is missing and could not be installed: install the openssl package and run again" >&2; exit 1; }
+fi
+openssl_ok || { echo "this system is not supported by the LiMDM agent: OpenSSL 3 or newer required, found $(openssl version 2>/dev/null)" >&2; exit 1; }
 
 # verify_sums KEY SUMS SIG: the Ed25519 release signature (hex) over
 # "limdm SHA256SUMS v1\n" and the sums file, with the hex public KEY.
@@ -116,7 +155,10 @@ gaS/aDkkb7zrq/37KTGwlMHFgVNgnRw3LB0zHRw/1+FDlRCfhEedS4rsUS8EvZHm
 KEY
 )
 
-if command -v apt-get >/dev/null 2>&1; then
+# the package scripts leave the enrollment hint to this script
+export LIMDM_INSTALLER=1
+# the package manager by os-release (os_family above), as the agent decides it
+if [ "$family" = debian ]; then
     # osquery or its repository set up already (Fleet, osquery's own docs): a
     # second entry for the same URI with another Signed-By breaks every apt run
     if ! command -v osqueryi >/dev/null 2>&1 && ! grep -rqs --exclude=limdm-osquery.sources pkg.osquerypackages.com /etc/apt/sources.list /etc/apt/sources.list.d; then
@@ -133,23 +175,33 @@ Architectures: amd64 arm64
 Signed-By: /etc/apt/keyrings/limdm-osquery.asc
 SRC
     fi
-    apt-get update -qq
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q osquery "$pkg"
-elif command -v dnf >/dev/null 2>&1 && ! { command -v zypper >/dev/null 2>&1 && grep -qsE '^ID(_LIKE)?=.*suse' /etc/os-release; }; then
-    # SUSE goes to zypper below even when the dnf stack is installed there
-    install -d -m 0755 /etc/pki/rpm-gpg
-    printf '%s\n' "$key" > /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
-    cat > /etc/yum.repos.d/limdm-osquery.repo <<'REPO'
+    # an unreachable osquery repository never blocks the agent: it retries osquery hourly
+    apt-get update -qq || echo "apt-get update failed for some sources" >&2
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q osquery || echo "osquery not installed, the agent retries it" >&2
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q "$pkg"
+elif [ "$family" = fedora ]; then
+    # osquery or its repository set up already (Fleet, osquery's own docs):
+    # no second repository for the same URL. The content is the agent's.
+    if ! command -v osqueryi >/dev/null 2>&1 && ! grep -rqs --exclude=limdm-osquery.repo pkg.osquerypackages.com /etc/yum.repos.d; then
+        install -d -m 0755 /etc/pki/rpm-gpg
+        printf '%s\n' "$key" > /etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
+        cat > /etc/yum.repos.d/limdm-osquery.repo <<'REPO'
 # Managed by LiMDM. Local changes are overwritten.
 [limdm-osquery]
 name=osquery
 baseurl=https://pkg.osquerypackages.com/rpm/$basearch/
 enabled=1
 gpgcheck=1
+repo_gpgcheck=0
 gpgkey=file:///etc/pki/rpm-gpg/RPM-GPG-KEY-limdm-osquery
 REPO
-    dnf install -y -q osquery "$pkg"
-elif command -v zypper >/dev/null 2>&1; then
+    fi
+    # an unreachable osquery repository never blocks the agent: it retries
+    # osquery hourly. No weak dependencies: Recommends would pull the dnf4
+    # stack and firewalld; the agent installs what it needs itself
+    dnf install -y -q --setopt=install_weak_deps=False osquery || echo "osquery not installed, the agent retries it" >&2
+    dnf install -y -q --setopt=install_weak_deps=False "$pkg"
+elif [ "$family" = suse ]; then
     # openSUSE Leap, Tumbleweed, SLES: the osquery rpm repository works with zypper;
     # the key is imported into rpm first, so zypper does not ask whether to trust it;
     # osquery signs its rpms but not repomd.xml, hence repo_gpgcheck=0
@@ -175,13 +227,13 @@ REPO
         echo "osquery not installed, the agent retries it" >&2
     # the agent package is not signed itself; its checksum comes from the release
     zypper --non-interactive install --allow-unsigned-rpm --no-recommends "$pkg"
-elif command -v pacman >/dev/null 2>&1; then
+elif [ "$family" = arch ]; then
     # Arch, Manjaro: osquery is not packaged, the agent uses its native inventory
     pacman -U --noconfirm "$pkg"
-elif command -v apk >/dev/null 2>&1; then
+elif [ "$family" = alpine ]; then
     # Alpine: no osquery either; the package is unsigned, its checksum comes from the release
     apk add --allow-untrusted "$pkg"
-elif command -v xbps-install >/dev/null 2>&1; then
+else
     # Void Linux: no osquery either. xbps installs only from repositories: a
     # local one in the private directory holds the package under its canonical
     # name; it needs no signature, the checksum comes from the release.
@@ -191,8 +243,10 @@ elif command -v xbps-install >/dev/null 2>&1; then
     xbps-rindex -a "$tmp/$xpkg.$(xbps-uhelper arch).xbps"
     xbps-install -Syu xbps
     xbps-install -y -R "$tmp" "$xpkg"
-else
-    echo "unsupported distribution: needs apt-get, dnf, zypper, pacman, apk or xbps-install" >&2
-    exit 1
 fi
-echo "installed. enroll with: limdm-agent enroll --server URL --fingerprint FP --token-file FILE (or --token-file - to type it)"
+# one hint, and none on an enrolled device (the package only updated the agent)
+if [ -f /etc/limdm/device.pem ]; then
+    echo "installed"
+else
+    echo "installed. enroll with: limdm-agent enroll --server URL --fingerprint FP --token-file FILE (or --token-file - to type it)"
+fi

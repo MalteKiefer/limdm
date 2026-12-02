@@ -1169,7 +1169,7 @@ export interface paths {
         put?: never;
         /**
          * Retire a device and revoke its certificates
-         * @description Warning: revokes the device certificates; the device stops being managed. Audited as device.retire. Role admin.
+         * @description Warning: revokes the device certificates; the device stops being managed and cannot come back without a new enrollment. confirm repeats the host name. With four eyes it becomes an approval request (202). Audited as device.retire. Role admin.
          */
         post: operations["retireDevice"];
         delete?: never;
@@ -1326,7 +1326,7 @@ export interface paths {
         put?: never;
         /**
          * Run one action on many devices
-         * @description Warning: acts on many devices at once. action: command:<type> (not lost or wipe), agent-update, tag-add, tag-remove. params are the fields of the command (as createCommand) or tag. Commands under four eyes become one approval per device. Roles admin and helpdesk (helpdesk: its commands only). Commands and agent updates skip wiped devices (skipped); 409 when every selected device was wiped.
+         * @description Warning: acts on many devices at once. action: command:<type> (sync, update, reboot, shutdown, lock, unlock, message, script, app_install, app_remove, diagnostics), agent-update, tag-add, tag-remove, blueprint (params.blueprint_id, empty or 0 for the default), retire, delete (both with params.confirm set to the number of devices they act on). params are the fields of the command (as createCommand), tag, blueprint_id, confirm or reason. Commands and retire under four eyes become one approval per device. Roles admin and helpdesk (helpdesk: its commands only). Tags apply to every device; commands and agent updates skip retired and wiped devices, blueprint and retire skip retired ones, delete acts on retired ones only; sync skips devices in the sync cooldown, app commands devices outside the app's scope. 409 when no selected device is left. Each device is its own step: failed lists the devices whose step failed, the others were done. Send an Idempotency-Key to make a retry safe.
          */
         post: operations["bulkDevices"];
         delete?: never;
@@ -8037,7 +8037,16 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The device's host name */
+                    confirm: string;
+                    /** @description Reason of a four eyes request, up to 500 characters */
+                    reason?: string;
+                };
+            };
+        };
         responses: {
             /** @description The retired device */
             200: {
@@ -8048,11 +8057,24 @@ export interface operations {
                     "application/json": components["schemas"]["Device"];
                 };
             };
+            /** @description Four eyes: the approval request */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        approval_id?: number;
+                        status?: string;
+                    };
+                };
+            };
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -8305,11 +8327,21 @@ export interface operations {
                     "application/json": {
                         /** @enum {string} */
                         status: "queued" | "approval";
-                        /** @description Devices the commands were queued for */
+                        /** @description Devices the action was done or requested for */
                         devices?: number;
                         approvals?: number;
-                        /** @description Wiped devices skipped by a command or agent update */
+                        /** @description All skipped devices */
                         skipped?: number;
+                        skipped_wiped?: number;
+                        skipped_retired?: number;
+                        /** @description Delete: devices not retired */
+                        skipped_active?: number;
+                        /** @description Sync: devices asked to sync within the cooldown */
+                        skipped_cooldown?: number;
+                        /** @description App commands: devices whose catalog lacks the app */
+                        skipped_catalog?: number;
+                        /** @description Devices whose step failed */
+                        failed?: string[];
                     };
                 };
             };

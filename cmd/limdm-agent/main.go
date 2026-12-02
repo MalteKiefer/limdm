@@ -66,6 +66,12 @@ func printEnrolled() {
 		fmt.Println("enrolled")
 		return
 	}
+	// the package enabled the watchdog timer, which enables and starts the
+	// agent of an enrolled device by itself
+	if exec.CommandContext(context.Background(), "systemctl", "is-enabled", "--quiet", "limdm-watchdog.timer").Run() == nil {
+		fmt.Println("enrolled. the watchdog starts the agent within 5 minutes, at once with: systemctl enable --now limdm-agent")
+		return
+	}
 	fmt.Println("enrolled. start the agent: systemctl enable --now limdm-agent")
 }
 

@@ -2,11 +2,11 @@ package server
 
 import "testing"
 
-// Rolling SUSE releases have no CVE source: listed as uncovered, not as
-// clean. Leap and SLES name CVEs through their patches.
+// Rolling SUSE releases and Fedora have no CVE source: listed as
+// uncovered, not as clean. Leap and SLES name CVEs through their patches.
 func TestNoCVESource(t *testing.T) {
 	for id, want := range map[string]bool{"opensuse-tumbleweed": true, "opensuse-slowroll": true, "opensuse-microos": true,
-		"opensuse-leap": false, "sles": false, "fedora": false, "debian": false} {
+		"opensuse-leap": false, "sles": false, "fedora": true, "rhel": false, "debian": false} {
 		if noCVESource(id) != want {
 			t.Errorf("%s: %v", id, !want)
 		}
