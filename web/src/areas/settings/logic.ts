@@ -110,3 +110,11 @@ export async function fileBase64(f: Blob) {
   for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode(...b.subarray(i, i + 0x8000))
   return btoa(s)
 }
+
+// ageRecipients: age public keys, all X25519 (age1...) or all hybrid post
+// quantum (age1pq1..., age-keygen -pq); age refuses to mix both kinds
+export function ageRecipients(keys: string[]): boolean {
+  const pq = keys.filter((x) => /^age1pq1[0-9a-z]+$/.test(x)).length
+  const classic = keys.filter((x) => /^age1[0-9a-z]{58}$/.test(x)).length
+  return pq + classic === keys.length && (pq === 0 || classic === 0)
+}

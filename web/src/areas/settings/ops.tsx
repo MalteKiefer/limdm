@@ -16,7 +16,7 @@ import { currentLocale, locales, useT, type MessageKey } from '../../i18n'
 import type { Locale } from '../../lib/prefs'
 import { useAction, useBackup, useChannels, useKeys, useSettings } from './api'
 import { Confirm, Facts, ListField, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
-import { badTime, cleanSchedule, keepEmpty, lines, parseTimes, unlines, weekOrder, type Keep, type Schedule } from './logic'
+import { ageRecipients, badTime, cleanSchedule, keepEmpty, lines, parseTimes, unlines, weekOrder, type Keep, type Schedule } from './logic'
 import { Monitoring } from './server'
 
 // ---- keys ----
@@ -439,13 +439,13 @@ export function Backup() {
         />
       </FormSection>
       <SettingsForm
-        schema={z.object({ recipients: z.string().refine((v) => lines(v).every((x) => /^age1[0-9a-z]{58}$/.test(x)), t('settings.backup.ageBad')), time_zone: z.string(), keep: keepSchema })}
+        schema={z.object({ recipients: z.string().refine((v) => ageRecipients(lines(v)), t('settings.backup.ageBad')), time_zone: z.string(), keep: keepSchema })}
         values={{ recipients: unlines(b.recipients), time_zone: b.time_zone, keep: keepIn(b.keep) }}
         onSave={(v) => general.mutateAsync({ recipients: lines(v.recipients), time_zone: v.time_zone.trim(), keep: keepOut(v.keep) })}
       >
         {(f) => (
           <FormSection title={t('settings.backup.general')} description={t('settings.backup.generalHelp')}>
-            <ListField form={f} name="recipients" label={t('settings.backup.recipients')} help={t('settings.backup.recipientsHelp')} placeholder="age1…" />
+            <ListField form={f} name="recipients" label={t('settings.backup.recipients')} help={t('settings.backup.recipientsHelp')} placeholder="age1pq1…" />
             <TextField form={f} name="time_zone" label={t('settings.backup.tz')} help={t('settings.backup.tzHelp')} placeholder="Europe/Berlin" />
             <fieldset className="flex flex-col gap-2">
               <legend className="text-body font-medium">{t('settings.backup.keepOutside')}</legend>

@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest'
-import { badNet, badTime, cleanSchedule, colorCheck, commaList, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
+import { ageRecipients, badNet, badTime, cleanSchedule, colorCheck, commaList, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
 
 describe('settings logic', () => {
+  it('checks age recipients', () => {
+    const x = 'age1' + 'q'.repeat(58)
+    const pq = 'age1pq1' + 'q'.repeat(1900)
+    expect(ageRecipients([x, x])).toBe(true)
+    expect(ageRecipients([pq])).toBe(true)
+    expect(ageRecipients([x, pq])).toBe(false)
+    expect(ageRecipients(['age1short'])).toBe(false)
+  })
   it('splits lists', () => {
     expect(lines(' 10.0.0.0/8\n2001:db8::/32,  1.2.3.4 ')).toEqual(['10.0.0.0/8', '2001:db8::/32', '1.2.3.4'])
     expect(commaList('IT Support, berlin ,,')).toEqual(['IT Support', 'berlin'])

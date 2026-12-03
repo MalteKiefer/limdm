@@ -286,7 +286,20 @@ func (l localStore) Put(_ context.Context, name, file string) error {
 	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), dst)
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(dst))
+}
+
+// syncDir makes a rename in dir durable: POSIX keeps the new directory
+// entry only in memory until the directory itself is synced.
+func syncDir(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 func (l localStore) Get(_ context.Context, name string) (io.ReadCloser, error) {
@@ -400,7 +413,8 @@ func (c *s3Store) sign(req *http.Request, payload string) {
 	for k, v := range req.Header {
 		lk := strings.ToLower(k)
 		if strings.HasPrefix(lk, "x-amz-") || lk == "content-md5" || lk == "range" || lk == "content-type" {
-			headers[lk] = strings.TrimSpace(strings.Join(v, ","))
+			// canonical value: trimmed, runs of spaces as one (SigV4 Trimall)
+			headers[lk] = strings.Join(strings.Fields(strings.Join(v, ",")), " ")
 		}
 	}
 	names := make([]string, 0, len(headers))
@@ -744,17 +758,31 @@ func (c *sftpStore) Put(ctx context.Context, name, file string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(w, src); err != nil {
-		_ = w.Close()
-		return err
+	err = func() error {
+		if _, err := io.Copy(w, src); err != nil {
+			_ = w.Close()
+			return err
+		}
+		// on disk before it gets the archive name (fsync@openssh.com);
+		// servers without the extension cannot be asked to
+		if _, ok := cl.HasExtension("fsync@openssh.com"); ok {
+			if err := w.Sync(); err != nil {
+				_ = w.Close()
+				return err
+			}
+		}
+		if err := w.Close(); err != nil {
+			return err
+		}
+		if err := cl.PosixRename(tmp, dst); err != nil {
+			return cl.Rename(tmp, dst) // servers without the posix-rename extension
+		}
+		return nil
+	}()
+	if err != nil {
+		_ = cl.Remove(tmp)
 	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	if err := cl.PosixRename(tmp, dst); err != nil {
-		return cl.Rename(tmp, dst) // servers without the posix-rename extension
-	}
-	return nil
+	return err
 }
 
 func (c *sftpStore) Get(ctx context.Context, name string) (io.ReadCloser, error) {
