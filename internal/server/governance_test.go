@@ -57,6 +57,10 @@ func TestMapRoleAndMFA(t *testing.T) {
 		{nil, []string{"pwd", "otp"}, "", true},
 		{nil, []string{"pwd"}, "", false},
 		{nil, []string{"pwd", "kba"}, "", false},
+		{nil, []string{"hwk", "user"}, "", false}, // possession plus presence: one factor
+		{nil, []string{"swk", "pop"}, "", false},  // two possession methods
+		{nil, []string{"mca"}, "", false},         // several channels, not factors
+		{nil, []string{"hwk", "fpt"}, "", true},
 		{nil, nil, "", false},
 		{[]string{"gold"}, []string{"mfa"}, "silver", false},
 		{[]string{"gold"}, nil, "gold", true},

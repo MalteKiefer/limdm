@@ -10710,7 +10710,8 @@
                     "type": "string"
                   },
                   "code": {
-                    "type": "string"
+                    "type": "string",
+                    "description": "start: a code of the current authenticator app or an unused recovery code; confirm: a code of the new secret"
                   }
                 },
                 "required": []
@@ -10808,10 +10809,15 @@
                 "properties": {
                   "current": {
                     "type": "string"
+                  },
+                  "code": {
+                    "type": "string",
+                    "description": "a code of the current authenticator app, or an unused recovery code"
                   }
                 },
                 "required": [
-                  "current"
+                  "current",
+                  "code"
                 ]
               }
             }

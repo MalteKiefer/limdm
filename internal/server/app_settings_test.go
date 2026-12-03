@@ -214,6 +214,13 @@ func TestAppSettingsAPI(t *testing.T) {
 	if s.settings().AllowedDomain != "other.test" || s.settings().OIDCClientSecret != "topsecret" {
 		t.Fatalf("approved domain change: %+v", s.settings())
 	}
+	// the four eyes off request was made before the domain change: approved
+	// now it would undo that change, so it is refused and filed again
+	code, body = call(second, "POST", "/api/v1/approvals/"+off+"/approve", `{}`)
+	want(code, body, 409, "stale settings request refused")
+	code, body = call(admin, "PATCH", "/api/v1/settings/security", `{"four_eyes":false}`)
+	want(code, body, 202, "four eyes off filed again")
+	off = approvalID(body)
 	code, body = call(second, "POST", "/api/v1/approvals/"+off+"/approve", `{}`)
 	want(code, body, 200, "second admin approves four eyes off")
 	if s.settings().FourEyes {

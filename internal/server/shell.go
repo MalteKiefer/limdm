@@ -131,6 +131,7 @@ type shellHub struct {
 type liveShell struct {
 	id, device, owner string
 	cmdID             int64
+	sess              session        // the opening session: its generation, tenant view and scope are checked again
 	inR               *io.PipeReader // frames for the agent
 	inW               *io.PipeWriter
 	outR              *io.PipeReader // terminal output for the console
@@ -322,6 +323,7 @@ func (s *Server) startShell(ctx context.Context, sess session, id, localUser str
 		return "", "", err
 	}
 	l := newLiveShell(cmd.Session, id, sess.Email, cmdID)
+	l.sess = sess
 	s.shells.put(l)
 	go s.homeRelay(l, s.openBox(l.id, "h"))
 	go s.watchShell(l, time.Duration(maxM)*time.Minute, time.Duration(idleM)*time.Minute) //nolint:gosec // the session outlives this request
@@ -364,13 +366,34 @@ func (s *Server) watchShell(l *liveShell, maxD, idleD time.Duration) {
 			idle.Reset(idleD)
 		case <-check.C:
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-			role, _ := s.account(ctx, l.owner)
-			cancel()
-			if role == "" || !s.settings().RemoteShell.allows(role) {
-				l.end("the console user no longer has access to remote shells")
+			if reason := s.shellAccessLost(ctx, l); reason != "" {
+				l.end(reason)
 			}
+			cancel()
 		}
 	}
+}
+
+// shellAccessLost tells why an open shell must end: the account lost the
+// role, its sessions were ended (sign out everywhere, a password change or
+// reset bumps the generation), or the device left its tenant or scope.
+func (s *Server) shellAccessLost(ctx context.Context, l *liveShell) string {
+	role, gen := s.account(ctx, l.owner)
+	if role == "" || !s.settings().RemoteShell.allows(role) {
+		return "the console user no longer has access to remote shells"
+	}
+	if l.sess.Email == "" { // opened without a session (tests)
+		return ""
+	}
+	if gen != l.sess.Gen {
+		return "the console session ended"
+	}
+	sess := l.sess
+	sess.Role = role
+	if s.loadScope(ctx, &sess) != nil || s.loadTenant(ctx, &sess) != nil || !s.inScope(ctx, sess, l.device) {
+		return "the device is no longer in the console user's scope"
+	}
+	return ""
 }
 
 func (s *Server) finishShell(l *liveShell) {

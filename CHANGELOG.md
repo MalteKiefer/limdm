@@ -4,6 +4,28 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.41.0 (2026-12-03)
+
+A review of sign in, accounts, permissions, four eyes approval and two factor authentication in the console and the API. Every finding was confirmed by an independent check.
+
+### Security
+- **Breaking**: API tokens end with their creator: a token works only while the account that made it is enabled and still has at least the token's role, and a token minted by a token only while that one is valid. Disabling, demoting or removing a person now stops their tokens at once.
+- **Breaking**: Four eyes could be bypassed with handed over identities. The approver of a token or local admin request received the secret, but the identity counted as the requester's; a requester who added or reset a local helpdesk account and had it promoted held a second admin identity. Whoever receives credentials or a token secret is now recorded (handed_to), and nobody decides a request made through an identity they hold.
+- **Breaking**: Changing the second factor needs the second factor: starting a new authenticator app and creating new recovery codes ask for a current authenticator or recovery code besides the password. New recovery codes end the account's other sessions, and a pending new authenticator expires after 10 minutes.
+- **Breaking**: Wrong second factors after a right password are counted per account across all sources: 10 within a day lock the local account for 15 minutes everywhere. Guessing passwords still locks only the source.
+- TOTP seeds of local accounts are stored sealed with LIMDM_SESSION_KEY (AES-256-GCM, bound to the account) instead of in plain text. Existing seeds are sealed at the next sign in and at a session key rotation. The server CLI (local-admin add and reset) needs LIMDM_SESSION_KEY, for example with -env.
+- Global approval requests (settings, global accounts and tokens, the catalog) no longer belong to tenant 1 or to the tenant a super admin views, so tenant accounts can no longer read them; the approval audit entry of a settings change names the section and what it weakens instead of the whole settings document. Global changes made while viewing a tenant are audited as global.
+- An approved settings or account change made against an older state is refused instead of undoing the changes saved in between (a disabled account enabled again, a newer MFA requirement reverted). Switching off require_mfa or changing mfa_acr now needs approval under four eyes.
+- The last global administrators are counted without tenant and group derived admins, changes of administrators are serialized across instances, and an admin's own API token can no longer demote or disable its creator.
+- Tokens limited to scopes can no longer create, change or reset console accounts; the webhook and tenant signing keys need the admin scope itself; /metrics needs the read scope from scoped tokens; HEAD requests need the same scope as GET and are audited like it.
+- Auditors see webhook and CVE feed URLs without their secrets, as the audit log shows them.
+- Idle sessions end after 30 minutes again: the live event stream and the console's background refreshes no longer count as activity. Open event streams and remote shells end when their session is signed out, revoked or loses its role, tenant or scope.
+- A deactivated or deleted directory user (SCIM, Google) is signed out at once and keeps no role from the sign in group claim. SCIM PUT without active no longer reactivates a user, attributes named with the core User URN work in PATCH, and SCIM emails must be plain addresses.
+- A failed directory lookup no longer lets a group derived account see the whole fleet. Group derived helpdesk and auditor accounts belong to the default tenant when tenants are on.
+- Email addresses are compared in ASCII case only (Unicode folding mapped U+212A to k), and providers other than Google are checked by the email domain, not the hd claim.
+- Multi factor sign in through OIDC needs two different factors in amr (RFC 8176); mca, or two possession methods, no longer count.
+- The OIDC flow and sign in form cookies carry the __Host- prefix, sign in starts and callbacks are rate limited, and refused OIDC sign ins are audited within the failure budget.
+- Role mappings sent without tags no longer keep the tags of the mapping that held their position before.
 ## 0.40.0 (2026-12-03)
 
 Backups and restores follow the relevant standards more closely: WebDAV uploads are atomic (RFC 4918), retention only counts archives the server recorded, archives hold keys and data of one moment, and age recipients may be post quantum.
@@ -20,6 +42,7 @@ Backups and restores follow the relevant standards more closely: WebDAV uploads 
 
 ### Added
 - Backup recipients may be hybrid post quantum age keys (ML-KEM-768 with X25519, age1pq1..., created with age-keygen -pq), recommended for archives kept for years (BSI TR-02102-1). age cannot mix them with classic X25519 keys; the server and the console refuse a mixed list. Restores read both kinds of identity files.
+||||||| parent of f0f08f0e (Sign in, accounts and permissions: fix the findings of the auth review)
 
 ## 0.39.0 (2026-12-02)
 

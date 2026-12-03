@@ -1238,3 +1238,32 @@ UPDATE devices SET users_seq_sent = CASE WHEN last_seen IS NOT NULL
     AND users_seq > (extract(epoch from last_seen) * 1000000)::bigint THEN 0 ELSE users_seq END WHERE users_seq_sent IS NULL;
 ALTER TABLE devices ALTER COLUMN users_seq_sent SET DEFAULT 0;
 ALTER TABLE devices ALTER COLUMN users_seq_sent SET NOT NULL;
+-- Four eyes: who received the credentials of a local account or the secret
+-- of an API token (the approver of the request that made them, or whoever
+-- added or reset the account directly). sameActor treats them as the same
+-- person, so a handed over identity cannot approve its holder's requests.
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS handed_to TEXT;
+-- Wrong second factors after a right password, counted per account across
+-- all sources (NIST SP 800-63B 5.2.2): only someone with the password can
+-- add to it, so it locks guessing of the TOTP code, not the account owner.
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS code_failures INT NOT NULL DEFAULT 0;
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS code_failed_at TIMESTAMPTZ;
+-- Deprovisioning ends console sessions: a person deactivated or removed in
+-- the directory (SCIM, Google) is signed out at once; group derived roles
+-- are gone with the directory membership (memberGroups), and the identity
+-- provider refuses the next sign in.
+CREATE OR REPLACE FUNCTION dir_users_deprovision() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' OR OLD.active AND NOT NEW.active THEN
+        UPDATE console_users SET session_gen = session_gen + 1 WHERE lower(email) = lower(OLD.email);
+    END IF;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS dir_users_deprovision ON dir_users;
+CREATE TRIGGER dir_users_deprovision AFTER UPDATE OF active OR DELETE ON dir_users FOR EACH ROW EXECUTE FUNCTION dir_users_deprovision();
+-- a new TOTP seed waits for its confirmation only a short time (profile.go)
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS totp_pending_at TIMESTAMPTZ;
+-- Global requests (settings, global accounts and tokens, the catalog) belong
+-- to no tenant: under tenant 1 the accounts of that tenant could read them.
+ALTER TABLE approvals ALTER COLUMN tenant_id DROP NOT NULL;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS handed_to TEXT;

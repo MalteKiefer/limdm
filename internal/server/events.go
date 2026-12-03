@@ -98,6 +98,7 @@ func (s *Server) apiEventStream(w http.ResponseWriter, r *http.Request, c apiCal
 	}
 	t := time.NewTicker(eventPoll)
 	defer t.Stop()
+	checked := time.Now()
 	for {
 		if err := s.pollEvents(ctx, w, c, sess, &st); err != nil {
 			if ctx.Err() == nil {
@@ -115,6 +116,13 @@ func (s *Server) apiEventStream(w http.ResponseWriter, r *http.Request, c apiCal
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		}
+		// a session signed out, revoked or disabled meanwhile gets no more events
+		if c.Sess != nil && time.Since(checked) >= 30*time.Second {
+			checked = time.Now()
+			if role, gen := s.account(ctx, c.Sess.Email); role == "" || gen != c.Sess.Gen || role != c.Sess.Role {
+				return
+			}
 		}
 	}
 }

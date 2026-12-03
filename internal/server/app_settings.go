@@ -5,8 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -26,9 +28,9 @@ func (s *Server) appSettingsRoutes(m *http.ServeMux) {
 	m.HandleFunc("PATCH /api/v1/settings/{section}", s.need("admin", s.globalOnly(s.apiSettingsSave)))
 
 	m.HandleFunc("GET /api/v1/users", s.need("audit", s.apiUsers))
-	m.HandleFunc("POST /api/v1/users", s.need("admin", s.apiUserAdd))
-	m.HandleFunc("PATCH /api/v1/users/{login}", s.need("admin", s.apiUserUpdate))
-	m.HandleFunc("POST /api/v1/users/{login}/reset", s.need("admin", s.apiUserReset))
+	m.HandleFunc("POST /api/v1/users", s.need("admin", s.allScopes(s.apiUserAdd)))
+	m.HandleFunc("PATCH /api/v1/users/{login}", s.need("admin", s.allScopes(s.apiUserUpdate)))
+	m.HandleFunc("POST /api/v1/users/{login}/reset", s.need("admin", s.allScopes(s.apiUserReset)))
 
 	m.HandleFunc("POST /api/v1/tenants/switch", s.need("read", s.apiTenantSwitch))
 	m.HandleFunc("GET /api/v1/tenants/shared", s.need("admin", s.superAPI(s.apiTenantShared)))
@@ -36,20 +38,20 @@ func (s *Server) appSettingsRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/tenants/{id}", s.need("admin", s.apiTenantGet))
 	m.HandleFunc("PATCH /api/v1/tenants/{id}", s.need("admin", s.apiTenantSave))
 
-	m.HandleFunc("GET /api/v1/keys", s.need("admin", s.apiKeys))
-	m.HandleFunc("POST /api/v1/keys/{kind}/{op}", s.need("admin", s.apiKeyAction))
+	m.HandleFunc("GET /api/v1/keys", s.need("admin", s.asGlobal(s.apiKeys)))
+	m.HandleFunc("POST /api/v1/keys/{kind}/{op}", s.need("admin", s.asGlobal(s.apiKeyAction)))
 
-	m.HandleFunc("GET /api/v1/backup", s.need("admin", s.apiBackup))
-	m.HandleFunc("PUT /api/v1/backup", s.need("admin", s.apiBackupSave))
-	m.HandleFunc("POST /api/v1/backup/run", s.need("admin", s.apiBackupRun))
-	m.HandleFunc("POST /api/v1/backup/{id}/verify", s.need("admin", s.apiBackupVerify))
-	m.HandleFunc("PUT /api/v1/backup/targets/{name}", s.need("admin", s.apiTargetSave))
-	m.HandleFunc("DELETE /api/v1/backup/targets/{name}", s.need("admin", s.apiTargetDelete))
-	m.HandleFunc("POST /api/v1/backup/targets/{name}/test", s.need("admin", s.apiTargetTest))
-	m.HandleFunc("POST /api/v1/backup/schedules/preview", s.need("admin", s.apiSchedulePreview))
-	m.HandleFunc("PUT /api/v1/backup/schedules/{name}", s.need("admin", s.apiScheduleSave))
-	m.HandleFunc("DELETE /api/v1/backup/schedules/{name}", s.need("admin", s.apiScheduleOp))
-	m.HandleFunc("POST /api/v1/backup/schedules/{name}/{op}", s.need("admin", s.apiScheduleOp))
+	m.HandleFunc("GET /api/v1/backup", s.need("admin", s.asGlobal(s.apiBackup)))
+	m.HandleFunc("PUT /api/v1/backup", s.need("admin", s.asGlobal(s.apiBackupSave)))
+	m.HandleFunc("POST /api/v1/backup/run", s.need("admin", s.asGlobal(s.apiBackupRun)))
+	m.HandleFunc("POST /api/v1/backup/{id}/verify", s.need("admin", s.asGlobal(s.apiBackupVerify)))
+	m.HandleFunc("PUT /api/v1/backup/targets/{name}", s.need("admin", s.asGlobal(s.apiTargetSave)))
+	m.HandleFunc("DELETE /api/v1/backup/targets/{name}", s.need("admin", s.asGlobal(s.apiTargetDelete)))
+	m.HandleFunc("POST /api/v1/backup/targets/{name}/test", s.need("admin", s.asGlobal(s.apiTargetTest)))
+	m.HandleFunc("POST /api/v1/backup/schedules/preview", s.need("admin", s.asGlobal(s.apiSchedulePreview)))
+	m.HandleFunc("PUT /api/v1/backup/schedules/{name}", s.need("admin", s.asGlobal(s.apiScheduleSave)))
+	m.HandleFunc("DELETE /api/v1/backup/schedules/{name}", s.need("admin", s.asGlobal(s.apiScheduleOp)))
+	m.HandleFunc("POST /api/v1/backup/schedules/{name}/{op}", s.need("admin", s.asGlobal(s.apiScheduleOp)))
 
 	m.HandleFunc("GET /api/v1/notification-channels", s.need("audit", s.apiChannels))
 	m.HandleFunc("POST /api/v1/notification-channels", s.need("admin", s.apiChannelAdd))
@@ -87,7 +89,31 @@ func (s *Server) globalOnly(h apiHandlerFunc) apiHandlerFunc {
 			s.deny(w, r, c, "only for accounts of the whole installation")
 			return
 		}
+		// a super admin viewing a tenant acts for the installation: audit
+		// entries of global changes must not land in the viewed tenant
+		h(w, r.WithContext(withTenant(r.Context(), 0)), c)
+	}
+}
+
+// allScopes limits a route to callers holding every scope of their role:
+// console accounts it creates or resets get full sign in credentials, so a
+// token limited to some scopes could otherwise step out of them.
+func (s *Server) allScopes(h apiHandlerFunc) apiHandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, c apiCaller) {
+		if len(c.Scopes) > 0 {
+			s.deny(w, r, c, "only tokens without scope limits manage console accounts")
+			return
+		}
 		h(w, r, c)
+	}
+}
+
+// asGlobal runs a route of the whole installation (keys, backups) outside
+// the tenant a super admin views, so its audit entries are global; the
+// handlers refuse tenant accounts themselves.
+func (s *Server) asGlobal(h apiHandlerFunc) apiHandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request, c apiCaller) {
+		h(w, r.WithContext(withTenant(r.Context(), 0)), c)
 	}
 }
 
@@ -142,8 +168,14 @@ func (s *Server) settingsView(r *http.Request, c apiCaller, set Settings) apiSet
 	for _, row := range retentionRows(set) {
 		v.RetentionKinds = append(v.RetentionKinds, apiRetentionKind{row.Key, row.Days, row.Default, row.Min, row.Max, row.Forever})
 	}
-	if c.can("admin") {
+	if c.adminScope() { // the signing secret: only with the admin scope, not library
 		v.WebhookSecret = hex.EncodeToString(s.whKey)
+	}
+	if !c.can("admin") { // auditors see where events and feeds go, not the secrets in the URLs (as the audit log)
+		if u, err := url.Parse(v.WebhookURL); err == nil && v.WebhookURL != "" {
+			v.WebhookURL = u.Scheme + "://" + u.Host + "/…"
+		}
+		v.CVEFeeds = v.CVEFeeds.redacted()
 	}
 	return v
 }
@@ -185,6 +217,9 @@ func (s *Server) apiSettingsSave(w http.ResponseWriter, r *http.Request, c apiCa
 	if in.Logs.TenantQuotas == nil {
 		in.Logs.TenantQuotas = maps.Clone(cur.Logs.TenantQuotas)
 	}
+	if in.RoleGroups == nil { // left out: keep the stored mappings
+		in.RoleGroups = slices.Clone(cur.RoleGroups)
+	}
 	set, err := s.saveSettings(r.Context(), c.sess(), clientIP(r), r.PathValue("section"), in)
 	if id, ok := pendingApproval(err); ok { // four eyes: the change weakens dual control
 		accepted(w, id)
@@ -199,8 +234,10 @@ func (s *Server) apiSettingsSave(w http.ResponseWriter, r *http.Request, c apiCa
 
 // settingsCopy is a deep copy of cur to decode a request into: the JSON
 // decoder writes into existing maps and slice arrays, which in cur are
-// shared with the running settings. tenant_quotas is left nil, so a sent
-// map replaces the stored one instead of being merged into it.
+// shared with the running settings. tenant_quotas and role_groups are left
+// nil, so a sent map or list replaces the stored one instead of being merged
+// into it: decoded in place, a mapping sent without tags would keep the tags
+// of the mapping that held its position before.
 func settingsCopy(cur Settings) (Settings, error) {
 	var out Settings
 	b, err := json.Marshal(cur)
@@ -208,7 +245,7 @@ func settingsCopy(cur Settings) (Settings, error) {
 		err = json.Unmarshal(b, &out)
 	}
 	out.OIDCClientSecret = cur.OIDCClientSecret
-	out.Logs.TenantQuotas = nil
+	out.Logs.TenantQuotas, out.RoleGroups = nil, nil
 	return out, err
 }
 
@@ -805,7 +842,7 @@ func (s *Server) apiChannels(w http.ResponseWriter, r *http.Request, c apiCaller
 		events[i] = apiEventType{e.Type, e.Label}
 	}
 	res := map[string]any{"items": out, "events": events, "notify_private": s.settings().NotifyPrivate}
-	if t := ctxTenant(ctx); t != 0 && c.can("admin") { // signing key of this tenant's webhook channels
+	if t := ctxTenant(ctx); t != 0 && c.adminScope() { // signing key of this tenant's webhook channels
 		res["tenant_signing_key"] = hex.EncodeToString(s.tenantWebhookKey(t))
 		res["tenant_id"] = t
 	}
@@ -1173,11 +1210,12 @@ func (s *Server) apiProfilePassword(w http.ResponseWriter, r *http.Request, c ap
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	if err := s.changePassword(r.Context(), *c.Sess, clientIP(r), body.Current, body.New, body.Repeat); err != nil {
+	gen, err := s.changePassword(r.Context(), *c.Sess, clientIP(r), body.Current, body.New, body.Repeat)
+	if err != nil {
 		s.apiFail(w, err)
 		return
 	}
-	s.renewSession(w, r, *c.Sess) // other sessions of this account end
+	s.renewSession(w, *c.Sess, gen) // other sessions of this account end
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -1194,7 +1232,7 @@ func (s *Server) apiProfileTOTP(w http.ResponseWriter, r *http.Request, c apiCal
 	ctx, sess := r.Context(), *c.Sess
 	switch r.PathValue("step") {
 	case "start":
-		secret, err := s.startTOTP(ctx, sess, clientIP(r), body.Current)
+		secret, err := s.startTOTP(ctx, sess, clientIP(r), body.Current, body.Code)
 		if err != nil {
 			s.apiFail(w, err)
 			return
@@ -1203,11 +1241,12 @@ func (s *Server) apiProfileTOTP(w http.ResponseWriter, r *http.Request, c apiCal
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, map[string]string{"secret": secret, "uri": totpURI(name, secret)})
 	case "confirm":
-		if err := s.confirmTOTP(ctx, sess, body.Code); err != nil {
+		gen, err := s.confirmTOTP(ctx, sess, body.Code)
+		if err != nil {
 			s.apiFail(w, err)
 			return
 		}
-		s.renewSession(w, r, sess)
+		s.renewSession(w, sess, gen)
 		w.WriteHeader(http.StatusNoContent)
 	case "cancel":
 		s.apiDone(w, s.cancelTOTP(ctx, sess))
@@ -1219,15 +1258,17 @@ func (s *Server) apiProfileTOTP(w http.ResponseWriter, r *http.Request, c apiCal
 func (s *Server) apiProfileRecovery(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	var body struct {
 		Current string `json:"current"`
+		Code    string `json:"code"` // of the authenticator, or a recovery code
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	codes, err := s.newRecoveryCodes(r.Context(), *c.Sess, clientIP(r), body.Current)
+	codes, gen, err := s.newRecoveryCodes(r.Context(), *c.Sess, clientIP(r), body.Current, body.Code)
 	if err != nil {
 		s.apiFail(w, err)
 		return
 	}
+	s.renewSession(w, *c.Sess, gen) // other sessions of this account end
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, map[string]any{"codes": codes})
 }
@@ -1241,7 +1282,8 @@ func (s *Server) apiProfileQR(w http.ResponseWriter, r *http.Request, c apiCalle
 		return
 	}
 	var pending *string
-	if err := s.db.QueryRow(r.Context(), `SELECT totp_pending FROM local_admins WHERE name=$1`, name).Scan(&pending); err != nil {
+	if err := s.db.QueryRow(r.Context(), `SELECT totp_pending FROM local_admins WHERE name=$1 AND totp_pending_at > now() - make_interval(secs => $2)`,
+		name, totpPendingFor.Seconds()).Scan(&pending); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		s.apiFail(w, err)
 		return
 	}
@@ -1249,7 +1291,12 @@ func (s *Server) apiProfileQR(w http.ResponseWriter, r *http.Request, c apiCalle
 		problem(w, http.StatusNotFound, "no new secret pending")
 		return
 	}
+	seed, _, err := openTOTP(s.sessionKeys(), name, *pending)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "image/svg+xml")
 	w.Header().Set("Cache-Control", "no-store")
-	w.Write([]byte(qrSVG(totpURI(name, *pending))))
+	w.Write([]byte(qrSVG(totpURI(name, seed))))
 }

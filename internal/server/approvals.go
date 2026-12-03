@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -62,24 +63,47 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 	if err != nil {
 		return 0, err
 	}
-	var id, tenant int64
+	var id int64
+	var tenant *int64
+	// a tenant account requests for its tenant; a global account's request
+	// belongs to the target device's or account's tenant, to the tenant it
+	// views, and to no tenant when approving it acts beyond one tenant
+	own := int64(0)
+	if sess.TenantOnly() {
+		own = sess.Tenant
+	}
+	global := globalRequest(approval{Action: action, Payload: b})
+	detail := truncate(string(b), 2000)
+	if action == "settings.save" { // the settings document holds webhook and feed URLs
+		var c settingsApproval
+		_ = json.Unmarshal(b, &c)
+		detail = fmt.Sprintf("section=%s weakens=%s", c.Section, strings.Join(c.Weakens, ","))
+	}
 	err = s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
-		// the tenant that decides: the requester's, else the target device's or user's
 		err := tx.QueryRow(ctx, `INSERT INTO approvals(action, target, payload, reason, requested_by, expires_at, tenant_id)
-			VALUES ($1,$2,$3,$4,$5, now() + make_interval(secs => $6), coalesce(nullif($7::bigint, 0), (SELECT tenant_id FROM devices WHERE id=$2),
-				(SELECT tenant_id FROM console_users WHERE email=$2), (SELECT tenant_id FROM local_admins WHERE 'local:' || name = $2), 1)) RETURNING id,
-				coalesce(nullif($7::bigint, 0), (SELECT tenant_id FROM devices WHERE id=$2), (SELECT tenant_id FROM console_users WHERE email=$2),
-					(SELECT tenant_id FROM local_admins WHERE 'local:' || name = $2), 0)`,
-			action, target, b, reason, sess.Email, approvalTTL.Seconds(), sess.Tenant).Scan(&id, &tenant)
-		return sess.Email, "approval.request", target, fmt.Sprintf("#%d %s %s reason=%q", id, action, truncate(string(b), 2000), reason), err
+			VALUES ($1,$2,$3,$4,$5, now() + make_interval(secs => $6),
+				CASE WHEN $8 OR $1 IN ('user.update', 'user.reset') AND (EXISTS(SELECT 1 FROM console_users WHERE email=$2 AND tenant_id IS NULL)
+					OR EXISTS(SELECT 1 FROM local_admins WHERE 'local:' || name = $2 AND tenant_id IS NULL)) THEN NULL
+				ELSE coalesce(nullif($7::bigint, 0), (SELECT tenant_id FROM devices WHERE id=$2), (SELECT tenant_id FROM console_users WHERE email=$2),
+					(SELECT tenant_id FROM local_admins WHERE 'local:' || name = $2), nullif($9::bigint, 0), 1) END)
+			RETURNING id, tenant_id`,
+			action, target, b, reason, sess.Email, approvalTTL.Seconds(), own, global, sess.Tenant).Scan(&id, &tenant)
+		return sess.Email, "approval.request", target, fmt.Sprintf("#%d %s %s reason=%q", id, action, detail, reason), err
 	})
 	if err != nil {
 		return 0, err
 	}
 	s.notify(notice{Type: "approval.request", Severity: "warning", Title: "Approval requested: " + action + " " + target,
 		Text: fmt.Sprintf("%s asks for %s on %s. Reason: %s. Another admin decides under Approvals within 24 hours.", sess.Email, action, target, firstNonEmpty(reason, "none given")),
-		URL:  s.cfg.PublicURL + "/approvals", Tenant: tenant}) // the tenant's channels and the global ones; 0 for global accounts
+		URL:  s.cfg.PublicURL + "/approvals", Tenant: derefTenant(tenant)}) // the tenant's channels and the global ones; 0 for global requests
 	return id, nil
+}
+
+func derefTenant(t *int64) int64 {
+	if t == nil {
+		return 0
+	}
+	return *t
 }
 
 // errApproval is a refusal shown to the deciding admin.
@@ -132,16 +156,59 @@ func (s *Server) expireApprovals(ctx context.Context) error {
 }
 
 // sameActor reports whether a request was made by the deciding admin:
-// both sides are traced to the person behind them (an API token to its
-// creator, a token made by a token to that one's creator, and so on).
+// both sides are traced to every person behind them (an API token to its
+// creator, a token made by a token to that one's creator, and so on), and
+// to whoever received the secret of a token or the credentials of a local
+// account (handed_to): an approver who was handed an identity cannot use it
+// to decide alone, nor can the requester who holds a second account.
 func (s *Server) sameActor(ctx context.Context, tx pgx.Tx, requestedBy, email string) bool {
 	if requestedBy == email {
 		return true
 	}
-	a, ok1 := rootActor(ctx, tx, requestedBy)
-	b, ok2 := rootActor(ctx, tx, email)
+	a, ok1 := actorPersons(ctx, tx, requestedBy)
+	b, ok2 := actorPersons(ctx, tx, email)
 	// an actor we cannot resolve never passes as someone else
-	return !ok1 || !ok2 || strings.EqualFold(a, b)
+	return !ok1 || !ok2 || slices.ContainsFunc(a, func(x string) bool {
+		return slices.ContainsFunc(b, func(y string) bool { return strings.EqualFold(x, y) })
+	})
+}
+
+// actorPersons lists the identities behind actor: itself, the creators and
+// holders of an API token chain and the holders of local accounts.
+func actorPersons(ctx context.Context, q querier, actor string) ([]string, bool) {
+	out, todo := []string{}, []string{actor}
+	for len(todo) > 0 {
+		if len(out) > 20 {
+			return nil, false
+		}
+		a := todo[0]
+		todo = todo[1:]
+		if slices.ContainsFunc(out, func(x string) bool { return strings.EqualFold(x, a) }) {
+			continue
+		}
+		out = append(out, a)
+		var holder *string
+		if rest, ok := strings.CutPrefix(a, "api:"); ok {
+			i := strings.LastIndexByte(rest, '#')
+			if i < 0 {
+				return nil, false
+			}
+			id, err := strconv.ParseInt(rest[i+1:], 10, 64)
+			var creator string
+			if err != nil || q.QueryRow(ctx, `SELECT created_by, handed_to FROM api_tokens WHERE id=$1`, id).Scan(&creator, &holder) != nil {
+				return nil, false
+			}
+			todo = append(todo, creator)
+		} else if name, ok := strings.CutPrefix(a, localPrefix); ok {
+			if err := q.QueryRow(ctx, `SELECT handed_to FROM local_admins WHERE name=$1`, name).Scan(&holder); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return nil, false
+			}
+		}
+		if holder != nil && *holder != "" {
+			todo = append(todo, *holder)
+		}
+	}
+	return out, true
 }
 
 // rootActor returns the person behind an actor: "api:name#id" is replaced
@@ -274,6 +341,15 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 					return err
 				}
 				old := s.currentRole(ctx, a.Target)
+				if c.Base != nil {
+					now, err := s.storedUserChange(ctx, a.Target)
+					if err != nil {
+						return err
+					}
+					if now.String() != c.Base.String() {
+						return errApproval("the account changed since this request; approving it would undo that change. Reject it and file it again.")
+					}
+				}
 				if err := s.applyUserChange(ctx, tx, a.Target, c); err != nil {
 					return errApproval(err.Error())
 				}
@@ -286,7 +362,7 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				if err := json.Unmarshal(a.Payload, &c); err != nil {
 					return err
 				}
-				if creds, err = c.apply(ctx, tx); err != nil {
+				if creds, err = c.apply(ctx, tx, s.sessionKeys(), sess.Email); err != nil {
 					return errApproval(err.Error())
 				}
 				if err := audit(ctx, tx, a.RequestedBy, "user.add", a.Target, c.Kind+" "+c.Role+fmt.Sprintf(" (approval #%d by %s)", a.ID, sess.Email)); err != nil {
@@ -294,7 +370,7 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				}
 			case "user.reset":
 				name := strings.TrimPrefix(a.Target, localPrefix)
-				if creds, err = localReset(ctx, tx, name); err != nil {
+				if creds, err = localReset(ctx, tx, s.sessionKeys(), name, sess.Email); err != nil {
 					return errApproval(err.Error())
 				}
 				if err := audit(ctx, tx, a.RequestedBy, "user.reset", a.Target, fmt.Sprintf("new credentials and TOTP (approval #%d by %s)", a.ID, sess.Email)); err != nil {

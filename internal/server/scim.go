@@ -8,15 +8,19 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/mail"
 	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // SCIM 2.0 (RFC 7643/7644) provisioning endpoint for users and groups.
@@ -226,14 +230,14 @@ type scimEntExt struct {
 func (u scimUser) email() string {
 	for _, e := range u.Emails {
 		if e.Primary {
-			return strings.ToLower(e.Value)
+			return api.LowerEmail(e.Value)
 		}
 	}
 	if len(u.Emails) > 0 {
-		return strings.ToLower(u.Emails[0].Value)
+		return api.LowerEmail(u.Emails[0].Value)
 	}
 	if strings.Contains(u.UserName, "@") {
-		return strings.ToLower(u.UserName)
+		return api.LowerEmail(u.UserName)
 	}
 	return ""
 }
@@ -369,7 +373,14 @@ func (s *Server) writeUser(ctx context.Context, id string, u scimUser) (string, 
 	if u.UserName == "" || email == "" || !strings.Contains(email, "@") {
 		return "", http.StatusBadRequest, errors.New("userName and an email are required")
 	}
-	active := u.Active == nil || *u.Active
+	// a plain address only: the email reaches templates (.PrimaryUser) that
+	// end up in files on devices, so no display name, line break or text
+	if a, err := mail.ParseAddress(email); err != nil || a.Address != email || strings.ContainsFunc(email, unicode.IsSpace) {
+		return "", http.StatusBadRequest, errors.New("email: a plain address such as name@example.com")
+	}
+	// PUT replaces the attributes it carries: without active a deactivated
+	// user stays deactivated (a new one is active)
+	active := u.Active
 	dept := ""
 	if u.Enterprise != nil {
 		dept = u.Enterprise.Department
@@ -379,13 +390,13 @@ func (s *Server) writeUser(ctx context.Context, id string, u scimUser) (string, 
 	action := "directory.scim_user_create"
 	if id == "" {
 		err = s.db.QueryRow(ctx, `INSERT INTO dir_users(external_id, source, user_name, email, display_name, department, title, active)
-			VALUES ($1,'scim',$2,$3,$4,$5,$6,$7) RETURNING id`, u.ExternalID, u.UserName, email, u.display(), dept, u.Title, active).Scan(&newID)
+			VALUES ($1,'scim',$2,$3,$4,$5,$6,coalesce($7, true)) RETURNING id`, u.ExternalID, u.UserName, email, u.display(), dept, u.Title, active).Scan(&newID)
 		if isUnique(err) {
 			return "", http.StatusConflict, errors.New("user exists")
 		}
 	} else {
 		action = "directory.scim_user_replace"
-		err = s.db.QueryRow(ctx, `UPDATE dir_users SET external_id=$2, user_name=$3, email=$4, display_name=$5, department=$6, title=$7, active=$8, updated_at=now()
+		err = s.db.QueryRow(ctx, `UPDATE dir_users SET external_id=$2, user_name=$3, email=$4, display_name=$5, department=$6, title=$7, active=coalesce($8, active), updated_at=now()
 			WHERE id=$1 AND source='scim' RETURNING id`, scimID(id), u.ExternalID, u.UserName, email, u.display(), dept, u.Title, active).Scan(&newID)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return "", http.StatusNotFound, errors.New("user not found")
@@ -500,7 +511,8 @@ func scimString(raw json.RawMessage) string {
 // applyUserPatch applies one operation to the user resource.
 func applyUserPatch(u *scimUser, op patchOp) error {
 	remove := strings.EqualFold(op.Op, "remove")
-	path := strings.ToLower(op.Path)
+	// RFC 7644 3.10: an attribute may be named with its schema URN
+	path := strings.TrimPrefix(strings.ToLower(op.Path), strings.ToLower(scimUserSchema)+":")
 	if path == "" && remove {
 		return errors.New("remove needs a path (no target)")
 	}

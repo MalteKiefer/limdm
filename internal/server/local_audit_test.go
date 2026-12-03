@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -45,7 +46,8 @@ func TestLocalAdminKeyedAudit(t *testing.T) {
 	cliProcess := func() { auditKey, auditKeyedFrom, auditKeys, auditKeyCur = nil, 0, nil, "" }
 
 	cliProcess()
-	t.Setenv("LIMDM_CA_DIR", t.TempDir()) // no command key there
+	t.Setenv("LIMDM_SESSION_KEY", strings.Repeat("07", 32)) // seals the TOTP seed
+	t.Setenv("LIMDM_CA_DIR", t.TempDir())                   // no command key there
 	if _, err := LocalAdmin(ctx, dsn, "add", "breakglass", "admin"); err == nil {
 		t.Fatal("local-admin wrote an unkeyed entry into a keyed chain")
 	}

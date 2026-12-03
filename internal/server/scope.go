@@ -115,6 +115,16 @@ func (s *Server) memberGroups(ctx context.Context, email string, extra []string)
 	if err != nil {
 		return nil, nil, err
 	}
+	// a person the directory knows only as deactivated keeps no group from
+	// the sign in claim either (stored until the next sign in)
+	var known, active bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM dir_users WHERE lower(email)=$1), EXISTS(SELECT 1 FROM dir_users WHERE lower(email)=$1 AND active)`,
+		email).Scan(&known, &active); err != nil {
+		return nil, nil, err
+	}
+	if known && !active {
+		extra = nil
+	}
 	names := append([]string{}, extra...)
 	var scim []string
 	for _, m := range list {
@@ -139,18 +149,20 @@ func adminMappings(m []RoleGroup, fourEyes bool, scimOnly []string) []RoleGroup 
 	})
 }
 
-// groupRole derives the role of a console user created from a group mapping.
-func (s *Server) groupRole(ctx context.Context, email string, claim []string) (string, []string) {
+// groupRole derives the role and scope tags of a console user created from
+// a group mapping. A failed directory lookup is an error, never "no scope":
+// callers fail closed, or the account would see the whole fleet.
+func (s *Server) groupRole(ctx context.Context, email string, claim []string) (string, []string, error) {
 	m := s.settings().RoleGroups
 	if len(m) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	groups, scimOnly, err := s.memberGroups(ctx, email, claim)
 	if err != nil {
-		s.log.Error("directory groups", "err", err)
-		return "", nil
+		return "", nil, fmt.Errorf("directory groups: %w", err)
 	}
-	return mapRole(adminMappings(m, s.settings().FourEyes, scimOnly), groups)
+	role, tags := mapRole(adminMappings(m, s.settings().FourEyes, scimOnly), groups)
+	return role, tags, nil
 }
 
 // syncGroupUser runs at OIDC sign in: a person without an explicit console
@@ -169,7 +181,10 @@ func (s *Server) syncGroupUser(ctx context.Context, email string, claim []string
 	case err == nil && !fromGroup:
 		return nil // explicit accounts win
 	case err == nil:
-		role, _ := s.groupRole(ctx, email, claim)
+		role, _, err := s.groupRole(ctx, email, claim)
+		if err != nil {
+			return err
+		}
 		if role == "" {
 			role = "auditor" // the column needs a role; account() refuses the user anyway
 		}
@@ -178,12 +193,19 @@ func (s *Server) syncGroupUser(ctx context.Context, email string, claim []string
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	role, tags := s.groupRole(ctx, email, claim)
-	if role == "" {
-		return nil
+	role, tags, err := s.groupRole(ctx, email, claim)
+	if err != nil || role == "" {
+		return err
 	}
-	return s.auditAction(ctx, "system", "user.add", email, fmt.Sprintf("oidc %s from directory group, tags=%v", role, tags), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO console_users(email, role, from_group, oidc_groups) VALUES ($1,$2,true,$3) ON CONFLICT DO NOTHING`, email, role, claim)
+	// with tenants on, a helpdesk or auditor from a group mapping belongs to
+	// the default tenant: without a tenant it would be global and see every
+	// tenant, while console accounts get the tenant of whoever creates them
+	var tenant *int64
+	if s.cfg.MultiTenant && role != "admin" {
+		tenant = new(int64(1))
+	}
+	return s.auditAction(ctx, "system", "user.add", email, fmt.Sprintf("oidc %s from directory group, tags=%v, tenant=%v", role, tags, tenant != nil), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO console_users(email, role, from_group, oidc_groups, tenant_id) VALUES ($1,$2,true,$3,$4) ON CONFLICT DO NOTHING`, email, role, claim, tenant)
 		return err
 	})
 }
@@ -217,9 +239,9 @@ func (s *Server) loadScope(ctx context.Context, sess *session) error {
 		return err
 	}
 	if fromGroup && len(sess.Tags) == 0 && len(sess.Groups) == 0 {
-		_, sess.Tags = s.groupRole(ctx, sess.Email, claim)
+		_, sess.Tags, err = s.groupRole(ctx, sess.Email, claim)
 	}
-	return nil
+	return err
 }
 
 // scoped reports whether sess sees only part of the fleet.

@@ -30,9 +30,22 @@ export class ApiError extends Error {
 
 const safe = new Set(['GET', 'HEAD', 'OPTIONS'])
 
+// The server ends a session after 30 idle minutes. Background requests
+// (live updates, refetches) must not count as activity, so every request
+// tells how long the person has not used the page; the server keeps the
+// idle clock running by that much.
+let lastInput = Date.now()
+if (typeof window !== 'undefined') {
+  for (const e of ['pointerdown', 'keydown', 'wheel', 'touchstart']) {
+    window.addEventListener(e, () => (lastInput = Date.now()), { capture: true, passive: true })
+  }
+}
+export const idleSeconds = () => Math.max(0, Math.floor((Date.now() - lastInput) / 1000))
+
 export const csrfMiddleware: Middleware = {
   onRequest({ request }) {
     if (!safe.has(request.method)) request.headers.set('X-CSRF-Token', csrfToken)
+    request.headers.set('X-Idle-Seconds', String(idleSeconds()))
     return request
   },
 }

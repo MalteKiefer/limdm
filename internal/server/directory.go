@@ -162,7 +162,7 @@ func (s *Server) configureGoogle(ctx context.Context, sess session, adminEmail, 
 	if err != nil {
 		return err
 	}
-	g.AdminEmail = strings.ToLower(strings.TrimSpace(adminEmail))
+	g.AdminEmail = api.LowerEmail(strings.TrimSpace(adminEmail))
 	if key := strings.TrimSpace(key); key != "" {
 		var sa serviceAccount
 		if err := json.Unmarshal([]byte(key), &sa); err != nil || sa.ClientEmail == "" || sa.PrivateKey == "" {
@@ -277,7 +277,7 @@ func (s *Server) syncGoogle(ctx context.Context) (string, error) {
 			}
 		}
 		var id int64
-		email := strings.ToLower(u.PrimaryEmail)
+		email := api.LowerEmail(u.PrimaryEmail)
 		active := !u.Suspended && !u.Archived
 		// the Google ID first: a renamed primary email updates the same row
 		// (the old address goes to previous_emails). Installs before 0.13
@@ -445,7 +445,7 @@ func activeUsers(ctx context.Context, tx pgx.Tx, deviceID string, users []api.Us
 	}
 	emails := make([]string, len(users))
 	for i, u := range users {
-		emails[i] = strings.ToLower(u.Email)
+		emails[i] = api.LowerEmail(u.Email)
 	}
 	rows, err := tx.Query(ctx, `SELECT e FROM unnest($1::text[]) e LEFT JOIN devices d ON d.id=$2 WHERE `+
 		inactiveEntrySQL("e", "d.users_bind->>e"), emails, deviceID)
@@ -458,7 +458,7 @@ func activeUsers(ctx context.Context, tx pgx.Tx, deviceID string, users []api.Us
 	}
 	out := users[:0:0]
 	for _, u := range users {
-		if !slices.Contains(inactive, strings.ToLower(u.Email)) {
+		if !slices.Contains(inactive, api.LowerEmail(u.Email)) {
 			out = append(out, u)
 		}
 	}
