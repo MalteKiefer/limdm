@@ -4,7 +4,7 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## 0.41.0 (unreleased)
+## 0.41.0 (2026-12-03)
 
 A review of sign in, accounts, permissions, four eyes approval and two factor authentication in the console and the API. Every finding was confirmed by an independent check.
 
