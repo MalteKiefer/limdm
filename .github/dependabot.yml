@@ -21,6 +21,10 @@ updates:
       # v9 changes the table API the console data grid uses; migrate on purpose
       - dependency-name: "@tanstack/react-table"
         update-types: ["version-update:semver-major"]
+      # openapi-typescript (peer ^5.x) and typescript-eslint (peer <6.1.0)
+      # do not support TypeScript 6 or 7 yet; lift once both do
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       npm:
         patterns: ["*"]
