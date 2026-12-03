@@ -3,7 +3,9 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -489,6 +491,16 @@ type settingsApproval struct {
 	Weakens   []string `json:"weakens"` // what the change weakens, shown to the approver
 	Settings  Settings `json:"settings"`
 	SecretEnc string   `json:"oidc_client_secret_enc,omitempty"`
+	// Base identifies the settings the request was made against: applied
+	// later, the section snapshot would undo changes saved in between
+	Base string `json:"base,omitempty"`
+}
+
+// settingsHash identifies a state of the settings, the OIDC secret included.
+func settingsHash(set Settings) string {
+	b, _ := json.Marshal(set)
+	h := sha256.Sum256(append(append(b, 0), set.OIDCClientSecret...))
+	return hex.EncodeToString(h[:])
 }
 
 const approvalSecretField = "approval.settings.oidc_client_secret"
@@ -518,6 +530,8 @@ func weakensFourEyes(cur, next Settings) []string {
 		return a.Group == b.Group && a.Role == b.Role && slices.Equal(a.Tags, b.Tags)
 	}), "role_groups")
 	add(!cur.LocalLogin && next.LocalLogin, "local_login")
+	add(cur.RequireMFA && !next.RequireMFA, "require_mfa")
+	add(!slices.Equal(cur.MFAACR, next.MFAACR), "mfa_acr")
 	return w
 }
 
@@ -642,12 +656,21 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 		}
 		set.Logs = in.Logs
 	}
+	if approved != nil {
+		var c settingsApproval
+		if err := json.Unmarshal(approved.Payload, &c); err != nil {
+			return in, err
+		}
+		if c.Base != "" && c.Base != settingsHash(cur) {
+			return reject(cur, "The settings changed since this request; approving it would undo those changes. Reject it and file it again.")
+		}
+	}
 	if w := weakensFourEyes(cur, set); len(w) > 0 && approved == nil {
 		enc, err := s.sealField(approvalSecretField, in.OIDCClientSecret)
 		if err != nil {
 			return in, err
 		}
-		c := settingsApproval{Section: section, Weakens: w, Settings: in, SecretEnc: enc}
+		c := settingsApproval{Section: section, Weakens: w, Settings: in, SecretEnc: enc, Base: settingsHash(cur)}
 		c.Settings.Logo = nil // no section that can weaken four eyes reads it
 		id, err := s.requestApproval(ctx, sess, "settings.save", "server", c, "")
 		if err != nil {
@@ -663,7 +686,7 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 	// never lock everybody out
 	if !set.LocalLogin {
 		var oidcAdmins int
-		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled`).Scan(&oidcAdmins); err != nil {
+		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND NOT from_group AND tenant_id IS NULL`).Scan(&oidcAdmins); err != nil {
 			return set, err
 		}
 		if set.OIDCIssuer == "" || oidcAdmins == 0 {

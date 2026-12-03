@@ -264,13 +264,14 @@ type tokenApproval struct {
 }
 
 // insertToken creates a token and returns it with its prefix and id.
-func insertToken(ctx context.Context, tx pgx.Tx, t tokenApproval, createdBy string) (string, string, int64, error) {
+// insertToken stores a new token of createdBy whose secret goes to holder.
+func insertToken(ctx context.Context, tx pgx.Tx, t tokenApproval, createdBy, holder string) (string, string, int64, error) {
 	token := "lma_" + randToken(32)
 	prefix := token[:12]
 	var id int64
-	err := tx.QueryRow(ctx, `INSERT INTO api_tokens(name, prefix, token_hash, role, read_only, created_by, expires_at, scope_tags, tenant_id, scopes)
-		VALUES ($1,$2,$3,$4,$5,$6, now() + make_interval(days => $7), $8, $9, $10) RETURNING id`,
-		t.Name, prefix, sha(token), t.Role, t.ReadOnly, createdBy, t.Days, append([]string{}, t.Scope...), t.Tenant, append([]string{}, t.Scopes...)).Scan(&id)
+	err := tx.QueryRow(ctx, `INSERT INTO api_tokens(name, prefix, token_hash, role, read_only, created_by, expires_at, scope_tags, tenant_id, scopes, handed_to)
+		VALUES ($1,$2,$3,$4,$5,$6, now() + make_interval(days => $7), $8, $9, $10, $11) RETURNING id`,
+		t.Name, prefix, sha(token), t.Role, t.ReadOnly, createdBy, t.Days, append([]string{}, t.Scope...), t.Tenant, append([]string{}, t.Scopes...), holder).Scan(&id)
 	return token, prefix, id, err
 }
 
@@ -279,7 +280,7 @@ func applyTokenApproval(ctx context.Context, tx pgx.Tx, a approval, approver str
 	if err := json.Unmarshal(a.Payload, &t); err != nil {
 		return "", err
 	}
-	token, prefix, _, err := insertToken(ctx, tx, t, a.RequestedBy)
+	token, prefix, _, err := insertToken(ctx, tx, t, a.RequestedBy, approver)
 	if err != nil {
 		return "", err
 	}

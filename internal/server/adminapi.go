@@ -120,6 +120,37 @@ func auditTokenFailure() bool {
 	return tokenFailures.n <= 30
 }
 
+// tokenOwnerRefusal checks the chain behind a token on every request: a
+// token minted by a token lives only while that one is valid, and the person
+// at the end must still have an enabled account with at least the token's
+// role. Disabling, demoting or removing an account ends its tokens at once.
+func (s *Server) tokenOwnerRefusal(ctx context.Context, createdBy, role string) string {
+	for range 10 {
+		rest, ok := strings.CutPrefix(createdBy, "api:")
+		if !ok {
+			owner, _ := s.account(ctx, createdBy)
+			if owner == "" || roleRank[owner] < roleRank[role] {
+				return "the token's creator no longer has this role"
+			}
+			return ""
+		}
+		i := strings.LastIndexByte(rest, '#')
+		if i < 0 {
+			return "unknown token creator"
+		}
+		id, err := strconv.ParseInt(rest[i+1:], 10, 64)
+		var expires time.Time
+		var revoked *time.Time
+		if err != nil || s.db.QueryRow(ctx, `SELECT created_by, expires_at, revoked_at FROM api_tokens WHERE id=$1`, id).Scan(&createdBy, &expires, &revoked) != nil {
+			return "unknown token creator"
+		}
+		if revoked != nil || time.Now().After(expires) {
+			return "the token that created this token is revoked or expired"
+		}
+	}
+	return "unknown token creator"
+}
+
 // bearer checks the request's API token. Failed checks are limited per
 // client and token (20 in five minutes, as for SCIM) and per client (200),
 // so one script with a wrong token does not lock out valid tokens behind
@@ -144,9 +175,10 @@ func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (apiCaller, bool
 		var expires time.Time
 		var revoked *time.Time
 		var tenantOff bool
-		err := s.db.QueryRow(ctx, `SELECT k.id, k.name, k.role, k.read_only, k.scope_tags, coalesce(k.tenant_id, 0), coalesce(t.disabled, false), k.expires_at, k.revoked_at, k.scopes
+		var createdBy string
+		err := s.db.QueryRow(ctx, `SELECT k.id, k.name, k.role, k.read_only, k.scope_tags, coalesce(k.tenant_id, 0), coalesce(t.disabled, false), k.expires_at, k.revoked_at, k.scopes, k.created_by
 			FROM api_tokens k LEFT JOIN tenants t ON t.id=k.tenant_id WHERE k.token_hash=$1`, th).
-			Scan(&c.ID, &c.Name, &c.Role, &c.ReadOnly, &c.Tags, &c.Tenant, &tenantOff, &expires, &revoked, &c.Scopes)
+			Scan(&c.ID, &c.Name, &c.Role, &c.ReadOnly, &c.Tags, &c.Tenant, &tenantOff, &expires, &revoked, &c.Scopes, &createdBy)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			reason = "unknown token"
@@ -160,7 +192,7 @@ func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (apiCaller, bool
 		case tenantOff:
 			reason = "tenant disabled"
 		default:
-			reason = ""
+			reason = s.tokenOwnerRefusal(ctx, createdBy, c.Role)
 		}
 		if reason != "" {
 			s.log.Warn("api token refused", "reason", reason, "remote", auditIP(r), "request_id", requestID(w))
@@ -199,7 +231,10 @@ func (s *Server) deny(w http.ResponseWriter, r *http.Request, c apiCaller, msg s
 
 // routeScope is the token scope a route needs (tokenScopes).
 func routeScope(r *http.Request, level string) string {
-	path := strings.TrimPrefix(r.Pattern, r.Method+" ")
+	// the pattern without its method: a HEAD request is served by the GET
+	// pattern, so trimming r.Method would leave "GET /..." and skip the
+	// admin prefixes below
+	_, path, _ := strings.Cut(r.Pattern, " ")
 	switch {
 	case strings.HasPrefix(path, "/api/v1/approvals"), strings.HasPrefix(path, "/api/v1/exceptions"),
 		strings.HasPrefix(path, "/api/v1/tokens"), strings.HasPrefix(path, "/api/v1/tenants"):
@@ -221,7 +256,7 @@ func routeScope(r *http.Request, level string) string {
 // (LIMDM_AUDIT_API_READS): all reads, none, or (default) the sensitive
 // ones, which are the audit log and a single device with its inventory.
 func (s *Server) auditRead(r *http.Request, level string) bool {
-	if r.Method != http.MethodGet {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		return false // writes audit themselves
 	}
 	switch s.ops().AuditAPIReads {
@@ -230,7 +265,7 @@ func (s *Server) auditRead(r *http.Request, level string) bool {
 	case "off":
 		return false
 	}
-	return level == "audit" || r.Pattern == "GET /api/v1/devices/{id}"
+	return level == "audit" || r.Pattern == "GET /api/v1/devices/{id}" || r.Pattern == "HEAD /api/v1/devices/{id}"
 }
 
 type apiHandlerFunc func(w http.ResponseWriter, r *http.Request, c apiCaller)
@@ -261,6 +296,12 @@ var levelScopes = map[string][]string{
 	"read": {"read"}, "self": {"read"}, "audit": {"audit"}, "helpdesk": {"commands"}, "admin": {"library", "admin"},
 }
 
+// adminScope tells whether the caller is an admin holding the admin scope
+// itself (or no scope limits); can("admin") also opens for the library scope.
+func (c apiCaller) adminScope() bool {
+	return c.allows("admin") && (len(c.Scopes) == 0 || slices.Contains(c.Scopes, "admin"))
+}
+
 // can tells whether the caller passes an access level by role and token
 // scopes, as need does for a route. Handlers use it for data or actions
 // beyond their route's own level (audit entries in a stream, sharing).
@@ -285,7 +326,15 @@ func (s *Server) need(level string, h apiHandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		// problem details in the caller's language (problemField reads it back)
 		w.Header().Set("Content-Language", requestLang(r))
-		c, _ := r.Context().Value(apiCallerKey).(apiCaller)
+		c, ok := r.Context().Value(apiCallerKey).(apiCaller)
+		if !ok { // only the authenticated catch all serves these routes; never fail open
+			problem(w, http.StatusUnauthorized, "authentication required")
+			return
+		}
+		// bound first, so refusals are audited for the caller's tenant too
+		if c.Tenant != 0 {
+			r = r.WithContext(withTenant(r.Context(), c.Tenant))
+		}
 		if !c.allows(level) {
 			s.deny(w, r, c, "the token's role cannot do this")
 			return
@@ -293,9 +342,6 @@ func (s *Server) need(level string, h apiHandlerFunc) http.HandlerFunc {
 		if sc := routeScope(r, level); len(c.Scopes) > 0 && !slices.Contains(c.Scopes, sc) {
 			s.deny(w, r, c, "the token's scopes do not include "+sc)
 			return
-		}
-		if c.Tenant != 0 {
-			r = r.WithContext(withTenant(r.Context(), c.Tenant))
 		}
 		if s.auditRead(r, level) {
 			if err := s.auditAction(r.Context(), c.actor(), "api.read", r.Method+" "+truncate(r.URL.Path, 200), truncate(r.URL.RawQuery, 500), nil); err != nil {
@@ -366,7 +412,11 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		pw := &problemWriter{ResponseWriter: w}
 		var c apiCaller
 		var ok bool
-		if _, err := r.Cookie(sessionCookie); err == nil && r.Header.Get("Authorization") == "" {
+		// a bearer token wins over the session (the API reference page signs
+		// requests with one); another scheme, such as Basic from a proxy in
+		// front of the console, leaves the session in charge
+		scheme, _, _ := strings.Cut(r.Header.Get("Authorization"), " ")
+		if _, err := r.Cookie(sessionCookie); err == nil && !strings.EqualFold(scheme, "Bearer") {
 			c, ok = s.sessionCaller(pw, r)
 		} else {
 			c, ok = s.bearer(pw, r)
@@ -374,11 +424,19 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		if !ok {
 			return
 		}
+		if c.Tenant != 0 {
+			r = r.WithContext(withTenant(r.Context(), c.Tenant))
+		}
 		if c.Role == "metrics" {
 			s.deny(pw, r, c, "metrics tokens only read /metrics")
 			return
 		}
-		r.Body = http.MaxBytesReader(pw, r.Body, s.apiBodyLimit(pw, r)) // 1 MiB, package uploads more
+		// 1 MiB; package uploads (admins only) more, with longer deadlines
+		limit := int64(1 << 20)
+		if c.allows("admin") {
+			limit = s.apiBodyLimit(pw, r)
+		}
+		r.Body = http.MaxBytesReader(pw, r.Body, limit)
 		m.ServeHTTP(pw, r.WithContext(context.WithValue(r.Context(), apiCallerKey, c)))
 	}))
 }
@@ -447,7 +505,7 @@ func (s *Server) createAPIToken(ctx context.Context, sess session, t tokenSpec) 
 	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		var prefix string
 		var err error
-		token, prefix, id, err = insertToken(ctx, tx, ta, sess.Email)
+		token, prefix, id, err = insertToken(ctx, tx, ta, sess.Email, sess.Email)
 		return sess.Email, "api_token.create", t.Name, fmt.Sprintf("role=%s read_only=%t days=%d prefix=%s scope_tags=%s scopes=%s",
 			t.Role, readOnly, t.Days, prefix, strings.Join(t.ScopeTags, ","), strings.Join(t.Scopes, ",")), err
 	})

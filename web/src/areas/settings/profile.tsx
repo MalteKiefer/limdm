@@ -117,7 +117,7 @@ function Authenticator({ pending }: { pending: boolean }) {
   const [secret, setSecret] = useState<{ secret: string; uri: string } | null>(null)
   const [qrV, setQrV] = useState(0)
   const key = ['settings', 'profile']
-  const start = useAction(key, (current: string) => unwrap(api.POST('/api/v1/profile/totp/{step}', { params: { path: { step: 'start' } }, body: { current } })))
+  const start = useAction(key, (v: { current: string; code: string }) => unwrap(api.POST('/api/v1/profile/totp/{step}', { params: { path: { step: 'start' } }, body: v })))
   const confirm = useAction(key, (code: string) => unwrap(api.POST('/api/v1/profile/totp/{step}', { params: { path: { step: 'confirm' } }, body: { code } })), t('settings.profile.totpDone'))
   const cancel = useAction(key, () => unwrap(api.POST('/api/v1/profile/totp/{step}', { params: { path: { step: 'cancel' } }, body: {} })))
   const active = pending || !!secret
@@ -125,16 +125,21 @@ function Authenticator({ pending }: { pending: boolean }) {
     <FormSection title={t('settings.profile.totp')} description={t('settings.profile.totpHelp')}>
       {!active ? (
         <SettingsForm
-          schema={z.object({ current: z.string().min(1, t('settings.err.required')) })}
-          values={{ current: '' }}
+          schema={z.object({ current: z.string().min(1, t('settings.err.required')), code: z.string().trim().min(1, t('settings.err.required')) })}
+          values={{ current: '', code: '' }}
           okText={t('settings.profile.totpScan')}
           onSave={async (v) => {
-            const r = await start.mutateAsync(v.current)
+            const r = await start.mutateAsync({ current: v.current, code: v.code.trim() })
             setSecret(r as { secret: string; uri: string })
             setQrV((n) => n + 1)
           }}
         >
-          {(f) => <TextField form={f} name="current" type="password" autoComplete="current-password" label={t('settings.profile.current')} help={t('settings.profile.totpStart')} required />}
+          {(f) => (
+            <>
+              <TextField form={f} name="current" type="password" autoComplete="current-password" label={t('settings.profile.current')} help={t('settings.profile.totpStart')} required />
+              <TextField form={f} name="code" autoComplete="one-time-code" label={t('settings.profile.factorCode')} help={t('settings.profile.factorHelp')} required />
+            </>
+          )}
         </SettingsForm>
       ) : (
         <>
@@ -172,14 +177,14 @@ function Authenticator({ pending }: { pending: boolean }) {
 function Recovery({ left }: { left: number }) {
   const t = useT()
   const [codes, setCodes] = useState('')
-  const gen = useAction(['settings', 'profile'], (current: string) => unwrap(api.POST('/api/v1/profile/recovery-codes', { body: { current } })))
+  const gen = useAction(['settings', 'profile'], (body: { current: string; code: string }) => unwrap(api.POST('/api/v1/profile/recovery-codes', { body })))
   return (
     <SettingsForm
-      schema={z.object({ current: z.string().min(1, t('settings.err.required')) })}
-      values={{ current: '' }}
+      schema={z.object({ current: z.string().min(1, t('settings.err.required')), code: z.string().trim().min(1, t('settings.err.required')) })}
+      values={{ current: '', code: '' }}
       okText={t('settings.profile.codesNew')}
       onSave={async (v) => {
-        const r = await gen.mutateAsync(v.current)
+        const r = await gen.mutateAsync({ current: v.current, code: v.code.trim() })
         setCodes(r.codes.join('\n'))
       }}
     >
@@ -189,6 +194,7 @@ function Recovery({ left }: { left: number }) {
             <Badge tone={left > 2 ? 'ok' : 'warn'}>{t('settings.profile.left', { n: left })}</Badge>
           </p>
           <TextField form={f} name="current" type="password" autoComplete="current-password" label={t('settings.profile.current')} help={t('settings.profile.codesReplace')} required />
+          <TextField form={f} name="code" autoComplete="one-time-code" label={t('settings.profile.factorCode')} help={t('settings.profile.factorHelp')} required />
           {codes && <OnceSecret title={t('settings.profile.recovery')} value={codes} onClose={() => setCodes('')} />}
         </FormSection>
       )}

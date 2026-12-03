@@ -12,6 +12,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // Console users: OIDC identities (by email) and local accounts (password +
@@ -31,12 +33,14 @@ func (s *Server) seedConsoleUsers(ctx context.Context) error {
 		for _, email := range list {
 			listed = append(listed, email)
 			if _, err := s.db.Exec(ctx, `INSERT INTO console_users(email, role, from_env) VALUES ($1,$2,true)
-				ON CONFLICT (email) DO UPDATE SET disabled=false, role=EXCLUDED.role WHERE console_users.from_env`, email, role); err != nil {
+				ON CONFLICT (email) DO UPDATE SET disabled=false, role=EXCLUDED.role,
+					session_gen = console_users.session_gen + CASE WHEN console_users.disabled OR console_users.role <> EXCLUDED.role THEN 1 ELSE 0 END
+				WHERE console_users.from_env`, email, role); err != nil {
 				return err
 			}
 		}
 	}
-	rows, err := s.db.Query(ctx, `UPDATE console_users SET disabled=true WHERE from_env AND NOT disabled AND email <> ALL($1) RETURNING email`, listed)
+	rows, err := s.db.Query(ctx, `UPDATE console_users SET disabled=true, session_gen=session_gen+1 WHERE from_env AND NOT disabled AND email <> ALL($1) RETURNING email`, listed)
 	if err != nil {
 		return err
 	}
@@ -75,7 +79,11 @@ func (s *Server) account(ctx context.Context, login string) (string, int64) {
 		return "", 0
 	}
 	if fromGroup { // follows the directory: leaving the group ends access
-		role, _ = s.groupRole(ctx, login, claim)
+		var err error
+		if role, _, err = s.groupRole(ctx, login, claim); err != nil {
+			s.log.Error("role from directory group", "login", logSafe(login), "err", err)
+			return "", 0 // fail closed
+		}
 	}
 	return role, gen
 }
@@ -94,13 +102,12 @@ func (s *Server) revokeSessions(ctx context.Context, db execer, login string) er
 	return err
 }
 
-// renewSession reissues the current session under the account's new
-// generation after the user changed their own credentials.
-func (s *Server) renewSession(w http.ResponseWriter, r *http.Request, sess session) {
-	if role, gen := s.account(r.Context(), sess.Email); role != "" {
-		sess.Gen = gen
-		s.setCookie(w, sessionCookie, s.seal(sess), maxSession-time.Since(sess.IAT))
-	}
+// renewSession reissues the current session under gen, the generation the
+// user's own credential change set in its transaction: read afterwards, a
+// revocation committed in between would be carried into the new cookie.
+func (s *Server) renewSession(w http.ResponseWriter, sess session, gen int64) {
+	sess.Gen = gen
+	s.setCookie(w, sessionCookie, s.seal(sess), maxSession-time.Since(sess.IAT))
 }
 
 type consoleUser struct {
@@ -128,12 +135,13 @@ func (s *Server) consoleUsers(ctx context.Context, sess session) ([]consoleUser,
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[consoleUser])
 }
 
-// enabledAdminsExcept counts active admins other than login; group derived
-// accounts do not count, as in activeAdmins.
+// enabledAdminsExcept counts active global admins other than login; group
+// derived accounts and tenant admins, who cannot decide global requests, do
+// not count, as in activeAdmins.
 func enabledAdminsExcept(ctx context.Context, tx pgx.Tx, login string) (int, error) {
 	var n int
-	err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND NOT from_group AND email<>$1)
-		+ (SELECT count(*) FROM local_admins WHERE role='admin' AND NOT disabled AND 'local:' || name <> $1)`, login).Scan(&n)
+	err := tx.QueryRow(ctx, `SELECT (SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND NOT from_group AND tenant_id IS NULL AND email<>$1)
+		+ (SELECT count(*) FROM local_admins WHERE role='admin' AND NOT disabled AND tenant_id IS NULL AND 'local:' || name <> $1)`, login).Scan(&n)
 	return n, err
 }
 
@@ -162,7 +170,7 @@ func (s *Server) addUser(ctx context.Context, sess session, add userAddition, re
 	}
 	err = s.auditAction(ctx, sess.Email, "user.add", add.target(), add.Kind+" "+add.Role, func(tx pgx.Tx) error {
 		var err error
-		creds, err = add.apply(ctx, tx)
+		creds, err = add.apply(ctx, tx, s.sessionKeys(), sess.Email)
 		return err
 	})
 	return creds, 0, err
@@ -178,7 +186,9 @@ func (s *Server) updateUser(ctx context.Context, sess session, login string, c u
 	if !s.userInTenant(ctx, sess, login) {
 		return 0, &userError{http.StatusNotFound, "user not found"}
 	}
-	if login == sess.Email && (c.Disabled || c.Role != sess.Role) {
+	// the own account, also through an own API token or a handed over identity
+	if persons, ok := actorPersons(ctx, s.db, sess.Email); (!ok || slices.ContainsFunc(persons, func(p string) bool { return strings.EqualFold(p, login) })) &&
+		(c.Disabled || c.Role != s.currentRole(ctx, login)) {
 		return 0, &userError{http.StatusUnprocessableEntity, "you cannot demote or disable your own account"}
 	}
 	if c.Role == "admin" {
@@ -189,6 +199,11 @@ func (s *Server) updateUser(ctx context.Context, sess session, login string, c u
 		return 0, &userError{http.StatusNotFound, "user not found"}
 	}
 	if (cur != c.Role || cur == "admin") && s.settings().FourEyes {
+		base, err := s.storedUserChange(ctx, login)
+		if err != nil {
+			return 0, err
+		}
+		c.Base = &base
 		return s.requestApproval(ctx, sess, "user.update", login, c, strings.TrimSpace(reason))
 	}
 	err := s.auditAction(ctx, sess.Email, "user.update", login, c.String(), func(tx pgx.Tx) error {
@@ -207,6 +222,9 @@ type userChange struct {
 	Disabled bool     `json:"disabled"`
 	Tags     []string `json:"tags"`
 	Groups   []string `json:"groups"`
+	// Base is the account as the request saw it (four eyes): approved later,
+	// the request must not undo a change made in between, such as a disable
+	Base *userChange `json:"base,omitempty"`
 }
 
 func (c userChange) String() string {
@@ -257,6 +275,12 @@ func (s *Server) storedUserChange(ctx context.Context, login string) (userChange
 // applyUserChange stores c; losing the last admin, or the second one while
 // four eyes approval is on, is refused.
 func (s *Server) applyUserChange(ctx context.Context, tx pgx.Tx, login string, c userChange) error {
+	// one change of the administrators at a time, across instances, and not
+	// while settings (four eyes on) are saved: two disables counted at once
+	// would each still see the other admin
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockSettings); err != nil {
+		return err
+	}
 	if c.Role != "admin" || c.Disabled {
 		n, err := enabledAdminsExcept(ctx, tx, login)
 		if err != nil {
@@ -294,7 +318,11 @@ func (s *Server) applyUserChange(ctx context.Context, tx pgx.Tx, login string, c
 			return err
 		}
 		if fromGroup && c.Role != "admin" && len(c.Tags) == 0 && len(c.Groups) == 0 {
-			if _, tags := s.groupRole(ctx, login, claim); tags != nil {
+			_, tags, err := s.groupRole(ctx, login, claim)
+			if err != nil {
+				return err // pinned without the group's scope it would see the whole fleet
+			}
+			if tags != nil {
 				c.Tags = tags
 			}
 		}
@@ -329,7 +357,7 @@ func (s *Server) resetUser(ctx context.Context, sess session, login, reason stri
 	}
 	err = s.auditAction(ctx, sess.Email, "user.reset", localPrefix+name, "new password and TOTP", func(tx pgx.Tx) error {
 		var err error
-		creds, err = localReset(ctx, tx, name)
+		creds, err = localReset(ctx, tx, s.sessionKeys(), name, sess.Email)
 		return err
 	})
 	return creds, 0, err
@@ -349,7 +377,7 @@ func (a *userAddition) normalize() error {
 		if err != nil || addr.Name != "" {
 			return errors.New("enter a plain email address")
 		}
-		a.Login = strings.ToLower(addr.Address)
+		a.Login = api.LowerEmail(addr.Address)
 		return nil
 	}
 	a.Kind, a.Login = "local", strings.ToLower(a.Login)
@@ -368,7 +396,8 @@ func (a userAddition) target() string {
 }
 
 // apply creates the account in tx and returns local credentials ("" for OIDC).
-func (a userAddition) apply(ctx context.Context, tx pgx.Tx) (string, error) {
+// apply creates the account; holder receives local credentials.
+func (a userAddition) apply(ctx context.Context, tx pgx.Tx, keys [][]byte, holder string) (string, error) {
 	if a.Kind == "oidc" {
 		tag, err := tx.Exec(ctx, `INSERT INTO console_users(email, role, tenant_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING`, a.Login, a.Role, a.Tenant)
 		if err == nil && tag.RowsAffected() == 0 {
@@ -376,7 +405,7 @@ func (a userAddition) apply(ctx context.Context, tx pgx.Tx) (string, error) {
 		}
 		return "", err
 	}
-	creds, err := localAdd(ctx, tx, a.Login, a.Role)
+	creds, err := localAdd(ctx, tx, keys, a.Login, a.Role, holder)
 	if err != nil {
 		return "", err
 	}

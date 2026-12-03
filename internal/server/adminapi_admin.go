@@ -359,7 +359,7 @@ func (s *Server) superAPI(h apiHandlerFunc) apiHandlerFunc {
 			s.deny(w, r, c, "only global tokens manage tenants")
 			return
 		}
-		h(w, r, c)
+		h(w, r.WithContext(withTenant(r.Context(), 0)), c) // global actions, audited as such (globalOnly)
 	}
 }
 

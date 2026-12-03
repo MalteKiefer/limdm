@@ -52,17 +52,18 @@ const csrfHeader = "X-CSRF-Token"
 // the X-CSRF-Token header, which only a page of our origin can read (from
 // /api/v1/me). The session gets the token limits: 600 requests a minute.
 func (s *Server) sessionCaller(w http.ResponseWriter, r *http.Request) (apiCaller, bool) {
-	sess, ok := s.session(w, r)
-	if !ok {
-		problem(w, http.StatusUnauthorized, "session expired: sign in again")
-		return apiCaller{}, false
-	}
+	// before the session: a refused foreign request must not slide its idle window
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 		problem(w, http.StatusForbidden, "cross site request refused")
 		return apiCaller{}, false
 	}
 	if o := r.Header.Get("Origin"); o != "" && o != s.cfg.PublicURL {
 		problem(w, http.StatusForbidden, "origin check failed")
+		return apiCaller{}, false
+	}
+	sess, ok := s.session(w, r)
+	if !ok {
+		problem(w, http.StatusUnauthorized, "session expired: sign in again")
 		return apiCaller{}, false
 	}
 	switch r.Method {

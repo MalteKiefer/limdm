@@ -8,7 +8,8 @@ import (
 // DomainAllowed decides whether a verified identity belongs to the allowed
 // domain. Google sets the hd claim only for Workspace accounts; a consumer
 // account can carry a verified address of the company domain, so for Google
-// hd must match. Other providers are checked by hd or the email domain.
+// hd must match. Other providers are checked by the email domain: hd is a
+// Google claim, which other providers may let users or mappers set.
 // Case is folded in ASCII only: Unicode folding maps U+212A to k.
 func DomainAllowed(issuer, email, hd, domain string) bool {
 	if domain == "" {
@@ -17,7 +18,7 @@ func DomainAllowed(issuer, email, hd, domain string) bool {
 	if strings.TrimRight(issuer, "/") == "https://accounts.google.com" {
 		return asciiLower(hd) == asciiLower(domain)
 	}
-	return asciiLower(hd) == asciiLower(domain) || strings.HasSuffix(asciiLower(email), "@"+asciiLower(domain))
+	return strings.HasSuffix(asciiLower(email), "@"+asciiLower(domain))
 }
 
 // SameEmail compares two addresses: equal, or both ASCII and equal without
@@ -34,6 +35,11 @@ func isASCII(s string) bool {
 	}
 	return true
 }
+
+// LowerEmail lowers an address in ASCII only, as the key of an account:
+// strings.ToLower would map U+212A (Kelvin) to k and U+0130 to i, so two
+// different addresses of an identity provider would name one account.
+func LowerEmail(s string) string { return asciiLower(s) }
 
 func asciiLower(s string) string {
 	return strings.Map(func(r rune) rune {

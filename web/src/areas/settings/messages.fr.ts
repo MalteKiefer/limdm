@@ -675,6 +675,8 @@ export default {
   'settings.profile.left': '{n} codes restants',
   'settings.profile.codesReplace': 'Les nouveaux codes remplacent tous les précédents.',
   'settings.profile.codesNew': 'Nouveaux codes créés.',
+  'settings.profile.factorCode': 'Code de l’application d’authentification ou code de récupération',
+  'settings.profile.factorHelp': 'Changer le second facteur exige le second facteur actuel.',
 
   'settings.help.title': 'Aide',
   'settings.help.sub': 'Termes de la console, rôles et où en lire davantage.',

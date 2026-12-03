@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -34,6 +35,9 @@ const (
 	localPrefix     = "local:"
 	maxFailures     = 5
 	lockoutDuration = 15 * time.Minute
+	// maxCodeFailures wrong TOTP or recovery codes after a right password
+	// within a day lock the account from every source for lockoutDuration
+	maxCodeFailures = 10
 )
 
 var localNameRe = regexp.MustCompile(`^[a-z][a-z0-9._-]{1,31}$`)
@@ -317,7 +321,9 @@ func parseProxies(list string) ([]netip.Prefix, error) {
 
 // ---- login handlers ----
 
-const loginCookie = "limdm_login"
+// loginCookie is the double submit token of the sign in form; __Host- (so
+// Path=/), or a sibling subdomain could plant a known token (login CSRF).
+const loginCookie = "__Host-limdm_login"
 
 func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 	s.renderLogin(w, r, "")
@@ -326,7 +332,7 @@ func (s *Server) loginPage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) renderLogin(w http.ResponseWriter, r *http.Request, msg string) {
 	tok := randToken(24)
 	// double submit token against login CSRF
-	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: tok, Path: "/login", HttpOnly: true, Secure: true,
+	http.SetCookie(w, &http.Cookie{Name: loginCookie, Value: tok, Path: "/", HttpOnly: true, Secure: true,
 		SameSite: http.SameSiteStrictMode, MaxAge: 600})
 	s.render(w, r, session{}, "login", map[string]any{"OIDC": s.oidc() != nil, "Local": s.localAllowed(), "LoginCSRF": tok, "Error": msg,
 		"Next": safeNext(r.FormValue("next"))})
@@ -414,7 +420,11 @@ func (s *Server) checkLocal(ctx context.Context, name, password, code, ip, sourc
 			return localPrefix + name, failed(), ip, "account locked for this source", nil
 		}
 		pwOK = pwOK && hash == preHash // a password changed meanwhile fails
-		step, totpOK := verifyTOTP(secret, code, time.Now(), lastStep)
+		seed, plainSeed, serr := openTOTP(s.sessionKeys(), name, secret)
+		if serr != nil {
+			return "", "", "", "", serr
+		}
+		step, totpOK := verifyTOTP(seed, code, time.Now(), lastStep)
 		usedRecovery := false
 		if pwOK && !totpOK {
 			ok, rerr := useRecoveryCode(ctx, tx, name, code)
@@ -429,11 +439,31 @@ func (s *Server) checkLocal(ctx context.Context, name, password, code, ip, sourc
 				detail += ", with a recovery code"
 			}
 			result = "login"
-			_, uerr := tx.Exec(ctx, `UPDATE local_admins SET failures=0, locked_until=NULL, totp_last_step=$2, last_login=now() WHERE name=$1`, name, step)
+			_, uerr := tx.Exec(ctx, `UPDATE local_admins SET failures=0, code_failures=0, locked_until=NULL, totp_last_step=$2, last_login=now() WHERE name=$1`, name, step)
+			if uerr == nil && plainSeed { // a seed from before sealing
+				var sealed string
+				if sealed, uerr = sealTOTP(s.sessionKeys(), name, seed); uerr == nil {
+					_, uerr = tx.Exec(ctx, `UPDATE local_admins SET totp_secret=$2 WHERE name=$1`, name, sealed)
+				}
+			}
 			if uerr == nil {
 				_, uerr = tx.Exec(ctx, `DELETE FROM local_login_failures WHERE name=$1 AND source=$2`, name, source)
 			}
 			return localPrefix + name, result, ip, detail, uerr
+		}
+		if pwOK { // the password is known: count the wrong code for the whole account
+			var n int
+			if uerr := tx.QueryRow(ctx, `UPDATE local_admins SET
+				code_failures = CASE WHEN code_failed_at > now() - interval '1 day' THEN code_failures + 1 ELSE 1 END, code_failed_at = now()
+				WHERE name=$1 RETURNING code_failures`, name).Scan(&n); uerr != nil {
+				return "", "", "", "", uerr
+			}
+			if n >= maxCodeFailures {
+				if _, uerr := tx.Exec(ctx, `UPDATE local_admins SET locked_until=$2, code_failures=0 WHERE name=$1`, name, time.Now().Add(lockoutDuration)); uerr != nil {
+					return "", "", "", "", uerr
+				}
+				return localPrefix + name, result, ip, fmt.Sprintf("%d wrong codes after the right password, account locked for every source", n), nil
+			}
 		}
 		failures++
 		var lock *time.Time
@@ -489,11 +519,16 @@ func (s *Server) auditActionFn(ctx context.Context, fn func(pgx.Tx) (actor, acti
 // class, so it meets any password policy short of a longer minimum.
 func generatedPassword() string { return randToken(24) + "-aA7" }
 
-// localAdd creates a local account with generated credentials and returns them.
-func localAdd(ctx context.Context, tx pgx.Tx, name, role string) (string, error) {
+// localAdd creates a local account with generated credentials and returns
+// them; holder is who receives them ("" for the server CLI).
+func localAdd(ctx context.Context, tx pgx.Tx, keys [][]byte, name, role, holder string) (string, error) {
 	pw, secret := generatedPassword(), newTOTPSecret()
-	tag, err := tx.Exec(ctx, `INSERT INTO local_admins(name, role, password_hash, totp_secret) VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING`,
-		name, role, hashPassword(pw), secret)
+	sealed, err := sealTOTP(keys, name, secret)
+	if err != nil {
+		return "", err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO local_admins(name, role, password_hash, totp_secret, handed_to) VALUES ($1,$2,$3,$4,nullif($5,'')) ON CONFLICT DO NOTHING`,
+		name, role, hashPassword(pw), sealed, holder)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = &userError{http.StatusConflict, "account exists already"}
 	}
@@ -504,12 +539,17 @@ func localAdd(ctx context.Context, tx pgx.Tx, name, role string) (string, error)
 }
 
 // localReset replaces password and TOTP secret, revokes recovery codes and
-// a pending TOTP secret, and clears a lockout.
-func localReset(ctx context.Context, tx pgx.Tx, name string) (string, error) {
+// a pending TOTP secret, and clears a lockout; holder receives the new
+// credentials ("" for the server CLI).
+func localReset(ctx context.Context, tx pgx.Tx, keys [][]byte, name, holder string) (string, error) {
 	pw, secret := generatedPassword(), newTOTPSecret()
+	sealed, err := sealTOTP(keys, name, secret)
+	if err != nil {
+		return "", err
+	}
 	var role string
-	err := tx.QueryRow(ctx, `UPDATE local_admins SET password_hash=$2, totp_secret=$3, totp_pending=NULL, totp_last_step=0, session_gen=session_gen+1, failures=0, locked_until=NULL
-		WHERE name=$1 RETURNING role`, name, hashPassword(pw), secret).Scan(&role)
+	err = tx.QueryRow(ctx, `UPDATE local_admins SET password_hash=$2, totp_secret=$3, totp_pending=NULL, totp_last_step=0, session_gen=session_gen+1, failures=0, locked_until=NULL,
+		code_failures=0, handed_to=nullif($4,'') WHERE name=$1 RETURNING role`, name, hashPassword(pw), sealed, holder).Scan(&role)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = &userError{http.StatusNotFound, "account not found"}
 	}
@@ -585,9 +625,15 @@ func LocalAdmin(ctx context.Context, databaseURL, op, name, role string) (string
 	if !slices.Contains(roles, role) {
 		return "", errors.New("role must be admin, helpdesk or auditor")
 	}
+	var keys [][]byte
 	if op != "list" {
 		if err := cliAuditKey(ctx, db, envOr("LIMDM_CA_DIR", "/var/lib/limdm-server/ca")); err != nil {
 			return "", err
+		}
+	}
+	if op == "add" || op == "reset" { // the TOTP seed is sealed with the session key
+		if keys, err = parseSessionKeys(os.Getenv("LIMDM_SESSION_KEY")); err != nil {
+			return "", fmt.Errorf("LIMDM_SESSION_KEY (use -env): %w", err)
 		}
 	}
 	tx, err := db.Begin(ctx)
@@ -599,11 +645,11 @@ func LocalAdmin(ctx context.Context, databaseURL, op, name, role string) (string
 	var res interface{ RowsAffected() int64 }
 	switch op {
 	case "add":
-		out, err = localAdd(ctx, tx, name, role)
+		out, err = localAdd(ctx, tx, keys, name, role, "")
 		detail = "role " + role
 		res = rowsOne{err == nil}
 	case "reset":
-		out, err = localReset(ctx, tx, name)
+		out, err = localReset(ctx, tx, keys, name, "")
 		res = rowsOne{err == nil}
 	case "disable", "enable":
 		res, err = tx.Exec(ctx, `UPDATE local_admins SET disabled=$2, session_gen=session_gen+1 WHERE name=$1`, name, op == "disable")

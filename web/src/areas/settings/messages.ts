@@ -674,6 +674,8 @@ export const de = {
   'settings.profile.left': '{n} Codes übrig',
   'settings.profile.codesReplace': 'Neue Codes ersetzen alle bisherigen.',
   'settings.profile.codesNew': 'Neue Codes erstellt.',
+  'settings.profile.factorCode': 'Code der Authenticator App oder Recovery Code',
+  'settings.profile.factorHelp': 'Den zweiten Faktor ändert nur, wer den aktuellen zweiten Faktor hat.',
 
   'settings.help.title': 'Hilfe',
   'settings.help.sub': 'Begriffe der Konsole, die Rollen und wo es mehr zu lesen gibt.',
@@ -1367,6 +1369,8 @@ export const en: Record<keyof typeof de, Msg> = {
   'settings.profile.left': '{n} codes left',
   'settings.profile.codesReplace': 'New codes replace all previous ones.',
   'settings.profile.codesNew': 'New codes created.',
+  'settings.profile.factorCode': 'Authenticator app code or recovery code',
+  'settings.profile.factorHelp': 'Changing the second factor needs the current second factor.',
 
   'settings.help.title': 'Help',
   'settings.help.sub': 'Terms used in the console, the roles and where to read more.',

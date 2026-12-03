@@ -29,13 +29,61 @@ func (s *Server) reseal(ctx context.Context, dry bool) (int, error) {
 	total := 0
 	var errs []error
 	for _, step := range []func(context.Context, bool) (int, error){
-		s.resealSettings, s.resealStores, s.resealChannels, s.resealRecovery, s.resealItems, s.resealItemVersions,
+		s.resealSettings, s.resealStores, s.resealChannels, s.resealRecovery, s.resealItems, s.resealItemVersions, s.resealTOTP,
 	} {
 		n, err := step(ctx, dry)
 		total += n
 		errs = append(errs, err)
 	}
 	return total, errors.Join(errs...)
+}
+
+// resealTOTP seals the TOTP seeds of local accounts (active and pending)
+// with the first key, and seals seeds still stored in plain text.
+func (s *Server) resealTOTP(ctx context.Context, dry bool) (int, error) {
+	rows, err := s.db.Query(ctx, `SELECT name, totp_secret, coalesce(totp_pending, '') FROM local_admins`)
+	if err != nil {
+		return 0, err
+	}
+	type row struct{ name, secret, pending string }
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
+	if err != nil {
+		return 0, err
+	}
+	primary := [][]byte{s.cfg.SessionKey}
+	n := 0
+	for _, r := range list {
+		out := [2]string{r.secret, r.pending}
+		changed := false
+		for i, v := range out {
+			if v == "" {
+				continue
+			}
+			if _, plain, err := openTOTP(primary, r.name, v); err == nil && !plain {
+				continue
+			}
+			seed, _, err := openTOTP(s.sessionKeys(), r.name, v)
+			if err != nil {
+				return n, fmt.Errorf("TOTP seed of local:%s: %w", r.name, err)
+			}
+			if out[i], err = sealTOTP(s.sessionKeys(), r.name, seed); err != nil {
+				return n, err
+			}
+			changed = true
+		}
+		if !changed {
+			continue
+		}
+		n++
+		if dry {
+			continue
+		}
+		if _, err := s.db.Exec(ctx, `UPDATE local_admins SET totp_secret=$2, totp_pending=nullif($3, '') WHERE name=$1 AND totp_secret=$4 AND coalesce(totp_pending, '')=$5`,
+			r.name, out[0], out[1], r.secret, r.pending); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
 }
 
 // resealField seals a settings secret with the first key when needed.

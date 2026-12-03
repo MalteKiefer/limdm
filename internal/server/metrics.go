@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -186,7 +187,9 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if c.Role == "helpdesk" || c.sess().scoped() || c.Tenant != 0 { // fleet wide numbers: global, unscoped tokens only
+	// fleet wide numbers: global tokens without a device scope, and with the
+	// read scope when the token is limited to scopes
+	if c.Role == "helpdesk" || c.sess().scoped() || c.Tenant != 0 || len(c.Scopes) > 0 && !slices.Contains(c.Scopes, "read") {
 		s.deny(w, r, c, "metrics need a metrics, admin or auditor token without a device scope")
 		return
 	}

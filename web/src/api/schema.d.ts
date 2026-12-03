@@ -10831,6 +10831,7 @@ export interface operations {
             content: {
                 "application/json": {
                     current?: string;
+                    /** @description start: a code of the current authenticator app or an unused recovery code; confirm: a code of the new secret */
                     code?: string;
                 };
             };
@@ -10876,6 +10877,8 @@ export interface operations {
             content: {
                 "application/json": {
                     current: string;
+                    /** @description a code of the current authenticator app, or an unused recovery code */
+                    code: string;
                 };
             };
         };

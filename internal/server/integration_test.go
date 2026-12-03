@@ -88,7 +88,9 @@ func TestIntegration(t *testing.T) {
 	if !auditorDisabled {
 		t.Fatal("auditor removed from the environment stays enabled")
 	}
-	db.Exec(ctx, `UPDATE console_users SET disabled=false WHERE email='audit@firma.de'`)
+	// enabled again by hand; the disable ended its sessions (generation 1),
+	// the sessions below are built for generation 0
+	db.Exec(ctx, `UPDATE console_users SET disabled=false, session_gen=0 WHERE email='audit@firma.de'`)
 	s.cfg.Auditors = []string{"audit@firma.de"}
 	// OIDC "configured" without network discovery: sessions of OIDC users stay valid
 	s.rt.Store(&runtimeState{set: Settings{LocalLogin: true, StaleHours: 24, OIDCIssuer: "https://idp.test", OIDCClientID: "x"}, auth: &oidcAuth{}})
@@ -622,6 +624,7 @@ func TestIntegration(t *testing.T) {
 	}
 
 	// ---- local admin with password and TOTP ----
+	t.Setenv("LIMDM_SESSION_KEY", strings.Repeat("07", 32)) // the server's key (cfg above): seals the seed
 	creds, err := LocalAdmin(ctx, dsn, "add", "breakglass", "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -1352,9 +1355,9 @@ func TestRecoveryCodeLogin(t *testing.T) {
 	if err := migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil)), cfg: Config{SessionKey: bytes.Repeat([]byte{7}, 32)}}
 	tx, _ := db.Begin(ctx)
-	creds, err := localAdd(ctx, tx, "alice", "admin")
+	creds, err := localAdd(ctx, tx, s.sessionKeys(), "alice", "admin", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1377,8 +1380,15 @@ func TestRecoveryCodeLogin(t *testing.T) {
 		t.Fatal("wrong password accepted")
 	}
 	// a lockout counts per source: an attacker locks out only their own network
-	var secret string
-	db.QueryRow(ctx, `SELECT totp_secret FROM local_admins WHERE name='alice'`).Scan(&secret)
+	var stored string
+	db.QueryRow(ctx, `SELECT totp_secret FROM local_admins WHERE name='alice'`).Scan(&stored)
+	if !strings.HasPrefix(stored, totpSealed) {
+		t.Fatalf("TOTP seed stored in plain text: %q", stored)
+	}
+	secret, _, err := openTOTP(s.sessionKeys(), "alice", stored)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range maxFailures {
 		s.checkLocal(ctx, "alice", "wrong", "000000", "203.0.113.9", "203.0.113.9")
 	}

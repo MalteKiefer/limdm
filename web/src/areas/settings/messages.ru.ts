@@ -675,6 +675,8 @@ export default {
   'settings.profile.left': 'Осталось кодов: {n}',
   'settings.profile.codesReplace': 'Новые коды заменяют все прежние.',
   'settings.profile.codesNew': 'Новые коды созданы.',
+  'settings.profile.factorCode': 'Код из приложения аутентификации или код восстановления',
+  'settings.profile.factorHelp': 'Для смены второго фактора нужен текущий второй фактор.',
 
   'settings.help.title': 'Справка',
   'settings.help.sub': 'Термины консоли, роли и где узнать больше.',

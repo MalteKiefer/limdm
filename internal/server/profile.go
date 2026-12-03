@@ -89,6 +89,10 @@ func (s *Server) checkCurrent(ctx context.Context, tx pgx.Tx, name, password str
 		return errLocked
 	}
 	if checkPassword(hash, password) {
+		if failures > 0 { // typos of past checks do not add up to a lock
+			_, err := tx.Exec(ctx, `UPDATE local_admins SET failures=0 WHERE name=$1`, name)
+			return err
+		}
 		return nil
 	}
 	failures++
@@ -119,26 +123,27 @@ func profileName(sess session) (string, error) {
 }
 
 // changePassword sets a new password of the local account of sess after
-// checking the current one. The caller renews the session.
-func (s *Server) changePassword(ctx context.Context, sess session, ip, current, pw, again string) error {
+// checking the current one. It returns the account's new session
+// generation, which the caller seals into the renewed session.
+func (s *Server) changePassword(ctx context.Context, sess session, ip, current, pw, again string) (int64, error) {
 	name, err := profileName(sess)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if msg := s.settings().Rules.Check(pw, name); msg != "" {
-		return &userError{http.StatusUnprocessableEntity, msg}
+		return 0, &userError{http.StatusUnprocessableEntity, msg}
 	}
 	if pw != again {
-		return &userError{http.StatusUnprocessableEntity, "The new passwords do not match."}
+		return 0, &userError{http.StatusUnprocessableEntity, "The new passwords do not match."}
 	}
+	var gen int64
 	err = s.auditAction(ctx, sess.Email, "profile.password", sess.Email, "password changed", func(tx pgx.Tx) error {
 		if err := s.checkCurrent(ctx, tx, name, current); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE local_admins SET password_hash=$2, session_gen=session_gen+1 WHERE name=$1`, name, hashPassword(pw))
-		return err
+		return tx.QueryRow(ctx, `UPDATE local_admins SET password_hash=$2, session_gen=session_gen+1 WHERE name=$1 RETURNING session_gen`, name, hashPassword(pw)).Scan(&gen)
 	})
-	return s.profileErr(ctx, sess, name, ip, current, err)
+	return gen, s.profileErr(ctx, sess, name, ip, current, err)
 }
 
 // profileErr records a failed password check outside the rolled back transaction.
@@ -156,50 +161,110 @@ func (s *Server) profileErr(ctx context.Context, sess session, name, ip, current
 	return err
 }
 
-// startTOTP checks the current password and stores a pending TOTP secret,
-// which becomes active once confirmTOTP sees a matching code.
-func (s *Server) startTOTP(ctx context.Context, sess session, ip, current string) (string, error) {
+// errWrongCode: the second factor given to confirm a profile change.
+var errWrongCode = &userError{http.StatusUnprocessableEntity, "the authenticator or recovery code is wrong"}
+
+// totpPendingFor is how long a new TOTP seed waits for its confirmation.
+const totpPendingFor = 10 * time.Minute
+
+// checkSecondFactor verifies a code of the account's current authenticator
+// (not replayable: the step must be newer than the last used one) or one of
+// its recovery codes, which it consumes. Changing the second factor needs
+// the second factor: a stolen session and the password are not enough.
+func (s *Server) checkSecondFactor(ctx context.Context, tx pgx.Tx, name, code string) error {
+	var stored string
+	var last int64
+	if err := tx.QueryRow(ctx, `SELECT totp_secret, totp_last_step FROM local_admins WHERE name=$1 FOR UPDATE`, name).Scan(&stored, &last); err != nil {
+		return err
+	}
+	seed, _, err := openTOTP(s.sessionKeys(), name, stored)
+	if err != nil {
+		return err
+	}
+	if step, ok := verifyTOTP(seed, code, time.Now(), last); ok {
+		_, err := tx.Exec(ctx, `UPDATE local_admins SET totp_last_step=$2 WHERE name=$1`, name, step)
+		return err
+	}
+	ok, err := useRecoveryCode(ctx, tx, name, code)
+	if err == nil && !ok {
+		err = errWrongCode
+	}
+	return err
+}
+
+// codeErr counts a wrong code of a profile change against the account,
+// outside the rolled back transaction, as checkLocal does for sign ins.
+func (s *Server) codeErr(ctx context.Context, name string, err error) error {
+	if !errors.Is(err, errWrongCode) {
+		return err
+	}
+	if _, uerr := s.db.Exec(ctx, `UPDATE local_admins SET
+		locked_until = CASE WHEN code_failed_at > now() - interval '1 day' AND code_failures + 1 >= $2 THEN now() + make_interval(secs => $3) ELSE locked_until END,
+		code_failures = CASE WHEN code_failed_at > now() - interval '1 day' AND code_failures + 1 < $2 THEN code_failures + 1 WHEN code_failed_at > now() - interval '1 day' THEN 0 ELSE 1 END,
+		code_failed_at = now() WHERE name=$1`, name, maxCodeFailures, lockoutDuration.Seconds()); uerr != nil {
+		s.log.Error("count wrong profile code", "err", uerr)
+	}
+	return err
+}
+
+// startTOTP checks the current password and second factor and stores a
+// pending TOTP secret, which becomes active once confirmTOTP sees a
+// matching code within totpPendingFor.
+func (s *Server) startTOTP(ctx context.Context, sess session, ip, current, code string) (string, error) {
 	name, err := profileName(sess)
 	if err != nil {
 		return "", err
 	}
 	secret := newTOTPSecret()
+	sealed, err := sealTOTP(s.sessionKeys(), name, secret)
+	if err != nil {
+		return "", err
+	}
 	err = s.auditAction(ctx, sess.Email, "profile.totp_start", sess.Email, "new TOTP secret pending", func(tx pgx.Tx) error {
 		if err := s.checkCurrent(ctx, tx, name, current); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE local_admins SET totp_pending=$2 WHERE name=$1`, name, secret)
+		if err := s.checkSecondFactor(ctx, tx, name, code); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `UPDATE local_admins SET totp_pending=$2, totp_pending_at=now() WHERE name=$1`, name, sealed)
 		return err
 	})
 	if err != nil {
-		return "", s.profileErr(ctx, sess, name, ip, current, err)
+		return "", s.codeErr(ctx, name, s.profileErr(ctx, sess, name, ip, current, err))
 	}
 	return secret, nil
 }
 
-// confirmTOTP activates the pending secret when code matches it. The
-// caller renews the session.
-func (s *Server) confirmTOTP(ctx context.Context, sess session, code string) error {
+// confirmTOTP activates the pending secret when code matches it and
+// returns the account's new session generation for the renewed session.
+func (s *Server) confirmTOTP(ctx context.Context, sess session, code string) (int64, error) {
 	name, err := profileName(sess)
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return s.auditAction(ctx, sess.Email, "profile.totp", sess.Email, "TOTP secret replaced", func(tx pgx.Tx) error {
+	var gen int64
+	err = s.auditAction(ctx, sess.Email, "profile.totp", sess.Email, "TOTP secret replaced", func(tx pgx.Tx) error {
 		var pending *string
-		if err := tx.QueryRow(ctx, `SELECT totp_pending FROM local_admins WHERE name=$1 FOR UPDATE`, name).Scan(&pending); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT CASE WHEN totp_pending_at > now() - make_interval(secs => $2) THEN totp_pending END
+			FROM local_admins WHERE name=$1 FOR UPDATE`, name, totpPendingFor.Seconds()).Scan(&pending); err != nil {
 			return err
 		}
 		if pending == nil {
-			return &userError{http.StatusConflict, "no new secret pending"}
+			return &userError{http.StatusConflict, "no new secret pending (it expires after 10 minutes)"}
 		}
-		step, ok := verifyTOTP(*pending, code, time.Now(), 0)
+		seed, _, err := openTOTP(s.sessionKeys(), name, *pending)
+		if err != nil {
+			return err
+		}
+		step, ok := verifyTOTP(seed, code, time.Now(), 0)
 		if !ok {
 			return &userError{http.StatusUnprocessableEntity, "the code does not match the new secret"}
 		}
-		_, err := tx.Exec(ctx, `UPDATE local_admins SET totp_secret=totp_pending, totp_pending=NULL, totp_last_step=$2,
-			session_gen=session_gen+1 WHERE name=$1`, name, step)
-		return err
+		return tx.QueryRow(ctx, `UPDATE local_admins SET totp_secret=totp_pending, totp_pending=NULL, totp_pending_at=NULL, totp_last_step=$2,
+			session_gen=session_gen+1 WHERE name=$1 RETURNING session_gen`, name, step).Scan(&gen)
 	})
+	return gen, err
 }
 
 // cancelTOTP drops a pending TOTP secret.
@@ -208,23 +273,28 @@ func (s *Server) cancelTOTP(ctx context.Context, sess session) error {
 	if err != nil {
 		return err
 	}
-	_, err = s.db.Exec(ctx, `UPDATE local_admins SET totp_pending=NULL WHERE name=$1`, name)
+	_, err = s.db.Exec(ctx, `UPDATE local_admins SET totp_pending=NULL, totp_pending_at=NULL WHERE name=$1`, name)
 	return err
 }
 
-// newRecoveryCodes checks the current password and replaces all recovery
-// codes of the local account of sess.
-func (s *Server) newRecoveryCodes(ctx context.Context, sess session, ip, current string) ([]string, error) {
+// newRecoveryCodes checks the current password and second factor, replaces
+// all recovery codes of the local account of sess and ends its other
+// sessions; it returns the codes and the new session generation.
+func (s *Server) newRecoveryCodes(ctx context.Context, sess session, ip, current, code string) ([]string, int64, error) {
 	name, err := profileName(sess)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	codes := make([]string, recoveryCount)
 	for i := range codes {
 		codes[i] = newRecoveryCode()
 	}
+	var gen int64
 	err = s.auditAction(ctx, sess.Email, "profile.recovery_codes", sess.Email, fmt.Sprintf("%d new recovery codes", recoveryCount), func(tx pgx.Tx) error {
 		if err := s.checkCurrent(ctx, tx, name, current); err != nil {
+			return err
+		}
+		if err := s.checkSecondFactor(ctx, tx, name, code); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM local_recovery_codes WHERE name=$1`, name); err != nil {
@@ -235,10 +305,10 @@ func (s *Server) newRecoveryCodes(ctx context.Context, sess session, ip, current
 				return err
 			}
 		}
-		return nil
+		return tx.QueryRow(ctx, `UPDATE local_admins SET session_gen=session_gen+1 WHERE name=$1 RETURNING session_gen`, name).Scan(&gen)
 	})
 	if err != nil {
-		return nil, s.profileErr(ctx, sess, name, ip, current, err)
+		return nil, 0, s.codeErr(ctx, name, s.profileErr(ctx, sess, name, ip, current, err))
 	}
-	return codes, nil
+	return codes, gen, nil
 }

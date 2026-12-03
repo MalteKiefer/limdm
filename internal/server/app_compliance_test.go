@@ -42,7 +42,8 @@ func TestAppComplianceAPI(t *testing.T) {
 	tok := func(name, role string) string {
 		tx, _ := db.Begin(ctx)
 		defer tx.Rollback(ctx)
-		k, _, _, err := insertToken(ctx, tx, tokenApproval{Name: name, Role: role, Days: 30}, name+"@firma.de")
+		tokenOwner(t, ctx, tx, name+"@firma.de", role)
+		k, _, _, err := insertToken(ctx, tx, tokenApproval{Name: name, Role: role, Days: 30}, name+"@firma.de", "")
 		if err != nil || tx.Commit(ctx) != nil {
 			t.Fatal(err)
 		}
