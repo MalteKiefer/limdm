@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -47,7 +48,7 @@ var backupSkip = []string{"server_instances", "schema_applied"}
 
 // BackupConfig is the backup setup (settings key "backup").
 type BackupConfig struct {
-	Recipients []string         `json:"recipients"`          // age X25519 public keys (age1...)
+	Recipients []string         `json:"recipients"`          // age public keys: X25519 (age1...) or hybrid post quantum (age1pq1...)
 	TimeZone   string           `json:"time_zone,omitempty"` // IANA name; empty: server local time
 	Targets    []StoreTarget    `json:"targets"`
 	Schedules  []BackupSchedule `json:"schedules"`
@@ -119,14 +120,31 @@ func (c BackupConfig) validate() error {
 	return nil
 }
 
+// parseRecipients reads age public keys: X25519 (age1...) or hybrid post
+// quantum ML-KEM-768 + X25519 (age1pq1..., age-keygen -pq). Archives are
+// kept for years, so hybrid keys protect them against later quantum
+// attacks (BSI TR-02102-1). age refuses to mix both kinds in one file: a
+// classic recipient would undo the hybrid protection.
 func parseRecipients(list []string) ([]age.Recipient, error) {
 	var out []age.Recipient
+	pq := 0
 	for _, r := range list {
-		rec, err := age.ParseX25519Recipient(strings.TrimSpace(r))
+		r = strings.TrimSpace(r)
+		var rec age.Recipient
+		var err error
+		if strings.HasPrefix(r, "age1pq1") {
+			rec, err = age.ParseHybridRecipient(r)
+			pq++
+		} else {
+			rec, err = age.ParseX25519Recipient(r)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("recipient %q: an age public key (age1...): %w", truncate(r, 20), err)
+			return nil, fmt.Errorf("recipient %q: an age public key (age1... or age1pq1...): %w", truncate(r, 20), err)
 		}
 		out = append(out, rec)
+	}
+	if pq > 0 && pq < len(out) {
+		return nil, errors.New("recipients: use only post quantum keys (age1pq1...) or only classic keys (age1...); age cannot mix them")
 	}
 	return out, nil
 }
@@ -398,13 +416,19 @@ func (s *Server) writeArchive(ctx context.Context, w io.Writer, recipients []age
 	if s.ca != nil {
 		m.DeviceCA = s.tlsCA().Fingerprint()
 	}
-	if m.Keys, err = readKeyStates(s.cfg.CADir); err != nil {
+	tx, caCopy, err := s.backupSnapshot(ctx)
+	if err != nil {
 		return 0, err
 	}
-	if err := s.exportDatabase(ctx, tw, &m); err != nil {
+	defer os.RemoveAll(caCopy)
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	if m.Keys, err = readKeyStates(caCopy); err != nil {
+		return 0, err
+	}
+	if err := exportDatabase(ctx, tx, tw, &m); err != nil {
 		return 0, fmt.Errorf("database: %w", err)
 	}
-	if err := addDir(tw, &m, "ca", s.cfg.CADir, s.cfg.ReleaseDir); err != nil {
+	if err := addDir(tw, &m, "ca", caCopy, ""); err != nil {
 		return 0, fmt.Errorf("CA directory: %w", err)
 	}
 	if dir := s.localArtifactDir(ctx); dir != "" {
@@ -491,19 +515,84 @@ func addDir(tw *tar.Writer, m *backupManifest, prefix, dir, skip string) error {
 	})
 }
 
-// exportDatabase copies every table from one read only snapshot, in an
-// order that loads referenced tables first.
-func (s *Server) exportDatabase(ctx context.Context, tw *tar.Writer, m *backupManifest) error {
+// backupSnapshot fixes what an archive holds: a copy of the CA directory
+// (without the release directory) and a read only database snapshot. Both
+// are taken under lockStartup, which key rotations (RotateKey, FinishKey)
+// hold as well, so the key files, keys.json and the rows signed or sealed
+// with those keys belong to the same moment. The lock is released before
+// the long export; the snapshot and the copy stay.
+func (s *Server) backupSnapshot(ctx context.Context) (pgx.Tx, string, error) {
+	unlock, err := clusterLock(ctx, s.db, lockStartup, 2*time.Minute)
+	if err != nil {
+		return nil, "", fmt.Errorf("waiting for a key rotation or an instance start: %w", err)
+	}
+	defer unlock()
+	dir, err := os.MkdirTemp("", "limdm-backup-ca-*")
+	if err != nil {
+		return nil, "", err
+	}
+	if err := copyTree(s.cfg.CADir, dir, s.cfg.ReleaseDir); err != nil {
+		os.RemoveAll(dir)
+		return nil, "", fmt.Errorf("CA directory: %w", err)
+	}
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		os.RemoveAll(dir)
+		return nil, "", err
+	}
+	// the snapshot stays open, idle, while each table is compressed and
+	// encrypted into the archive; SELECT 1 takes it while the lock is held
+	// (SET alone does not)
+	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL idle_in_transaction_session_timeout = 0; SELECT 1`); err != nil {
+		_ = tx.Rollback(ctx)
+		os.RemoveAll(dir)
+		return nil, "", err
+	}
+	return tx, dir, nil
+}
+
+// copyTree copies the regular files below src into dst (mode 0600),
+// without the directory skip and without staged files (*.tmp, .put-*).
+// Files are opened through os.Root: a symlink swapped in during the walk
+// cannot lead outside src.
+func copyTree(src, dst, skip string) error {
+	root, err := os.OpenRoot(src)
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
-	// the snapshot stays open, idle, while each table is compressed and
-	// encrypted into the archive
-	if _, err := tx.Exec(ctx, `SET LOCAL statement_timeout = 0; SET LOCAL idle_in_transaction_session_timeout = 0`); err != nil {
-		return err
-	}
+	defer func() { _ = root.Close() }()
+	return fs.WalkDir(root.FS(), ".", func(p string, d fs.DirEntry, err error) error {
+		if errors.Is(err, fs.ErrNotExist) && p != "." {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if skip != "" && filepath.Join(src, p) == filepath.Clean(skip) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if !d.Type().IsRegular() || strings.HasSuffix(p, ".tmp") || strings.HasPrefix(d.Name(), ".put-") {
+			return nil
+		}
+		in, err := root.Open(p)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		return writeStaged(filepath.Join(dst, filepath.FromSlash(p)), in)
+	})
+}
+
+// exportDatabase copies every table from the snapshot tx, in an order
+// that loads referenced tables first.
+func exportDatabase(ctx context.Context, tx pgx.Tx, tw *tar.Writer, m *backupManifest) error {
+	var err error
 	if m.Tables, err = dbTables(ctx, tx); err != nil {
 		return err
 	}
@@ -669,6 +758,10 @@ func (s *Server) pruneBackups(ctx context.Context, actor string) error {
 	for _, sc := range cfg.Schedules {
 		rules[sc.Name] = sc.Keep
 	}
+	stored, err := s.storedArchives(ctx)
+	if err != nil {
+		return err
+	}
 	loc, now := cfg.location(), time.Now()
 	var errs []error
 	for _, t := range cfg.Targets {
@@ -688,8 +781,12 @@ func (s *Server) pruneBackups(ctx context.Context, actor string) error {
 		}
 		groups := map[string][]arch{}
 		for _, o := range list {
-			// archives of another server on a shared target follow its rules
-			if at, sched, ok := parseBackupName(o.Name); ok && s.ownArchive(o.Name) {
+			// archives of another server on a shared target follow its rules.
+			// Only archives this server recorded as stored on this target,
+			// with the recorded size, count: an object that merely carries a
+			// valid name (an upload cut off, a copy from elsewhere) neither
+			// keeps a slot of the rule nor gets deleted.
+			if at, sched, ok := parseBackupName(o.Name); ok && s.ownArchive(o.Name) && stored.has(o.Name, t.Name, o.Size) {
 				if _, known := rules[sched]; !known {
 					sched = ""
 				}
@@ -733,6 +830,42 @@ func (s *Server) pruneBackups(ctx context.Context, actor string) error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// archiveRecords are the archives the backups table records: name to size
+// and the targets that hold a complete copy.
+type archiveRecords map[string]struct {
+	size    int64
+	targets []string
+}
+
+func (r archiveRecords) has(name, target string, size int64) bool {
+	a, ok := r[name]
+	return ok && a.size == size && slices.Contains(a.targets, target)
+}
+
+// storedArchives reads the archives that reached at least one target, also
+// of runs that failed on another target.
+func (s *Server) storedArchives(ctx context.Context) (archiveRecords, error) {
+	rows, err := s.db.Query(ctx, `SELECT name, size, targets FROM backups WHERE cardinality(targets) > 0 AND deleted_at IS NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := archiveRecords{}
+	for rows.Next() {
+		var name string
+		var size int64
+		var targets []string
+		if err := rows.Scan(&name, &size, &targets); err != nil {
+			return nil, err
+		}
+		out[name] = struct {
+			size    int64
+			targets []string
+		}{size, targets}
+	}
+	return out, rows.Err()
 }
 
 // verifyStored downloads an archive from each of its targets and compares

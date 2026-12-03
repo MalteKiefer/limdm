@@ -4,6 +4,23 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.40.0 (unreleased)
+
+Backups and restores follow the relevant standards more closely: WebDAV uploads are atomic (RFC 4918), retention only counts archives the server recorded, archives hold keys and data of one moment, and age recipients may be post quantum.
+
+### Fixed
+- Retention could delete a good archive because of an object that merely carried a valid archive name, such as an upload cut off by a network failure: the newer, broken object took the slot of the rule. Pruning now counts only archives the server recorded as stored on that target, with the recorded size; other objects are neither counted nor deleted.
+- WebDAV uploads went straight to the archive name, so a broken upload left a partial archive behind. They now go to a staged name and are moved into place with MOVE and Overwrite: F (RFC 4918 9.9); a failed upload removes the staged file.
+- WebDAV listings read properties from every propstat of a response: the empty elements of a 404 propstat (properties the server does not have) could replace the real values. Only the 200 propstat counts now (RFC 4918 14.22), and getlastmodified is read in every HTTP-date format (RFC 9110 5.6.7).
+- A WebDAV target whose folder did not exist yet failed with 409 Conflict on the first upload; the folder is now created (MKCOL).
+- A backup took the CA directory and the database at different moments, without the lock key rotations hold. A rotation finished during a backup could leave an archive whose keys.json names a key file the archive lacks, which cannot be restored. The CA directory is now copied and the database snapshot taken together under that lock; the lock is released before the export.
+- SFTP uploads are synced to disk (fsync@openssh.com, where the server offers it) before they get the archive name, and a failed upload removes its staged file. Local targets also sync the directory after the rename, so the new name survives a power loss.
+- restore -force wrote the archive's CA files over the existing directory, so key files of other generations stayed among the restored ones. The CA directory is now swapped with one rename; a directory that is not empty is moved aside to ca.pre-restore-TIME first. A restore run as root hands the files to the owner of the state directory (the service user).
+- S3 request signing trims header values and joins runs of spaces as the SigV4 specification requires.
+
+### Added
+- Backup recipients may be hybrid post quantum age keys (ML-KEM-768 with X25519, age1pq1..., created with age-keygen -pq), recommended for archives kept for years (BSI TR-02102-1). age cannot mix them with classic X25519 keys; the server and the console refuse a mixed list. Restores read both kinds of identity files.
+
 ## 0.39.0 (2026-12-02)
 
 Remote shells now ask the person at the device before IT opens a terminal in their account.

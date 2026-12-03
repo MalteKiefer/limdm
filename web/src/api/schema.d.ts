@@ -4940,7 +4940,7 @@ export interface components {
             rule_321: boolean;
         };
         BackupInput: {
-            /** @description age X25519 public keys (age1...) */
+            /** @description age public keys: all X25519 (age1...) or all hybrid post quantum ML-KEM-768 + X25519 (age1pq1..., age-keygen -pq); the two kinds cannot be mixed */
             recipients: string[];
             time_zone?: string;
             keep: components["schemas"]["KeepRule"];

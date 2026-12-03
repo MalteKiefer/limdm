@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/net/webdav"
 )
 
 // roundTrip puts a file, reads it back, lists and deletes it.
@@ -58,70 +59,75 @@ func roundTrip(t *testing.T, st blobStore, name string, content []byte) {
 	}
 }
 
-// fakeDAV is an in memory WebDAV server with the methods the client uses.
-func fakeDAV(token string) *httptest.Server {
-	var mu sync.Mutex
-	files, dirs := map[string][]byte{}, map[string]bool{"/dav": true}
-	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		if r.Header.Get("Authorization") != "Bearer "+token {
+// davServer is golang.org/x/net/webdav, an RFC 4918 server, over TLS with
+// a bearer token; fail answers the methods it names with 502 instead.
+func davServer(t *testing.T, token string, fail map[string]bool) (*httptest.Server, webdav.FileSystem) {
+	t.Helper()
+	fs := webdav.NewMemFS()
+	if err := fs.Mkdir(context.Background(), "/dav", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	h := &webdav.Handler{FileSystem: fs, LockSystem: webdav.NewMemLS()}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Header.Get("Authorization") != "Bearer "+token:
 			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		p := strings.TrimSuffix(r.URL.Path, "/")
-		switch r.Method {
-		case "MKCOL":
-			if dirs[p] {
-				w.WriteHeader(http.StatusMethodNotAllowed)
-				return
-			}
-			dirs[p] = true
-			w.WriteHeader(http.StatusCreated)
-		case http.MethodPut:
-			if !dirs[filepath.Dir(p)] {
-				w.WriteHeader(http.StatusConflict)
-				return
-			}
-			files[p], _ = io.ReadAll(r.Body)
-			w.WriteHeader(http.StatusCreated)
-		case http.MethodGet:
-			b, ok := files[p]
-			if !ok {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			w.Write(b)
-		case http.MethodDelete:
-			delete(files, p)
-			w.WriteHeader(http.StatusNoContent)
-		case "PROPFIND":
-			if r.Header.Get("Depth") != "1" || !dirs[p] {
-				w.WriteHeader(http.StatusNotFound)
-				return
-			}
-			w.WriteHeader(207)
-			fmt.Fprintf(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:"><d:response><d:href>%s/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>`, p)
-			for name, b := range files {
-				if filepath.Dir(name) == p {
-					fmt.Fprintf(w, `<d:response><d:href>%s</d:href><d:propstat><d:prop><d:getcontentlength>%d</d:getcontentlength><d:getlastmodified>%s</d:getlastmodified><d:resourcetype/></d:prop></d:propstat></d:response>`,
-						strings.ReplaceAll(name, " ", "%20"), len(b), time.Now().UTC().Format(time.RFC1123))
-				}
-			}
-			fmt.Fprint(w, `</d:multistatus>`)
+		case fail[r.Method]:
+			w.WriteHeader(http.StatusBadGateway)
 		default:
-			w.WriteHeader(http.StatusMethodNotAllowed)
+			h.ServeHTTP(w, r)
 		}
 	}))
+	t.Cleanup(srv.Close)
+	return srv, fs
 }
 
 func TestWebDAVStore(t *testing.T) {
-	srv := fakeDAV("tok")
-	defer srv.Close()
-	st := &davStore{base: srv.URL + "/dav", secret: "tok", client: srv.Client()}
+	srv, _ := davServer(t, "tok", nil)
+	st := &davStore{base: srv.URL + "/dav/limdm", secret: "tok", client: srv.Client()}
 	roundTrip(t, st, "limdm-mdm.test-20261126T020000Z.lbk", bytes.Repeat([]byte("x"), 70000))
 	if err := (StoreTarget{Name: "nc", Kind: "webdav", Endpoint: "http://cloud.test/dav"}).validate(); err == nil {
 		t.Fatal("plain http WebDAV accepted")
+	}
+}
+
+// An upload that does not complete leaves nothing under the archive name,
+// and no staged file either.
+func TestWebDAVPutAtomic(t *testing.T) {
+	srv, fs := davServer(t, "tok", map[string]bool{"MOVE": true})
+	st := &davStore{base: srv.URL + "/dav", secret: "tok", client: srv.Client()}
+	f := filepath.Join(t.TempDir(), "in")
+	os.WriteFile(f, []byte("archive"), 0o600)
+	name := "limdm-mdm.test-20261126T020000Z.lbk"
+	if err := st.Put(context.Background(), name, f); err == nil {
+		t.Fatal("put succeeded although MOVE failed")
+	}
+	for _, p := range []string{"/dav/" + name, "/dav/.put-" + name} {
+		if _, err := fs.Stat(context.Background(), p); !os.IsNotExist(err) {
+			t.Fatalf("%s left behind: %v", p, err)
+		}
+	}
+}
+
+// Only the properties of the 200 propstat count; a 404 propstat lists the
+// missing ones as empty elements (here before the 200 one).
+func TestWebDAVListPropstat(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusMultiStatus)
+		fmt.Fprint(w, `<?xml version="1.0"?><d:multistatus xmlns:d="DAV:">
+<d:response><d:href>/dav/</d:href><d:propstat><d:prop><d:resourcetype><d:collection/></d:resourcetype></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>https://cloud.test/dav/a%20b.lbk</d:href>
+<d:propstat><d:prop><d:getcontentlength/><d:getlastmodified/></d:prop><d:status>HTTP/1.1 404 Not Found</d:status></d:propstat>
+<d:propstat><d:prop><d:getcontentlength>42</d:getcontentlength><d:getlastmodified>Sunday, 06-Nov-94 08:49:37 GMT</d:getlastmodified><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+<d:response><d:href>/dav/.put-x.lbk</d:href><d:propstat><d:prop><d:getcontentlength>1</d:getcontentlength><d:resourcetype/></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+</d:multistatus>`)
+	}))
+	defer srv.Close()
+	st := &davStore{base: srv.URL + "/dav", client: srv.Client()}
+	list, err := st.List(context.Background(), "")
+	want := time.Date(1994, 11, 6, 8, 49, 37, 0, time.UTC)
+	if err != nil || len(list) != 1 || list[0].Name != "a b.lbk" || list[0].Size != 42 || !list[0].Modified.Equal(want) {
+		t.Fatalf("list %+v %v", list, err)
 	}
 }
 

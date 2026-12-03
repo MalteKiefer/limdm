@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net/url"
 	"os"
@@ -25,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"filippo.io/age"
@@ -161,6 +163,14 @@ type restoreOptions struct {
 	Force       bool
 	Window      time.Duration
 	SkipCA      bool // restore-test: CA files go to CADir, a temporary directory
+	Out         io.Writer
+}
+
+// Log prints a note of the restore.
+func (o restoreOptions) Log(msg string) {
+	if o.Out != nil {
+		fmt.Fprintln(o.Out, msg)
+	}
 }
 
 // restoreArchive loads an archive into an empty database and CA directory.
@@ -321,9 +331,13 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 	if err := migrate(ctx, db); err != nil {
 		return fmt.Errorf("migrate the restored data: %w", err)
 	}
-	if err := placeStaged(staged, o.CADir); err != nil {
+	aside, err := placeStaged(staged, o.CADir, time.Now())
+	if err != nil {
 		keep = true
 		return fmt.Errorf("database restored, but moving the CA files into %s failed; they are in %s: %w", o.CADir, staged, err)
+	}
+	if aside != "" {
+		o.Log("previous CA directory moved to " + aside)
 	}
 	return nil
 }
@@ -383,19 +397,68 @@ func writeStaged(dst string, body io.Reader) error {
 	return f.Close()
 }
 
-// placeStaged moves the verified files into dir (and the package store
-// files next to it).
-func placeStaged(staged, dir string) error {
-	return filepath.WalkDir(staged, func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() {
+// placeStaged puts the verified CA directory in place with one rename. A
+// directory that is not empty (restore -force) is moved aside first, to
+// dir.pre-restore-<UTC time>, and its path returned: files of the old key
+// generations must not mix with the restored ones.
+func placeStaged(staged, dir string, now time.Time) (aside string, err error) {
+	entries, err := os.ReadDir(dir)
+	switch {
+	case errors.Is(err, os.ErrNotExist):
+	case err != nil:
+		return "", err
+	case len(entries) == 0:
+		if err := os.Remove(dir); err != nil {
+			return "", err
+		}
+	default:
+		aside = dir + ".pre-restore-" + now.UTC().Format("20060102T150405Z")
+		if err := os.Rename(dir, aside); err != nil {
+			return "", err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(dir), 0o700); err != nil {
+		return aside, err
+	}
+	// a restore run as root hands the files to the owner of the state
+	// directory (the service user, systemd StateDirectory=), as the
+	// replaced directory had them
+	if err := chownLike(staged, filepath.Dir(dir)); err != nil {
+		return aside, err
+	}
+	if err := os.Rename(staged, dir); err != nil {
+		if aside != "" { // put the old directory back
+			err = errors.Join(err, os.Rename(aside, dir))
+		}
+		return "", err
+	}
+	return aside, syncDir(filepath.Dir(dir))
+}
+
+// chownLike gives everything below dir the owner and group of ref; only
+// root can, and needs to. Through os.Root: no symlink leads outside dir.
+func chownLike(dir, ref string) error {
+	if os.Geteuid() != 0 {
+		return nil
+	}
+	st, err := os.Stat(ref)
+	if err != nil {
+		return err
+	}
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	if !ok {
+		return nil
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = root.Close() }()
+	return fs.WalkDir(root.FS(), ".", func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
 			return err
 		}
-		rel, _ := filepath.Rel(staged, p)
-		dst := filepath.Join(dir, rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-			return err
-		}
-		return os.Rename(p, dst) //nolint:gosec // staged is our own new directory next to the CA directory
+		return root.Lchown(p, int(sys.Uid), int(sys.Gid))
 	})
 }
 
@@ -670,7 +733,7 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 	if cfgErr != nil {
 		return fmt.Errorf("server environment: %w", cfgErr)
 	}
-	o := restoreOptions{DatabaseURL: firstNonEmpty(*dbURL, cfg.DatabaseURL), CADir: firstNonEmpty(*caDir, cfg.CADir), Force: *force, Window: *window}
+	o := restoreOptions{DatabaseURL: firstNonEmpty(*dbURL, cfg.DatabaseURL), CADir: firstNonEmpty(*caDir, cfg.CADir), Force: *force, Window: *window, Out: out}
 	if o.Window < time.Hour || o.Window > 30*24*time.Hour {
 		return errors.New("-window: 1h to 720h")
 	}
