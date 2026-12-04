@@ -8463,6 +8463,30 @@ export interface operations {
                     "application/json": {
                         id: string;
                         token: string;
+                        /** @description Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added a bootstrap peer that reaches only the enrollment routes of the agent API and ends with the token (revoked, expired or used up). The bootstrap private key is in this answer only; the server keeps just the public key. Audited as wg.peer.add. */
+                        bundle?: {
+                            /** @description Agent URL inside the tunnel, e.g. https://10.88.0.1:8444. */
+                            server: string;
+                            /** @description SHA256 fingerprint of the device CA to pin. */
+                            fingerprint: string;
+                            token: string;
+                            bootstrap: {
+                                /** @description This side, CIDR, e.g. 10.88.0.5/32. */
+                                address: string;
+                                /** @description The hub's WireGuard public key, base64. */
+                                server_public_key: string;
+                                /** @description Public host:port of the hub (LIMDM_WG_ENDPOINT). */
+                                endpoint: string;
+                                /** @description The hub address the agent and console listen on, e.g. 10.88.0.1. */
+                                server_address: string;
+                                /** @description Routed through the tunnel: the hub address /32. */
+                                allowed_ips: string[];
+                                /** @description Persistent keepalive in seconds. */
+                                keepalive: number;
+                            };
+                            /** @description Base64 WireGuard private key of the bootstrap peer, shared by the uses of this token. */
+                            bootstrap_private_key: string;
+                        };
                     };
                 };
             };

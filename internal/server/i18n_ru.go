@@ -1018,6 +1018,8 @@ var ruCatalog = map[string]string{
 	"Wipe or lost mode sent": "Стирание или режим потери отправлены",
 	"Wipe sent":              "Стирание отправлено",
 	"WireGuard":              "WireGuard",
+	"WireGuard peer added":   "Пир WireGuard добавлен",
+	"WireGuard peer revoked": "Пир WireGuard отозван",
 	"Wired":                  "Проводная сеть",
 	"Without password":       "Без пароля",
 	"Workload control":       "Управление рабочими нагрузками",

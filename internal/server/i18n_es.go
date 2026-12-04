@@ -1018,6 +1018,8 @@ var esCatalog = map[string]string{
 	"Wipe or lost mode sent": "Borrado o modo perdido enviado",
 	"Wipe sent":              "Borrado enviado",
 	"WireGuard":              "WireGuard",
+	"WireGuard peer added":   "Peer de WireGuard añadido",
+	"WireGuard peer revoked": "Peer de WireGuard revocado",
 	"Wired":                  "Cable",
 	"Without password":       "Sin contraseña",
 	"Workload control":       "Control de cargas de trabajo",

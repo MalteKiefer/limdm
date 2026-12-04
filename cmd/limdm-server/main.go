@@ -47,6 +47,8 @@ func main() {
 		err = sign(os.Args[2:])
 	case "local-admin":
 		err = localAdmin(os.Args[2:])
+	case "wg-admin":
+		err = wgAdmin(os.Args[2:])
 	case "audit":
 		err = auditCmd(os.Args[2:])
 	case "keys":
@@ -60,6 +62,7 @@ func main() {
 	default:
 		err = errors.New(`usage: limdm-server [serve | keygen -out FILE | sign -key FILE|-key-env VAR|-pkcs11 LABEL SHA256SUMS
                      | local-admin [-env FILE] [-role admin|auditor] [-out FILE] add|reset|disable|enable|list [NAME]
+                     | wg-admin [-env FILE] [-out FILE] add LOGIN | list | revoke ID
                      | audit [-ca DIR] [-key HEX -keyed-from ID] verify FILE.jsonl | audit [-ca DIR] key
                      | keys [-env FILE] status | rotate KIND [-name NAME] | finish KIND [-force]
                      | backup [-env FILE] create | list | verify | restore | restore-test ...
@@ -320,6 +323,46 @@ func localAdmin(args []string) error {
 		return err
 	}
 	fmt.Println("credentials written to", *out)
+	return f.Close()
+}
+
+// wgAdmin manages WireGuard peers for break glass console access. The
+// configuration of add holds a private key: stdout or, with -out, a new
+// 0600 file.
+func wgAdmin(args []string) error {
+	fs := flag.NewFlagSet("wg-admin", flag.ExitOnError)
+	envFile := fs.String("env", "", "read LIMDM_* settings from this env file (e.g. /etc/limdm-server/server.env)")
+	out := fs.String("out", "", "write the configuration to this new file (mode 0600)")
+	fs.Parse(args)
+	if fs.NArg() < 1 {
+		return errors.New("need an operation: add LOGIN, list or revoke ID")
+	}
+	if *envFile != "" {
+		if err := loadEnvFile(*envFile); err != nil {
+			return err
+		}
+	}
+	dsn := os.Getenv("LIMDM_DATABASE_URL")
+	if dsn == "" {
+		return errors.New("LIMDM_DATABASE_URL not set (use -env)")
+	}
+	res, err := server.WGAdmin(context.Background(), dsn, fs.Arg(0), fs.Arg(1))
+	if err != nil {
+		return err
+	}
+	if *out == "" || fs.Arg(0) != "add" {
+		fmt.Print(res)
+		return nil
+	}
+	f, err := os.OpenFile(*out, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(res); err != nil {
+		f.Close()
+		return err
+	}
+	fmt.Println("configuration written to", *out)
 	return f.Close()
 }
 

@@ -82,7 +82,7 @@ func network(priv api.Privacy) (nics []api.NIC, dns []api.DNSConfig, routes []ap
 				n.VPN = v.Name
 			}
 		}
-		if n.VPN == "" && n.Kind == "wireguard" {
+		if n.VPN == "" && n.Kind == "wireguard" && ifc.Name != wgIface { // LiMDM's management tunnel is no VPN of the user
 			n.VPN = "WireGuard"
 		}
 		if n.VPN == "" && n.Kind == "tun" && tunLayer3(readFile("/sys/class/net/"+ifc.Name+"/tun_flags")) {

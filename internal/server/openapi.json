@@ -5685,6 +5685,29 @@
                     },
                     "token": {
                       "type": "string"
+                    },
+                    "bundle": {
+                      "type": "object",
+                      "description": "Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added a bootstrap peer that reaches only the enrollment routes of the agent API and ends with the token (revoked, expired or used up). The bootstrap private key is in this answer only; the server keeps just the public key. Audited as wg.peer.add.",
+                      "properties": {
+                        "server": { "type": "string", "description": "Agent URL inside the tunnel, e.g. https://10.88.0.1:8444." },
+                        "fingerprint": { "type": "string", "description": "SHA256 fingerprint of the device CA to pin." },
+                        "token": { "type": "string" },
+                        "bootstrap": {
+                          "type": "object",
+                          "properties": {
+                            "address": { "type": "string", "description": "This side, CIDR, e.g. 10.88.0.5/32." },
+                            "server_public_key": { "type": "string", "description": "The hub's WireGuard public key, base64." },
+                            "endpoint": { "type": "string", "description": "Public host:port of the hub (LIMDM_WG_ENDPOINT)." },
+                            "server_address": { "type": "string", "description": "The hub address the agent and console listen on, e.g. 10.88.0.1." },
+                            "allowed_ips": { "type": "array", "items": { "type": "string" }, "description": "Routed through the tunnel: the hub address /32." },
+                            "keepalive": { "type": "integer", "description": "Persistent keepalive in seconds." }
+                          },
+                          "required": ["address", "server_public_key", "endpoint", "server_address", "allowed_ips", "keepalive"]
+                        },
+                        "bootstrap_private_key": { "type": "string", "description": "Base64 WireGuard private key of the bootstrap peer, shared by the uses of this token." }
+                      },
+                      "required": ["server", "fingerprint", "token", "bootstrap", "bootstrap_private_key"]
                     }
                   },
                   "required": [

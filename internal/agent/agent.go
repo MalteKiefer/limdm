@@ -38,6 +38,8 @@ import (
 	"syscall"
 	"time"
 
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
+
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
@@ -69,6 +71,8 @@ type Config struct {
 	// NoFallbackDNS turns off asking Cloudflare and Google (DNS over HTTPS)
 	// when the system resolver cannot reach the server.
 	NoFallbackDNS bool `json:"no_fallback_dns,omitempty"`
+	// WG is the management tunnel (wgtunnel.go); the server URL lies inside it.
+	WG *api.WGTunnel `json:"wg,omitempty"`
 }
 
 // State survives restarts. Declarations are kept so enforcement continues offline.
@@ -441,6 +445,13 @@ func verifyByFingerprint(fingerprint string) *tls.Config {
 // Enroll registers the device: the key is created locally and never leaves
 // the device, the server signs a CSR after checking the one time token.
 func Enroll(server, token, fingerprint string, allowScripts, allowShell bool) error {
+	return enroll(server, token, fingerprint, allowScripts, allowShell, nil)
+}
+
+// enroll is Enroll; wgKey, when set, is the device's new WireGuard key
+// (EnrollBundle): its public key goes with the request and the tunnel the
+// server answers with replaces the bootstrap tunnel.
+func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wgKey *wgtypes.Key) error {
 	server = strings.TrimRight(server, "/")
 	if err := validServerURL(server); err != nil {
 		return err
@@ -463,7 +474,20 @@ func Enroll(server, token, fingerprint string, allowScripts, allowShell bool) er
 	}
 	hostname, _ := os.Hostname()
 	client := newClient(tc)
-	er, err := postEnroll(client, server, api.EnrollRequest{Token: token, CSR: csr, Hostname: hostname, MachineID: readTrim("/etc/machine-id"), TPM: ev})
+	wgPub, wgPending := "", wgKeyFile+".new"
+	if wgKey != nil {
+		// stored before the request; it replaces the key of an earlier
+		// tunnel only when this enrollment succeeds
+		wgPub = wgKey.PublicKey().String()
+		if err := os.MkdirAll(filepath.Dir(wgPending), 0o700); err != nil {
+			return err
+		}
+		if _, err := writeIfChanged(wgPending, wgKey.String()+"\n", 0o600); err != nil {
+			return err
+		}
+		defer os.Remove(wgPending)
+	}
+	er, err := postEnroll(client, server, api.EnrollRequest{Token: token, CSR: csr, Hostname: hostname, MachineID: readTrim("/etc/machine-id"), TPM: ev, WGPublicKey: wgPub})
 	if err != nil {
 		return err
 	}
@@ -476,12 +500,20 @@ func Enroll(server, token, fingerprint string, allowScripts, allowShell bool) er
 		} else {
 			ev.Activated = activated
 		}
-		if er, err = postEnroll(client, server, api.EnrollRequest{Token: token, CSR: csr, Hostname: hostname, MachineID: readTrim("/etc/machine-id"), TPM: ev}); err != nil {
+		if er, err = postEnroll(client, server, api.EnrollRequest{Token: token, CSR: csr, Hostname: hostname, MachineID: readTrim("/etc/machine-id"), TPM: ev, WGPublicKey: wgPub}); err != nil {
 			return err
 		}
 	}
 	if er.Cert == "" {
 		return errors.New("enroll failed: the server sent no certificate")
+	}
+	if wgKey != nil {
+		if er.WG == nil {
+			return errors.New("enroll failed: the server sent no WireGuard tunnel for the bundle enrollment")
+		}
+		if _, err := wgConfig(*er.WG, *wgKey); err != nil {
+			return fmt.Errorf("enroll failed: %w", err)
+		}
 	}
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return err
@@ -492,9 +524,25 @@ func Enroll(server, token, fingerprint string, allowScripts, allowShell bool) er
 	if _, err := writeIfChanged(identityFile, string(keyPEM)+er.Cert, 0o600); err != nil {
 		return err
 	}
-	cfg, _ := json.MarshalIndent(Config{Server: server, DeviceID: er.DeviceID, AllowScripts: allowScripts, AllowRemoteShell: allowShell}, "", "  ")
+	c := Config{Server: server, DeviceID: er.DeviceID, AllowScripts: allowScripts, AllowRemoteShell: allowShell}
+	if wgKey != nil {
+		if err := os.Rename(wgPending, wgKeyFile); err != nil {
+			return err
+		}
+		c.WG = er.WG
+	} else if err := removeTunnel(); err != nil { // the tunnel of an earlier enrollment
+		log.Warn("removing the earlier WireGuard tunnel", "err", err)
+	}
+	cfg, _ := json.MarshalIndent(c, "", "  ")
 	if _, err = writeIfChanged(configFile, string(cfg)+"\n", 0o600); err != nil {
 		return err
+	}
+	if wgKey != nil {
+		// the bootstrap tunnel gives way to the device's own; should this
+		// fail, the agent sets it up on start (ensureTunnel)
+		if err := tunnelUp(*er.WG, *wgKey); err != nil {
+			log.Warn("WireGuard tunnel", "err", err)
+		}
 	}
 	return forgetServerState()
 }
@@ -937,6 +985,7 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 // instead of after minutes of package and inventory queries.
 func (a *Agent) cycle(ctx context.Context, quick bool) {
 	defer a.trackCycle()()
+	a.ensureTunnel() // the agent's only way to the server, when it has one
 	if a.maintaining.Load() && a.lastStatus != nil {
 		quick = true
 	}
@@ -1420,6 +1469,7 @@ func (a *Agent) pollLoop(ctx context.Context) {
 			wait = retiredProbe // Run probes the server for a retired device
 			continue
 		}
+		a.ensureTunnel()
 		var resp api.PollResponse
 		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		err := a.post(pctx, "/api/v1/poll", struct{}{}, &resp)
@@ -1655,12 +1705,24 @@ func EnrollFromConfig(path string) error {
 		}
 		kv[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
+	scripts, shell := kv["allow_scripts"] == "true", kv["allow_remote_shell"] == "true"
+	// bundle=FILE: enroll through its WireGuard bootstrap tunnel; the bundle
+	// holds the token and the bootstrap key and goes with this file
+	if b := kv["bundle"]; b != "" {
+		if err := secureEnrollFile(b, enrollOwner); err != nil {
+			return err
+		}
+		if err := EnrollBundle(b, nil, scripts, shell); err != nil {
+			return err
+		}
+		return errors.Join(os.Remove(b), os.Remove(path))
+	}
 	for _, k := range []string{"server", "fingerprint", "token"} {
 		if kv[k] == "" {
 			return fmt.Errorf("%s: %s is missing", path, k)
 		}
 	}
-	if err := Enroll(kv["server"], kv["token"], kv["fingerprint"], kv["allow_scripts"] == "true", kv["allow_remote_shell"] == "true"); err != nil {
+	if err := Enroll(kv["server"], kv["token"], kv["fingerprint"], scripts, shell); err != nil {
 		return err
 	}
 	return os.Remove(path)

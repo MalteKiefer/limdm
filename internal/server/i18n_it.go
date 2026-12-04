@@ -1018,6 +1018,8 @@ var itCatalog = map[string]string{
 	"Wipe or lost mode sent": "Cancellazione o modalità smarrito inviata",
 	"Wipe sent":              "Cancellazione inviata",
 	"WireGuard":              "WireGuard",
+	"WireGuard peer added":   "Peer WireGuard aggiunto",
+	"WireGuard peer revoked": "Peer WireGuard revocato",
 	"Wired":                  "Cablata",
 	"Without password":       "Senza password",
 	"Workload control":       "Controllo dei carichi di lavoro",

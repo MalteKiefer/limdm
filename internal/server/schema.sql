@@ -1284,3 +1284,42 @@ UPDATE approvals SET tenant_id = NULL WHERE tenant_id IS NOT NULL AND (action IN
 -- as one more): a name in use elsewhere is neither revealed nor blocked.
 ALTER TABLE notification_channels DROP CONSTRAINT IF EXISTS notification_channels_name_key;
 CREATE UNIQUE INDEX IF NOT EXISTS notification_channels_tenant_name ON notification_channels ((coalesce(tenant_id, 0)), name);
+-- WireGuard hub peers (wghub.go): one /32 of LIMDM_WG_POOL per device,
+-- bootstrap tunnel of an enrollment token, or admin console access. Rows
+-- stay after revocation for the record; key and address are unique among
+-- the live ones only, so a revoked address can be handed out again.
+CREATE TABLE IF NOT EXISTS wg_peers (
+    id         BIGSERIAL PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('device', 'bootstrap', 'admin')),
+    public_key TEXT NOT NULL,
+    address    INET NOT NULL,
+    device_id  TEXT,
+    token_hash BYTEA,
+    login      TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wg_peers_live_key ON wg_peers (public_key) WHERE revoked_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS wg_peers_live_address ON wg_peers (address) WHERE revoked_at IS NULL;
+-- A change that may end a peer wakes the hubs at its commit; they revoke
+-- what lost its reason (wgReconcile) and resync the interface.
+CREATE OR REPLACE FUNCTION wg_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('limdm_wg', '');
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS wg_devices ON devices;
+CREATE TRIGGER wg_devices AFTER UPDATE OF retired, wiped_at ON devices FOR EACH ROW
+    WHEN (NEW.retired AND NOT OLD.retired OR NEW.wiped_at IS NOT NULL AND OLD.wiped_at IS NULL) EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_devices_delete ON devices;
+CREATE TRIGGER wg_devices_delete AFTER DELETE ON devices FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_enroll_tokens ON enroll_tokens;
+CREATE TRIGGER wg_enroll_tokens AFTER UPDATE OF uses_left ON enroll_tokens FOR EACH ROW WHEN (NEW.uses_left <= 0) EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_enroll_tokens_delete ON enroll_tokens;
+CREATE TRIGGER wg_enroll_tokens_delete AFTER DELETE ON enroll_tokens FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_console_users ON console_users;
+CREATE TRIGGER wg_console_users AFTER UPDATE OF disabled, role, from_group OR DELETE ON console_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_local_admins ON local_admins;
+CREATE TRIGGER wg_local_admins AFTER UPDATE OF disabled, role OR DELETE ON local_admins FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_dir_users ON dir_users;
+CREATE TRIGGER wg_dir_users AFTER UPDATE OF active ON dir_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();

@@ -118,6 +118,19 @@ func (a *Agent) serverEgress() ([]fwRule, error) {
 	for _, ip := range ips {
 		out = append(out, fwRule{Out: true, To: ip, Port: port + "/tcp"})
 	}
+	// the server URL lies inside the management tunnel: its UDP endpoint too
+	if t := a.cfg.WG; t != nil {
+		host, wport, err := net.SplitHostPort(t.Endpoint)
+		if err != nil {
+			return nil, fmt.Errorf("outbound deny needs the tunnel endpoint: %w", err)
+		}
+		if ips, err = net.DefaultResolver.LookupHost(ctx, host); err != nil {
+			return nil, fmt.Errorf("outbound deny needs the tunnel endpoint: %w", err)
+		}
+		for _, ip := range ips {
+			out = append(out, fwRule{Out: true, To: ip, Port: wport + "/udp"})
+		}
+	}
 	return out, nil
 }
 

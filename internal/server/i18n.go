@@ -596,6 +596,8 @@ var deCatalog = map[string]string{
 	"Where the blueprint of a device comes from: set on the device (manually or by its enrollment token), else the directory group of its primary user with the lowest priority number, else default.": "Woher der Blueprint eines Geräts kommt: am Gerät gesetzt (von Hand oder durch sein Registrierungstoken), sonst die Verzeichnisgruppe des Hauptnutzers mit der kleinsten Prioritätszahl, sonst default.",
 	"Which inventory data the agent collects (network details, signed in users).": "Welche Inventardaten der Agent erfasst (Netzwerkdetails, angemeldete Nutzer).",
 	"Wipe":                                 "Löschen",
+	"WireGuard peer added":                 "WireGuard Peer hinzugefügt",
+	"WireGuard peer revoked":               "WireGuard Peer widerrufen",
 	"Wrong current password":               "Falsches aktuelles Passwort",
 	"documented exception (risk accepted)": "dokumentierte Ausnahme (Risiko akzeptiert)",
 	"empty password: ":                     "leeres Passwort:",

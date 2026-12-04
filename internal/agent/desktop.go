@@ -93,6 +93,7 @@ type DesktopStatus struct {
 	CycleSince *time.Time `json:"cycle_since,omitempty"`
 	// Privacy: what the device reports and what IT may do (limdm privacy)
 	Privacy DesktopPrivacy `json:"privacy"`
+	Tunnel  *DesktopTunnel `json:"tunnel,omitempty"` // the management tunnel, when the device has one
 }
 
 // DesktopSystem is the device as the last inventory saw it.
@@ -521,6 +522,7 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 	case "info":
 		st := info.Status
 		st.RemoteShell = d.a.shellInfo() // live, not from the last cycle
+		st.Tunnel = d.a.tunnelStatus()
 		st.Locked, st.LostMode, st.Wiped = exists(nologinFile), inLostMode(), wiped
 		st.Stale = staleStatus(st.LastCheckin, st.CheckinEvery, time.Now())
 		if c := cycleStart.Load(); c != nil {

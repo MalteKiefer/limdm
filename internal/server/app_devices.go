@@ -1050,7 +1050,7 @@ func (s *Server) apiEnrollTokenCreate(w http.ResponseWriter, r *http.Request, c 
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	token, err := s.createEnrollToken(r.Context(), c.sess(), body.Note, body.BlueprintID, body.Uses, body.Days)
+	token, bundle, err := s.createEnrollToken(r.Context(), c.sess(), body.Note, body.BlueprintID, body.Uses, body.Days)
 	var ue *userError
 	if errors.As(err, &ue) {
 		field := "uses"
@@ -1064,7 +1064,11 @@ func (s *Server) apiEnrollTokenCreate(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSONStatus(w, http.StatusCreated, map[string]string{"id": hex.EncodeToString(sha(token)), "token": token})
+	out := map[string]any{"id": hex.EncodeToString(sha(token)), "token": token}
+	if bundle != nil {
+		out["bundle"] = bundle // with the WireGuard hub: the bootstrap tunnel, its key only here
+	}
+	writeJSONStatus(w, http.StatusCreated, out)
 }
 
 func (s *Server) apiEnrollTokenRevoke(w http.ResponseWriter, r *http.Request, c apiCaller) {

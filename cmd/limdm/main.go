@@ -270,6 +270,13 @@ func info(args []string) error {
 		fmt.Fprintf(w, "\t\n")
 		fmt.Fprintf(w, "%s\t%s\n", tr("Device ID"), st.DeviceID)
 		fmt.Fprintf(w, "%s\t%s\n", tr("Server"), st.Server)
+		if tn := st.Tunnel; tn != nil {
+			state := tr("down")
+			if tn.Up {
+				state = tr("up, last handshake %s", when(tn.Handshake))
+			}
+			fmt.Fprintf(w, "%s\t%s\n", tr("Management tunnel"), state)
+		}
 		fmt.Fprintf(w, "%s\t%s\n", tr("Agent"), st.Version)
 		row(w, tr("Inventory"), sys.Inventory)
 		fmt.Fprintf(w, "%s\t%s\n", tr("Last sync"), when(st.LastCheckin))

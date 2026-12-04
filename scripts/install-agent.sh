@@ -15,11 +15,27 @@
 # On apt, dnf and zypper systems it adds the official osquery repository, trusting only the embedded signing key
 # (fingerprint 1484 120A C4E9 F8A1 A577  AEEE 97A8 0C63 C9D8 B80B), then installs
 # osquery and the given agent package. Enroll afterwards with `limdm-agent enroll`.
+#
+# With the enrollment bundle of the console (WireGuard only servers) it enrolls
+# right away through the bundle's bootstrap tunnel:
+#   sudo LIMDM_RELEASE_PUBLIC_KEY=<hex> sh install-agent.sh <package> --bundle FILE
+#   (or LIMDM_ENROLL_BUNDLE=FILE); needs the wireguard kernel module and iproute2.
 set -eu
 
-pkg=${1:?usage: install-agent.sh <limdm-agent package file>}
+pkg=${1:?usage: install-agent.sh <limdm-agent package file> [--bundle FILE]}
+bundle=${LIMDM_ENROLL_BUNDLE:-}
+if [ $# -ge 2 ]; then
+    [ "$2" = --bundle ] && [ $# -eq 3 ] || { echo "usage: install-agent.sh <limdm-agent package file> [--bundle FILE]" >&2; exit 1; }
+    bundle=$3
+fi
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -f "$pkg" ] || { echo "package $pkg not found" >&2; exit 1; }
+# the bundle enrolls through a WireGuard tunnel: check for it before installing
+if [ -n "$bundle" ]; then
+    [ -f "$bundle" ] || { echo "enrollment bundle $bundle not found" >&2; exit 1; }
+    command -v ip >/dev/null 2>&1 || { echo "the ip command (iproute2) is missing: install the iproute2 package and run again" >&2; exit 1; }
+    [ -d /sys/module/wireguard ] || modprobe wireguard 2>/dev/null || { echo "WireGuard kernel support is missing (modprobe wireguard failed): the agent needs Linux 5.6 or newer, or the wireguard module" >&2; exit 1; }
+fi
 # os_family FILE: the package family from os-release ID and ID_LIKE, as the
 # agent decides it (familyOf); the package managers present count only on
 # unknown systems: Fedora packages apt-get, dnf is installable on Arch and SUSE.
@@ -96,6 +112,10 @@ cat "$sums" > "$tmp/sums"
 cat "$sums.sig" > "$tmp/sums.sig"
 cat "$pkg" > "$tmp/$file"
 pkg=$tmp/$file
+if [ -n "$bundle" ]; then # holds the token and the bootstrap key
+    cat "$bundle" > "$tmp/bundle"
+    bundle=$tmp/bundle
+fi
 verify_sums "$key" "$tmp/sums" "$tmp/sums.sig" || { echo "release signature of $sums invalid" >&2; exit 1; }
 want=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$tmp/sums")
 got=$(sha256sum "$pkg" | cut -d ' ' -f 1)
@@ -245,7 +265,9 @@ else
     xbps-install -y -R "$tmp" "$xpkg"
 fi
 # one hint, and none on an enrolled device (the package only updated the agent)
-if [ -f /etc/limdm/device.pem ]; then
+if [ -n "$bundle" ]; then
+    limdm-agent enroll --bundle "$bundle"
+elif [ -f /etc/limdm/device.pem ]; then
     echo "installed"
 else
     echo "installed. enroll with: limdm-agent enroll --server URL --fingerprint FP --token-file FILE (or --token-file - to type it)"

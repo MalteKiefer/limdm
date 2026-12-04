@@ -23,7 +23,7 @@ import (
 // High availability: several server instances share one PostgreSQL
 // database (https://docs.limdm.com/installation/high-availability/). State that must agree between them
 // lives in the database; changes reach the other instances with
-// LISTEN/NOTIFY (settings, remote shell relay). Background jobs run on the
+// LISTEN/NOTIFY (settings, remote shell relay, WireGuard peers). Background jobs run on the
 // instance holding their advisory lock (Background), critical sections are
 // serialized with clusterLock.
 
@@ -37,6 +37,7 @@ const (
 	// 7371 is a pair key (packages.go)
 	lockBlueprintTree = 7372 // blueprint inheritance changes (checkInheritance)
 	lockLogArchive    = 7373 // one log archive run at a time across instances
+	lockWGPool        = 7374 // WireGuard address allocation (wghub.go)
 )
 
 const (
@@ -125,11 +126,12 @@ func (s *Server) listenOnce(ctx context.Context) error {
 	}
 	conn := pc.Hijack() // never back into the pool with LISTEN active
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
-	if _, err := conn.Exec(ctx, `LISTEN limdm_settings; LISTEN limdm_shell`); err != nil {
+	if _, err := conn.Exec(ctx, `LISTEN limdm_settings; LISTEN limdm_shell; LISTEN limdm_wg`); err != nil {
 		return err
 	}
 	s.ha.listening.Store(true)
 	go s.reloadSettings(ctx) // a change saved while the connection was down
+	s.wgKick()
 	for {
 		n, err := conn.WaitForNotification(ctx)
 		if err != nil {
@@ -142,6 +144,8 @@ func (s *Server) listenOnce(ctx context.Context) error {
 			}
 		case "limdm_shell":
 			s.relayDispatch(n.Payload)
+		case "limdm_wg": // a peer added or revoked, or a device, token or account changed
+			s.wgKick()
 		}
 	}
 }

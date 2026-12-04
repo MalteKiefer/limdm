@@ -1018,6 +1018,8 @@ var frCatalog = map[string]string{
 	"Wipe or lost mode sent": "Effacement ou mode perdu envoyé",
 	"Wipe sent":              "Effacement envoyé",
 	"WireGuard":              "WireGuard",
+	"WireGuard peer added":   "Pair WireGuard ajouté",
+	"WireGuard peer revoked": "Pair WireGuard révoqué",
 	"Wired":                  "Filaire",
 	"Without password":       "Sans mot de passe",
 	"Workload control":       "Contrôle des charges de travail",

@@ -89,6 +89,7 @@ type Config struct {
 	AuditAPIReads   string // off, sensitive or all: API reads written to the audit log (LIMDM_AUDIT_API_READS)
 	// load balancers that send a PROXY v2 header to the agent listener (LIMDM_AGENT_PROXY_PROTOCOL)
 	AgentProxyFrom []netip.Prefix
+	WG             WGConfig // WireGuard hub, off without LIMDM_WG_ENDPOINT (wghub.go)
 }
 
 // envInt reads a number setting within [lo, hi]; def when unset.
@@ -164,6 +165,9 @@ func ConfigFromEnv() (Config, error) {
 		return c, errors.New("LIMDM_DRAIN_SECONDS must be 0 to 300")
 	}
 	c.DrainDelay = time.Duration(drain) * time.Second
+	if c.WG, err = wgConfigFromEnv(); err != nil {
+		return c, err
+	}
 	if c.DBMaxConns, err = envInt("LIMDM_DB_MAX_CONNS", 32, 4, 1000); err != nil {
 		return c, err
 	}
@@ -292,6 +296,7 @@ type Server struct {
 	checkins, bigCheckins *slots
 	rolloutC              atomic.Pointer[rolloutCache] // agentupdates.go
 	auditFull             singleflight.Group           // full audit chain verification (web.go)
+	wg                    *wgHub                       // nil: no WireGuard hub (wghub.go)
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {
@@ -379,6 +384,11 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.loadSettings(ctx); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
+	if cfg.WG.on() {
+		if err := s.startWG(ctx); err != nil {
+			return nil, fmt.Errorf("WireGuard hub: %w", err)
+		}
+	}
 	if err := s.startCluster(); err != nil {
 		return nil, err
 	}
@@ -460,6 +470,9 @@ func (s *Server) Background(ctx context.Context) {
 	}
 	// every instance serves agent packages from its own release directory
 	go s.background(ctx, "releases", s.releaseLoop, false)
+	if s.wg != nil {
+		go s.background(ctx, "wireguard", s.wgLoop, false) // every instance runs its own interface
+	}
 	go s.rediscoverLoop(ctx)
 }
 
@@ -560,7 +573,7 @@ func (s *Server) AdminHandler() http.Handler {
 	s.webRoutes(mux)
 	s.apiRoutes(mux)
 	s.webappRoutes(mux) // console app under /app/ (webapp.go)
-	return s.countRequests("console", securityHeaders(s.consoleFilter(mux)))
+	return s.countRequests("console", securityHeaders(s.wgConsoleFilter(s.consoleFilter(mux))))
 }
 
 // AgentHandler serves the agent API. Everything except fetching the CA,
@@ -587,10 +600,12 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(notWiped(s.deviceLimit(300, s.flathubIcon)), false))
 	s.shellAgentRoutes(mux)
 	// TLS ends here, so no HTTP proxy can have set X-Forwarded-For: rate
-	// limits and logs use the connection address (after a PROXY header)
+	// limits, logs and the WireGuard source check use the connection
+	// address (after a PROXY header)
+	filtered := s.wgAgentFilter(mux)
 	noXFF := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("X-Forwarded-For")
-		mux.ServeHTTP(w, r)
+		filtered.ServeHTTP(w, r)
 	})
 	return s.countRequests("agent", securityHeaders(noXFF))
 }
@@ -602,6 +617,9 @@ func (s *Server) AgentHandler() http.Handler {
 func (s *Server) AgentTLSConfig() (*tls.Config, error) {
 	u, _ := url.Parse(s.cfg.AgentURL)
 	names := append([]string{u.Hostname()}, s.cfg.AgentHosts...)
+	if s.cfg.WG.on() { // agents inside the tunnel connect to the hub address
+		names = append(names, s.cfg.WG.Hub.String())
+	}
 	cert, err := s.tlsCA().serverCert(names)
 	if err != nil {
 		return nil, err
@@ -852,6 +870,11 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	wgKey, err := s.wgDeviceKey(req)
+	if err != nil {
+		problem(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	th, reject, ok := s.enrollGate(w, r, req.Token, "enroll")
 	if !ok {
 		return
@@ -942,6 +965,16 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
+	var tunnel *api.WGTunnel
+	if s.wg != nil {
+		_, addr, err := s.wg.cfg.addPeer(ctx, tx, "device:"+id, wgNewPeer{kind: "device", key: wgKey, device: id})
+		if err != nil {
+			s.failAPI(w, err)
+			return
+		}
+		t := s.wg.cfg.tunnel(s.wg.key, addr)
+		tunnel = &t
+	}
 	// the same machine ID enrolled again (reinstall): reported, not acted on.
 	// The ID is readable by every user and cannot prove anything, so retiring
 	// the older record stays an admin decision in the console.
@@ -969,7 +1002,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyDevice(id, []notice{{Type: "device.enrolled", Severity: "info", Title: "Device enrolled: " + truncate(req.Hostname, 80),
 		Text: "A new device joined the fleet.", Hostname: truncate(req.Hostname, 255)}})
-	writeJSON(w, api.EnrollResponse{DeviceID: id, Cert: cert, TPMBound: tpmBound})
+	writeJSON(w, api.EnrollResponse{DeviceID: id, Cert: cert, TPMBound: tpmBound, WG: tunnel})
 }
 
 func (s *Server) renew(w http.ResponseWriter, r *http.Request) {
