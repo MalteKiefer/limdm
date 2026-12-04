@@ -36,17 +36,25 @@ if [ $# -ge 2 ]; then
     bundle=$3
     [ $# -eq 4 ] && keep_bundle=1
 fi
-orig_bundle=$bundle
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -f "$pkg" ] || { echo "package $pkg not found" >&2; exit 1; }
 # the bundle enrolls through a WireGuard tunnel: check for it before installing
 if [ -n "$bundle" ]; then
+    # it holds the token and the bootstrap keys and names the server the
+    # device will trust: no symbolic link, root's and writable only by root.
+    # The agent reads this file itself (checked again on the open file) and
+    # limits it to root; no copy by root of a file someone else may edit.
+    [ ! -L "$bundle" ] || { echo "enrollment bundle $bundle is a symbolic link: name the file itself" >&2; exit 1; }
     [ -f "$bundle" ] || { echo "enrollment bundle $bundle not found" >&2; exit 1; }
-    # others could read the token and the bootstrap keys: limit it to its owner
-    if [ -n "$(find "$bundle" -prune -perm /077 2>/dev/null)" ]; then
-        echo "warning: $bundle was readable by others, now limited to its owner" >&2
-        chmod 600 "$bundle"
+    # stat -c works with GNU coreutils and busybox alike
+    owner=$(stat -c %u "$bundle") && mode=$(stat -c %a "$bundle") || exit 1
+    if [ "$owner" != 0 ] || [ $((0$mode & 022)) -ne 0 ]; then
+        echo "enrollment bundle $bundle must be owned by root and writable only by root: chown root: $bundle; chmod 600 $bundle" >&2
+        exit 1
     fi
+    [ $((0$mode & 044)) -eq 0 ] || echo "warning: $bundle is readable by others: the agent limits it to root when it enrolls" >&2
+    # an enrolled device enrolls again only with the release from the console
+    [ ! -f /etc/limdm/device.pem ] || echo "note: this device is enrolled: the bundle enrolls it again only when IT released it for re-enrollment in the console and it checked in since" >&2
     command -v ip >/dev/null 2>&1 || { echo "the ip command (iproute2) is missing: install the iproute2 package and run again" >&2; exit 1; }
     [ -d /sys/module/wireguard ] || modprobe wireguard 2>/dev/null || { echo "WireGuard kernel support is missing (modprobe wireguard failed): the agent needs Linux 5.6 or newer, or the wireguard module" >&2; exit 1; }
 fi
@@ -126,10 +134,6 @@ cat "$sums" > "$tmp/sums"
 cat "$sums.sig" > "$tmp/sums.sig"
 cat "$pkg" > "$tmp/$file"
 pkg=$tmp/$file
-if [ -n "$bundle" ]; then # holds the token and the bootstrap key
-    cat "$bundle" > "$tmp/bundle"
-    bundle=$tmp/bundle
-fi
 verify_sums "$key" "$tmp/sums" "$tmp/sums.sig" || { echo "release signature of $sums invalid" >&2; exit 1; }
 want=$(awk -v f="$file" '$2 == f || $2 == "*" f { print $1 }' "$tmp/sums")
 got=$(sha256sum "$pkg" | cut -d ' ' -f 1)
@@ -280,8 +284,9 @@ else
 fi
 # one hint, and none on an enrolled device (the package only updated the agent)
 if [ -n "$bundle" ]; then
-    limdm-agent enroll --bundle "$bundle" # deletes the private copy
-    [ -n "$keep_bundle" ] || rm -f -- "$orig_bundle"
+    # deletes the bundle once enrolled, unless --keep-bundle
+    limdm-agent enroll --bundle "$bundle" ${keep_bundle:+--keep-bundle} ||
+        { echo "the agent is installed, but enrolling with $bundle failed (see above)" >&2; exit 1; }
 elif [ -f /etc/limdm/device.pem ]; then
     echo "installed"
 else

@@ -143,13 +143,17 @@ func resolveFailed(err error) bool {
 	return errors.As(err, &dnsErr)
 }
 
+// dialAddr is the address really dialed; tests point a tunnel address at
+// loopback with it.
+var dialAddr = func(addr string) string { return addr }
+
 // fallbackDial dials with the system resolver first and, if that fails,
 // with addresses from the public resolvers. TLS on top still verifies the
 // server's name against the pinned CA.
 func fallbackDial() func(ctx context.Context, network, addr string) (net.Conn, error) {
 	d := &net.Dialer{Timeout: 15 * time.Second, KeepAlive: 30 * time.Second}
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
-		conn, err := d.DialContext(ctx, network, addr)
+		conn, err := d.DialContext(ctx, network, dialAddr(addr))
 		if err == nil || !fallbackDNS.Load() || !resolveFailed(err) {
 			return conn, err
 		}

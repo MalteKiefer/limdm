@@ -49,14 +49,18 @@ var (
 	UpdatePubKey = ""
 )
 
-const (
-	configDir    = "/etc/limdm"
+// variables, so tests enroll into a temporary directory
+var (
 	configFile   = configDir + "/agent.json"
 	identityFile = configDir + "/device.pem" // private key + client certificate, one file for atomic rotation
 	caFile       = configDir + "/ca.crt"     // pinned device CA, the only trust anchor
-	stateDir     = "/var/lib/limdm"
-	stateFile    = stateDir + "/state.json"
-	renewBefore  = 30 * 24 * time.Hour
+)
+
+const (
+	configDir   = "/etc/limdm"
+	stateDir    = "/var/lib/limdm"
+	stateFile   = stateDir + "/state.json"
+	renewBefore = 30 * 24 * time.Hour
 	// commandKeyGrace: how long commands signed with the previous command
 	// key are still accepted after a rollover (commands expire after 7 days)
 	commandKeyGrace = 14 * 24 * time.Hour
@@ -76,6 +80,9 @@ type Config struct {
 	// WGPublicKey is the public key of wg.key, so a key and a tunnel of
 	// different enrollments never run together (loadWGKey).
 	WGPublicKey string `json:"wg_public_key,omitempty"`
+	// WGPrev is the last tunnel that had a handshake while WG, sent by the
+	// server, has had none yet: the agent falls back to it (ensureTunnel).
+	WGPrev *api.WGTunnel `json:"wg_prev,omitempty"`
 }
 
 // State survives restarts. Declarations are kept so enforcement continues offline.
@@ -148,6 +155,11 @@ type Agent struct {
 	host   *host
 	log    *slog.Logger
 	state  State
+
+	// under wgMu: the last working tunnel while a.tunnel() waits for its
+	// first handshake, and a tunnel from the server that never got one
+	wgPrev, wgRefused *api.WGTunnel
+	wgRefusedAt       time.Time
 
 	pol        api.Policy
 	polView    atomic.Pointer[api.Policy] // copy of pol for other goroutines
@@ -403,6 +415,9 @@ func fetchPinnedCA(server, fingerprint string) ([]byte, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { // a refused bootstrap slot, a server that wants the bundle
+		return nil, newEnrollHTTPError(resp)
+	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	if err != nil {
 		return nil, err
@@ -452,13 +467,44 @@ func verifyByFingerprint(fingerprint string) *tls.Config {
 // Enroll registers the device: the key is created locally and never leaves
 // the device, the server signs a CSR after checking the one time token.
 func Enroll(server, token, fingerprint string, allowScripts, allowShell bool) error {
-	return enroll(server, token, fingerprint, allowScripts, allowShell, nil)
+	return enroll(server, token, fingerprint, allowScripts, allowShell, nil, nil)
+}
+
+// enrollKeys is the device key with its CSR (and TPM evidence). EnrollBundle
+// makes it once: a retry through another bootstrap slot sends the same CSR
+// and WireGuard key, so the server answers a repeated enrollment whose
+// answer got lost with the same device instead of a second one.
+type enrollKeys struct {
+	keyPEM []byte
+	csr    string
+	ev     *api.TPMEvidence
+	ts     *tpmSigner
+}
+
+func newEnrollKeys(log *slog.Logger) (*enrollKeys, error) {
+	keyPEM, csr, ev, ts, err := newIdentity(log, true)
+	if err != nil {
+		return nil, err
+	}
+	return &enrollKeys{keyPEM: keyPEM, csr: csr, ev: ev, ts: ts}, nil
+}
+
+// bundleHint: a server with the WireGuard hub answers a plain enrollment
+// (no WireGuard key, or from outside the tunnel) with 400 naming
+// wg_public_key; the admin needs the bundle then.
+func bundleHint(err error) error {
+	var he *enrollHTTPError
+	if errors.As(err, &he) && he.code == http.StatusBadRequest && strings.Contains(he.msg, "wg_public_key") {
+		return fmt.Errorf("the server takes agents only through WireGuard: enroll with the enrollment bundle of the console "+
+			"(limdm-agent enroll --bundle FILE, install-agent.sh --bundle FILE or bundle=FILE in enroll.conf): %w", err)
+	}
+	return err
 }
 
 // enroll is Enroll; wgKey, when set, is the device's new WireGuard key
 // (EnrollBundle): its public key goes with the request and the tunnel the
-// server answers with replaces the bootstrap tunnel.
-func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wgKey *wgtypes.Key) error {
+// server answers with replaces the bootstrap tunnel. ik nil makes new keys.
+func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wgKey *wgtypes.Key, ik *enrollKeys) error {
 	server = strings.TrimRight(server, "/")
 	if err := validServerURL(server); err != nil {
 		return err
@@ -468,6 +514,9 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 	}
 	caPEM, err := fetchPinnedCA(server, fingerprint)
 	if err != nil {
+		if wgKey == nil {
+			return bundleHint(err)
+		}
 		return err
 	}
 	tc, err := pinnedTLS(caPEM, "")
@@ -475,9 +524,17 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		return err
 	}
 	log := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	keyPEM, csr, ev, ts, err := newIdentity(log, true)
-	if err != nil {
-		return err
+	if ik == nil {
+		if ik, err = newEnrollKeys(log); err != nil {
+			return err
+		}
+	}
+	keyPEM, csr, ts := ik.keyPEM, ik.csr, ik.ts
+	ev := ik.ev
+	if ev != nil { // a retry starts without the credential of the last try
+		c := *ev
+		c.Activated = nil
+		ev = &c
 	}
 	hostname, _ := os.Hostname()
 	client := newClient(tc)
@@ -499,10 +556,8 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		}()
 	}
 	er, err := postEnroll(client, server, api.EnrollRequest{Token: token, CSR: csr, Hostname: hostname, MachineID: readTrim("/etc/machine-id"), TPM: ev, WGPublicKey: wgPub})
-	var he *enrollHTTPError
-	if wgKey == nil && errors.As(err, &he) && he.code == http.StatusBadRequest && strings.Contains(he.msg, "wg_public_key") {
-		return fmt.Errorf("the server takes agents only through WireGuard: enroll with the enrollment bundle of the console "+
-			"(limdm-agent enroll --bundle FILE, install-agent.sh --bundle FILE or bundle=FILE in enroll.conf): %w", err)
+	if wgKey == nil {
+		err = bundleHint(err)
 	}
 	if err != nil {
 		return err
@@ -534,13 +589,18 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 			return fmt.Errorf("enroll failed: %w", err)
 		}
 	}
-	if err := os.MkdirAll(configDir, 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(identityFile), 0o700); err != nil {
 		return err
 	}
 	if _, err := writeIfChanged(caFile, string(caPEM), 0o644); err != nil {
 		return err
 	}
-	if _, err := writeIfChanged(identityFile, string(keyPEM)+er.Cert, 0o600); err != nil {
+	// device.pem and wg.key replace the old ones only after agent.json: a
+	// crash in between leaves them as .new, which the agent takes up when
+	// they belong to agent.json (takeUpIdentity, loadWGKey). So a new
+	// certificate never runs with the old device ID or tunnel.
+	idPending := identityFile + ".new"
+	if _, err := writeIfChanged(idPending, string(keyPEM)+er.Cert, 0o600); err != nil {
 		return err
 	}
 	c := Config{Server: server, DeviceID: er.DeviceID, AllowScripts: allowScripts, AllowRemoteShell: allowShell}
@@ -553,9 +613,10 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 	if _, err = writeIfChanged(configFile, string(cfg)+"\n", 0o600); err != nil {
 		return err
 	}
+	if err := os.Rename(idPending, identityFile); err != nil {
+		return err
+	}
 	if wgKey != nil {
-		// the key after agent.json: a crash in between leaves wg.key.new,
-		// which loadWGKey takes up by the public key in agent.json
 		keepPending = true
 		if err := os.Rename(wgPending, wgKeyFile); err != nil {
 			return err
@@ -567,6 +628,22 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		}
 	}
 	return forgetServerState()
+}
+
+// takeUpIdentity completes an enrollment that stopped between agent.json
+// and the rename of device.pem.new: the pending certificate belongs to
+// agent.json when it names its device ID. Another one stays where it is,
+// an enrollment may be writing it right now.
+func takeUpIdentity(deviceID string) error {
+	p := identityFile + ".new"
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return nil //nolint:nilerr // nothing pending
+	}
+	if c := pemLeaf(b); c != nil && deviceID != "" && c.Subject.CommonName == deviceID {
+		return os.Rename(p, identityFile)
+	}
+	return nil
 }
 
 // postEnroll sends one enrollment request.
@@ -586,8 +663,7 @@ func postEnroll(c *http.Client, server string, er api.EnrollRequest) (api.Enroll
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return out, &enrollHTTPError{code: resp.StatusCode, status: resp.Status, msg: strings.TrimSpace(string(msg))}
+		return out, newEnrollHTTPError(resp)
 	}
 	err = json.NewDecoder(resp.Body).Decode(&out)
 	return out, err
@@ -654,10 +730,13 @@ func New(log *slog.Logger) (*Agent, error) {
 	}
 	tunnelDirect.Store(cfg.WG != nil)
 	a := &Agent{cfg: *cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1),
-		pollNow: make(chan struct{}, 1)}
+		pollNow: make(chan struct{}, 1), wgPrev: cfg.WGPrev}
 	a.state = loadState(log, stateFile, stateBackup)
 	if cfgErr != nil {
 		a.event("agent configuration unusable, running from its backup: %v", cfgErr)
+	}
+	if err := takeUpIdentity(cfg.DeviceID); err != nil {
+		log.Error("device certificate of the last enrollment", "err", err)
 	}
 	if restored, err := syncIdentityBackup(identityFile, identityBackup); restored { // boot_snapshot.go
 		a.event("device certificate restored from %s: /etc/limdm was rolled back (snapshot)", identityBackup)
@@ -1494,11 +1573,7 @@ func (a *Agent) pollLoop(ctx context.Context) {
 			wait = retiredProbe // Run probes the server for a retired device
 			continue
 		}
-		a.ensureTunnel()
-		var resp api.PollResponse
-		pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
-		err := a.post(pctx, "/api/v1/poll", struct{}{}, &resp)
-		cancel()
+		resp, err := a.pollOnce(ctx)
 		if err != nil {
 			failures++
 			if failures == 3 {
@@ -1506,7 +1581,6 @@ func (a *Agent) pollLoop(ctx context.Context) {
 			}
 		} else {
 			failures = 0
-			a.setTunnel(resp.WG)
 		}
 		if err == nil && resp.Pending {
 			fastUntil = time.Now().Add(fastPollFor)
@@ -1521,6 +1595,20 @@ func (a *Agent) pollLoop(ctx context.Context) {
 		}
 		wait = a.busy.wait(w)
 	}
+}
+
+// pollOnce is one poll: through the tunnel, built first when it is down,
+// and a tunnel in the answer replaces it (setTunnel).
+func (a *Agent) pollOnce(ctx context.Context) (api.PollResponse, error) {
+	a.ensureTunnel()
+	var resp api.PollResponse
+	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	err := a.post(pctx, "/api/v1/poll", struct{}{}, &resp)
+	if err == nil {
+		a.setTunnel(resp.WG)
+	}
+	return resp, err
 }
 
 // pollWait is pollEvery, doubling per failure (three times, at most five minutes), plus
@@ -1735,6 +1823,9 @@ func EnrollFromConfig(path string) error {
 	// bundle=FILE: enroll through its WireGuard bootstrap tunnel; the bundle
 	// holds the token and the bootstrap keys and goes with this file
 	if b := kv["bundle"]; b != "" {
+		if b == "-" { // no standard input here: the service enrolls with this file
+			return fmt.Errorf("%s: bundle=- is not possible, name the bundle file", path)
+		}
 		if err := EnrollBundle(b, nil, scripts, shell, false); err != nil {
 			return err
 		}

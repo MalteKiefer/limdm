@@ -24,18 +24,40 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	var calls []string
 	var cfgs []wgtypes.Config
 	oldIP, oldConf, oldDev, oldLink, oldKey, oldHS := wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake
+	oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry := wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry
 	t.Cleanup(func() {
 		wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake = oldIP, oldConf, oldDev, oldLink, oldKey, oldHS
+		wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry = oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry
 	})
 	wgHandshake = func(api.WGTunnel) bool { return true }
-	wgKeyFile = filepath.Join(t.TempDir(), "wg.key")
+	dir := t.TempDir()
+	wgKeyFile, configFile = filepath.Join(dir, "wg.key"), filepath.Join(dir, "agent.json")
+	wgUpAt, wgSeen, wgEPTry = time.Time{}, time.Time{}, 0
+	wgNft = func(string) error { return nil }
+	wgNftHas = func() bool { return true }
 	wgIP = func(args ...string) error {
 		c := strings.Join(args, " ")
 		calls = append(calls, c)
-		return ipErr[c]
+		switch err := ipErr[c]; {
+		case err != nil:
+			return err
+		case c == "link add dev limdm0 type wireguard":
+			*dev = &wgtypes.Device{}
+		case c == "link del dev limdm0":
+			*dev = nil
+		}
+		return nil
 	}
 	wgConfigure = func(name string, c wgtypes.Config) error {
 		cfgs = append(cfgs, c)
+		if *dev != nil { // the link as the kernel shows it, without a handshake yet
+			d := &wgtypes.Device{PrivateKey: *c.PrivateKey, PublicKey: c.PrivateKey.PublicKey()}
+			for _, p := range c.Peers {
+				d.Peers = append(d.Peers, wgtypes.Peer{PublicKey: p.PublicKey, Endpoint: p.Endpoint, AllowedIPs: p.AllowedIPs,
+					PersistentKeepaliveInterval: *p.PersistentKeepaliveInterval})
+			}
+			*dev = d
+		}
 		return nil
 	}
 	wgDevice = func(string) (*wgtypes.Device, error) {
@@ -63,7 +85,7 @@ func TestTunnelUp(t *testing.T) {
 	if err := tunnelUp(tn, key); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"link del dev limdm0", "link add dev limdm0 type wireguard", "address add 10.88.0.5/32 dev limdm0",
+	want := []string{"route replace unreachable 10.88.0.1 metric 4242", "link add dev limdm0 type wireguard", "address add 10.88.0.5/32 dev limdm0",
 		"link set up dev limdm0", "route replace 10.88.0.1/32 dev limdm0"}
 	if !slices.Equal(*calls, want) {
 		t.Fatalf("ip calls %q, want %q", *calls, want)
@@ -103,7 +125,8 @@ func TestEnsureTunnel(t *testing.T) {
 	// running as stored: nothing to do
 	pub, _ := wgtypes.ParseKey(tn.ServerPublicKey)
 	dev = &wgtypes.Device{PrivateKey: key, Peers: []wgtypes.Peer{{PublicKey: pub, Endpoint: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 51820},
-		LastHandshakeTime: time.Now()}}}
+		LastHandshakeTime: time.Now(), AllowedIPs: []net.IPNet{{IP: net.IPv4(10, 88, 0, 1).To4(), Mask: net.CIDRMask(32, 32)}},
+		PersistentKeepaliveInterval: 25 * time.Second}}}
 	n := len(*calls)
 	a.ensureTunnel()
 	if len(*calls) != n {
@@ -148,15 +171,17 @@ func TestEnrollBundleFailureRemovesTunnel(t *testing.T) {
 	var dev *wgtypes.Device
 	calls, cfgs := fakeWG(t, &dev, false, nil)
 	tn, boot := testTunnel(t)
-	b := `{"server":"https://127.0.0.1:1","fingerprint":"ab","token":"t","slots":[{"address":"10.88.255.2/32","private_key":"` + boot.String() + `"}],"bootstrap":{"server_public_key":"` +
-		tn.ServerPublicKey + `","endpoint":"192.0.2.1:51820","server_address":"127.0.0.1","allowed_ips":["127.0.0.1/32"],"keepalive":25}}`
+	b := `{"server":"https://10.88.0.1:1","fingerprint":"ab","token":"t","slots":[{"address":"10.88.255.2/32","private_key":"` + boot.String() + `"}],"bootstrap":{"server_public_key":"` +
+		tn.ServerPublicKey + `","endpoint":"192.0.2.1:51820","server_address":"10.88.0.1","allowed_ips":["10.88.0.1/32"],"keepalive":25}}`
+	loopbackTunnel(t)
 	if err := EnrollBundle("-", strings.NewReader(b), false, false, false); err == nil {
 		t.Fatal("enrolled against nothing")
 	}
 	if len(*cfgs) != 1 || *(*cfgs)[0].PrivateKey != boot {
 		t.Fatal("bootstrap key not configured")
 	}
-	if got := *calls; got[len(got)-1] != "link del dev limdm0" || !slices.Contains(got, "address add 10.88.255.2/32 dev limdm0") {
+	if got := *calls; !slices.Contains(got, "link del dev limdm0") || got[len(got)-1] != "route del unreachable 10.88.0.1 metric 4242" ||
+		!slices.Contains(got, "address add 10.88.255.2/32 dev limdm0") {
 		t.Fatalf("calls %q", got)
 	}
 	if _, err := os.Stat(wgKeyFile); !errors.Is(err, os.ErrNotExist) {

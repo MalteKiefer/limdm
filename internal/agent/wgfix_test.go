@@ -20,6 +20,7 @@ import (
 	neturl "net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -42,7 +43,7 @@ func enrollServer(t *testing.T, status int, body string, enrolls *atomic.Int32) 
 	caCert, _ := x509.ParseCertificate(caDER)
 	leafKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	leafTmpl := &x509.Certificate{SerialNumber: big.NewInt(2), NotBefore: time.Now().Add(-time.Hour), NotAfter: time.Now().Add(time.Hour),
-		IPAddresses: []net.IP{net.ParseIP("127.0.0.1")}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
+		IPAddresses: []net.IP{net.ParseIP("127.0.0.1"), net.ParseIP("10.88.0.1")}, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth}, KeyUsage: x509.KeyUsageDigitalSignature}
 	leafDER, _ := x509.CreateCertificate(rand.Reader, leafTmpl, caCert, &leafKey.PublicKey, caKey)
 	caPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: caDER})
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +52,9 @@ func enrollServer(t *testing.T, status int, body string, enrolls *atomic.Int32) 
 			return
 		}
 		enrolls.Add(1)
+		if status == http.StatusForbidden { // the test server refuses like the slot check
+			w.Header().Set(slotHeader, "refused")
+		}
 		http.Error(w, body, status)
 	}))
 	srv.TLS = &tls.Config{MinVersion: tls.VersionTLS13, Certificates: []tls.Certificate{{Certificate: [][]byte{leafDER, caDER}, PrivateKey: leafKey}}}
@@ -60,11 +64,14 @@ func enrollServer(t *testing.T, status int, body string, enrolls *atomic.Int32) 
 	return srv.URL, hex.EncodeToString(sum[:])
 }
 
+// testBundle: the server address 10.88.0.1 reaches the test server on
+// loopback (loopbackTunnel).
 func testBundle(t *testing.T, server, fp string, slots int) api.EnrollBundle {
 	t.Helper()
+	loopbackTunnel(t)
 	srv, _ := wgtypes.GeneratePrivateKey()
-	b := api.EnrollBundle{Server: server, Fingerprint: fp, Token: "tok", Bootstrap: api.WGTunnel{ServerPublicKey: srv.PublicKey().String(),
-		Endpoint: "192.0.2.1:51820", ServerAddress: "127.0.0.1", AllowedIPs: []string{"127.0.0.1/32"}, Keepalive: 25}}
+	b := api.EnrollBundle{Server: strings.Replace(server, "127.0.0.1", "10.88.0.1", 1), Fingerprint: fp, Token: "tok", Bootstrap: api.WGTunnel{ServerPublicKey: srv.PublicKey().String(),
+		Endpoint: "192.0.2.1:51820", ServerAddress: "10.88.0.1", AllowedIPs: []string{"10.88.0.1/32"}, Keepalive: 25}}
 	for i := range slots {
 		k, _ := wgtypes.GeneratePrivateKey()
 		b.Slots = append(b.Slots, api.BootstrapSlot{Address: "10.88.255." + string(rune('0'+i%10)) + "/32", PrivateKey: k.String()})
@@ -117,7 +124,8 @@ func TestTunnelCurrentEndpointAndHandshake(t *testing.T) {
 	old := wgUpAt
 	t.Cleanup(func() { wgUpAt = old })
 	wgUpAt = time.Time{}
-	peer := wgtypes.Peer{PublicKey: pub, Endpoint: &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 51820}, LastHandshakeTime: time.Now()}
+	peer := wgtypes.Peer{PublicKey: pub, Endpoint: &net.UDPAddr{IP: net.ParseIP("192.0.2.1"), Port: 51820}, LastHandshakeTime: time.Now(),
+		AllowedIPs: []net.IPNet{{IP: net.ParseIP("10.88.0.1").To4(), Mask: net.CIDRMask(32, 32)}}, PersistentKeepaliveInterval: 25 * time.Second}
 	dev = &wgtypes.Device{PrivateKey: key, Peers: []wgtypes.Peer{peer}}
 	if !tunnelCurrent(tn, key) {
 		t.Fatal("current tunnel rebuilt")
@@ -178,13 +186,16 @@ func TestRouteDev(t *testing.T) {
 	}
 }
 
-// W3: a tunnel from the server lands in agent.json beside the other keys;
-// one that leaves the server URL or carries more than the server is refused.
+// W3: a tunnel from the server lands in agent.json beside the other keys,
+// with the current one as wg_prev, and is applied at once; one that leaves
+// the server URL, moves the address or carries more than the server is
+// refused with an event each.
 func TestSetTunnel(t *testing.T) {
 	var dev *wgtypes.Device
 	calls, _ := fakeWG(t, &dev, true, nil)
 	tn, key := testTunnel(t)
 	_ = os.WriteFile(wgKeyFile, []byte(key.String()+"\n"), 0o600)
+	_ = os.WriteFile(configFile, []byte(`{"server":"https://10.88.0.1:8444","device_id":"d1","future":1}`), 0o600)
 	a := &Agent{cfg: Config{Server: "https://10.88.0.1:8444", WG: &tn, WGPublicKey: key.PublicKey().String()},
 		log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	same := tn
@@ -194,37 +205,44 @@ func TestSetTunnel(t *testing.T) {
 	if len(*calls) != 0 || len(a.pendingEvents()) != 0 {
 		t.Fatalf("calls %q events %q", *calls, a.pendingEvents())
 	}
-	for _, mod := range []func(*api.WGTunnel){
-		func(x *api.WGTunnel) { x.ServerAddress, x.AllowedIPs = "10.89.0.1", []string{"10.89.0.1/32"} },
-		func(x *api.WGTunnel) { x.AllowedIPs = []string{"0.0.0.0/0"} },
+	for name, mod := range map[string]func(*api.WGTunnel){
+		"server address": func(x *api.WGTunnel) { x.ServerAddress, x.AllowedIPs = "10.89.0.1", []string{"10.89.0.1/32"} },
+		"default route":  func(x *api.WGTunnel) { x.AllowedIPs = []string{"0.0.0.0/0"} },
+		"address moved":  func(x *api.WGTunnel) { x.Address = "10.88.0.6/32" },
+		"keepalive":      func(x *api.WGTunnel) { x.Keepalive = 70000 },
 	} {
 		bad := tn
 		mod(&bad)
+		n := len(a.pendingEvents())
 		a.setTunnel(&bad)
-		if a.tunnel() != &tn || len(*calls) != 0 || !strings.Contains(strings.Join(a.pendingEvents(), "\n"), "refused") {
-			t.Fatalf("bad tunnel taken: %+v", a.tunnel())
+		ev := a.pendingEvents()
+		if a.tunnel() != &tn || len(*calls) != 0 || len(ev) != n+1 || !strings.Contains(ev[n], "refused") {
+			t.Fatalf("%s: tunnel %+v, calls %q, events %q", name, a.tunnel(), *calls, ev)
 		}
 	}
+	if b, _ := os.ReadFile(configFile); strings.Contains(string(b), `"wg"`) {
+		t.Fatalf("refused tunnel stored: %s", b)
+	}
 
-	path := filepath.Join(t.TempDir(), "agent.json")
-	_ = os.WriteFile(path, []byte(`{"server":"https://10.88.0.1:8444","device_id":"d1","future":1,"wg":{"address":"10.88.0.5/32"}}`), 0o600)
 	moved := tn
 	moved.Endpoint = "198.51.100.7:51820"
-	if err := storeTunnel(path, moved); err != nil {
-		t.Fatal(err)
-	}
+	a.setTunnel(&moved)
 	var c struct {
 		Config
 		Future int `json:"future"`
 	}
-	b, _ := os.ReadFile(path)
-	if json.Unmarshal(b, &c) != nil || c.DeviceID != "d1" || c.Future != 1 || c.WG == nil || c.WG.Endpoint != moved.Endpoint {
+	b, _ := os.ReadFile(configFile)
+	if json.Unmarshal(b, &c) != nil || c.DeviceID != "d1" || c.Future != 1 || c.WG == nil || c.WG.Endpoint != moved.Endpoint ||
+		c.WGPrev == nil || c.WGPrev.Endpoint != tn.Endpoint {
 		t.Fatalf("agent.json %s", b)
+	}
+	if a.tunnel().Endpoint != moved.Endpoint || a.wgPrev == nil || !slices.Contains(*calls, "link add dev limdm0 type wireguard") {
+		t.Fatalf("not applied: calls %q", *calls)
 	}
 }
 
-// W4: random slots, the next after a missing handshake or a refusal, at
-// most maxSlotTries; the bootstrap link goes when none works.
+// W4: random slots, the next after a missing handshake or a refusal, all
+// of them; the bootstrap link goes when none works.
 func TestEnrollBundleSlots(t *testing.T) {
 	var dev *wgtypes.Device
 	calls, cfgs := fakeWG(t, &dev, false, nil)
@@ -240,17 +258,17 @@ func TestEnrollBundleSlots(t *testing.T) {
 	for _, c := range *cfgs {
 		used[*c.PrivateKey] = true
 	}
-	if len(used) != 3 || (*calls)[len(*calls)-1] != "link del dev limdm0" {
+	if len(used) != 3 || (*calls)[len(*calls)-1] != "route del unreachable 10.88.0.1 metric 4242" {
 		t.Fatalf("slots %d, calls %q", len(used), *calls)
 	}
 
-	// no handshake anywhere: stops after maxSlotTries with a clear text
+	// no handshake anywhere: every slot, then a clear text
 	wgHandshake = func(api.WGTunnel) bool { return false }
 	*cfgs, enrolls = nil, atomic.Int32{}
-	b = testBundle(t, url, fp, maxSlotTries+5)
+	b = testBundle(t, url, fp, 15)
 	raw, _ = json.Marshal(b)
 	err = EnrollBundle("-", strings.NewReader(string(raw)), false, false, false)
-	if err == nil || !strings.Contains(err.Error(), "no bootstrap slot") || len(*cfgs) != maxSlotTries || enrolls.Load() != 0 {
+	if err == nil || !strings.Contains(err.Error(), "no bootstrap slot") || len(*cfgs) != 15 || enrolls.Load() != 0 {
 		t.Fatalf("err %v, configs %d", err, len(*cfgs))
 	}
 
@@ -264,7 +282,7 @@ func TestEnrollBundleSlots(t *testing.T) {
 	}
 
 	// the server URL must be the tunnel's server address
-	b = testBundle(t, "https://10.88.0.1:8444", fp, 1)
+	b = testBundle(t, "https://10.88.0.2:8444", fp, 1)
 	raw, _ = json.Marshal(b)
 	*cfgs = nil
 	if err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false); err == nil || len(*cfgs) != 0 {
@@ -309,7 +327,7 @@ func TestEnrollWithoutBundleHint(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "--bundle") || enrolls.Load() != 1 {
 		t.Fatalf("%v", err)
 	}
-	if slotRefused(err) || !slotRefused(&enrollHTTPError{code: http.StatusConflict}) {
+	if slotRefused(err) || slotRefused(&enrollHTTPError{code: http.StatusConflict}) || !slotRefused(&enrollHTTPError{code: http.StatusForbidden, slot: true}) {
 		t.Fatal("slot refusal")
 	}
 }

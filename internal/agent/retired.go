@@ -93,7 +93,10 @@ func CheckReenroll(force bool) error {
 		_ = TamperReportWait("enrolled again with --force-reenroll, without release from the console", reportWait)
 	default:
 		_ = TamperReport("new enrollment attempted without release from the console")
-		return errors.New("refused: this device is enrolled; ask IT to allow the uninstall for this device in the console, or pass --force-reenroll (reported to IT)")
+		// the WireGuard rollout: the release must reach the device while
+		// it still checks in (before the hub takes the agent port)
+		return errors.New("refused: this device is enrolled; ask IT to allow the uninstall (release for re-enrollment) for this device in the console " +
+			"and let it check in once, or pass --force-reenroll (reported to IT)")
 	}
 	return nil
 }
