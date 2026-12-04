@@ -158,6 +158,16 @@ func newTPMKey() ([]byte, *tpmSigner, error) {
 	if _, err := rand.Read(unique); err != nil {
 		return nil, nil, err
 	}
+	s, err := tpmSignerFor(unique)
+	if err != nil {
+		return nil, nil, err
+	}
+	return pem.EncodeToMemory(&pem.Block{Type: tpmKeyBlock, Bytes: unique}), s, nil
+}
+
+// tpmSignerFor is the signer of the TPM key derived from unique (the key
+// is a primary key: the same unique gives the same key again).
+func tpmSignerFor(unique []byte) (*tpmSigner, error) {
 	s := &tpmSigner{unique: unique}
 	err := withTPM(unique, false, func(_ transport.TPM, key, _ primary) error {
 		pub, err := tpm2.Unmarshal[tpm2.TPMTPublic](key.public)
@@ -175,9 +185,9 @@ func newTPMKey() ([]byte, *tpmSigner, error) {
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return pem.EncodeToMemory(&pem.Block{Type: tpmKeyBlock, Bytes: unique}), s, nil
+	return s, nil
 }
 
 // tpmEvidence certifies the mTLS key with the AK; withEK adds the EK

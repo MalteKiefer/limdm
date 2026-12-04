@@ -83,6 +83,11 @@ type Config struct {
 	// WGPrev is the last tunnel that had a handshake while WG, sent by the
 	// server, has had none yet: the agent falls back to it (ensureTunnel).
 	WGPrev *api.WGTunnel `json:"wg_prev,omitempty"`
+	// WGRefused is a tunnel from the server that got no handshake (at
+	// WGRefusedAt): kept across restarts, so a wrong push is not applied
+	// again with every start (setTunnel).
+	WGRefused   *api.WGTunnel `json:"wg_refused,omitempty"`
+	WGRefusedAt time.Time     `json:"wg_refused_at,omitzero"`
 }
 
 // State survives restarts. Declarations are kept so enforcement continues offline.
@@ -160,6 +165,11 @@ type Agent struct {
 	// first handshake, and a tunnel from the server that never got one
 	wgPrev, wgRefused *api.WGTunnel
 	wgRefusedAt       time.Time
+	// egressDirty: the tunnel endpoints changed, outbound deny needs them
+	// (syncTunnelEgress); wgNftTried: when installing nftables for the
+	// tunnel filter was tried last (main loop only)
+	egressDirty atomic.Bool
+	wgNftTried  time.Time
 
 	pol        api.Policy
 	polView    atomic.Pointer[api.Policy] // copy of pol for other goroutines
@@ -538,10 +548,11 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 	}
 	hostname, _ := os.Hostname()
 	client := newClient(tc)
-	wgPub, wgPending, keepPending := "", wgKeyFile+".new", false
+	wgPub, wgPending := "", wgKeyFile+".new"
 	if wgKey != nil {
 		// stored before the request; it replaces the key of an earlier
-		// tunnel only when this enrollment succeeds
+		// tunnel only when this enrollment succeeds. A failed try leaves it
+		// for the next one (bundleKeys), which the server then recognises.
 		wgPub = wgKey.PublicKey().String()
 		if err := os.MkdirAll(filepath.Dir(wgPending), 0o700); err != nil {
 			return err
@@ -549,11 +560,6 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		if _, err := writeIfChanged(wgPending, wgKey.String()+"\n", 0o600); err != nil {
 			return err
 		}
-		defer func() {
-			if !keepPending {
-				_ = os.Remove(wgPending)
-			}
-		}()
 	}
 	er, err := postEnroll(client, server, api.EnrollRequest{Token: token, CSR: csr, Hostname: hostname, MachineID: readTrim("/etc/machine-id"), TPM: ev, WGPublicKey: wgPub})
 	if wgKey == nil {
@@ -613,13 +619,17 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 	if _, err = writeIfChanged(configFile, string(cfg)+"\n", 0o600); err != nil {
 		return err
 	}
+	// enrolled from here on: the server has the device, the token is used.
+	// What fails now is a warning; the agent completes it on start
+	// (takeUpIdentity, loadWGKey, New forgets the old state by its
+	// enrollment), a failure would only take the tunnel down and refuse
+	// the retry.
 	if err := os.Rename(idPending, identityFile); err != nil {
-		return err
+		log.Warn("device certificate stays in "+idPending+", the agent takes it up on start", "err", err)
 	}
 	if wgKey != nil {
-		keepPending = true
 		if err := os.Rename(wgPending, wgKeyFile); err != nil {
-			return err
+			log.Warn("WireGuard key stays in "+wgPending+", the agent takes it up on start", "err", err)
 		}
 		// the bootstrap tunnel gives way to the device's own; should this
 		// fail, the agent sets it up on start (ensureTunnel)
@@ -627,7 +637,10 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 			log.Warn("WireGuard tunnel", "err", err)
 		}
 	}
-	return forgetServerState()
+	if err := forgetServerState(); err != nil {
+		log.Warn("state of the previous enrollment", "err", err)
+	}
+	return nil
 }
 
 // takeUpIdentity completes an enrollment that stopped between agent.json
@@ -644,6 +657,19 @@ func takeUpIdentity(deviceID string) error {
 		return os.Rename(p, identityFile)
 	}
 	return nil
+}
+
+// TakeUpIdentity is takeUpIdentity for the device ID of agent.json, for
+// "run" before it asks Enrolled(): a first enrollment from enroll.conf that
+// stopped before device.pem was renamed is complete, not a reason to enroll
+// again (CheckReenroll would refuse that). It reports whether it took one up.
+func TakeUpIdentity() bool {
+	var c Config
+	b, err := os.ReadFile(configFile)
+	if Enrolled() || err != nil || json.Unmarshal(b, &c) != nil {
+		return false
+	}
+	return takeUpIdentity(c.DeviceID) == nil && Enrolled()
 }
 
 // postEnroll sends one enrollment request.
@@ -730,7 +756,7 @@ func New(log *slog.Logger) (*Agent, error) {
 	}
 	tunnelDirect.Store(cfg.WG != nil)
 	a := &Agent{cfg: *cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1),
-		pollNow: make(chan struct{}, 1), wgPrev: cfg.WGPrev}
+		pollNow: make(chan struct{}, 1), wgPrev: cfg.WGPrev, wgRefused: cfg.WGRefused, wgRefusedAt: cfg.WGRefusedAt}
 	a.state = loadState(log, stateFile, stateBackup)
 	if cfgErr != nil {
 		a.event("agent configuration unusable, running from its backup: %v", cfgErr)
@@ -1087,12 +1113,14 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 // instead of after minutes of package and inventory queries.
 func (a *Agent) cycle(ctx context.Context, quick bool) {
 	defer a.trackCycle()()
-	a.ensureTunnel() // the agent's only way to the server, when it has one
+	a.ensureTunnel()     // the agent's only way to the server, when it has one
+	a.syncTunnelEgress() // a new tunnel endpoint needs its outbound rule now
 	if a.maintaining.Load() && a.lastStatus != nil {
 		quick = true
 	}
 	quick = quick && a.quickAllowed()
 	if !quick {
+		a.ensureNft()
 		a.syncNow = false // this cycle converges; the check in below may ask again
 		// after the check in and its commands, also when the server is
 		// unreachable: updates install offline too
@@ -1798,8 +1826,9 @@ func Enrolled() bool {
 
 // EnrollFromConfig enrolls with a key = value file (server, fingerprint, token,
 // allow_scripts, allow_remote_shell) and removes it afterwards: the token must
-// not stay on disk.
-func EnrollFromConfig(path string) error {
+// not stay on disk. An enrolled device needs the release or force
+// (CheckReenroll, checkBundleReenroll for bundle=).
+func EnrollFromConfig(path string, force bool) error {
 	if err := secureEnrollFile(path, enrollOwner); err != nil {
 		return err
 	}
@@ -1826,7 +1855,7 @@ func EnrollFromConfig(path string) error {
 		if b == "-" { // no standard input here: the service enrolls with this file
 			return fmt.Errorf("%s: bundle=- is not possible, name the bundle file", path)
 		}
-		if err := EnrollBundle(b, nil, scripts, shell, false); err != nil {
+		if err := EnrollBundle(b, nil, scripts, shell, false, force); err != nil {
 			return err
 		}
 		return os.Remove(path)
@@ -1835,6 +1864,9 @@ func EnrollFromConfig(path string) error {
 		if kv[k] == "" {
 			return fmt.Errorf("%s: %s is missing", path, k)
 		}
+	}
+	if err := CheckReenroll(force); err != nil {
+		return err
 	}
 	if err := Enroll(kv["server"], kv["token"], kv["fingerprint"], scripts, shell); err != nil {
 		return err

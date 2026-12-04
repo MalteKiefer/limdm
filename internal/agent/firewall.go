@@ -118,13 +118,25 @@ func (a *Agent) serverEgress() ([]fwRule, error) {
 	for _, ip := range ips {
 		out = append(out, fwRule{Out: true, To: ip, Port: port + "/tcp"})
 	}
-	// the server URL lies inside the management tunnel: its UDP endpoint too
-	if t := a.tunnel(); t != nil {
-		host, wport, err := net.SplitHostPort(t.Endpoint)
-		if err != nil {
-			return nil, fmt.Errorf("outbound deny needs the tunnel endpoint: %w", err)
+	// the server URL lies inside the management tunnel: its UDP endpoint
+	// too, and that of the tunnel it falls back to while a new one from the
+	// server waits for its first handshake (setTunnel); that one is best
+	// effort, the current one is needed
+	wgMu.Lock()
+	tunnels := []*api.WGTunnel{a.tunnel(), a.wgPrev}
+	wgMu.Unlock()
+	for i, t := range tunnels {
+		if t == nil {
+			continue
 		}
-		if ips, err = net.DefaultResolver.LookupHost(ctx, host); err != nil {
+		host, wport, err := net.SplitHostPort(t.Endpoint)
+		if err == nil {
+			ips, err = net.DefaultResolver.LookupHost(ctx, host)
+		}
+		if err != nil {
+			if i > 0 {
+				continue
+			}
 			return nil, fmt.Errorf("outbound deny needs the tunnel endpoint: %w", err)
 		}
 		for _, ip := range ips {

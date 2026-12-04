@@ -1,9 +1,13 @@
 package agent
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
+	"strings"
 	"time"
 )
 
@@ -93,10 +97,35 @@ func CheckReenroll(force bool) error {
 		_ = TamperReportWait("enrolled again with --force-reenroll, without release from the console", reportWait)
 	default:
 		_ = TamperReport("new enrollment attempted without release from the console")
-		// the WireGuard rollout: the release must reach the device while
-		// it still checks in (before the hub takes the agent port)
 		return errors.New("refused: this device is enrolled; ask IT to allow the uninstall (release for re-enrollment) for this device in the console " +
 			"and let it check in once, or pass --force-reenroll (reported to IT)")
 	}
 	return nil
+}
+
+// checkBundleReenroll is CheckReenroll for a bundle enrollment with the CA
+// fingerprint fp. The WireGuard rollout: a device enrolled with the same
+// server (its pinned ca.crt has the bundle's fingerprint) that has no
+// tunnel yet can no longer check in once the hub takes the agent port, so
+// no console release would reach it. Such a device enrolls through the
+// bundle without the release: it stays with the same server. A device
+// with a tunnel, or of another server, needs the release as before.
+func checkBundleReenroll(fp string, force bool) error {
+	if enrolledDevice() && !retiredRelease() && sameServerWithoutTunnel(fp) {
+		return nil
+	}
+	return CheckReenroll(force)
+}
+
+// sameServerWithoutTunnel: ca.crt has the fingerprint fp and agent.json
+// names no tunnel.
+func sameServerWithoutTunnel(fp string) bool {
+	blk, _ := pem.Decode([]byte(readFile(caFile)))
+	b, err := os.ReadFile(configFile)
+	var c Config
+	if blk == nil || err != nil || json.Unmarshal(b, &c) != nil || c.WG != nil {
+		return false
+	}
+	sum := sha256.Sum256(blk.Bytes)
+	return hex.EncodeToString(sum[:]) == strings.ToLower(strings.ReplaceAll(fp, ":", ""))
 }

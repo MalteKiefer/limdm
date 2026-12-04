@@ -2,11 +2,14 @@ package agent
 
 import (
 	"context"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	mrand "math/rand/v2"
 	"net"
 	"net/http"
@@ -66,14 +69,18 @@ const wgRetryRefused = time.Hour
 // wgFilterTable keeps limdm0 one way: the device talks to the server, the
 // server host (and anything running there) cannot open connections to the
 // device. LiMDM's own table, independent of the firewall declarations and
-// of other tables (a drop here is final, whatever they accept).
+// of other tables (a drop here is final, whatever they accept). The chain
+// hooks prerouting before DNAT (-100), not input: a port a container or VM
+// publishes on the device (Docker, libvirt) is forwarded, never delivered
+// to input, and must not be reachable from the tunnel either.
 const wgFilterTable = "inet limdm_tunnel"
 
-var wgFilterRules = "table " + wgFilterTable + " {\n\tchain input {\n\t\ttype filter hook input priority -10; policy accept;\n" +
+var wgFilterRules = "table " + wgFilterTable + " {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority -150; policy accept;\n" +
 	"\t\tiifname \"" + wgIface + "\" ct state established,related accept\n\t\tiifname \"" + wgIface + "\" drop\n\t}\n}\n"
 
 // wgNft loads an nft script; wgNftHas reports whether the filter table is
-// loaded. Tests replace them.
+// loaded as this agent writes it (an older one with only an input chain is
+// replaced). Tests replace them.
 var wgNft = func(script string) error {
 	if !hasCmd("nft") {
 		return errors.New("nft (nftables) is missing")
@@ -86,8 +93,8 @@ var wgNft = func(script string) error {
 }
 
 var wgNftHas = func() bool {
-	_, err := sh("nft", "list", "table", "inet", "limdm_tunnel")
-	return err == nil
+	out, err := sh("nft", "list", "table", "inet", "limdm_tunnel")
+	return err == nil && strings.Contains(out, "hook prerouting")
 }
 
 // wgFilter loads (on) or removes the filter table; "table" first makes
@@ -464,7 +471,7 @@ func removeTunnel() error {
 		_ = wgDropLink("")
 	}
 	var err error
-	if wgNftHas() {
+	if hasCmd("nft") || wgNftHas() { // also an older table, which wgNftHas does not count
 		err = wgFilter(false)
 	}
 	if rerr := os.Remove(wgKeyFile); rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
@@ -552,6 +559,11 @@ func (a *Agent) ensureTunnel() {
 // one dies too, the refused one gets another chance (the hub really moved).
 func (a *Agent) ensureTunnelLocked() {
 	t := a.tunnel()
+	if lan := lanCollision(t.ServerAddress); lan != "" {
+		a.event("%s", fmt.Sprintf("management tunnel: the server address %s lies in the network %s: that address of the local network is "+
+			"reached through %s instead (a gateway or DNS server there stops working); IT should choose a WireGuard pool no device network uses",
+			t.ServerAddress, lan, wgIface))
+	}
 	key, err := loadWGKey(a.cfg.WGPublicKey)
 	if err != nil {
 		a.event("%s", fmt.Sprintf("management tunnel %s not up: %v", wgIface, err))
@@ -562,10 +574,11 @@ func (a *Agent) ensureTunnelLocked() {
 	}
 	if tunnelCurrent(*t, key) {
 		if a.wgPrev != nil && !wgSeen.IsZero() && !wgSeen.Before(wgUpAt) {
-			if err := storeTunnel(configFile, *t, nil); err != nil {
+			if err := storeTunnel(configFile, *t, nil, a.wgRefused, a.wgRefusedAt); err != nil {
 				a.log.Warn("management tunnel", "err", err)
 			} else {
 				a.wgPrev = nil
+				a.egressChanged() // the old endpoint is not needed any more
 				a.log.Info("management tunnel from the server works", "endpoint", t.Endpoint)
 			}
 		}
@@ -601,14 +614,96 @@ func (a *Agent) ensureTunnelLocked() {
 func (a *Agent) useTunnel(t, prev *api.WGTunnel) {
 	a.wg.Store(t)
 	a.wgPrev = prev
-	if err := storeTunnel(configFile, *t, prev); err != nil {
+	a.egressChanged()
+	if err := storeTunnel(configFile, *t, prev, a.wgRefused, a.wgRefusedAt); err != nil {
 		a.event("%s", fmt.Sprintf("management tunnel not stored in agent.json: %v", err))
 	}
 }
 
+// egressChanged: outbound deny lets the device reach only the tunnel
+// endpoints of the last firewall sync (serverEgress: the current tunnel and
+// the one it falls back to). A changed tunnel must not wait for the next
+// full cycle, its first handshake has only wgStale: the main loop, woken
+// now, updates the rules first thing (syncTunnelEgress).
+func (a *Agent) egressChanged() {
+	a.egressDirty.Store(true)
+	select {
+	case a.kick <- struct{}{}:
+	default:
+	}
+}
+
+// syncTunnelEgress brings the outbound rules in line with the tunnel
+// endpoints after egressChanged; main loop only (it owns the policy and
+// the firewall state).
+func (a *Agent) syncTunnelEgress() {
+	if !a.egressDirty.Swap(false) || !a.pol.Firewall.Enforce || !egressDeny(a.pol.Firewall) {
+		return
+	}
+	if err := a.syncFirewallRules(); err != nil {
+		a.log.Warn("outbound rules for the management tunnel", "err", err)
+	}
+}
+
+// lanCollision names the network on another interface that holds the
+// server's tunnel address (interface and prefix), "" for none: the /32 route
+// through limdm0 takes that address away from the local network.
+func lanCollision(server string) string {
+	srv, err := netip.ParseAddr(server)
+	if err != nil {
+		return ""
+	}
+	nets := wgLANNets()
+	names := slices.Sorted(maps.Keys(nets))
+	for _, n := range names {
+		for _, p := range nets[n] {
+			if p.Contains(srv) {
+				return p.String() + " on " + n
+			}
+		}
+	}
+	return ""
+}
+
+// wgLANNets are the networks of the device's other interfaces that are up;
+// tests replace it.
+var wgLANNets = func() map[string][]netip.Prefix {
+	out := map[string][]netip.Prefix{}
+	ifs, _ := net.Interfaces()
+	for _, ifc := range ifs {
+		if ifc.Name == wgIface || ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		as, _ := ifc.Addrs()
+		for _, a := range as {
+			if p, err := netip.ParsePrefix(a.String()); err == nil {
+				out[ifc.Name] = append(out[ifc.Name], p.Masked())
+			}
+		}
+	}
+	return out
+}
+
+// ensureNft installs nftables for the tunnel's inbound filter where it is
+// missing, as the firewall does for its own table; at most hourly, from a
+// full cycle (an install must not hold wgMu). A failed install leaves the
+// event of ensureFilter.
+func (a *Agent) ensureNft() {
+	if a.tunnel() == nil || hasCmd("nft") || time.Since(a.wgNftTried) < time.Hour {
+		return
+	}
+	a.wgNftTried = time.Now()
+	if err := a.host.install("nftables"); err != nil {
+		a.log.Warn("installing nftables for the management tunnel filter", "err", err)
+		return
+	}
+	a.ensureTunnel() // loads the filter now
+}
+
 // ensureFilter loads the inbound filter of limdm0 when it is missing (a
 // flushed ruleset, an nftables restart). Without nft it is an event: the
-// tunnel stays, it is the device's only way to the server.
+// tunnel stays, it is the device's only way to the server; the next full
+// cycle installs nftables (ensureNft).
 func (a *Agent) ensureFilter() {
 	if wgNftHas() {
 		return
@@ -655,7 +750,7 @@ func (a *Agent) setTunnel(t *api.WGTunnel) {
 		prev = cur
 	}
 	if err == nil {
-		err = storeTunnel(configFile, *t, prev)
+		err = storeTunnel(configFile, *t, prev, a.wgRefused, a.wgRefusedAt)
 	}
 	if err != nil {
 		a.event("%s", fmt.Sprintf("management tunnel from the server refused: %v", err))
@@ -663,6 +758,7 @@ func (a *Agent) setTunnel(t *api.WGTunnel) {
 	}
 	a.wg.Store(t)
 	a.wgPrev = prev
+	a.egressChanged()
 	a.log.Info("management tunnel changed by the server", "endpoint", t.Endpoint, "address", t.Address)
 	// built anew even when limdm0 looks current: a new endpoint name or
 	// keepalive is not visible there
@@ -678,9 +774,10 @@ func tunnelEqual(a, b api.WGTunnel) bool {
 		a.ServerAddress == b.ServerAddress && a.Keepalive == b.Keepalive && slices.Equal(a.AllowedIPs, b.AllowedIPs)
 }
 
-// storeTunnel replaces the tunnel and the fallback (wg_prev, nil: none) in
-// agent.json (path) and keeps every other key as it is.
-func storeTunnel(path string, t api.WGTunnel, prev *api.WGTunnel) error {
+// storeTunnel replaces the tunnel, the fallback (wg_prev, nil: none) and the
+// refused tunnel with its time (wg_refused, nil: none) in agent.json (path)
+// and keeps every other key as it is.
+func storeTunnel(path string, t api.WGTunnel, prev, refused *api.WGTunnel, refusedAt time.Time) error {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return err
@@ -693,6 +790,12 @@ func storeTunnel(path string, t api.WGTunnel, prev *api.WGTunnel) error {
 	delete(m, "wg_prev")
 	if prev != nil {
 		m["wg_prev"], _ = json.Marshal(prev)
+	}
+	delete(m, "wg_refused")
+	delete(m, "wg_refused_at")
+	if refused != nil {
+		m["wg_refused"], _ = json.Marshal(refused)
+		m["wg_refused_at"], _ = json.Marshal(refusedAt)
 	}
 	out, _ := json.MarshalIndent(m, "", "  ")
 	_, err = writeIfChanged(path, string(out)+"\n", 0o600)
@@ -768,11 +871,13 @@ func removeOnSignal(t api.WGTunnel) func() {
 // wgHandshakeWait for its first handshake; a slot without one, refused by
 // the server's slot check (X-Limdm-Slot: refused) or lost on the network
 // gives way to the next, with the same device key, CSR and WireGuard key,
-// so the server can repeat an answer that got lost. A failed enrollment
-// takes limdm0 down. The bundle file holds the token and the bootstrap
-// keys: it must be root's like enroll.conf and is deleted after success
-// unless keep.
-func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep bool) error {
+// so the server can repeat an answer that got lost; a request lost on the
+// network is first sent once more through the same slot (a one use token
+// has no other). A failed enrollment takes limdm0 down. The bundle file
+// holds the token and the bootstrap keys: it must be root's like
+// enroll.conf and is deleted after success unless keep. An enrolled device
+// needs the release or force (checkBundleReenroll).
+func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, force bool) error {
 	var b []byte
 	var err error
 	if path == "-" {
@@ -798,6 +903,9 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep bool
 	if err := tunnelServer(bundle.Server, bundle.Bootstrap); err != nil {
 		return fmt.Errorf("enrollment bundle: %w", err)
 	}
+	if err := checkBundleReenroll(bundle.Fingerprint, force); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(filepath.Dir(wgKeyFile), 0o700); err != nil {
 		return err
 	}
@@ -810,15 +918,11 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep bool
 	defer stop()
 	tunnelDirect.Store(true)
 	defer tunnelDirect.Store(false)
-	dev, err := wgtypes.GeneratePrivateKey()
+	dev, ik, err := bundleKeys(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
 	if err != nil {
 		return err
 	}
 	defer clear(dev[:])
-	ik, err := newEnrollKeys(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn})))
-	if err != nil {
-		return err
-	}
 	order := mrand.Perm(len(bundle.Slots)) //nolint:gosec // spreads installers over slots, not a secret
 	for n, i := range order {
 		t := bundle.Bootstrap
@@ -843,6 +947,9 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep bool
 			continue
 		}
 		err = enroll(bundle.Server, bundle.Token, bundle.Fingerprint, allowScripts, allowShell, &dev, ik)
+		if netLost(err) { // the same slot once more: the server repeats a lost answer
+			err = enroll(bundle.Server, bundle.Token, bundle.Fingerprint, allowScripts, allowShell, &dev, ik)
+		}
 		if !slotRefused(err) {
 			break
 		}
@@ -852,6 +959,7 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep bool
 		return err
 	}
 	stop() // limdm0 is the device's own tunnel now: a signal must not take it down
+	_ = os.Remove(pendingKeyFile())
 	if !keep && path != "-" {
 		if err := os.Remove(path); err != nil {
 			return fmt.Errorf("enrolled, but the bundle with its token stays on disk: %w", err)
@@ -872,6 +980,11 @@ func slotRefused(err error) bool {
 	if errors.As(err, &he) {
 		return he.slot
 	}
+	return netLost(err)
+}
+
+// netLost: the request or its answer got lost on the network.
+func netLost(err error) bool {
 	var ne *net.OpError
 	return errors.As(err, &ne) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
 		errors.Is(err, context.DeadlineExceeded) || errors.Is(err, os.ErrDeadlineExceeded)
@@ -893,4 +1006,99 @@ func newEnrollHTTPError(resp *http.Response) *enrollHTTPError {
 
 func (e *enrollHTTPError) Error() string {
 	return fmt.Sprintf("enroll failed: %s: %s", e.status, e.msg)
+}
+
+// pendingMaxAge: the server answers a repeated enrollment with the same
+// WireGuard and CSR key with the same device for 10 minutes (the used
+// bootstrap slot stays reachable that long). Within it a retry (the next
+// slot, the enroll.conf service retrying, a rerun after a lost answer)
+// sends the keys of the last try again; later ones are new, the server
+// would refuse the old WireGuard key as in use.
+const pendingMaxAge = 10 * time.Minute
+
+// pendingKeyFile holds the identity key of the bundle enrollment under way
+// (0600, next to wg.key.new with its WireGuard key); gone once enrolled.
+func pendingKeyFile() string { return filepath.Join(filepath.Dir(wgKeyFile), "device.key.pending") }
+
+// bundleKeys are the WireGuard key and identity key (with CSR) of a bundle
+// enrollment: those of the last try while it is younger than pendingMaxAge,
+// else new ones, stored before the first request.
+func bundleKeys(log *slog.Logger) (wgtypes.Key, *enrollKeys, error) {
+	if k, ik, err := pendingKeys(log); err == nil {
+		return k, ik, nil
+	}
+	k, err := wgtypes.GeneratePrivateKey()
+	if err != nil {
+		return k, nil, err
+	}
+	ik, err := newEnrollKeys(log)
+	if err != nil {
+		return k, nil, err
+	}
+	if _, err := writeIfChanged(pendingKeyFile(), string(ik.keyPEM), 0o600); err != nil {
+		return k, nil, err
+	}
+	_, err = writeIfChanged(wgKeyFile+".new", k.String()+"\n", 0o600)
+	return k, ik, err
+}
+
+// pendingKeys reads the keys of the last try (bundleKeys). A wg.key.new of
+// a completed enrollment (agent.json names it, loadWGKey takes it up) is
+// not one.
+func pendingKeys(log *slog.Logger) (wgtypes.Key, *enrollKeys, error) {
+	for _, p := range []string{wgKeyFile + ".new", pendingKeyFile()} {
+		st, err := os.Stat(p)
+		if err != nil {
+			return wgtypes.Key{}, nil, err
+		}
+		if age := time.Since(st.ModTime()); age < 0 || age > pendingMaxAge {
+			return wgtypes.Key{}, nil, errors.New("pending enrollment keys expired")
+		}
+	}
+	k, err := readKeyFile(wgKeyFile + ".new")
+	if err != nil {
+		return k, nil, err
+	}
+	var c Config
+	if b, err := os.ReadFile(configFile); err == nil && json.Unmarshal(b, &c) == nil && c.WGPublicKey == k.PublicKey().String() {
+		return k, nil, errors.New("wg.key.new belongs to agent.json")
+	}
+	b, err := os.ReadFile(pendingKeyFile())
+	if err != nil {
+		return k, nil, err
+	}
+	ik, err := enrollKeysFrom(b, log)
+	return k, ik, err
+}
+
+// enrollKeysFrom rebuilds the enrollment keys of a stored identity key: a
+// file key or a TPM key (tpmKeyBlock), with a new CSR and TPM evidence for
+// the same public key.
+func enrollKeysFrom(keyPEM []byte, log *slog.Logger) (*enrollKeys, error) {
+	blk, _ := pem.Decode(keyPEM)
+	if blk == nil {
+		return nil, errors.New("pending identity key unreadable")
+	}
+	if blk.Type == tpmKeyBlock {
+		ts, err := tpmSignerFor(blk.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		csr, err := csrFor(ts)
+		if err != nil {
+			return nil, err
+		}
+		ev, err := tpmEvidence(ts, true)
+		if err != nil {
+			log.Warn("TPM key without attestation", "err", err)
+			ev = nil
+		}
+		return &enrollKeys{keyPEM: keyPEM, csr: csr, ev: ev, ts: ts}, nil
+	}
+	key, err := x509.ParseECPrivateKey(blk.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	csr, err := csrFor(key)
+	return &enrollKeys{keyPEM: keyPEM, csr: csr}, err
 }

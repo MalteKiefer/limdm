@@ -53,8 +53,10 @@ if [ -n "$bundle" ]; then
         exit 1
     fi
     [ $((0$mode & 044)) -eq 0 ] || echo "warning: $bundle is readable by others: the agent limits it to root when it enrolls" >&2
-    # an enrolled device enrolls again only with the release from the console
-    [ ! -f /etc/limdm/device.pem ] || echo "note: this device is enrolled: the bundle enrolls it again only when IT released it for re-enrollment in the console and it checked in since" >&2
+    # an enrolled device: the agent decides. A bundle of the same server
+    # enrolls a device without tunnel (the hub rollout) without release,
+    # anything else needs the release from the console
+    [ ! -f /etc/limdm/device.pem ] || echo "note: this device is enrolled: a bundle of the same server enrolls it again when it has no WireGuard tunnel yet, otherwise only when IT released it for re-enrollment in the console and it checked in since" >&2
     command -v ip >/dev/null 2>&1 || { echo "the ip command (iproute2) is missing: install the iproute2 package and run again" >&2; exit 1; }
     [ -d /sys/module/wireguard ] || modprobe wireguard 2>/dev/null || { echo "WireGuard kernel support is missing (modprobe wireguard failed): the agent needs Linux 5.6 or newer, or the wireguard module" >&2; exit 1; }
 fi

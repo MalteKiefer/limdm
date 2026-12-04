@@ -113,8 +113,9 @@ func enrollTemp(t *testing.T) string {
 
 // X19, X23, X24: a bundle enrollment end to end. The first slot is refused
 // by the slot check already at /ca, the second loses its answer on the
-// network, the third enrolls: with the same CSR and WireGuard key as the
-// lost one, so the server can repeat its answer. agent.json, device.pem and
+// network and enrolls on its retry through the same slot (Y3): with the
+// same CSR and WireGuard key as the lost one, so the server can repeat its
+// answer. agent.json, device.pem and
 // wg.key belong together, nothing pending stays, the bundle file is gone
 // and limdm0 runs with the device key.
 func TestEnrollBundleSuccess(t *testing.T) {
@@ -155,7 +156,7 @@ func TestEnrollBundleSuccess(t *testing.T) {
 	path := filepath.Join(dir, "bundle.json")
 	_ = os.WriteFile(path, raw, 0o600)
 
-	if err := EnrollBundle(path, nil, true, false, false); err != nil {
+	if err := EnrollBundle(path, nil, true, false, false, false); err != nil {
 		t.Fatal(err)
 	}
 	if len(reqs) != 2 || reqs[0].CSR != reqs[1].CSR || reqs[0].WGPublicKey == "" || reqs[0].WGPublicKey != reqs[1].WGPublicKey {
@@ -179,7 +180,7 @@ func TestEnrollBundleSuccess(t *testing.T) {
 	if string(must(os.ReadFile(caFile))) != string(ca.pem) || tunnelDirect.Load() {
 		t.Fatal("ca.crt or direct mode")
 	}
-	if last := (*cfgs)[len(*cfgs)-1]; len(*cfgs) != 4 || *last.PrivateKey != key || last.Peers[0].Endpoint.String() != "192.0.2.1:51820" {
+	if last := (*cfgs)[len(*cfgs)-1]; len(*cfgs) != 3 || *last.PrivateKey != key || last.Peers[0].Endpoint.String() != "192.0.2.1:51820" {
 		t.Fatalf("%d configs, the last not the device's", len(*cfgs))
 	}
 	if !slices.Contains(*calls, "address add 10.88.0.7/32 dev limdm0") {
@@ -211,7 +212,7 @@ func TestEnrollSlotRefusalOnlyByHeader(t *testing.T) {
 		})
 		*cfgs = nil
 		raw, _ := json.Marshal(testBundle(t, url, ca.fp, 4))
-		if err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false); err == nil || len(*cfgs) != 1 {
+		if err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false, false); err == nil || len(*cfgs) != 1 {
 			t.Errorf("%s %d: err %v, %d slots", c.path, c.status, err, len(*cfgs))
 		}
 	}
@@ -412,10 +413,10 @@ func TestSetTunnelLockAndBundleStdin(t *testing.T) {
 	enrollOwner = uint32(os.Getuid())
 	conf := filepath.Join(t.TempDir(), "enroll.conf")
 	_ = os.WriteFile(conf, []byte("bundle=-\n"), 0o600)
-	if err := EnrollFromConfig(conf); err == nil || !strings.Contains(err.Error(), "bundle=-") {
+	if err := EnrollFromConfig(conf, false); err == nil || !strings.Contains(err.Error(), "bundle=-") {
 		t.Fatalf("%v", err)
 	}
-	if err := EnrollBundle("-", nil, false, false, false); err == nil {
+	if err := EnrollBundle("-", nil, false, false, false, false); err == nil {
 		t.Fatal("no input accepted")
 	}
 }

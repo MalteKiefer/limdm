@@ -250,7 +250,7 @@ func TestEnrollBundleSlots(t *testing.T) {
 	url, fp := enrollServer(t, http.StatusForbidden, "bootstrap slot in use", &enrolls)
 	b := testBundle(t, url, fp, 3)
 	raw, _ := json.Marshal(b)
-	err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false)
+	err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false, false)
 	if err == nil || enrolls.Load() != 3 || len(*cfgs) != 3 {
 		t.Fatalf("err %v, enrolls %d, configs %d", err, enrolls.Load(), len(*cfgs))
 	}
@@ -267,7 +267,7 @@ func TestEnrollBundleSlots(t *testing.T) {
 	*cfgs, enrolls = nil, atomic.Int32{}
 	b = testBundle(t, url, fp, 15)
 	raw, _ = json.Marshal(b)
-	err = EnrollBundle("-", strings.NewReader(string(raw)), false, false, false)
+	err = EnrollBundle("-", strings.NewReader(string(raw)), false, false, false, false)
 	if err == nil || !strings.Contains(err.Error(), "no bootstrap slot") || len(*cfgs) != 15 || enrolls.Load() != 0 {
 		t.Fatalf("err %v, configs %d", err, len(*cfgs))
 	}
@@ -277,7 +277,7 @@ func TestEnrollBundleSlots(t *testing.T) {
 	*cfgs = nil
 	url2, fp2 := enrollServer(t, http.StatusUnauthorized, "invalid token", &enrolls)
 	raw, _ = json.Marshal(testBundle(t, url2, fp2, 5))
-	if err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false); err == nil || len(*cfgs) != 1 {
+	if err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false, false); err == nil || len(*cfgs) != 1 {
 		t.Fatalf("err %v, configs %d", err, len(*cfgs))
 	}
 
@@ -285,7 +285,7 @@ func TestEnrollBundleSlots(t *testing.T) {
 	b = testBundle(t, "https://10.88.0.2:8444", fp, 1)
 	raw, _ = json.Marshal(b)
 	*cfgs = nil
-	if err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false); err == nil || len(*cfgs) != 0 {
+	if err := EnrollBundle("-", strings.NewReader(string(raw)), false, false, false, false); err == nil || len(*cfgs) != 0 {
 		t.Fatalf("bundle outside its tunnel: %v", err)
 	}
 }
@@ -305,11 +305,11 @@ func TestEnrollBundleFile(t *testing.T) {
 	_ = os.Chmod(path, 0o644)
 
 	enrollOwner = uint32(os.Getuid()) + 1
-	if err := EnrollBundle(path, nil, false, false, false); err == nil || enrolls.Load() != 0 {
+	if err := EnrollBundle(path, nil, false, false, false, false); err == nil || enrolls.Load() != 0 {
 		t.Fatalf("foreign bundle used: %v", err)
 	}
 	enrollOwner = uint32(os.Getuid())
-	if err := EnrollBundle(path, nil, false, false, false); err == nil || enrolls.Load() != 1 {
+	if err := EnrollBundle(path, nil, false, false, false, false); err == nil || enrolls.Load() != 1 {
 		t.Fatalf("err %v enrolls %d", err, enrolls.Load())
 	}
 	if st, err := os.Stat(path); err != nil || st.Mode().Perm() != 0o600 {
@@ -364,7 +364,7 @@ func TestEnrollBundleSymlink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Fatal(err)
 	}
-	if err := EnrollBundle(link, nil, false, false, false); err == nil {
+	if err := EnrollBundle(link, nil, false, false, false, false); err == nil {
 		t.Fatal("symlinked bundle accepted")
 	}
 	if st, _ := os.Stat(target); st.Mode().Perm() != 0o644 {

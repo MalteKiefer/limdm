@@ -460,11 +460,11 @@ func TestEnrollConfigErrors(t *testing.T) {
 	t.Cleanup(func() { enrollOwner = old })
 	enrollOwner = uint32(os.Getuid())
 	os.WriteFile(f, []byte("# c\nserver = \"https://mdm.example.com:8444\"\nfingerprint = 'ab'\n"), 0o600)
-	if err := EnrollFromConfig(f); err == nil || !strings.Contains(err.Error(), "token is missing") {
+	if err := EnrollFromConfig(f, false); err == nil || !strings.Contains(err.Error(), "token is missing") {
 		t.Fatalf("want missing token, got %v", err)
 	}
 	os.WriteFile(f, []byte("garbage\n"), 0o600)
-	if err := EnrollFromConfig(f); err == nil {
+	if err := EnrollFromConfig(f, false); err == nil {
 		t.Fatal("garbage accepted")
 	}
 }

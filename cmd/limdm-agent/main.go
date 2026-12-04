@@ -31,7 +31,8 @@ const usage = `usage:
                                   file is deleted after success unless --keep-bundle. A retired WireGuard
                                   device comes back only this way, with a new bundle
   limdm-agent enroll --config /etc/limdm/enroll.conf
-                                  an enrolled device needs the console release, or --force-reenroll (reported to IT)
+                                  an enrolled device needs the console release, or --force-reenroll (reported to IT);
+                                  a bundle of the same server enrolls a device without tunnel without it
   limdm-agent run                 run the agent (systemd service)
   limdm-agent check [--level 2]   print local compliance report, changes nothing
   limdm-agent recovery-key [--all] create and escrow LUKS recovery keys (asks for the passphrase)
@@ -121,18 +122,17 @@ func main() {
 		bundle := fs.String("bundle", "", "enroll with the enrollment bundle of the console (WireGuard), - for standard input")
 		keepBundle := fs.Bool("keep-bundle", false, "keep the bundle file after enrolling (it holds the token)")
 		fs.Parse(os.Args[2:])
-		if err = agent.CheckReenroll(*force); err != nil {
-			break
-		}
+		// the bundle and the config file are checked once read: a bundle of
+		// the same server enrolls a device without tunnel without the release
 		if *bundle != "" {
-			if err = agent.EnrollBundle(*bundle, os.Stdin, *scripts, *shell, *keepBundle); err == nil {
+			if err = agent.EnrollBundle(*bundle, os.Stdin, *scripts, *shell, *keepBundle, *force); err == nil {
 				agent.RestartRunning()
 				printEnrolled()
 			}
 			break
 		}
 		if *conf != "" {
-			if err = agent.EnrollFromConfig(*conf); err == nil {
+			if err = agent.EnrollFromConfig(*conf, *force); err == nil {
 				agent.RestartRunning()
 				printEnrolled()
 			}
@@ -148,6 +148,9 @@ func main() {
 		}
 		if *server == "" || *token == "" || *fp == "" {
 			err = errors.New("--server, --fingerprint and --token-file (or --token, LIMDM_ENROLL_TOKEN) are required")
+			break
+		}
+		if err = agent.CheckReenroll(*force); err != nil {
 			break
 		}
 		if err = agent.Enroll(*server, *token, *fp, *scripts, *shell); err == nil {
@@ -172,14 +175,16 @@ func main() {
 			log.Warn("stop took longer than " + stopGrace.String() + ", exiting")
 			os.Exit(0)
 		}()
+		// a first enrollment from enroll.conf that stopped right before
+		// device.pem was renamed is complete: its token is used
+		if agent.TakeUpIdentity() {
+			_ = os.Remove(agent.EnrollConfig)
+		}
 		if !agent.Enrolled() {
 			if _, serr := os.Stat(agent.EnrollConfig); serr == nil {
 				enroll := func() error {
 					// an enrolled device whose key was moved away needs the release too
-					if err := agent.CheckReenroll(false); err != nil {
-						return err
-					}
-					return agent.EnrollFromConfig(agent.EnrollConfig)
+					return agent.EnrollFromConfig(agent.EnrollConfig, false)
 				}
 				if err = enrollWithBackoff(ctx, log, time.Minute, enroll); err != nil {
 					break

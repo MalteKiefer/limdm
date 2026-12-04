@@ -174,7 +174,7 @@ func TestEnrollBundleFailureRemovesTunnel(t *testing.T) {
 	b := `{"server":"https://10.88.0.1:1","fingerprint":"ab","token":"t","slots":[{"address":"10.88.255.2/32","private_key":"` + boot.String() + `"}],"bootstrap":{"server_public_key":"` +
 		tn.ServerPublicKey + `","endpoint":"192.0.2.1:51820","server_address":"10.88.0.1","allowed_ips":["10.88.0.1/32"],"keepalive":25}}`
 	loopbackTunnel(t)
-	if err := EnrollBundle("-", strings.NewReader(b), false, false, false); err == nil {
+	if err := EnrollBundle("-", strings.NewReader(b), false, false, false, false); err == nil {
 		t.Fatal("enrolled against nothing")
 	}
 	if len(*cfgs) != 1 || *(*cfgs)[0].PrivateKey != boot {
@@ -188,7 +188,7 @@ func TestEnrollBundleFailureRemovesTunnel(t *testing.T) {
 		t.Fatal("device key stored for a failed enrollment")
 	}
 	for _, bad := range []string{`{"server":"https://x"}`, `{"server":"https://x","fingerprint":"a","token":"t","slots":[{"private_key":"short"}]}`, "no json"} {
-		if err := EnrollBundle("-", strings.NewReader(bad), false, false, false); err == nil {
+		if err := EnrollBundle("-", strings.NewReader(bad), false, false, false, false); err == nil {
 			t.Errorf("bundle %q accepted", bad)
 		}
 	}
