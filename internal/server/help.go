@@ -161,6 +161,7 @@ var auditActions = map[string]string{ //nolint:gosec // action labels such as "E
 	"api.read":                    "API data read",
 	"catalog.remote":              "Flatpak remote changed",
 	"catalog.request":             "App requested by a user",
+	"catalog.refresh":             "Catalog refreshed from Flathub",
 	"directory.scim_group_delete": "SCIM group deleted",
 	"directory.scim_group_write":  "SCIM group written",
 	"directory.scim_user_delete":  "SCIM user deleted",

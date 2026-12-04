@@ -152,6 +152,7 @@ export function useSoftware() {
     ),
     deleteApp: m((id: string) => unwrap(api.DELETE('/api/v1/software/apps/{id}', { params: { path: { id } } }))),
     importFleet: m((flatpaks: string[]) => unwrap(api.POST('/api/v1/software/import', { body: { flatpaks } }))),
+    refreshMeta: m(() => unwrap(api.POST('/api/v1/software/refresh'))),
     addFlathub: m(({ id, mode }: { id: string; mode: 'available' | 'request' | 'required' }) => check(api.POST('/api/v1/software/flathub', { body: { id, mode } }))),
     decide: m(({ id, op, install }: { id: number; op: 'approve' | 'approve-all' | 'deny'; install?: boolean }) =>
       unwrap(api.POST('/api/v1/software/requests/{id}/{op}', { params: { path: { id, op } }, body: install ? { install } : undefined })),

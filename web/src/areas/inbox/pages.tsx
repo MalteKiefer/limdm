@@ -10,6 +10,7 @@ import { DiffViewer } from '../../components/diff'
 import { Field } from '../../components/form'
 import { SideSheet, SplitView, TabBar } from '../../components/layout'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
+import { RequestApp } from '../../components/requestapp'
 import { copyText, toast } from '../../components/toast'
 import { Badge, Modal, PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
@@ -74,7 +75,8 @@ export function InboxPage() {
       })
     }
     for (const r of requests.data ?? []) {
-      const app = r.app_name || r.app || r.flatpak
+      // outside the catalog the device's name is untrusted: Flathub's name, else the Flatpak ID
+      const app = (r.meta_state === 'found' && r.meta_name) || (r.flatpak && !r.app ? r.flatpak : r.app_name || r.app)
       out.push({ id: `r${r.id}`, group: 'requests', risk: 1, at: r.created_at, icon: PackagePlus, title: t('inbox.reqTitle', { app, host: r.hostname }), meta: `${r.user} · ${ago(r.created_at)}`, request: r })
     }
     for (const c of commands.data ?? []) {
@@ -426,6 +428,7 @@ function RequestDetail({ r }: { r: Schemas['AppRequest'] }) {
   const t = useT()
   return (
     <div className="flex flex-col gap-4">
+      <RequestApp r={r} name={r.app_name || r.app || r.flatpak} deviceId={r.device_id} />
       <dl className="divide-y divide-line">
         <Prop label={t('inbox.device')}>
           <Link to="/devices/$id" params={{ id: r.device_id }} className="text-accent hover:underline">

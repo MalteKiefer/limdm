@@ -4,6 +4,16 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## Unreleased
+
+### Added
+- Software catalog: **Refresh metadata and icons** fetches summary, category and icon of every catalog app with a Flatpak on Flathub again (`POST /api/v1/software/refresh`, admins of the catalog, audited as `catalog.refresh`, one run at a time, four parallel calls to Flathub). The server keeps the values it last fetched (`meta_summary`, `meta_category`, `meta_icon_hash`) and overwrites a field only while it is empty or still that value: texts and icons an admin changed stay, the signed name is never changed. Flathub errors are counted, not fatal; the console shows apps checked, updated, failed and requests looked up. Apps added from Flathub and the daily icon completion record the fetched values too; seeded apps whose summary and category nobody changed count as fetched (migration 14).
+- Software requests: when a user requests a Flatpak outside the catalog, the server looks it up on Flathub after the check in committed and stores name, summary, developer and icon (validated PNG, at most 256 KiB) with the request. A lookup that failed is retried every 6 hours, the refresh above looks up the open requests again. Requests for other remotes are marked not checked. The request lists on the software page and on the device page show Flathub's name, developer, summary and icon, flag "not found on Flathub" and "not checked", and show the name the device sent only when it differs. The icon is served by the server (`/devices/{id}/requests/{request}/icon`, with the device's tenant and scope checks). Approving such a request takes Flathub's name, summary and icon into the catalog instead of the name the device sent. A lookup result for the same Flatpak from the last day is reused, and a device keeps at most 20 open requests for Flatpaks outside the catalog. The inbox shows Flathub's name, or the Flatpak ID with the mark when Flathub does not know the app.
+- API: `GET /api/v1/software/requests` and the `catalog_requests` of `GET /api/v1/devices/{id}/detail` carry `meta_state` (empty while pending, `found`, `not_found`, `error`, `unchecked`), `meta_name`, `meta_summary`, `meta_developer` and `meta_icon`; the device detail also `flatpak` and `remote`.
+
+### Changed
+- Software catalog: the daily icon completion uses only Flatpak sources on Flathub; apps from other remotes no longer get icons or texts from Flathub.
+
 ## 0.45.0 (2026-12-04)
 
 The agent's WireGuard tunnel coexists with desktops and other VPNs: NetworkManager leaves `limdm0` alone and the tunnel UDP is routed past a full tunnel VPN, with an automatic fallback through the VPN and a per device switch.

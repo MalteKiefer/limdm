@@ -1819,7 +1819,13 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx9, _ := db.Begin(ctx)
-	if err := migrations[len(migrations)-1].run(ctx, tx9); err != nil {
+	m13 := slices.IndexFunc(migrations, func(m struct {
+		version int
+		run     func(context.Context, pgx.Tx) error
+	}) bool {
+		return m.version == 13
+	})
+	if err := migrations[m13].run(ctx, tx9); err != nil {
 		t.Fatal(err)
 	}
 	tx9.Commit(ctx)

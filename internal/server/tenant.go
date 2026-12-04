@@ -223,6 +223,7 @@ func (s *Server) loadTenant(ctx context.Context, sess *session) error {
 // every route missing here is global and answers 403 to them.
 var tenantRoutes = map[string]bool{
 	"GET /network/ca.pem": true, "GET /tenants/{id}/logo.png": true,
+	"GET /devices/{id}/requests/{rid}/icon": true, // pageFor checks the device against tenant and scope
 }
 
 // tenantAllowed is the route gate of pageFor.

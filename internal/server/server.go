@@ -314,6 +314,9 @@ type Server struct {
 	wg                    *wgHub                       // nil: no WireGuard hub (wghub.go)
 	wgStray               atomic.Bool                  // without the hub while the installation runs it: no agent API (wgStrayCheck)
 	wgStrayConsole        atomic.Bool                  // ... and the installation's console only through the tunnel: no console either
+	metaRefresh           sync.Mutex                   // one refresh of the Flathub metadata at a time (refreshCatalogMeta)
+	metaLookup            sync.Mutex                   // one lookup of requested Flatpaks at a time (lookupRequestMeta)
+	metaKick              atomic.Bool                  // a lookup waits for new requests (kickRequestMeta)
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {
@@ -1591,6 +1594,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	}
 	if relocate {
 		go s.locate(id, ip) //nolint:gosec // G118: the lookup outlives the request on purpose
+	}
+	if slices.ContainsFunc(newRequests, func(ar api.AppRequest) bool { return ar.App == "" && ar.Flatpak != "" }) {
+		s.kickRequestMeta() // Flathub's data for requests outside the catalog, never inside the transaction
 	}
 	s.sendWebhook(event)
 	s.sendWebhook(tamperEvent)

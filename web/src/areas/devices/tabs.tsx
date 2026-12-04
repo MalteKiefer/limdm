@@ -7,6 +7,7 @@ import { useCan, useMe } from '../../api/me'
 import { DataGrid, type GridColumn } from '../../components/datagrid'
 import { ScrollHint } from '../../components/layout'
 import { Field } from '../../components/form'
+import { RequestApp } from '../../components/requestapp'
 import { Confirm } from '../../components/settingsform'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { Timeline, type TimelineItem } from '../../components/timeline'
@@ -483,7 +484,7 @@ function Requests({ d }: { d: DeviceDetail }) {
         rows={d.catalog_requests.map((r) => ({
           key: String(r.id),
           cells: [
-            r.name,
+            <RequestApp r={r} name={r.name} deviceId={d.id} />,
             r.username,
             <span className="text-muted">{r.note}</span>,
             <span className="flex flex-wrap items-center gap-1" title={r.install_error || undefined}>

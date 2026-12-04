@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -139,6 +140,9 @@ func flathubJSON(ctx context.Context, method, path string, body, out any) error 
 		return err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return errFlathubNoApp
+	}
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("flathub %s: %s", path, resp.Status)
 	}
@@ -201,36 +205,61 @@ func flathubIconURL(u string) string {
 	return "https://dl.flathub.org/" + strings.TrimPrefix(p.Path, "/")
 }
 
+// errFlathubNoApp: Flathub answered, but has no such app.
+var errFlathubNoApp = errors.New("flathub has no such app")
+
+// flathubInfo is an app's metadata on Flathub.
+type flathubInfo struct {
+	App       api.CatalogApp // name, summary, category, mode available, the Flatpak source
+	Icon      []byte         // validated PNG, nil when none
+	Developer string
+}
+
 // flathubApp reads an app's metadata for the catalog: name, summary,
-// category and icon.
-func (s *Server) flathubApp(ctx context.Context, id string) (api.CatalogApp, []byte, error) {
+// category, developer and icon. errFlathubNoApp when Flathub does not know it.
+func (s *Server) flathubApp(ctx context.Context, id string) (flathubInfo, error) {
 	var a struct {
-		ID         string   `json:"id"`
-		Name       string   `json:"name"`
-		Summary    string   `json:"summary"`
-		Icon       string   `json:"icon"`
-		Categories []string `json:"categories"`
+		ID            string          `json:"id"`
+		Name          string          `json:"name"`
+		Summary       string          `json:"summary"`
+		Icon          string          `json:"icon"`
+		Categories    []string        `json:"categories"`
+		DeveloperName string          `json:"developer_name"`
+		Developer     json.RawMessage `json:"developer"` // {"name": ...} in newer appstream data
 	}
 	if err := flathubJSON(ctx, http.MethodGet, "/appstream/"+url.PathEscape(id), nil, &a); err != nil {
-		return api.CatalogApp{}, nil, err
+		return flathubInfo{}, err
 	}
 	if a.ID != id || a.Name == "" {
-		return api.CatalogApp{}, nil, fmt.Errorf("flathub has no app %s", id)
+		return flathubInfo{}, errFlathubNoApp
 	}
-	app := api.CatalogApp{Name: truncate(a.Name, 80), Summary: truncate(a.Summary, 300), Mode: api.AppAvailable,
-		Sources: []api.AppSource{{Kind: "flatpak", Flatpak: id}}}
+	// texts from outside: one line, no control characters
+	clean := func(v string, n int) string { return truncate(strings.TrimSpace(oneLine(cleanText(v))), n) }
+	info := flathubInfo{App: api.CatalogApp{Name: clean(a.Name, 80), Summary: clean(a.Summary, 300), Mode: api.AppAvailable,
+		Sources: []api.AppSource{{Kind: "flatpak", Flatpak: id}}}, Developer: a.DeveloperName}
+	if info.Developer == "" {
+		var d struct {
+			Name string `json:"name"`
+		}
+		if json.Unmarshal(a.Developer, &d) == nil {
+			info.Developer = d.Name
+		}
+	}
+	info.Developer = clean(info.Developer, 80)
 	for _, c := range a.Categories {
-		if app.Category = catalogCategory(c); app.Category != "" {
+		if info.App.Category = catalogCategory(c); info.App.Category != "" {
 			break
 		}
 	}
-	var icon []byte
 	if u := flathubIconURL(a.Icon); u != "" {
-		if b, err := getBytes(ctx, u, maxLogo+1); err == nil && validLogo(b) == nil {
-			icon = b
+		ictx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		// validLogo passes an empty file: no icon then, not an empty one
+		if b, err := getBytes(ictx, u, maxLogo+1); err == nil && len(b) > 0 && validLogo(b) == nil {
+			info.Icon = b
 		}
 	}
-	return app, icon, nil
+	return info, nil
 }
 
 // flathubIcon serves a Flathub icon through the server (the console's CSP

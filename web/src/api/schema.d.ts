@@ -1781,6 +1781,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/software/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh metadata and icons from Flathub
+         * @description Fetches summary, category and icon of every catalog app with a Flatpak on Flathub again, and Flathub's data of the open requests for Flatpaks outside the catalog. A field changes only while it is empty or still the value last fetched: texts and icons an admin changed stay, the name is never changed. Flathub errors are counted, not fatal. One refresh at a time (409). Audited as catalog.refresh.
+         */
+        post: operations["softwareRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/software/requests": {
         parameters: {
             query?: never;
@@ -4377,6 +4397,21 @@ export interface components {
                 install_state: "" | "installed" | "install_failed";
                 /** @description Why the install failed (install_failed). */
                 install_error: string;
+                flatpak: string;
+                remote: string;
+                /**
+                 * @description Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes.
+                 * @enum {string}
+                 */
+                meta_state: "" | "found" | "not_found" | "error" | "unchecked";
+                /** @description Name on Flathub (found). The name the device sent is untrusted. */
+                meta_name: string;
+                /** @description Summary on Flathub (found). */
+                meta_summary: string;
+                /** @description Developer on Flathub (found). */
+                meta_developer: string;
+                /** @description Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session). */
+                meta_icon: boolean;
             }[];
             encryption_exempt: string[];
             metrics: {
@@ -4611,6 +4646,19 @@ export interface components {
             install_state: "" | "installed" | "install_failed";
             /** @description Why the install failed (install_failed). */
             install_error: string;
+            /**
+             * @description Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes.
+             * @enum {string}
+             */
+            meta_state: "" | "found" | "not_found" | "error" | "unchecked";
+            /** @description Name on Flathub (found). The name the device sent is untrusted. */
+            meta_name: string;
+            /** @description Summary on Flathub (found). */
+            meta_summary: string;
+            /** @description Developer on Flathub (found). */
+            meta_developer: string;
+            /** @description Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session). */
+            meta_icon: boolean;
         };
         Remote: {
             name: string;
@@ -9341,6 +9389,40 @@ export interface operations {
             422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             502: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareRefresh: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description Catalog apps with a Flatpak on Flathub. */
+                        checked: number;
+                        /** @description Of them changed. */
+                        updated: number;
+                        /** @description Flathub did not answer or does not know the app. */
+                        failed: number;
+                        /** @description Flatpaks of open requests looked up again. */
+                        requests: number;
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };

@@ -94,9 +94,14 @@ func (s *Server) decideAppRequest(ctx context.Context, actor string, id int64, o
 		action += "+install"
 	}
 	return s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
-		var device, app, flatpak, remote, name string
+		var device, app, flatpak, remote, name, summary string
+		var icon []byte
+		// what Flathub knows of the app (lookupRequestMeta) wins over the
+		// name the device sent
 		err := tx.QueryRow(ctx, `UPDATE catalog_requests SET status=$2, decided_by=$3, decided_at=now(), install=$4 WHERE id=$1 AND status='pending'
-			RETURNING device_id, coalesce(app, ''), flatpak, remote, app_name`, id, status, actor, install).Scan(&device, &app, &flatpak, &remote, &name)
+			RETURNING device_id, coalesce(app, ''), flatpak, remote, CASE WHEN meta_state='found' AND meta_name <> '' THEN meta_name ELSE app_name END,
+			CASE WHEN meta_state='found' THEN meta_summary ELSE '' END, CASE WHEN meta_state='found' THEN meta_icon END`,
+			id, status, actor, install).Scan(&device, &app, &flatpak, &remote, &name, &summary, &icon)
 		if err != nil || status != "approved" || flatpak == "" {
 			return actor, action, device, app + flatpak, err
 		}
@@ -116,7 +121,8 @@ func (s *Server) decideAppRequest(ctx context.Context, actor string, id int64, o
 				src.Remote = remote
 			}
 			doc, _ := json.Marshal([]api.AppSource{src})
-			if _, err := tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, mode, sources) VALUES ($1,$2,$3,$4)`, app, truncate(name, 80), mode, doc); err != nil {
+			if _, err := tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, mode, sources, icon, meta_summary, meta_icon_hash) VALUES ($1,$2,$3,$4,$5,$6,$3,coalesce(encode(sha256($6::bytea), 'hex'), ''))`,
+				app, truncate(name, 80), summary, mode, doc, icon); err != nil {
 				return "", "", "", "", err
 			}
 			if err := s.signCatalogApp(ctx, tx, app); err != nil {
@@ -349,7 +355,8 @@ var errFlathubDown = &userError{http.StatusBadGateway, "Flathub did not answer; 
 // app goes to four eyes approval first (pending). errAppExists when the
 // catalog has the Flatpak already.
 func (s *Server) addFlathubApp(ctx context.Context, sess session, id, mode string) (string, bool, error) {
-	app, icon, err := s.flathubApp(ctx, id)
+	info, err := s.flathubApp(ctx, id)
+	app, icon := info.App, info.Icon
 	if err != nil {
 		s.log.Warn("flathub app lookup failed") // no details: they carry the requested ID
 		return "", false, errFlathubDown
@@ -394,7 +401,9 @@ func (s *Server) addFlathubApp(ctx context.Context, sess session, id, mode strin
 			return "", "", "", "", err
 		}
 		doc, _ := json.Marshal(app.Sources)
-		_, err = tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, category, mode, sources, icon, icon_tried) VALUES ($1,$2,$3,$4,$5,$6,$7,now())`,
+		// the texts and the icon count as Flathub's (meta_*): a refresh updates them until an admin changes them
+		_, err = tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, category, mode, sources, icon, icon_tried, meta_summary, meta_category, meta_icon_hash, meta_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,now(),$3,$4,coalesce(encode(sha256($7::bytea), 'hex'), ''),now())`,
 			slug, app.Name, app.Summary, app.Category, app.Mode, doc, icon)
 		if err == nil {
 			err = s.signCatalogApp(ctx, tx, slug)

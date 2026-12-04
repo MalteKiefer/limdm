@@ -4,11 +4,12 @@
 // editor is its own page (/config/software/$id).
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { AppWindow, ArrowLeft, Check, Download, Inbox, Plus, Search, ShieldBan, ShieldCheck, Trash2, X } from 'lucide-react'
+import { AppWindow, ArrowLeft, Check, Download, Inbox, Plus, RefreshCw, Search, ShieldBan, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
 import { Field } from '../../components/form'
+import { RequestApp } from '../../components/requestapp'
 import { Confirm } from '../../components/settingsform'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { toast } from '../../components/toast'
@@ -69,7 +70,22 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
           <input type="search" className="field !pl-9" placeholder={t('config.searchApps')} aria-label={t('config.searchApps')} value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         {admin && (
-          <span className="ml-auto flex gap-2">
+          <span className="ml-auto flex flex-wrap gap-2">
+            <button
+              type="button"
+              className="btn"
+              title={t('config.refreshMetaHelp')}
+              aria-describedby="refresh-meta-help"
+              disabled={sw.refreshMeta.isPending}
+              onClick={() =>
+                sw.refreshMeta.mutate(undefined, {
+                  onSuccess: (r) => toast(t('config.refreshedMeta', { checked: r.checked, updated: r.updated, failed: r.failed, requests: r.requests }), r.failed ? 'error' : 'ok'),
+                  onError: (e) => toast(errorText(e), 'error'),
+                })
+              }
+            >
+              <RefreshCw size={14} aria-hidden className={cx(sw.refreshMeta.isPending && 'animate-spin')} /> {t(sw.refreshMeta.isPending ? 'config.refreshingMeta' : 'config.refreshMeta')}
+            </button>
             <button type="button" className="btn" onClick={() => setFlathub(true)}>
               <Download size={14} aria-hidden /> {t('config.fromFlathub')}
             </button>
@@ -77,6 +93,11 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
               <Plus size={14} aria-hidden /> {t('config.addApp')}
             </Link>
           </span>
+        )}
+        {admin && (
+          <p id="refresh-meta-help" className="w-full text-meta text-muted">
+            {t('config.refreshMetaHelp')}
+          </p>
         )}
       </div>
       <Card bodyClass="!px-0 !py-0">
@@ -269,16 +290,22 @@ function RequestsView() {
           {reqs.data.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center gap-3 px-[var(--pad-card)] py-2.5">
               <div className="min-w-0 flex-1 basis-64">
-                <div className="flex flex-wrap items-center gap-2 font-medium">
-                  {r.app_name || r.app || r.flatpak}
-                  <Badge tone={r.status === 'pending' ? 'warn' : r.status === 'approved' ? 'ok' : 'off'}>{t(`config.req.${r.status}` as MessageKey)}</Badge>
-                  {r.flatpak && !r.app && <Badge>{t('config.outsideCatalog')}</Badge>}
-                  {r.install && (
-                    <Badge tone={r.install_state === 'installed' ? 'ok' : r.install_state === 'install_failed' ? 'bad' : 'info'}>
-                      {t(`config.inst.${r.install_state || 'pending'}` as MessageKey)}
-                    </Badge>
-                  )}
-                </div>
+                <RequestApp
+                  r={r}
+                  name={r.app_name || r.app || r.flatpak}
+                  deviceId={r.device_id}
+                  badges={
+                    <>
+                      <Badge tone={r.status === 'pending' ? 'warn' : r.status === 'approved' ? 'ok' : 'off'}>{t(`config.req.${r.status}` as MessageKey)}</Badge>
+                      {r.flatpak && !r.app && <Badge>{t('config.outsideCatalog')}</Badge>}
+                      {r.install && (
+                        <Badge tone={r.install_state === 'installed' ? 'ok' : r.install_state === 'install_failed' ? 'bad' : 'info'}>
+                          {t(`config.inst.${r.install_state || 'pending'}` as MessageKey)}
+                        </Badge>
+                      )}
+                    </>
+                  }
+                />
                 {r.install_error && <p className="text-meta text-bad">{r.install_error}</p>}
                 <div className="text-meta text-muted">
                   {t('config.requestBy', { user: r.user || '·', host: r.hostname })} · {ago(r.created_at)}

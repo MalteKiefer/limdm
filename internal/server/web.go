@@ -180,6 +180,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 	}
 	// files the console app links to
 	mux.HandleFunc("GET /software/icons/{id}", s.page(func(w http.ResponseWriter, r *http.Request, _ session) { s.catalogIcon(w, r) }))
+	mux.HandleFunc("GET /devices/{id}/requests/{rid}/icon", s.page(s.requestIcon))
 	mux.HandleFunc("GET /software/flathub/icon", s.page(s.adminOrAuditor(func(w http.ResponseWriter, r *http.Request, _ session) { s.flathubIcon(w, r) })))
 	mux.HandleFunc("GET /tenants/{id}/logo.png", s.page(s.tenantLogo))
 }

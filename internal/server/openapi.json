@@ -7272,6 +7272,75 @@
         ]
       }
     },
+    "/api/v1/software/refresh": {
+      "post": {
+        "operationId": "softwareRefresh",
+        "summary": "Refresh metadata and icons from Flathub",
+        "description": "Fetches summary, category and icon of every catalog app with a Flatpak on Flathub again, and Flathub's data of the open requests for Flatpaks outside the catalog. A field changes only while it is empty or still the value last fetched: texts and icons an admin changed stay, the name is never changed. Flathub errors are counted, not fatal. One refresh at a time (409). Audited as catalog.refresh.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "checked": {
+                      "type": "integer",
+                      "description": "Catalog apps with a Flatpak on Flathub."
+                    },
+                    "updated": {
+                      "type": "integer",
+                      "description": "Of them changed."
+                    },
+                    "failed": {
+                      "type": "integer",
+                      "description": "Flathub did not answer or does not know the app."
+                    },
+                    "requests": {
+                      "type": "integer",
+                      "description": "Flatpaks of open requests looked up again."
+                    }
+                  },
+                  "required": [
+                    "checked",
+                    "updated",
+                    "failed",
+                    "requests"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/software/requests": {
       "get": {
         "operationId": "appRequests",
@@ -17204,6 +17273,39 @@
                     "install_error": {
                       "type": "string",
                       "description": "Why the install failed (install_failed)."
+                    },
+                    "flatpak": {
+                      "type": "string"
+                    },
+                    "remote": {
+                      "type": "string"
+                    },
+                    "meta_state": {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "found",
+                        "not_found",
+                        "error",
+                        "unchecked"
+                      ],
+                      "description": "Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes."
+                    },
+                    "meta_name": {
+                      "type": "string",
+                      "description": "Name on Flathub (found). The name the device sent is untrusted."
+                    },
+                    "meta_summary": {
+                      "type": "string",
+                      "description": "Summary on Flathub (found)."
+                    },
+                    "meta_developer": {
+                      "type": "string",
+                      "description": "Developer on Flathub (found)."
+                    },
+                    "meta_icon": {
+                      "type": "boolean",
+                      "description": "Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session)."
                     }
                   },
                   "required": [
@@ -17218,7 +17320,14 @@
                     "created_at",
                     "install",
                     "install_state",
-                    "install_error"
+                    "install_error",
+                    "flatpak",
+                    "remote",
+                    "meta_state",
+                    "meta_name",
+                    "meta_summary",
+                    "meta_developer",
+                    "meta_icon"
                   ]
                 }
               },
@@ -18122,6 +18231,33 @@
           "install_error": {
             "type": "string",
             "description": "Why the install failed (install_failed)."
+          },
+          "meta_state": {
+            "type": "string",
+            "enum": [
+              "",
+              "found",
+              "not_found",
+              "error",
+              "unchecked"
+            ],
+            "description": "Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes."
+          },
+          "meta_name": {
+            "type": "string",
+            "description": "Name on Flathub (found). The name the device sent is untrusted."
+          },
+          "meta_summary": {
+            "type": "string",
+            "description": "Summary on Flathub (found)."
+          },
+          "meta_developer": {
+            "type": "string",
+            "description": "Developer on Flathub (found)."
+          },
+          "meta_icon": {
+            "type": "boolean",
+            "description": "Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session)."
           }
         },
         "required": [
@@ -18138,7 +18274,12 @@
           "remote",
           "install",
           "install_state",
-          "install_error"
+          "install_error",
+          "meta_state",
+          "meta_name",
+          "meta_summary",
+          "meta_developer",
+          "meta_icon"
         ]
       },
       "Remote": {

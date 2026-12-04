@@ -23,6 +23,7 @@ func (s *Server) appConfigSoftwareRoutes(m *http.ServeMux) {
 	m.HandleFunc("PUT /api/v1/software/apps/{id}", s.need("admin", s.softwareAPI(s.apiCatalogAppSave)))
 	m.HandleFunc("DELETE /api/v1/software/apps/{id}", s.need("admin", s.softwareAPI(s.apiCatalogAppDelete)))
 	m.HandleFunc("POST /api/v1/software/import", s.need("admin", s.softwareAPI(s.apiCatalogImport)))
+	m.HandleFunc("POST /api/v1/software/refresh", s.need("admin", s.softwareAPI(s.apiCatalogRefresh)))
 	m.HandleFunc("GET /api/v1/software/flathub/search", s.need("audit", s.softwareAPI(func(w http.ResponseWriter, r *http.Request, _ apiCaller) { s.flathubSearchJSON(w, r) })))
 	m.HandleFunc("POST /api/v1/software/flathub", s.need("admin", s.softwareAPI(s.apiFlathubAdd)))
 	m.HandleFunc("GET /api/v1/software/requests", s.need("audit", s.softwareAPI(s.apiAppRequests)))
@@ -240,6 +241,17 @@ func (s *Server) apiCatalogImport(w http.ResponseWriter, r *http.Request, c apiC
 	writeJSON(w, map[string]any{"added": nonNil(added)})
 }
 
+// apiCatalogRefresh fetches the Flathub metadata of the catalog and the
+// open requests again (refreshCatalogMeta).
+func (s *Server) apiCatalogRefresh(w http.ResponseWriter, r *http.Request, c apiCaller) {
+	res, err := s.refreshCatalogMeta(r.Context(), c.actor())
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	writeJSON(w, res)
+}
+
 func (s *Server) apiFlathubAdd(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	var in struct {
 		ID   string `json:"id"`
@@ -285,11 +297,25 @@ type apiAppRequest struct {
 	Install   bool       `json:"install"`       // approved with install by the agent
 	State     string     `json:"install_state"` // installed | install_failed, or empty
 	Error     string     `json:"install_error"`
+	apiRequestMeta
 }
+
+// apiRequestMeta is what Flathub says about a requested Flatpak
+// (lookupRequestMeta); the icon is at /devices/{device}/requests/{id}/icon.
+type apiRequestMeta struct {
+	MetaState     string `json:"meta_state"` // "" pending, found, not_found, error, unchecked (other remote)
+	MetaName      string `json:"meta_name"`
+	MetaSummary   string `json:"meta_summary"`
+	MetaDeveloper string `json:"meta_developer"`
+	MetaIcon      bool   `json:"meta_icon"`
+}
+
+// requestMetaCols are the columns of apiRequestMeta.
+const requestMetaCols = `q.meta_state, q.meta_name, q.meta_summary, q.meta_developer, q.meta_icon IS NOT NULL`
 
 func (s *Server) apiAppRequests(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	rows, err := s.db.Query(r.Context(), `SELECT q.id, q.device_id, d.hostname, coalesce(q.app, ''), coalesce(a.name, q.app_name), q.username, q.note, q.status,
-		q.decided_by, q.created_at, q.decided_at, q.flatpak, q.remote, q.install AND q.status='approved', q.install_state, q.install_error
+		q.decided_by, q.created_at, q.decided_at, q.flatpak, q.remote, q.install AND q.status='approved', q.install_state, q.install_error, `+requestMetaCols+`
 		FROM catalog_requests q JOIN devices d ON d.id=q.device_id LEFT JOIN catalog_apps a ON a.slug=q.app
 		ORDER BY (q.status='pending') DESC, q.created_at DESC LIMIT 300`)
 	if err != nil {

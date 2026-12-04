@@ -1370,3 +1370,20 @@ CREATE TRIGGER wg_device_deleted AFTER DELETE ON devices FOR EACH ROW EXECUTE FU
 -- start while a live instance runs without it (checkWGState). NULL: an
 -- instance of an older version, which has no hub.
 ALTER TABLE server_instances ADD COLUMN IF NOT EXISTS wg_on BOOLEAN;
+-- Flathub metadata of catalog apps: the summary, category and icon hash
+-- last fetched, so a refresh only overwrites fields an admin did not change
+-- (storeCatalogMeta).
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_category TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_icon_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_at TIMESTAMPTZ;
+-- Requests for Flatpaks outside the catalog: what Flathub says about the
+-- app, looked up by the server (lookupRequestMeta). meta_state: '' lookup
+-- pending, found, not_found, error (retried), unchecked (another remote).
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_state TEXT NOT NULL DEFAULT ''
+    CHECK (meta_state IN ('', 'found', 'not_found', 'error', 'unchecked'));
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_developer TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_icon BYTEA;
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_at TIMESTAMPTZ;
