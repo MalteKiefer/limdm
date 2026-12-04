@@ -1,6 +1,6 @@
 // Software, inventory and activity tabs of the device page.
 import { Link } from '@tanstack/react-router'
-import { Download, FileCode2, KeyRound, MoreHorizontal, Network as NetworkIcon, Package, Plus, ScrollText, ShieldCheck, Terminal, Activity as ActivityIcon, Search } from 'lucide-react'
+import { BookOpen, Download, ExternalLink, FileCode2, KeyRound, MoreHorizontal, Network as NetworkIcon, Package, Plus, ScrollText, ShieldCheck, Terminal, Activity as ActivityIcon, Search } from 'lucide-react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { api, unwrap } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
@@ -728,7 +728,16 @@ function Network({ d }: { d: DeviceDetail }) {
         </Card>
       )}
       {d.tunnel && (
-        <Card title={t('devices.net.tunnel')} sub={t('devices.net.tunnelSub')} id="dv-tun">
+        <Card
+          title={t('devices.net.tunnel')}
+          sub={t('devices.net.tunnelSub')}
+          id="dv-tun"
+          action={
+            <a className="btn btn-ghost" href="https://docs.limdm.com/wireguard/troubleshooting/#status" target="_blank" rel="noopener noreferrer">
+              <BookOpen size={14} aria-hidden /> {t('settings.help.docs')}<span className="sr-only"> {t('settings.help.newTab')}</span> <ExternalLink size={12} aria-hidden />
+            </a>
+          }
+        >
           <KV
             rows={[
               [t('devices.net.address'), mono(d.tunnel.address)],

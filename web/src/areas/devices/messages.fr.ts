@@ -676,7 +676,7 @@ export default {
   'devices.enroll.days': 'Validité en jours',
   'devices.enroll.create': 'Créer le jeton',
   'devices.enroll.bundle': 'Télécharger le paquet d’enrôlement',
-  'devices.enroll.bundleSecret': 'Le paquet contient le jeton et la clé privée de son tunnel d’enrôlement. Il ne peut être téléchargé que maintenant : gardez le comme un mot de passe et supprimez le après l’enrôlement.',
+  'devices.enroll.bundleSecret': 'Le paquet contient le jeton et les clés privées de ses emplacements d’enrôlement. Il ne peut être téléchargé que maintenant : conservez-le comme un mot de passe et supprimez-le après l’enrôlement.',
   'devices.enroll.bundleSub': 'Les agents n’atteignent ce serveur que par WireGuard. Copiez le paquet sur l’appareil et lancez cette commande dans le même dossier : l’installateur s’enrôle par le tunnel du paquet puis supprime le fichier. Sans accès à la console : install-agent.sh <paquet> --bundle FICHIER avec le paquet limdm-agent de github.com/{repo}.',
   'devices.net.tunnel': 'Tunnel de gestion',
   'devices.net.tunnelSub': 'Tunnel WireGuard de l’agent vers le serveur',

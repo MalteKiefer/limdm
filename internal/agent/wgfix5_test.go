@@ -134,8 +134,8 @@ func TestEnrollBundleEndpointAddrs(t *testing.T) {
 		return []netip.Addr{netip.MustParseAddr("2001:db8::1"), netip.MustParseAddr("192.0.2.1")}, nil
 	}
 	wgHasDefault = func(bool) bool { return true }
-	wgHandshake = func(api.WGTunnel) bool { // the IPv6 path is broken
-		return (*cfgs)[len(*cfgs)-1].Peers[0].Endpoint.String() == "192.0.2.1:51820"
+	wgHandshake = func(api.WGTunnel) bool { // the IPv4 path, tried first (AG14: fixed order), is broken
+		return (*cfgs)[len(*cfgs)-1].Peers[0].Endpoint.String() == "[2001:db8::1]:51820"
 	}
 	var enrolls atomic.Int32
 	srv, fp := enrollServer(t, http.StatusForbidden, "bootstrap slot used", &enrolls)
@@ -149,7 +149,7 @@ func TestEnrollBundleEndpointAddrs(t *testing.T) {
 	for _, c := range *cfgs {
 		eps = append(eps, c.Peers[0].Endpoint.String())
 	}
-	if strings.Join(eps, " ") != "[2001:db8::1]:51820 192.0.2.1:51820 192.0.2.1:51820 192.0.2.1:51820" || enrolls.Load() != 3 {
+	if strings.Join(eps, " ") != "192.0.2.1:51820 [2001:db8::1]:51820 [2001:db8::1]:51820 [2001:db8::1]:51820" || enrolls.Load() != 3 {
 		t.Fatalf("endpoints %q, %d requests", eps, enrolls.Load())
 	}
 

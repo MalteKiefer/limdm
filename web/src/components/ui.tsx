@@ -57,7 +57,7 @@ export function Card({ title, sub, action, children, className, bodyClass, id }:
   return (
     <section className={cx('card flex min-w-0 flex-col', className)} aria-labelledby={title && id ? id : undefined}>
       {title && (
-        <header className="flex items-start justify-between gap-3 px-[var(--pad-card)] pt-[var(--pad-card)]">
+        <header className="flex flex-wrap items-start justify-between gap-3 px-[var(--pad-card)] pt-[var(--pad-card)]">
           <div className="min-w-0">
             <h2 id={id} className="text-title font-semibold">
               {title}

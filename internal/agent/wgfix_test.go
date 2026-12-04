@@ -85,10 +85,10 @@ func TestWGConfigLimits(t *testing.T) {
 	if _, err := wgConfig(tn, key); err != nil {
 		t.Fatal(err)
 	}
-	v6 := tn
+	v6 := tn // AG12: the hub's pools are IPv4
 	v6.Address, v6.ServerAddress, v6.AllowedIPs = "fd00::5/128", "fd00::1", []string{"fd00::1/128"}
-	if _, err := wgConfig(v6, key); err != nil {
-		t.Fatal(err)
+	if _, err := wgConfig(v6, key); err == nil {
+		t.Fatal("IPv6 tunnel accepted")
 	}
 	for name, mod := range map[string]func(*api.WGTunnel){
 		"address /24":         func(x *api.WGTunnel) { x.Address = "10.88.0.5/24" },
@@ -99,6 +99,9 @@ func TestWGConfigLimits(t *testing.T) {
 		"no server address":   func(x *api.WGTunnel) { x.ServerAddress = "" },
 		"endpoint in tunnel":  func(x *api.WGTunnel) { x.Endpoint = "10.88.0.1:51820" },
 		"server address name": func(x *api.WGTunnel) { x.ServerAddress = "hub" },
+		"public server": func(x *api.WGTunnel) {
+			x.Address, x.ServerAddress, x.AllowedIPs = "8.8.8.9/32", "8.8.8.8", []string{"8.8.8.8/32"}
+		},
 	} {
 		bad := tn
 		bad.AllowedIPs = slicesClone(tn.AllowedIPs)

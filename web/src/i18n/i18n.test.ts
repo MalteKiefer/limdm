@@ -26,6 +26,21 @@ describe('i18n', () => {
     expect(bad.map(([k]) => k)).toEqual([])
     expect(translate('ru', 'time.days', { count: 2 })).not.toBe(translate('ru', 'time.days', { count: 5 }))
   })
+  it('uses the glossary terms admin peer and bootstrap slot (help glossary of the server)', () => {
+    const terms: Record<Locale, [string, string]> = {
+      de: ['Admin Peer', 'Bootstrap Slot'],
+      en: ['admin peer', 'bootstrap slot'],
+      fr: ['pairs administrateurs', 'emplacements d’enrôlement'],
+      it: ['peer amministratori', 'slot di registrazione'],
+      es: ['peers de administrador', 'slots de inscripción'],
+      ru: ['пиров администратора', 'слотов регистрации'],
+    }
+    for (const [l, [admin, slot]] of Object.entries(terms) as [Locale, [string, string]][]) {
+      const counts = translate(l, 'settings.wg.peerCounts', { devices: 1, bootstrap: 2, admins: 3 })
+      expect(counts, l).toContain(admin)
+      expect(counts, l).toContain(slot)
+    }
+  })
   it('fills placeholders and picks plural forms', () => {
     expect(translate('de', 'bulk.selected', { count: 1200 })).toBe('1.200 ausgewählt')
     expect(translate('en', 'time.days', { count: 1 })).toBe('yesterday')

@@ -7,7 +7,7 @@ import { str } from '../../app/Stub'
 import { t, type MessageKey } from '../../i18n'
 import { sections } from './sections'
 
-/** Other names of sections used by deep links. */
+/** Other names of sections used by deep links. console-access is the legacy alias of wireguard (0.44 bookmarks). */
 const aliases: Record<string, string> = { branding: 'general', sso: 'signin', login: 'signin', mfa: 'signin', scim: 'directory', api: 'tokens', roles: 'users', 'four-eyes': 'approvals', 'console-access': 'wireguard', security: 'password' }
 
 export const settingsArea: Area = {

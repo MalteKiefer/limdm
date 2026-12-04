@@ -24,15 +24,17 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	var calls []string
 	var cfgs []wgtypes.Config
 	oldIP, oldConf, oldDev, oldLink, oldKey, oldHS := wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake
-	oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry := wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry
+	oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry, oldTable := wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry, wgNftTable
 	t.Cleanup(func() {
 		wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake = oldIP, oldConf, oldDev, oldLink, oldKey, oldHS
-		wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry = oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry
+		wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry, wgNftTable = oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry, oldTable
 	})
+	wgNftTable = func() bool { return wgNftHas() } // no older table
 	wgHandshake = func(api.WGTunnel) bool { return true }
 	dir := t.TempDir()
 	wgKeyFile, configFile = filepath.Join(dir, "wg.key"), filepath.Join(dir, "agent.json")
 	wgUpAt, wgSeen, wgEPTry = time.Time{}, time.Time{}, 0
+	fakeCoexist(t, dir)
 	wgNft = func(string) error { return nil }
 	wgNftHas = func() bool { return true }
 	wgIP = func(args ...string) error {
@@ -50,8 +52,17 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	}
 	wgConfigure = func(name string, c wgtypes.Config) error {
 		cfgs = append(cfgs, c)
+		if *dev != nil && c.PrivateKey == nil { // the mark or the endpoint alone (ensureCoexist)
+			if c.FirewallMark != nil {
+				(*dev).FirewallMark = *c.FirewallMark
+			}
+			return nil
+		}
 		if *dev != nil { // the link as the kernel shows it, without a handshake yet
 			d := &wgtypes.Device{PrivateKey: *c.PrivateKey, PublicKey: c.PrivateKey.PublicKey()}
+			if c.FirewallMark != nil {
+				d.FirewallMark = *c.FirewallMark
+			}
 			for _, p := range c.Peers {
 				d.Peers = append(d.Peers, wgtypes.Peer{PublicKey: p.PublicKey, Endpoint: p.Endpoint, AllowedIPs: p.AllowedIPs,
 					PersistentKeepaliveInterval: *p.PersistentKeepaliveInterval})

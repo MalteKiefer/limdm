@@ -29,8 +29,8 @@ var docsLink = regexp.MustCompile(`https://docs\.limdm\.com/[^\s"'` + "`" + `()<
 
 // TestDocsLinks checks that every link to docs.limdm.com in the repository
 // (code, templates, web, packaging, README, SECURITY and CHANGELOG) is listed
-// in testdata/docslinks.txt, so a page or anchor that moves on the site is
-// caught by the site's check of that list instead of rotting silently.
+// in testdata/docslinks.txt, the one list of pages and anchors to check
+// against the site (by hand until the site's build checks it).
 func TestDocsLinks(t *testing.T) {
 	known := docsLinks(t)
 	skip := map[string]bool{".git": true, "node_modules": true, "dist": true, "testdata": true, "vendor": true}

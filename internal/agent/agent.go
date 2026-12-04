@@ -88,6 +88,10 @@ type Config struct {
 	// again with every start (setTunnel).
 	WGRefused   *api.WGTunnel `json:"wg_refused,omitempty"`
 	WGRefusedAt time.Time     `json:"wg_refused_at,omitzero"`
+	// WGBypass false keeps the management tunnel's UDP on normal routing:
+	// never past another VPN (wgcoexist.go). Default (absent) true; read
+	// at start, kept by a new enrollment.
+	WGBypass *bool `json:"wg_bypass,omitempty"`
 }
 
 // State survives restarts. Declarations are kept so enforcement continues offline.
@@ -612,6 +616,10 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		return err
 	}
 	c := Config{Server: server, DeviceID: er.DeviceID, AllowScripts: allowScripts, AllowRemoteShell: allowShell}
+	var prev Config
+	if b, err := os.ReadFile(configFile); err == nil && json.Unmarshal(b, &prev) == nil {
+		c.WGBypass = prev.WGBypass // a local decision of IT, not of the enrollment
+	}
 	if wgKey != nil {
 		c.WG, c.WGPublicKey = er.WG, wgPub
 	} else if err := removeTunnel(); err != nil { // the tunnel of an earlier enrollment
@@ -635,7 +643,10 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		}
 		// the bootstrap tunnel gives way to the device's own; should this
 		// fail, the agent sets it up on start (ensureTunnel)
-		if err := tunnelUp(*er.WG, *wgKey); err != nil {
+		wgMu.Lock()
+		err := tunnelUp(*er.WG, *wgKey)
+		wgMu.Unlock()
+		if err != nil {
 			log.Warn("WireGuard tunnel", "err", err)
 		}
 	}
@@ -757,6 +768,7 @@ func New(log *slog.Logger) (*Agent, error) {
 		return nil, err
 	}
 	tunnelDirect.Store(cfg.WG != nil)
+	wgFromConfig(cfg)
 	a := &Agent{cfg: *cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1),
 		pollNow: make(chan struct{}, 1), wgPrev: cfg.WGPrev, wgRefused: cfg.WGRefused, wgRefusedAt: cfg.WGRefusedAt}
 	a.state = loadState(log, stateFile, stateBackup)
@@ -1619,7 +1631,7 @@ func (a *Agent) pollLoop(ctx context.Context) {
 			default:
 			}
 		}
-		w := pollWait(failures)
+		w := tunnelPollWait(pollWait(failures))
 		if failures == 0 && (time.Now().Before(fastUntil) || requestPolling(a.requestSince.Load(), time.Now())) {
 			w = requestPoll + pollJitter()/5
 		}

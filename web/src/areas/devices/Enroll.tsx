@@ -3,7 +3,7 @@
 // With the WireGuard hub the console is not public: the token comes with an
 // enrollment bundle to carry to the device instead.
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, Copy, Download, KeyRound, Trash2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, Copy, Download, ExternalLink, KeyRound, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { operations } from '../../api/schema'
 import { useCan, useMe } from '../../api/me'
@@ -94,7 +94,18 @@ export function EnrollPage() {
       )}
       <div className="grid grid-cols-1 gap-[var(--gap)] xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-[var(--gap)]">
-          <Card title={t('devices.enroll.single')} sub={t('devices.enroll.singleSub', { repo: i.release_repo })} id="en-single">
+          <Card
+            title={t('devices.enroll.single')}
+            sub={t('devices.enroll.singleSub', { repo: i.release_repo })}
+            id="en-single"
+            action={
+              created?.bundle ? (
+                <a className="btn btn-ghost" href="https://docs.limdm.com/wireguard/enrollment/" target="_blank" rel="noopener noreferrer">
+                  <BookOpen size={14} aria-hidden /> {t('settings.help.docs')}<span className="sr-only"> {t('settings.help.newTab')}</span> <ExternalLink size={12} aria-hidden />
+                </a>
+              ) : undefined
+            }
+          >
             {created?.bundle ? (
               <div className="flex flex-col gap-2">
                 <p className="text-meta text-muted">{t('devices.enroll.bundleSub', { repo: i.release_repo })}</p>

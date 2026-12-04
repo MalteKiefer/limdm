@@ -81,12 +81,18 @@ const wgRetryRefused = time.Hour
 // to input, and must not be reachable from the tunnel either.
 const wgFilterTable = "inet limdm_tunnel"
 
+// wgFilterRules is that table. The hub's answers to the marked UDP of limdm0 get the mark back from
+// conntrack before routing, so the reverse path filter checks them against
+// the uplink route of wgTable, not another VPN's default (as wg-quick).
 var wgFilterRules = "table " + wgFilterTable + " {\n\tchain prerouting {\n\t\ttype filter hook prerouting priority -150; policy accept;\n" +
-	"\t\tiifname \"" + wgIface + "\" ct state established,related accept\n\t\tiifname \"" + wgIface + "\" drop\n\t}\n}\n"
+	"\t\tmeta l4proto udp ct mark " + wgMarkHex + " meta mark set " + wgMarkHex + "\n" +
+	"\t\tiifname \"" + wgIface + "\" ct state established,related accept\n\t\tiifname \"" + wgIface + "\" drop\n\t}\n" +
+	"\tchain postrouting {\n\t\ttype filter hook postrouting priority -150; policy accept;\n" +
+	"\t\tmeta l4proto udp meta mark " + wgMarkHex + " ct mark set " + wgMarkHex + "\n\t}\n}\n"
 
 // wgNft loads an nft script; wgNftHas reports whether the filter table is
-// loaded as this agent writes it (an older one with only an input chain is
-// replaced). Tests replace them.
+// loaded as this agent writes it (an older one with only an input chain, or
+// without the mark of 0.45, is replaced). Tests replace them.
 var wgNft = func(script string) error {
 	if !hasCmd("nft") {
 		return errors.New("nft (nftables) is missing")
@@ -100,7 +106,14 @@ var wgNft = func(script string) error {
 
 var wgNftHas = func() bool {
 	out, err := sh("nft", "list", "table", "inet", "limdm_tunnel")
-	return err == nil && strings.Contains(out, "hook prerouting")
+	return err == nil && strings.Contains(out, "hook prerouting") && strings.Contains(out, "ct mark set")
+}
+
+// wgNftTable reports whether the filter table exists in any version; tests
+// replace it.
+var wgNftTable = func() bool {
+	_, err := sh("nft", "list", "table", "inet", "limdm_tunnel")
+	return err == nil
 }
 
 // wgFilter loads (on) or removes the filter table; "table" first makes
@@ -153,8 +166,8 @@ var wgDevice = func(name string) (*wgtypes.Device, error) {
 
 // wgLinkOK reports whether limdm0 is up with the tunnel address and the
 // kernel routes the server address through it: a network manager that
-// flushes foreign routes, or another VPN's policy rules (Tailscale's table
-// 52), leave the interface up but unused. Tests replace it.
+// flushes foreign routes leaves the interface up but unused (another VPN's
+// policy rules come after the hub rule of wgBypass). Tests replace it.
 var wgLinkOK = func(t api.WGTunnel) bool {
 	ifc, err := net.InterfaceByName(wgIface)
 	if err != nil || ifc.Flags&net.FlagUp == 0 {
@@ -207,26 +220,26 @@ func samePrefix(a, b string) bool {
 	return err1 == nil && err2 == nil && pa == pb
 }
 
-// tunnelAddr checks the device's tunnel address against the server
-// address: one private address of the same family, not the server's, in
-// the server's /8 (IPv4: the widest pool the server takes) or /48 (IPv6).
-// A LAN address (the gateway's, say) on limdm0 would let the host answer
-// for it.
+// tunnelAddr checks the server address, a private IPv4 address (the hub's
+// pools are IPv4; a public one would be pinned ahead of every VPN by rule
+// 43), and the device's tunnel address against it: one private IPv4
+// address, not the server's, in the server's /8 (the widest pool the
+// server takes). A LAN address (the gateway's, say) on limdm0 would let
+// the host answer for it.
 func tunnelAddr(t api.WGTunnel) (netip.Addr, error) {
 	p, err := netip.ParsePrefix(t.Address)
 	if err != nil || !p.IsSingleIP() {
-		return netip.Addr{}, fmt.Errorf("tunnel address %q: one address (/32 or /128) expected", t.Address)
+		return netip.Addr{}, fmt.Errorf("tunnel address %q: one address (/32) expected", t.Address)
 	}
 	srv, err := netip.ParseAddr(t.ServerAddress)
 	if err != nil {
 		return srv, fmt.Errorf("tunnel server address: %w", err)
 	}
-	bits := 8
-	if srv.Is6() {
-		bits = 48
+	if !srv.Is4() || !srv.IsPrivate() {
+		return srv, fmt.Errorf("tunnel server address %s: a private IPv4 address expected", srv)
 	}
-	near, _ := srv.Prefix(bits)
-	if a := p.Addr(); a.Is4() != srv.Is4() || a == srv || !a.IsPrivate() || !near.Contains(a) {
+	near, _ := srv.Prefix(8)
+	if a := p.Addr(); !a.Is4() || a == srv || !a.IsPrivate() || !near.Contains(a) {
 		return srv, fmt.Errorf("tunnel address %s: a private address near the server address %s expected", t.Address, srv)
 	}
 	return srv, nil
@@ -267,7 +280,8 @@ func wgConfig(t api.WGTunnel, key wgtypes.Key) (wgtypes.Config, error) {
 		return wgtypes.Config{}, fmt.Errorf("tunnel endpoint %s lies inside the tunnel", t.Endpoint)
 	}
 	ka := time.Duration(t.Keepalive) * time.Second
-	return wgtypes.Config{PrivateKey: &key, ReplacePeers: true, Peers: []wgtypes.PeerConfig{{
+	mark := wgMark
+	return wgtypes.Config{PrivateKey: &key, FirewallMark: &mark, ReplacePeers: true, Peers: []wgtypes.PeerConfig{{
 		PublicKey: pub, Endpoint: ep, ReplaceAllowedIPs: true, AllowedIPs: allowed, PersistentKeepaliveInterval: &ka,
 	}}}, nil
 }
@@ -315,6 +329,9 @@ func wgEndpoint(ep string) (*net.UDPAddr, error) {
 	if len(addrs) == 0 {
 		return nil, fmt.Errorf("%s has no address", host)
 	}
+	// a fixed order first: DNS answers in rotating order (round robin)
+	// would move wgEPTry and the fallback's key (wgBypassFallback)
+	slices.SortFunc(addrs, func(a, b netip.Addr) int { return a.Unmap().Compare(b.Unmap()) })
 	def := map[bool]bool{false: wgHasDefault(false), true: wgHasDefault(true)}
 	slices.SortStableFunc(addrs, func(a, b netip.Addr) int {
 		da, db := def[a.Unmap().Is6()], def[b.Unmap().Is6()]
@@ -380,9 +397,14 @@ func wgDropLink(hub string) error {
 }
 
 // tunnelDown takes the agent's limdm0 of t down with its unreachable route
-// (a failed or interrupted enrollment).
-func tunnelDown(t api.WGTunnel) {
+// and, with coexist, the NetworkManager drop in and the bypass of other
+// VPNs (a failed or interrupted enrollment, removeTunnel).
+func tunnelDown(t api.WGTunnel, coexist bool) {
 	_ = wgDropLink(t.ServerPublicKey)
+	if coexist {
+		wgKnowHub(t.ServerAddress)
+		wgCoexistDown(true)
+	}
 	if _, err := netip.ParseAddr(t.ServerAddress); err == nil {
 		_ = wgIP(append([]string{"route", "del"}, wgUnreachable(t.ServerAddress)...)...)
 	}
@@ -399,6 +421,7 @@ func tunnelUp(t api.WGTunnel, key wgtypes.Key) error {
 	if err := wgIP(append([]string{"route", "replace"}, wgUnreachable(t.ServerAddress)...)...); err != nil {
 		return err
 	}
+	_, _ = wgNM(true) // before the link appears; ensureCoexist reports a failure
 	if err := wgDropLink(t.ServerPublicKey); err != nil {
 		return err
 	}
@@ -410,6 +433,15 @@ func tunnelUp(t api.WGTunnel, key wgtypes.Key) error {
 	}
 	if err := wgIP("address", "add", addr.String(), "dev", wgIface); err != nil {
 		return err
+	}
+	// before the link is up, so the first handshake initiation takes the
+	// path past another VPN already; the hub's answers there need the mark
+	// the filter table restores when the reverse path filter is strict:
+	// the service (ensureFilter) and EnrollBundle load it first, without it
+	// wgBypass leaves the UDP to the VPN. ensureCoexist reports a failure.
+	ep, _ := netip.AddrFromSlice(cfg.Peers[0].Endpoint.IP)
+	if st, _ := wgBypass(t.ServerAddress, ep); st.changed {
+		_ = wgRelearn(wgtypes.Peer{PublicKey: cfg.Peers[0].PublicKey, Endpoint: cfg.Peers[0].Endpoint})
 	}
 	if err := wgIP("link", "set", "up", "dev", wgIface); err != nil {
 		return err
@@ -476,13 +508,20 @@ func tunnelCurrent(t api.WGTunnel, key wgtypes.Key) bool {
 // removeTunnel takes the agent's limdm0 down with its route and filter and
 // deletes the device key (retire, wipe, release, a plain enrollment): a
 // device that left management keeps no way into the hub. The tunnel comes
-// from agent.json; another interface named limdm0 stays.
+// from agent.json; another interface named limdm0 stays. Without one there
+// (a plain enrollment) table 4242 is emptied only when limdm0 was the
+// agent's.
 func removeTunnel() error {
+	wgMu.Lock()
+	defer wgMu.Unlock()
 	var c Config
 	if b, err := os.ReadFile(configFile); err == nil && json.Unmarshal(b, &c) == nil && c.WG != nil {
-		tunnelDown(*c.WG)
+		wgFromConfig(&c)
+		tunnelDown(*c.WG, true)
 	} else {
+		dev, derr := wgDevice(wgIface)
 		_ = wgDropLink("")
+		wgCoexistDown(derr == nil && wgOurs(dev, ""))
 	}
 	var err error
 	if hasCmd("nft") || wgNftHas() { // also an older table, which wgNftHas does not count
@@ -574,26 +613,26 @@ func (a *Agent) ensureTunnel() {
 func (a *Agent) ensureTunnelLocked() {
 	t := a.tunnel()
 	if lan := lanCollision(t.ServerAddress); lan != "" {
-		a.event("%s", fmt.Sprintf("management tunnel: the server address %s lies in the network %s: that address of the local network is "+
-			"reached through %s instead (a gateway or DNS server there stops working); IT should choose a WireGuard pool no device network uses",
-			t.ServerAddress, lan, wgIface))
+		a.event("management tunnel: the server address %s lies in the network %s: that address of the local network is reached through %s instead (a gateway or DNS server there stops working); IT should choose a WireGuard pool no device network uses",
+			t.ServerAddress, lan, wgIface)
 	}
 	// the device's own address in a LAN: its hosts reach the device there
 	// through limdm0's address (ARP answers on every interface), an event,
 	// the tunnel still works
 	if p, err := netip.ParsePrefix(t.Address); err == nil {
 		if lan := lanCollision(p.Addr().String()); lan != "" {
-			a.event("%s", fmt.Sprintf("management tunnel: the device's tunnel address %s lies in the network %s: hosts there may reach "+
-				"the device at that address; IT should choose a WireGuard pool no device network uses", p.Addr(), lan))
+			a.event("management tunnel: the device's tunnel address %s lies in the network %s: hosts there may reach the device at that address; IT should choose a WireGuard pool no device network uses",
+				p.Addr(), lan)
 		}
 	}
 	key, err := loadWGKey(a.cfg.WGPublicKey)
 	if err != nil {
-		a.event("%s", fmt.Sprintf("management tunnel %s not up: %v", wgIface, err))
+		a.event("management tunnel %s not up: %v", wgIface, err)
 		return
 	}
-	if p := wgPeer(key); p != nil && p.LastHandshakeTime.After(wgSeen) {
-		wgSeen = p.LastHandshakeTime
+	peer := wgPeer(key)
+	if peer != nil && peer.LastHandshakeTime.After(wgSeen) {
+		wgSeen = peer.LastHandshakeTime
 	}
 	if tunnelCurrent(*t, key) {
 		if a.wgPrev != nil && !wgSeen.IsZero() && !wgSeen.Before(wgUpAt) {
@@ -606,35 +645,74 @@ func (a *Agent) ensureTunnelLocked() {
 			}
 		}
 		a.ensureFilter()
+		a.ensureCoexist(*t)
 		return
 	}
-	since := wgUpAt
+	start := wgStaleFrom()
+	since := start
 	if wgEgressAt.After(since) {
 		since = wgEgressAt
 	}
-	// built, never answered, and outbound deny let it through all along
-	if !wgUpAt.IsZero() && !a.egressWait && time.Since(since) >= wgStale && wgSeen.Before(wgUpAt) {
-		wgEPTry++ // an endpoint name: its next address
+	// built (or the bypass came), never answered since, and outbound deny
+	// let it through all along
+	if !start.IsZero() && !a.egressWait && time.Since(since) >= wgStale && wgSeen.Before(start) {
+		key, fallback := wgBypassFallback()
+		if fallback {
+			a.event("management tunnel %s got no handshake within %v with its UDP routed past the other VPN (%s): trying again through the other VPN; kept while it works, until the endpoint or uplink changes, for at most %v",
+				wgIface, wgStale, key, wgBypassRetry)
+		} else {
+			wgEPTry++ // an endpoint name: its next address
+		}
 		switch {
+		case fallback: // the same tunnel and address without the bypass
 		case a.wgPrev != nil:
-			a.event("%s", fmt.Sprintf("management tunnel from the server (endpoint %s) got no handshake within %v: back to the last working tunnel (endpoint %s)",
-				t.Endpoint, wgStale, a.wgPrev.Endpoint))
+			a.event("management tunnel from the server (endpoint %s) got no handshake within %v: back to the last working tunnel (endpoint %s)",
+				t.Endpoint, wgStale, a.wgPrev.Endpoint)
 			a.wgRefused, a.wgRefusedAt = t, time.Now()
 			t, a.wgPrev = a.wgPrev, nil
 			a.useTunnel(t, nil)
 		case a.wgRefused != nil:
-			a.event("%s", fmt.Sprintf("management tunnel %s got no handshake within %v: trying the tunnel the server sent last (endpoint %s)",
-				wgIface, wgStale, a.wgRefused.Endpoint))
+			a.event("management tunnel %s got no handshake within %v: trying the tunnel the server sent last (endpoint %s)",
+				wgIface, wgStale, a.wgRefused.Endpoint)
 			a.wgPrev, t, a.wgRefused = t, a.wgRefused, nil
 			a.useTunnel(t, a.wgPrev)
 		}
 	}
+	if peer == nil { // limdm0 gone or not the device's (enroll --bundle ran): what was in place went with it
+		wgForget()
+	}
+	a.ensureFilter() // before the bypass of tunnelUp, which needs it with a strict reverse path filter
 	if err := tunnelUp(*t, key); err != nil {
-		a.event("%s", fmt.Sprintf("management tunnel %s not up: %v", wgIface, err))
+		a.event("management tunnel %s not up: %v", wgIface, err)
 		return
 	}
 	a.log.Info("management tunnel up", "interface", wgIface, "address", t.Address, "endpoint", t.Endpoint)
-	a.ensureFilter()
+	a.ensureCoexist(*t)
+}
+
+// wgStaleFrom is when the wait for a handshake started: the build of
+// limdm0, or rule 42 coming later (a VPN came up under a working tunnel,
+// the agent restarted after an update). Under wgMu.
+func wgStaleFrom() time.Time {
+	if wgBy.on && wgBy.onAt.After(wgUpAt) {
+		return wgBy.onAt
+	}
+	return wgUpAt
+}
+
+// wgWaitCheck: while limdm0 waits for its first handshake past another VPN
+// the poll loop, which ensures the tunnel, runs at least this often
+// whatever its backoff, so the fallback follows wgStale.
+const wgWaitCheck = time.Minute
+
+// tunnelPollWait is the poll wait w, at most wgWaitCheck during that wait.
+func tunnelPollWait(w time.Duration) time.Duration {
+	wgMu.Lock()
+	defer wgMu.Unlock()
+	if wgBy.on && wgSeen.Before(wgStaleFrom()) {
+		return min(w, wgWaitCheck)
+	}
+	return w
 }
 
 // useTunnel makes t the tunnel (prev: the one to fall back to) in memory
@@ -644,7 +722,7 @@ func (a *Agent) useTunnel(t, prev *api.WGTunnel) {
 	a.wgPrev = prev
 	a.egressChanged()
 	if err := storeTunnel(configFile, *t, prev, a.wgRefused, a.wgRefusedAt); err != nil {
-		a.event("%s", fmt.Sprintf("management tunnel not stored in agent.json: %v", err))
+		a.event("management tunnel not stored in agent.json: %v", err)
 	}
 }
 
@@ -755,7 +833,7 @@ func (a *Agent) ensureFilter() {
 		return
 	}
 	if err := wgFilter(true); err != nil {
-		a.event("%s", fmt.Sprintf("management tunnel %s: inbound filter not loaded: %v", wgIface, err))
+		a.event("management tunnel %s: inbound filter not loaded: %v", wgIface, err)
 	}
 }
 
@@ -799,7 +877,7 @@ func (a *Agent) setTunnel(t *api.WGTunnel) {
 		err = storeTunnel(configFile, *t, prev, a.wgRefused, a.wgRefusedAt)
 	}
 	if err != nil {
-		a.event("%s", fmt.Sprintf("management tunnel from the server refused: %v", err))
+		a.event("management tunnel from the server refused: %v", err)
 		return
 	}
 	a.wg.Store(t)
@@ -808,11 +886,12 @@ func (a *Agent) setTunnel(t *api.WGTunnel) {
 	a.log.Info("management tunnel changed by the server", "endpoint", t.Endpoint, "address", t.Address)
 	// built anew even when limdm0 looks current: a new endpoint name or
 	// keepalive is not visible there
+	a.ensureFilter()
 	if err := tunnelUp(*t, key); err != nil {
-		a.event("%s", fmt.Sprintf("management tunnel %s not up: %v", wgIface, err))
+		a.event("management tunnel %s not up: %v", wgIface, err)
 		return
 	}
-	a.ensureFilter()
+	a.ensureCoexist(*t)
 }
 
 func tunnelEqual(a, b api.WGTunnel) bool {
@@ -966,8 +1045,36 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 		return err
 	}
 	defer unlock()
+	// wg_bypass and the hub addresses of the tunnel enrolled before
+	var old Config
+	if b, err := os.ReadFile(configFile); err == nil && json.Unmarshal(b, &old) == nil {
+		wgFromConfig(&old)
+	}
+	wgKnowHub(bundle.Bootstrap.ServerAddress)
+	// the service's rules and drop in (a device enrolling again) stay when
+	// this fails; the service builds its tunnel again
+	hadCoexist := exists(wgNMConf) || wgHasRules()
 	closeEgress := openEnrollEgress(bundle.Server, bundle.Bootstrap.Endpoint)
-	stop := removeOnSignal(func() { tunnelDown(bundle.Bootstrap); closeEgress() })
+	// the filter table restores the mark on the hub's answers, which a
+	// strict reverse path filter needs past another VPN (wgBypass); it goes
+	// again with a failed enrollment when this loaded it, one there before
+	// (an older one is replaced) stays
+	existed := wgNftTable()
+	if existed && !wgNftHas() {
+		_ = wgFilter(true)
+	}
+	filterAdded := !existed && wgFilter(true) == nil
+	dropFilter := func() {
+		if filterAdded {
+			_ = wgFilter(false)
+		}
+	}
+	down := func() {
+		wgMu.Lock()
+		defer wgMu.Unlock()
+		tunnelDown(bundle.Bootstrap, !hadCoexist)
+	}
+	stop := removeOnSignal(func() { down(); closeEgress(); dropFilter() })
 	defer stop()
 	tunnelDirect.Store(true)
 	defer tunnelDirect.Store(false)
@@ -980,6 +1087,7 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 	// every address of an endpoint name (a broken IPv6 path beside a working
 	// IPv4 one) until one answered; later slots use that one only
 	eps, good := wgEPCount(bundle.Bootstrap.Endpoint), -1
+	answered := false // a slot had a handshake: the path (past another VPN or through it) works
 	for n, i := range order {
 		t := bundle.Bootstrap
 		t.Address = bundle.Slots[i].Address
@@ -998,11 +1106,11 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 		up := false
 		for _, k := range tries {
 			wgEPTry = k
-			if err = tunnelUp(t, boot); err != nil {
+			if up, err = bundleUp(t, boot, !answered); err != nil {
 				break
 			}
-			if up = wgHandshake(t); up {
-				good = k
+			if up {
+				good, answered = k, true
 				break
 			}
 		}
@@ -1029,8 +1137,9 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 		}
 	}
 	if err != nil {
-		tunnelDown(bundle.Bootstrap)
+		down()
 		closeEgress()
+		dropFilter()
 		return err
 	}
 	// limdm0 is the device's own tunnel now: a signal must not take it down;
@@ -1044,6 +1153,30 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 		}
 	}
 	return nil
+}
+
+// bundleUp builds the bootstrap tunnel t with the slot key boot and waits
+// for its first handshake, under wgMu (the signal handler takes the tunnel
+// down). With retry (no slot answered yet) a tunnel without a handshake
+// whose UDP went past another VPN is tried once more through the VPN
+// (wgBypassFallback: a hub that accepts only the VPN's addresses), which
+// then stays for the other slots and the device's tunnel; no answer either
+// way brings the bypass back.
+func bundleUp(t api.WGTunnel, boot wgtypes.Key, retry bool) (bool, error) {
+	wgMu.Lock()
+	defer wgMu.Unlock()
+	if err := tunnelUp(t, boot); err != nil || wgHandshake(t) {
+		return err == nil, err
+	}
+	if !retry || !wgBy.on {
+		return false, nil
+	}
+	wgBypassFallback()
+	if err := tunnelUp(t, boot); err != nil || wgHandshake(t) {
+		return err == nil, err
+	}
+	wgBypassFallback() // wgBy.on is false: clears the fallback
+	return false, nil
 }
 
 // slotHeader marks the server's refusal of a bootstrap slot (used,
