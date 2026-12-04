@@ -4,6 +4,12 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.41.1 (unreleased)
+
+### Security
+- Open event streams check the permissions of their session or API token before every poll (every 3 seconds) and end as soon as the role, tenant, device scope or token changes, is revoked or expires; the browser reconnects with the new permissions. Before, a stream checked a session only every 30 seconds and a token not at all.
+- **Breaking**: A scheduled report file goes only to someone who still sees everything it was made from. Each run records the tenant and, for accounts with a device scope, the devices it covered; the export is capped at that device list. A scoped owner downloads a run only while it still sees every one of those devices. Runs from before this release, whose scope is unknown, are available only to global accounts without a device scope.
+
 ## 0.41.0 (2026-12-03)
 
 A review of sign in, accounts, permissions, four eyes approval and two factor authentication in the console and the API. Every finding was confirmed by an independent check.

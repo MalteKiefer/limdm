@@ -383,23 +383,38 @@ func (s *Server) apiReportRuns(w http.ResponseWriter, r *http.Request, c apiCall
 	writeJSON(w, listPage{Items: nonNilSlice(list)})
 }
 
-// apiReportRunFile hands out a stored report: to its owner, and to admins
-// and auditors who see at least as much (the all tenants view, or the
-// same tenant without a device scope). Audited like an export.
+// apiReportRunFile authorizes the scope recorded when the bytes were generated.
+// A scoped caller may download its own runs only if it still sees every
+// device in the recorded scope. Audited like an export.
 func (s *Server) apiReportRunFile(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
 	ctx := r.Context()
-	var owner, kind, sum string
-	var tenant *int64
-	var content []byte
-	err := s.db.QueryRow(ctx, `SELECT s.owner, s.tenant_id, x.kind, x.sha256, x.content FROM report_runs x JOIN report_schedules s ON s.id = x.schedule_id
-		WHERE x.id=$1 AND x.error = ''`, id).Scan(&owner, &tenant, &kind, &sum, &content)
 	sess := c.sess()
-	allowed := owner == c.actor() || !sess.scoped() && (sess.Tenant == 0 || tenant != nil && *tenant == sess.Tenant)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !allowed {
+	// runs from before the scope was recorded (scope_tenant NULL) go only to
+	// accounts that see everything: the global view without a device scope
+	query := `SELECT x.kind, x.sha256, x.content FROM report_runs x
+		WHERE x.id=$1 AND x.error = ''
+		AND (x.scope_tenant IS NOT NULL AND ($2::bigint = 0 OR x.scope_tenant = $2)
+			OR x.scope_tenant IS NULL AND $2::bigint = 0 AND NOT $3::boolean)`
+	args := []any{id, sess.Tenant, sess.scoped()}
+	if sess.scoped() {
+		cond, scopeArgs := scopeCond(sess, 4)
+		query += ` AND x.scope_devices IS NOT NULL
+			AND EXISTS (SELECT 1 FROM report_schedules s WHERE s.id = x.schedule_id AND s.owner = $4)
+			AND NOT EXISTS (
+				SELECT 1 FROM unnest(x.scope_devices) AS recorded(device_id)
+				WHERE NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = recorded.device_id AND ` + cond + `)
+			)`
+		args = append(args, c.actor())
+		args = append(args, scopeArgs...)
+	}
+	var kind, sum string
+	var content []byte
+	err := s.db.QueryRow(ctx, query, args...).Scan(&kind, &sum, &content)
+	if errors.Is(err, pgx.ErrNoRows) {
 		problem(w, http.StatusNotFound, "report not found")
 		return
 	}
@@ -490,16 +505,17 @@ func (s *Server) runReport(ctx context.Context, id int64, actor string) (reportR
 	t := int64(0)
 	if tenant != nil {
 		t = *tenant
-		ctx = withTenant(ctx, t)
 	}
+	ctx = withTenant(ctx, t)
 	run := reportRun{ScheduleID: id, At: time.Now()}
-	content, err := s.generateReport(ctx, owner, t, query, &run)
+	content, deviceIDs, err := s.generateReport(ctx, owner, t, query, &run)
 	if err != nil {
 		run.Error, content = truncate(err.Error(), 500), []byte{}
 	}
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		if err := tx.QueryRow(ctx, `INSERT INTO report_runs(schedule_id, kind, rows, sha256, content, error) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, at`,
-			id, run.Kind, run.Rows, run.SHA256, content, run.Error).Scan(&run.ID, &run.At); err != nil {
+		if err := tx.QueryRow(ctx, `INSERT INTO report_runs(schedule_id, kind, rows, sha256, content, error, scope_tenant, scope_devices)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, at`,
+			id, run.Kind, run.Rows, run.SHA256, content, run.Error, t, deviceIDs).Scan(&run.ID, &run.At); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `DELETE FROM report_runs WHERE schedule_id=$1 AND id NOT IN (SELECT id FROM report_runs WHERE schedule_id=$1 ORDER BY id DESC LIMIT $2)`,
@@ -525,19 +541,29 @@ func (s *Server) runReport(ctx context.Context, id int64, actor string) (reportR
 }
 
 // generateReport runs the export of a preset as the owner.
-func (s *Server) generateReport(ctx context.Context, owner string, tenant int64, query string, run *reportRun) ([]byte, error) {
+func (s *Server) generateReport(ctx context.Context, owner string, tenant int64, query string, run *reportRun) ([]byte, []string, error) {
 	kind, q, err := presetExport(query, time.Now())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	run.Kind = kind
 	sess, err := s.ownerSession(ctx, owner, tenant)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	if sess.scoped() {
+		// Scope predicates can match different devices between queries. Cap all
+		// export queries at this snapshot so the bytes cannot outgrow it.
+		cond, args := scopeCond(sess, 0)
+		ids, err := collect(ctx, s.db, pgx.RowTo[string], `SELECT d.id FROM devices d WHERE `+cond, args...)
+		if err != nil {
+			return nil, nil, err
+		}
+		sess.reportDeviceIDs = nonNilSlice(ids)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/exports/"+kind+"?"+q.Encode(), nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	req.SetPathValue("kind", kind)
 	w := &bufferWriter{h: http.Header{}, code: http.StatusOK, max: reportMaxBytes}
@@ -545,11 +571,11 @@ func (s *Server) generateReport(ctx context.Context, owner string, tenant int64,
 	out := w.buf.Bytes()
 	switch {
 	case w.over:
-		return nil, errReportTooLarge
+		return nil, nil, errReportTooLarge
 	case w.code != http.StatusOK:
-		return nil, fmt.Errorf("export answered %d", w.code)
+		return nil, nil, fmt.Errorf("export answered %d", w.code)
 	case bytes.Contains(out, []byte("\nERROR: export incomplete")):
-		return nil, errors.New("export incomplete")
+		return nil, nil, errors.New("export incomplete")
 	}
 	sum := sha256.Sum256(out)
 	run.SHA256 = hex.EncodeToString(sum[:])
@@ -559,7 +585,7 @@ func (s *Server) generateReport(ctx context.Context, owner string, tenant int64,
 	case strings.HasSuffix(kind, ".jsonl"):
 		run.Rows = bytes.Count(out, []byte("\n"))
 	}
-	return out, nil
+	return out, sess.reportDeviceIDs, nil
 }
 
 // sendReport tells the recipients a report is ready: a link, the row count

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -98,9 +99,20 @@ func (s *Server) apiEventStream(w http.ResponseWriter, r *http.Request, c apiCal
 	}
 	t := time.NewTicker(eventPoll)
 	defer t.Stop()
-	checked := time.Now()
 	for {
-		if err := s.pollEvents(ctx, w, c, sess, &st); err != nil {
+		// Check before each batch and stop on authorization changes, so a
+		// reconnect obtains a new tenant, scope and event cursor together.
+		batch, done := context.WithTimeout(ctx, eventPoll)
+		if !s.eventCallerCurrent(batch, r, c) {
+			done()
+			return
+		}
+		err := s.pollEvents(batch, w, c, sess, &st)
+		if err == nil {
+			err = batch.Err()
+		}
+		done()
+		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Warn("event stream", "err", err, "request_id", requestID(w))
 			}
@@ -117,14 +129,27 @@ func (s *Server) apiEventStream(w http.ResponseWriter, r *http.Request, c apiCal
 			return
 		case <-t.C:
 		}
-		// a session signed out, revoked or disabled meanwhile gets no more events
-		if c.Sess != nil && time.Since(checked) >= 30*time.Second {
-			checked = time.Now()
-			if role, gen := s.account(ctx, c.Sess.Email); role == "" || gen != c.Sess.Gen || role != c.Sess.Role {
-				return
-			}
-		}
 	}
+}
+
+// eventCallerCurrent checks whether the permissions admitted at connection
+// time still match the permissions of the same credential.
+func (s *Server) eventCallerCurrent(ctx context.Context, r *http.Request, admitted apiCaller) bool {
+	if admitted.Sess != nil {
+		original := admitted.Sess
+		current := *original
+		return s.refreshSession(ctx, &current, time.Now()) &&
+			current.Role == original.Role && current.Tenant == original.Tenant && current.Super == original.Super &&
+			slices.Equal(current.Tags, original.Tags) && slices.Equal(current.Groups, original.Groups)
+	}
+	token, ok := requestBearerToken(r)
+	if !ok || token == "" {
+		return false
+	}
+	current, reason, err := s.apiTokenCaller(ctx, sha(token))
+	return err == nil && reason == "" && current.ID == admitted.ID && current.Name == admitted.Name &&
+		current.Role == admitted.Role && current.Tenant == admitted.Tenant && current.ReadOnly == admitted.ReadOnly &&
+		slices.Equal(current.Tags, admitted.Tags) && slices.Equal(current.Scopes, admitted.Scopes)
 }
 
 // eventState is what a stream has sent so far.
@@ -139,6 +164,9 @@ type eventState struct {
 
 func (s *Server) pollEvents(ctx context.Context, w http.ResponseWriter, c apiCaller, sess session, st *eventState) error {
 	send := func(event string, v any) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err

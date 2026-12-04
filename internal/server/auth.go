@@ -62,6 +62,8 @@ type session struct {
 	// device scope, loaded from the account on every request (scope.go)
 	Tags   []string `json:"-"`
 	Groups []string `json:"-"`
+	// Scheduled exports cap their device filter at the IDs captured for the run.
+	reportDeviceIDs []string
 }
 
 type flow struct {
@@ -306,30 +308,38 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (session, bool)
 		return sess, false
 	}
 	now := time.Now()
-	if now.Sub(sess.Last) > idleTimeout || now.Sub(sess.IAT) > maxSession {
-		return sess, false
-	}
-	// Role is re-evaluated on every request: disabling a user in the console
-	// takes effect immediately, removing someone from LIMDM_ADMINS at restart.
-	if strings.HasPrefix(sess.Email, localPrefix) && !s.localAllowed() || !strings.HasPrefix(sess.Email, localPrefix) && s.oidc() == nil {
-		return sess, false
-	}
-	role, gen := s.account(r.Context(), sess.Email)
-	if role == "" || gen != sess.Gen { // disabled, removed, or sessions revoked
-		return sess, false
-	}
-	sess.Role = role
-	if err := s.loadScope(r.Context(), &sess); err != nil { // fail closed
-		s.log.Error("load scope", "err", err)
-		return sess, false
-	}
-	if err := s.loadTenant(r.Context(), &sess); err != nil { // fail closed
-		s.log.Warn("load tenant", "login", logSafe(sess.Email), "err", err)
+	if !s.refreshSession(r.Context(), &sess, now) {
 		return sess, false
 	}
 	sess.Last = lastActivity(r, sess.Last, now)
 	s.setCookie(w, sessionCookie, s.seal(sess), maxSession-now.Sub(sess.IAT))
 	return sess, true
+}
+
+// refreshSession checks the current authorization without renewing the cookie.
+func (s *Server) refreshSession(ctx context.Context, sess *session, now time.Time) bool {
+	if now.Sub(sess.Last) > idleTimeout || now.Sub(sess.IAT) > maxSession {
+		return false
+	}
+	// Role is re-evaluated on every request: disabling a user in the console
+	// takes effect immediately, removing someone from LIMDM_ADMINS at restart.
+	if strings.HasPrefix(sess.Email, localPrefix) && !s.localAllowed() || !strings.HasPrefix(sess.Email, localPrefix) && s.oidc() == nil {
+		return false
+	}
+	role, gen := s.account(ctx, sess.Email)
+	if role == "" || gen != sess.Gen { // disabled, removed, or sessions revoked
+		return false
+	}
+	sess.Role = role
+	if err := s.loadScope(ctx, sess); err != nil { // fail closed
+		s.log.Error("load scope", "err", err)
+		return false
+	}
+	if err := s.loadTenant(ctx, sess); err != nil { // fail closed
+		s.log.Warn("load tenant", "login", logSafe(sess.Email), "err", err)
+		return false
+	}
+	return true
 }
 
 // idleHeader carries the seconds since the person last used the console

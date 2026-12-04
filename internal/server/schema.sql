@@ -918,6 +918,11 @@ CREATE TABLE IF NOT EXISTS report_runs (
     error       TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS report_runs_schedule ON report_runs(schedule_id, id DESC);
+-- NULL tenant scope marks legacy files whose original access scope is unknown.
+-- A recorded tenant of 0 means the global view, and NULL devices means the
+-- export was not device-scoped. An empty array records a scope with no devices.
+ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS scope_tenant BIGINT;
+ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS scope_devices TEXT[];
 
 -- ws/ui-config
 -- pilot rollout of a blueprint change (app_config_pilot.go): the devices
