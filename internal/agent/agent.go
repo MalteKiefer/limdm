@@ -73,6 +73,9 @@ type Config struct {
 	NoFallbackDNS bool `json:"no_fallback_dns,omitempty"`
 	// WG is the management tunnel (wgtunnel.go); the server URL lies inside it.
 	WG *api.WGTunnel `json:"wg,omitempty"`
+	// WGPublicKey is the public key of wg.key, so a key and a tunnel of
+	// different enrollments never run together (loadWGKey).
+	WGPublicKey string `json:"wg_public_key,omitempty"`
 }
 
 // State survives restarts. Declarations are kept so enforcement continues offline.
@@ -140,6 +143,7 @@ type State struct {
 
 type Agent struct {
 	cfg    Config
+	wg     atomic.Pointer[api.WGTunnel] // the tunnel the server sent last (setTunnel), see tunnel()
 	client *http.Client
 	host   *host
 	log    *slog.Logger
@@ -280,6 +284,9 @@ func (st *swapTransport) transport(tc *tls.Config, proxy func(*http.Request) (*u
 // first and use the proxy only when the direct path fails, so a laptop
 // outside the office does not wait for the proxy on every request.
 func (st *swapTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	if tunnelDirect.Load() { // the server lies inside limdm0
+		return st.direct.Load().RoundTrip(r)
+	}
 	if u, perr := agentProxy(r); perr != nil || u == nil {
 		return st.cur.Load().RoundTrip(r)
 	}
@@ -474,7 +481,7 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 	}
 	hostname, _ := os.Hostname()
 	client := newClient(tc)
-	wgPub, wgPending := "", wgKeyFile+".new"
+	wgPub, wgPending, keepPending := "", wgKeyFile+".new", false
 	if wgKey != nil {
 		// stored before the request; it replaces the key of an earlier
 		// tunnel only when this enrollment succeeds
@@ -485,9 +492,18 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		if _, err := writeIfChanged(wgPending, wgKey.String()+"\n", 0o600); err != nil {
 			return err
 		}
-		defer os.Remove(wgPending)
+		defer func() {
+			if !keepPending {
+				_ = os.Remove(wgPending)
+			}
+		}()
 	}
 	er, err := postEnroll(client, server, api.EnrollRequest{Token: token, CSR: csr, Hostname: hostname, MachineID: readTrim("/etc/machine-id"), TPM: ev, WGPublicKey: wgPub})
+	var he *enrollHTTPError
+	if wgKey == nil && errors.As(err, &he) && he.code == http.StatusBadRequest && strings.Contains(he.msg, "wg_public_key") {
+		return fmt.Errorf("the server takes agents only through WireGuard: enroll with the enrollment bundle of the console "+
+			"(limdm-agent enroll --bundle FILE, install-agent.sh --bundle FILE or bundle=FILE in enroll.conf): %w", err)
+	}
 	if err != nil {
 		return err
 	}
@@ -514,6 +530,9 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		if _, err := wgConfig(*er.WG, *wgKey); err != nil {
 			return fmt.Errorf("enroll failed: %w", err)
 		}
+		if err := tunnelServer(server, *er.WG); err != nil {
+			return fmt.Errorf("enroll failed: %w", err)
+		}
 	}
 	if err := os.MkdirAll(configDir, 0o700); err != nil {
 		return err
@@ -526,10 +545,7 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 	}
 	c := Config{Server: server, DeviceID: er.DeviceID, AllowScripts: allowScripts, AllowRemoteShell: allowShell}
 	if wgKey != nil {
-		if err := os.Rename(wgPending, wgKeyFile); err != nil {
-			return err
-		}
-		c.WG = er.WG
+		c.WG, c.WGPublicKey = er.WG, wgPub
 	} else if err := removeTunnel(); err != nil { // the tunnel of an earlier enrollment
 		log.Warn("removing the earlier WireGuard tunnel", "err", err)
 	}
@@ -538,6 +554,12 @@ func enroll(server, token, fingerprint string, allowScripts, allowShell bool, wg
 		return err
 	}
 	if wgKey != nil {
+		// the key after agent.json: a crash in between leaves wg.key.new,
+		// which loadWGKey takes up by the public key in agent.json
+		keepPending = true
+		if err := os.Rename(wgPending, wgKeyFile); err != nil {
+			return err
+		}
 		// the bootstrap tunnel gives way to the device's own; should this
 		// fail, the agent sets it up on start (ensureTunnel)
 		if err := tunnelUp(*er.WG, *wgKey); err != nil {
@@ -565,7 +587,7 @@ func postEnroll(c *http.Client, server string, er api.EnrollRequest) (api.Enroll
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
-		return out, fmt.Errorf("enroll failed: %s: %s", resp.Status, strings.TrimSpace(string(msg)))
+		return out, &enrollHTTPError{code: resp.StatusCode, status: resp.Status, msg: strings.TrimSpace(string(msg))}
 	}
 	err = json.NewDecoder(resp.Body).Decode(&out)
 	return out, err
@@ -630,6 +652,7 @@ func New(log *slog.Logger) (*Agent, error) {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
 		return nil, err
 	}
+	tunnelDirect.Store(cfg.WG != nil)
 	a := &Agent{cfg: *cfg, client: newClient(tc), host: h, log: log, kick: make(chan struct{}, 1), quick: make(chan struct{}, 1),
 		pollNow: make(chan struct{}, 1)}
 	a.state = loadState(log, stateFile, stateBackup)
@@ -1014,7 +1037,7 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	statusHash := statusHashOf(status)
 	req := api.CheckinRequest{AgentVersion: Version, Arch: runtime.GOARCH, DeclarationsToken: a.state.DeclToken,
 		StatusHash: statusHash, Results: a.state.Results, Events: a.pendingEvents(), Metrics: metrics(), BrandingHash: a.state.BrandingHash,
-		UpdateResult: a.state.UpdateResult, ScriptResults: a.state.ScriptResults, CommandKey: a.state.CommandKey, Proxied: proxiedTo(a.cfg.Server)}
+		UpdateResult: a.state.UpdateResult, ScriptResults: a.state.ScriptResults, CommandKey: a.state.CommandKey, Proxied: !tunnelDirect.Load() && proxiedTo(a.cfg.Server)}
 	req.Results = resultsBatch(req.Results)
 	if b, err := os.ReadFile(caFile); err == nil {
 		sum := sha256.Sum256(b)
@@ -1063,7 +1086,9 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	if err := a.post(ctx, "/api/v1/checkin", req, &resp); errors.Is(err, errRetired) {
 		a.retire(err)
 		return
-	} else if err != nil {
+	} else if err == nil {
+		a.setTunnel(resp.WG)
+	} else {
 		a.checkinFailures++
 		if errors.Is(err, errRejected) {
 			a.renewRejected(ctx)
@@ -1481,6 +1506,7 @@ func (a *Agent) pollLoop(ctx context.Context) {
 			}
 		} else {
 			failures = 0
+			a.setTunnel(resp.WG)
 		}
 		if err == nil && resp.Pending {
 			fastUntil = time.Now().Add(fastPollFor)
@@ -1707,15 +1733,12 @@ func EnrollFromConfig(path string) error {
 	}
 	scripts, shell := kv["allow_scripts"] == "true", kv["allow_remote_shell"] == "true"
 	// bundle=FILE: enroll through its WireGuard bootstrap tunnel; the bundle
-	// holds the token and the bootstrap key and goes with this file
+	// holds the token and the bootstrap keys and goes with this file
 	if b := kv["bundle"]; b != "" {
-		if err := secureEnrollFile(b, enrollOwner); err != nil {
+		if err := EnrollBundle(b, nil, scripts, shell, false); err != nil {
 			return err
 		}
-		if err := EnrollBundle(b, nil, scripts, shell); err != nil {
-			return err
-		}
-		return errors.Join(os.Remove(b), os.Remove(path))
+		return os.Remove(path)
 	}
 	for _, k := range []string{"server", "fingerprint", "token"} {
 		if kv[k] == "" {

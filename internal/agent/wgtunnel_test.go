@@ -4,12 +4,13 @@ import (
 	"errors"
 	"io"
 	"log/slog"
-	"net/netip"
+	"net"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
@@ -22,8 +23,11 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	t.Helper()
 	var calls []string
 	var cfgs []wgtypes.Config
-	oldIP, oldConf, oldDev, oldLink, oldKey := wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile
-	t.Cleanup(func() { wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile = oldIP, oldConf, oldDev, oldLink, oldKey })
+	oldIP, oldConf, oldDev, oldLink, oldKey, oldHS := wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake
+	t.Cleanup(func() {
+		wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake = oldIP, oldConf, oldDev, oldLink, oldKey, oldHS
+	})
+	wgHandshake = func(api.WGTunnel) bool { return true }
 	wgKeyFile = filepath.Join(t.TempDir(), "wg.key")
 	wgIP = func(args ...string) error {
 		c := strings.Join(args, " ")
@@ -98,7 +102,8 @@ func TestEnsureTunnel(t *testing.T) {
 	}
 	// running as stored: nothing to do
 	pub, _ := wgtypes.ParseKey(tn.ServerPublicKey)
-	dev = &wgtypes.Device{PrivateKey: key, Peers: []wgtypes.Peer{{PublicKey: pub}}}
+	dev = &wgtypes.Device{PrivateKey: key, Peers: []wgtypes.Peer{{PublicKey: pub, Endpoint: &net.UDPAddr{IP: net.IPv4(192, 0, 2, 1), Port: 51820},
+		LastHandshakeTime: time.Now()}}}
 	n := len(*calls)
 	a.ensureTunnel()
 	if len(*calls) != n {
@@ -143,9 +148,9 @@ func TestEnrollBundleFailureRemovesTunnel(t *testing.T) {
 	var dev *wgtypes.Device
 	calls, cfgs := fakeWG(t, &dev, false, nil)
 	tn, boot := testTunnel(t)
-	b := `{"server":"https://127.0.0.1:1","fingerprint":"ab","token":"t","bootstrap_private_key":"` + boot.String() + `","bootstrap":{"address":"10.88.255.2/32","server_public_key":"` +
-		tn.ServerPublicKey + `","endpoint":"192.0.2.1:51820","server_address":"10.88.0.1","allowed_ips":["10.88.0.1/32"],"keepalive":25}}`
-	if err := EnrollBundle("-", strings.NewReader(b), false, false); err == nil {
+	b := `{"server":"https://127.0.0.1:1","fingerprint":"ab","token":"t","slots":[{"address":"10.88.255.2/32","private_key":"` + boot.String() + `"}],"bootstrap":{"server_public_key":"` +
+		tn.ServerPublicKey + `","endpoint":"192.0.2.1:51820","server_address":"127.0.0.1","allowed_ips":["127.0.0.1/32"],"keepalive":25}}`
+	if err := EnrollBundle("-", strings.NewReader(b), false, false, false); err == nil {
 		t.Fatal("enrolled against nothing")
 	}
 	if len(*cfgs) != 1 || *(*cfgs)[0].PrivateKey != boot {
@@ -157,19 +162,10 @@ func TestEnrollBundleFailureRemovesTunnel(t *testing.T) {
 	if _, err := os.Stat(wgKeyFile); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("device key stored for a failed enrollment")
 	}
-	for _, bad := range []string{`{"server":"https://x"}`, `{"server":"https://x","fingerprint":"a","token":"t","bootstrap_private_key":"short"}`, "no json"} {
-		if err := EnrollBundle("-", strings.NewReader(bad), false, false); err == nil {
+	for _, bad := range []string{`{"server":"https://x"}`, `{"server":"https://x","fingerprint":"a","token":"t","slots":[{"private_key":"short"}]}`, "no json"} {
+		if err := EnrollBundle("-", strings.NewReader(bad), false, false, false); err == nil {
 			t.Errorf("bundle %q accepted", bad)
 		}
-	}
-}
-
-func TestProcRoute(t *testing.T) {
-	if got := procRoute(netip.MustParsePrefix("10.88.0.1/32")); got != "limdm0\t0100580A\t" {
-		t.Fatalf("%q", got)
-	}
-	if got := procRoute(netip.MustParsePrefix("10.88.1.7/16")); got != "limdm0\t0000580A\t" {
-		t.Fatalf("%q", got)
 	}
 }
 

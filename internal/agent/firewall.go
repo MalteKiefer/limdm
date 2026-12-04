@@ -103,7 +103,7 @@ func (a *Agent) serverEgress() ([]fwRule, error) {
 		return nil, err
 	}
 	u := req.URL
-	if p, err := agentProxy(req); err == nil && p != nil {
+	if p, err := agentProxy(req); !tunnelDirect.Load() && err == nil && p != nil { // tunnel traffic goes direct
 		u = p
 	}
 	port := u.Port()
@@ -119,7 +119,7 @@ func (a *Agent) serverEgress() ([]fwRule, error) {
 		out = append(out, fwRule{Out: true, To: ip, Port: port + "/tcp"})
 	}
 	// the server URL lies inside the management tunnel: its UDP endpoint too
-	if t := a.cfg.WG; t != nil {
+	if t := a.tunnel(); t != nil {
 		host, wport, err := net.SplitHostPort(t.Endpoint)
 		if err != nil {
 			return nil, fmt.Errorf("outbound deny needs the tunnel endpoint: %w", err)

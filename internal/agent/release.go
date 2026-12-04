@@ -163,6 +163,11 @@ func (a *Agent) retiredWait(ctx context.Context) bool {
 		return false
 	case <-time.After(retiredProbe):
 	}
+	if a.tunnel() != nil {
+		// retire removed the tunnel and its key: the server is out of
+		// reach, the device comes back only with a new bundle enrollment
+		return true
+	}
 	var resp api.PollResponse
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()

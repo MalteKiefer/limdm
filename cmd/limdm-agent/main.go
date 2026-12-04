@@ -25,9 +25,11 @@ const usage = `usage:
   limdm-agent enroll --server https://mdm.example.com:8444 --fingerprint SHA256 --token-file FILE [--allow-scripts]
                                   (--token-file - reads standard input; LIMDM_ENROLL_TOKEN or --token work too,
                                   but --token shows the token in the process list and the sudo log)
-  limdm-agent enroll --bundle FILE [--allow-scripts]
+  limdm-agent enroll --bundle FILE [--allow-scripts] [--keep-bundle]
                                   enroll through the WireGuard bootstrap tunnel of the bundle the console
-                                  offers (- reads standard input); enroll.conf takes bundle=FILE too
+                                  offers (- reads standard input); enroll.conf takes bundle=FILE too. The
+                                  file is deleted after success unless --keep-bundle. A retired WireGuard
+                                  device comes back only this way, with a new bundle
   limdm-agent enroll --config /etc/limdm/enroll.conf
                                   an enrolled device needs the console release, or --force-reenroll (reported to IT)
   limdm-agent run                 run the agent (systemd service)
@@ -117,12 +119,13 @@ func main() {
 		conf := fs.String("config", "", "enroll with a config file (server, fingerprint, token, allow_scripts, allow_remote_shell)")
 		force := fs.Bool("force-reenroll", false, "enroll an enrolled device again without the console release (reported to IT)")
 		bundle := fs.String("bundle", "", "enroll with the enrollment bundle of the console (WireGuard), - for standard input")
+		keepBundle := fs.Bool("keep-bundle", false, "keep the bundle file after enrolling (it holds the token)")
 		fs.Parse(os.Args[2:])
 		if err = agent.CheckReenroll(*force); err != nil {
 			break
 		}
 		if *bundle != "" {
-			if err = agent.EnrollBundle(*bundle, os.Stdin, *scripts, *shell); err == nil {
+			if err = agent.EnrollBundle(*bundle, os.Stdin, *scripts, *shell, *keepBundle); err == nil {
 				agent.RestartRunning()
 				printEnrolled()
 			}

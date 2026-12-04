@@ -18,21 +18,35 @@
 #
 # With the enrollment bundle of the console (WireGuard only servers) it enrolls
 # right away through the bundle's bootstrap tunnel:
-#   sudo LIMDM_RELEASE_PUBLIC_KEY=<hex> sh install-agent.sh <package> --bundle FILE
+#   sudo LIMDM_RELEASE_PUBLIC_KEY=<hex> sh install-agent.sh <package> --bundle FILE [--keep-bundle]
 #   (or LIMDM_ENROLL_BUNDLE=FILE); needs the wireguard kernel module and iproute2.
+# The bundle holds the token and the bootstrap keys: it is deleted after a
+# successful enrollment unless --keep-bundle.
 set -eu
 
-pkg=${1:?usage: install-agent.sh <limdm-agent package file> [--bundle FILE]}
+usage="usage: install-agent.sh <limdm-agent package file> [--bundle FILE [--keep-bundle]]"
+pkg=${1:?$usage}
 bundle=${LIMDM_ENROLL_BUNDLE:-}
+keep_bundle=
 if [ $# -ge 2 ]; then
-    [ "$2" = --bundle ] && [ $# -eq 3 ] || { echo "usage: install-agent.sh <limdm-agent package file> [--bundle FILE]" >&2; exit 1; }
+    case "$#:$2:${4:-}" in
+        3:--bundle:|4:--bundle:--keep-bundle) ;;
+        *) echo "$usage" >&2; exit 1 ;;
+    esac
     bundle=$3
+    [ $# -eq 4 ] && keep_bundle=1
 fi
+orig_bundle=$bundle
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 [ -f "$pkg" ] || { echo "package $pkg not found" >&2; exit 1; }
 # the bundle enrolls through a WireGuard tunnel: check for it before installing
 if [ -n "$bundle" ]; then
     [ -f "$bundle" ] || { echo "enrollment bundle $bundle not found" >&2; exit 1; }
+    # others could read the token and the bootstrap keys: limit it to its owner
+    if [ -n "$(find "$bundle" -prune -perm /077 2>/dev/null)" ]; then
+        echo "warning: $bundle was readable by others, now limited to its owner" >&2
+        chmod 600 "$bundle"
+    fi
     command -v ip >/dev/null 2>&1 || { echo "the ip command (iproute2) is missing: install the iproute2 package and run again" >&2; exit 1; }
     [ -d /sys/module/wireguard ] || modprobe wireguard 2>/dev/null || { echo "WireGuard kernel support is missing (modprobe wireguard failed): the agent needs Linux 5.6 or newer, or the wireguard module" >&2; exit 1; }
 fi
@@ -266,7 +280,8 @@ else
 fi
 # one hint, and none on an enrolled device (the package only updated the agent)
 if [ -n "$bundle" ]; then
-    limdm-agent enroll --bundle "$bundle"
+    limdm-agent enroll --bundle "$bundle" # deletes the private copy
+    [ -n "$keep_bundle" ] || rm -f -- "$orig_bundle"
 elif [ -f /etc/limdm/device.pem ]; then
     echo "installed"
 else
