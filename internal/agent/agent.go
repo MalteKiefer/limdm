@@ -1786,6 +1786,13 @@ func secureEnrollFile(path string, uid uint32) error {
 // refused (someone else chose the server), one others may read is limited
 // to its owner before use.
 func readEnrollConfig(path string) ([]byte, error) {
+	return readRootFile(path, uint32(os.Geteuid()), 64<<10)
+}
+
+// readRootFile reads a file root must own and only root may write, checked
+// on the open descriptor that is then read: a check by path followed by a
+// read by path lets a user swap the file in between (a directory they own).
+func readRootFile(path string, owner uint32, limit int64) ([]byte, error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -1795,7 +1802,7 @@ func readEnrollConfig(path string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || int(st.Uid) != os.Geteuid() || fi.Mode().Perm()&0o022 != 0 || !fi.Mode().IsRegular() {
+	if st, ok := fi.Sys().(*syscall.Stat_t); !ok || st.Uid != owner || fi.Mode().Perm()&0o022 != 0 || !fi.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s must be a file owned by root and writable only by root", path)
 	}
 	if fi.Mode().Perm()&0o044 != 0 {
@@ -1803,7 +1810,7 @@ func readEnrollConfig(path string) ([]byte, error) {
 			return nil, err
 		}
 	}
-	return io.ReadAll(io.LimitReader(f, 64<<10))
+	return io.ReadAll(io.LimitReader(f, limit))
 }
 
 // powerDelay is the remaining delay in minutes: the admin's delay counts from

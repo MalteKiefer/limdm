@@ -474,8 +474,8 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep bool
 	var err error
 	if path == "-" {
 		b, err = io.ReadAll(io.LimitReader(in, 1<<20)) // 500 slots
-	} else if err = secureEnrollFile(path, enrollOwner); err == nil {
-		b, err = os.ReadFile(path)
+	} else {
+		b, err = readRootFile(path, enrollOwner, 1<<20)
 	}
 	if err != nil {
 		return err
