@@ -186,15 +186,18 @@ func (s *Server) updateUser(ctx context.Context, sess session, login string, c u
 	if !s.userInTenant(ctx, sess, login) {
 		return 0, &userError{http.StatusNotFound, "user not found"}
 	}
+	cur, err := s.currentRole(ctx, login)
+	if err != nil { // fail closed: an unknown role could skip four eyes approval
+		return 0, err
+	}
 	// the own account, also through an own API token or a handed over identity
 	if persons, ok := actorPersons(ctx, s.db, sess.Email); (!ok || slices.ContainsFunc(persons, func(p string) bool { return strings.EqualFold(p, login) })) &&
-		(c.Disabled || c.Role != s.currentRole(ctx, login)) {
+		(c.Disabled || c.Role != cur) {
 		return 0, &userError{http.StatusUnprocessableEntity, "you cannot demote or disable your own account"}
 	}
 	if c.Role == "admin" {
 		c.Tags, c.Groups = []string{}, []string{} // admins are never scoped
 	}
-	cur := s.currentRole(ctx, login)
 	if cur == "" {
 		return 0, &userError{http.StatusNotFound, "user not found"}
 	}
@@ -206,11 +209,15 @@ func (s *Server) updateUser(ctx context.Context, sess session, login string, c u
 		c.Base = &base
 		return s.requestApproval(ctx, sess, "user.update", login, c, strings.TrimSpace(reason))
 	}
-	err := s.auditAction(ctx, sess.Email, "user.update", login, c.String(), func(tx pgx.Tx) error {
+	actx, err := s.accountAuditCtx(ctx, login)
+	if err != nil {
+		return 0, err
+	}
+	err = s.auditAction(actx, sess.Email, "user.update", login, c.String(), func(tx pgx.Tx) error {
 		return s.applyUserChange(ctx, tx, login, c)
 	})
 	if err == nil && cur != c.Role {
-		s.notifyRoleChange(sess.Email, login, cur, c.Role, "")
+		s.notifyRoleChange(ctx, sess.Email, login, cur, c.Role, "")
 	}
 	return 0, err
 }
@@ -247,14 +254,32 @@ func (s *Server) userInTenant(ctx context.Context, sess session, login string) b
 }
 
 // currentRole is the stored role of an account, enabled or not ("" unknown).
-func (s *Server) currentRole(ctx context.Context, login string) string {
+func (s *Server) currentRole(ctx context.Context, login string) (string, error) {
 	var role string
 	q, key := `SELECT role FROM console_users WHERE email=$1`, login
 	if name, ok := strings.CutPrefix(login, localPrefix); ok {
 		q, key = `SELECT role FROM local_admins WHERE name=$1`, name
 	}
-	_ = s.db.QueryRow(ctx, q, key).Scan(&role)
-	return role
+	err := s.db.QueryRow(ctx, q, key).Scan(&role)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return role, err
+}
+
+// accountTenant is the tenant of an account, 0 for a global or unknown one.
+func accountTenant(ctx context.Context, q querier, login string) (int64, error) {
+	var t *int64
+	err := q.QueryRow(ctx, `SELECT coalesce((SELECT tenant_id FROM console_users WHERE email=$1),
+		(SELECT tenant_id FROM local_admins WHERE 'local:' || name = $1))`, login).Scan(&t)
+	return derefTenant(t), err
+}
+
+// accountAuditCtx files the audit entries of a change of login under the
+// account's tenant when a global request makes it, so that tenant sees it.
+func (s *Server) accountAuditCtx(ctx context.Context, login string) (context.Context, error) {
+	t, err := accountTenant(ctx, s.db, login)
+	return withAuditTenant(ctx, t), err
 }
 
 // storedUserChange is the stored state of an account as a userChange; an
@@ -350,12 +375,20 @@ func (s *Server) resetUser(ctx context.Context, sess session, login, reason stri
 	if !s.userInTenant(ctx, sess, localPrefix+name) {
 		return "", 0, &userError{http.StatusNotFound, "user not found"}
 	}
-	if s.currentRole(ctx, localPrefix+name) == "admin" && s.settings().FourEyes {
+	role, err := s.currentRole(ctx, localPrefix+name)
+	if err != nil { // fail closed: an unknown role could skip four eyes approval
+		return "", 0, err
+	}
+	if role == "admin" && s.settings().FourEyes {
 		// the new credentials are shown to the approving admin, not the requester
 		id, err := s.requestApproval(ctx, sess, "user.reset", localPrefix+name, map[string]string{"login": localPrefix + name}, strings.TrimSpace(reason))
 		return "", id, err
 	}
-	err = s.auditAction(ctx, sess.Email, "user.reset", localPrefix+name, "new password and TOTP", func(tx pgx.Tx) error {
+	actx, err := s.accountAuditCtx(ctx, localPrefix+name)
+	if err != nil {
+		return "", 0, err
+	}
+	err = s.auditAction(actx, sess.Email, "user.reset", localPrefix+name, "new password and TOTP", func(tx pgx.Tx) error {
 		var err error
 		creds, err = localReset(ctx, tx, s.sessionKeys(), name, sess.Email)
 		return err

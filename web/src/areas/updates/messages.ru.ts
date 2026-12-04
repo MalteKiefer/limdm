@@ -73,7 +73,6 @@ export default {
   'updates.ring.done.resume': 'Кольцо {name} возобновлено',
   'updates.ring.done.approve': 'Кольцо {name} одобрено',
   'updates.wave.start': 'Начать новую волну',
-  'updates.wave.pickTenant': 'Выберите арендатора, чтобы создавать кольца и запускать волны.',
   'updates.wave.started': 'Волна {wave} начата',
   'updates.waves.title': 'Волны',
   'updates.waves.sub': 'Последние 20 волн. Волна устанавливает то, что предлагают репозитории в момент её выполнения на устройстве.',

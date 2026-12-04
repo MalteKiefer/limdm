@@ -64,7 +64,6 @@ export default {
   'updates.ring.done.resume': 'Anneau {name} repris',
   'updates.ring.done.approve': 'Anneau {name} approuvé',
   'updates.wave.start': 'Démarrer une nouvelle vague',
-  'updates.wave.pickTenant': 'Choisissez un locataire pour créer des anneaux et démarrer des vagues.',
   'updates.wave.started': 'Vague {wave} démarrée',
   'updates.waves.title': 'Vagues',
   'updates.waves.sub': 'Les 20 dernières vagues. Une vague installe ce que proposent les dépôts au moment où un appareil l’exécute.',

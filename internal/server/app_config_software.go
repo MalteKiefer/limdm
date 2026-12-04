@@ -35,7 +35,7 @@ func (s *Server) appConfigSoftwareRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/packages", s.need("audit", unscopedAPI(s.apiPackages)))
 	m.HandleFunc("POST /api/v1/packages", s.need("admin", unscopedAPI(s.apiPackageUpload)))
 	m.HandleFunc("DELETE /api/v1/packages/{id}", s.need("admin", unscopedAPI(s.apiPackageDelete)))
-	m.HandleFunc("PUT /api/v1/packages/settings", s.need("admin", unscopedAPI(s.apiPackageSettings)))
+	m.HandleFunc("PUT /api/v1/packages/settings", s.need("admin", unscopedAPI(s.asGlobal(s.apiPackageSettings))))
 }
 
 // softwareAPI refuses accounts bound to a tenant and device scoped ones, as
@@ -46,7 +46,9 @@ func (s *Server) softwareAPI(h apiHandlerFunc) apiHandlerFunc {
 			problem(w, http.StatusForbidden, "the software catalog is managed by global administrators")
 			return
 		}
-		h(w, r, c)
+		// the catalog serves the whole installation: a super admin viewing a
+		// tenant acts globally, like globalOnly
+		h(w, r.WithContext(withTenant(r.Context(), 0)), c)
 	})
 }
 

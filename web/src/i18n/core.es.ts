@@ -25,6 +25,7 @@ export default {
   'tenant.all': 'Todos los inquilinos',
   'tenant.choose': 'Elegir inquilino',
   'tenant.view': 'Vista',
+  'tenant.pick': 'Elige un inquilino para crear algo aquí.',
 
   'user.menu': 'Menú de usuario',
   'user.appearance': 'Apariencia',

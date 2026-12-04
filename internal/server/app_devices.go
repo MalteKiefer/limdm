@@ -328,7 +328,8 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 			State: nc.State(), RevokedAt: nc.RevokedAt, Reason: nc.Reason})
 	}
 	d.AppNames, d.CatalogFlatpaks = map[string]string{}, map[string]string{}
-	if apps, err := s.catalogApps(ctx, s.db, ""); err == nil {
+	ccond, cargs := catalogTenantCond(c.sess(), 0)
+	if apps, err := s.catalogApps(ctx, s.db, `WHERE `+ccond, cargs...); err == nil {
 		for _, a := range apps {
 			d.AppNames[a.ID] = a.Name
 			for _, src := range a.Sources {
@@ -962,7 +963,8 @@ func (s *Server) apiPrimaryUsers(w http.ResponseWriter, r *http.Request, c apiCa
 // apiDeviceCatalogApps lists the enabled catalog apps for the bulk install
 // and removal of the device list (the console list offers the same).
 func (s *Server) apiDeviceCatalogApps(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	apps, err := s.catalogApps(r.Context(), s.db, `WHERE enabled`)
+	cond, args := catalogTenantCond(c.sess(), 0)
+	apps, err := s.catalogApps(r.Context(), s.db, `WHERE enabled AND `+cond, args...)
 	if err != nil {
 		s.apiFail(w, err)
 		return

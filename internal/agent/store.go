@@ -1035,7 +1035,8 @@ func (a *Agent) requestNewApp(r api.AppRequest) DesktopResponse {
 	if !api.ValidFlatpakID(r.Flatpak) || (r.Remote != "" && !api.ValidRemoteName(r.Remote)) {
 		return DesktopResponse{Error: "invalid app"}
 	}
-	r.Name, r.Note = truncate(strings.TrimSpace(r.Name), 80), truncate(r.Note, 500)
+	// the name shows in other users' terminals (limdm software requests): no control characters
+	r.Name, r.Note = truncate(strings.TrimSpace(printable(r.Name)), 80), truncate(r.Note, 500)
 	a.evMu.Lock()
 	switch {
 	case slices.ContainsFunc(a.state.AppRequests, func(q api.AppRequest) bool { return q.Flatpak == r.Flatpak }):

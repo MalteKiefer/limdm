@@ -1,7 +1,6 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
@@ -69,7 +68,7 @@ func (s *Server) sessionCaller(w http.ResponseWriter, r *http.Request) (apiCalle
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 	default:
-		if !s.macOK(fmt.Sprintf("csrf|%s|%d", sess.Email, sess.IAT.UnixNano()), r.Header.Get(csrfHeader)) {
+		if !s.macOK(csrfInput(sess), r.Header.Get(csrfHeader)) {
 			problem(w, http.StatusForbidden, "csrf check failed")
 			return apiCaller{}, false
 		}

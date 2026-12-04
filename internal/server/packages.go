@@ -239,7 +239,7 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 	filename = filepath.Base(filename)
 	detail := fmt.Sprintf("%s %s kind=%s size=%d sha256=%s file=%q", name, version, kind, size, sha, truncate(filename, 200))
 	errQuota := errors.New("quota")
-	err = s.auditAction(ctx, sess.Email, "artifact.upload", sha, detail, func(tx pgx.Tx) error {
+	err = s.auditAction(withAuditTenant(ctx, tenant), sess.Email, "artifact.upload", sha, detail, func(tx pgx.Tx) error {
 		// the check above runs before the slow store write; parallel
 		// uploads of a tenant are counted again here, one at a time
 		// (two key lock space, apart from the cluster locks)
@@ -301,14 +301,15 @@ func (s *Server) deletePackage(ctx context.Context, sess session, id int64) erro
 		}
 		return err
 	}
-	if err := s.auditAction(ctx, sess.Email, "artifact.delete", sha, name, func(tx pgx.Tx) error {
+	if err := s.auditAction(withAuditTenant(ctx, tenant), sess.Email, "artifact.delete", sha, name, func(tx pgx.Tx) error {
 		// locked first: an item save referencing it (checkArtifactRefs) waits,
 		// or this sees the item it committed
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM artifacts WHERE id=$1 FOR UPDATE`, id); err != nil {
 			return err
 		}
+		// items reference uploads of their own tenant only (checkArtifactRefs)
 		var users []string
-		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(name), '{}') FROM library_items WHERE type=$1 AND (tenant_id=$2 OR $2=1)
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(name), '{}') FROM library_items WHERE type=$1 AND tenant_id=$2
 			AND payload->'artifacts' @> jsonb_build_array(jsonb_build_object('sha256', $3::text))`, api.TypeArtifacts, tenant, sha).Scan(&users); err != nil {
 			return err
 		}

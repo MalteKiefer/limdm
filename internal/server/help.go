@@ -299,7 +299,15 @@ func (s *Server) blueprintAssignments(ctx context.Context) (map[int64]*bpAssignm
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = s.db.Query(ctx, `SELECT a.blueprint_id, g.name, a.priority FROM blueprint_group_assignments a JOIN dir_groups g ON g.id=a.group_id ORDER BY a.priority, g.name`)
+	// a tenant sees only groups with primary users of its devices: the
+	// directory serves every tenant, its group names are not theirs
+	gcond, gargs := "TRUE", []any(nil)
+	if ctxTenant(ctx) != 0 {
+		dcond, dargs := tenantDevices(ctx, 0)
+		gcond, gargs = `EXISTS(SELECT 1 FROM dir_members m JOIN devices d ON d.primary_user_id=m.user_id WHERE m.group_id=a.group_id AND `+dcond+`)`, dargs
+	}
+	rows, err = s.db.Query(ctx, `SELECT a.blueprint_id, g.name, a.priority FROM blueprint_group_assignments a JOIN dir_groups g ON g.id=a.group_id
+		WHERE `+gcond+` ORDER BY a.priority, g.name`, gargs...)
 	if err != nil {
 		return nil, err
 	}

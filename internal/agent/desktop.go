@@ -209,7 +209,7 @@ type desktopServer struct {
 	mu       sync.Mutex
 	queued   map[string]bool        // uuids handed to the agent, not yet escrowed
 	inflight map[string]bool        // uuids with a cryptsetup run in progress
-	failures map[uint32][]time.Time // wrong passphrases per uid
+	failures map[string][]time.Time // wrong passphrases per volume (escrowTriesFile); nil: not loaded
 	lastSync time.Time              // last check in requested from the desktop
 	searches []time.Time            // recent searches, for the rate limit
 	flows    map[string]*ssoFlow    // confirmations in the session, per user
@@ -527,6 +527,9 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 			since := *c
 			st.CycleSince = &since
 		}
+		if uid != 0 && !slices.Contains(userGroups(uid), "shadow") {
+			st.CheckList = withoutAccountDetails(st.CheckList)
+		}
 		resp := DesktopResponse{Company: info.Company, Logo: info.Logo, Need: need, Status: &st, Profiles: info.Profiles, Certs: info.Certs}
 		if req.Messages {
 			resp.Messages = messageHistoryList()
@@ -677,11 +680,12 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 			d.mu.Unlock()
 			return DesktopResponse{Error: "a recovery key is being created for this volume"}
 		}
-		if !d.allowLocked(uid) {
+		if !d.allowLocked() {
 			d.mu.Unlock()
 			return DesktopResponse{Error: "too many attempts, try again later"}
 		}
-		d.failures[uid] = append(d.failures[uid], time.Now())
+		d.failures[vol.UUID] = append(d.failures[vol.UUID], time.Now())
+		d.saveFailuresLocked()
 		d.inflight[vol.UUID] = true
 		d.mu.Unlock()
 		defer func() {
@@ -700,7 +704,10 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 			return DesktopResponse{Error: "could not create the recovery key, IT was informed"}
 		}
 		d.mu.Lock()
-		d.failures[uid] = d.failures[uid][:len(d.failures[uid])-1] // succeeded: not a failure
+		if f := d.failures[vol.UUID]; len(f) > 0 {
+			d.failures[vol.UUID] = f[:len(f)-1] // succeeded: not a failure
+			d.saveFailuresLocked()
+		}
 		d.mu.Unlock()
 		if err := queueEscrow(pendingKey{RecoveryKey: api.RecoveryKey{UUID: vol.UUID, Device: vol.Device, Key: key}}); err != nil {
 			// a key slot nobody holds the key of helps nobody: remove it
@@ -723,29 +730,71 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 	return DesktopResponse{Error: "unknown operation"}
 }
 
-// allowAttempt limits wrong passphrases to 5 per 15 minutes and user.
-func (d *desktopServer) allowAttempt(uid uint32) bool {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return d.allowLocked(uid)
-}
-
-// allowLocked is allowAttempt for callers holding d.mu; it prunes old entries.
-func (d *desktopServer) allowLocked(uid uint32) bool {
-	var recent []time.Time
-	for _, t := range d.failures[uid] {
-		if time.Since(t) < 15*time.Minute {
-			recent = append(recent, t)
+// withoutAccountDetails blanks the details of the accounts.* checks: they
+// name other users' accounts from /etc/shadow and sudoers, which only root
+// and the shadow group may read. The server keeps the full details.
+func withoutAccountDetails(list []DesktopCheck) []DesktopCheck {
+	list = slices.Clone(list) // shared with the published info
+	for i := range list {
+		if strings.HasPrefix(list[i].ID, "accounts.") {
+			list[i].Detail = ""
 		}
 	}
-	d.failures[uid] = recent
-	return len(recent) < 5
+	return list
 }
 
-func (d *desktopServer) recordFailure(uid uint32) {
+// escrowTriesFile keeps the wrong passphrases (per volume) across agent
+// restarts: a restart must not reset the brake. Replaced in tests.
+var escrowTriesFile = stateDir + "/escrow-attempts.json"
+
+// allowAttempt limits wrong passphrases to 5 per 15 minutes on the
+// device, whichever user and volume: a brake per uid let every local
+// account guess anew, and volumes often share one passphrase.
+func (d *desktopServer) allowAttempt() bool {
 	d.mu.Lock()
-	d.failures[uid] = append(d.failures[uid], time.Now())
-	d.mu.Unlock()
+	defer d.mu.Unlock()
+	return d.allowLocked()
+}
+
+// allowLocked is allowAttempt for callers holding d.mu; it loads the
+// attempts on first use and prunes old entries.
+func (d *desktopServer) allowLocked() bool {
+	if d.failures == nil {
+		d.failures = map[string][]time.Time{}
+		if b, err := os.ReadFile(escrowTriesFile); err == nil {
+			_ = json.Unmarshal(b, &d.failures) // only root writes it
+		}
+	}
+	for k, ts := range d.failures {
+		d.failures[k] = slices.DeleteFunc(ts, func(t time.Time) bool { return time.Since(t) >= 15*time.Minute })
+		if len(d.failures[k]) == 0 {
+			delete(d.failures, k)
+		}
+	}
+	n := 0
+	for _, ts := range d.failures {
+		n += len(ts)
+	}
+	return n < 5
+}
+
+// saveFailuresLocked writes the attempts; callers hold d.mu.
+func (d *desktopServer) saveFailuresLocked() {
+	if len(d.failures) == 0 {
+		_ = os.Remove(escrowTriesFile)
+		return
+	}
+	if b, err := json.Marshal(d.failures); err == nil {
+		_, _ = writeIfChanged(escrowTriesFile, string(b), 0o600) // unwritable: the brake still holds until a restart
+	}
+}
+
+func (d *desktopServer) recordFailure(uuid string) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.allowLocked() // loads and prunes
+	d.failures[uuid] = append(d.failures[uuid], time.Now())
+	d.saveFailuresLocked()
 }
 
 // queueEscrow appends to the request file the agent reads each cycle.

@@ -307,7 +307,9 @@ function Body({ d, s, go }: { d: NonNullable<ReturnType<typeof useCompliance>['d
 
 function CheckSheet({ id, total, onClose, onPrev, onNext }: { id: string; total: number; onClose: () => void; onPrev?: () => void; onNext?: () => void }) {
   const t = useT()
-  const path = exceptionPath(useMe())
+  const me = useMe()
+  // in the view of all tenants a new exception would land in the default tenant (ExceptionsPage shows the hint)
+  const path = me.multi_tenant && !me.tenant ? null : exceptionPath(me)
   const q = useCheck(id)
   const exc = useExceptions()
   const c = q.data

@@ -85,7 +85,7 @@ function Rings() {
         action={
           admin &&
           (allTenants ? (
-            <span className="text-meta text-muted">{t('updates.wave.pickTenant')}</span>
+            <span className="text-meta text-muted">{t('tenant.pick')}</span>
           ) : (
             <div className="flex flex-wrap gap-2">
               <button

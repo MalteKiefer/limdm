@@ -18,8 +18,10 @@ var sessionsDir = "/run/systemd/sessions"
 func logindSession(cgroup string) map[string]string {
 	cgroup, auditID, _ := strings.Cut(cgroup, "\x00")
 	for _, l := range strings.Split(cgroup, "\n") {
-		if id := sessionScopeID(l); id != "" {
-			if rec := sessionRecord(id); len(rec) > 0 {
+		// the record must be the one of this scope and user: a name the
+		// path borrows from another user's session does not count
+		if id, uid := sessionScope(l); id != "" {
+			if rec := sessionRecord(id); rec["SCOPE"] == "session-"+id+".scope" && rec["UID"] == uid {
 				return rec
 			}
 		}
@@ -64,17 +66,32 @@ func procSessionText(pid string) string {
 	return cg
 }
 
-// sessionScopeID is the logind session ID of a cgroup line ending in
-// /session-<id>.scope; "" for any other line.
-func sessionScopeID(l string) string {
-	i := strings.LastIndex(l, "/session-")
-	if i < 0 || !strings.HasSuffix(l, ".scope") {
-		return ""
+// sessionScope is the logind session ID of a /proc/<pid>/cgroup line and
+// the uid of its user-<uid>.slice; "" for any other line. Like sd-login
+// (cg_path_get_session): the leading *.slice components are skipped and the
+// first other unit must be session-<id>.scope. So a scope a user creates
+// below user@<uid>.service (systemd-run --user --scope, delegated to the
+// user) is never a session, whatever its name.
+func sessionScope(l string) (id, uid string) {
+	_, rest, ok := strings.Cut(l, ":")
+	if _, p, ok2 := strings.Cut(rest, ":"); ok && ok2 {
+		for _, c := range strings.Split(p, "/") {
+			switch {
+			case c == "":
+			case strings.HasSuffix(c, ".slice"):
+				if n, ok := strings.CutPrefix(strings.TrimSuffix(c, ".slice"), "user-"); ok && n != "" && strings.Trim(n, "0123456789") == "" {
+					uid = n
+				}
+			default:
+				id, ok := strings.CutPrefix(strings.TrimSuffix(c, ".scope"), "session-")
+				if ok && strings.HasSuffix(c, ".scope") && uid != "" && sessionIDRe.MatchString(id) {
+					return id, uid
+				}
+				return "", ""
+			}
+		}
 	}
-	if id := strings.TrimSuffix(l[i+len("/session-"):], ".scope"); sessionIDRe.MatchString(id) {
-		return id
-	}
-	return ""
+	return "", ""
 }
 
 // remoteCgroup reports whether a process cgroup is a remote logind session

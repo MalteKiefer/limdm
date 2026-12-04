@@ -573,18 +573,18 @@ func (s *Server) AgentHandler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /api/v1/enroll/check", s.enrollCheck) // install.sh: token valid before installing
-	mux.HandleFunc("POST /api/v1/renew", s.deviceAuth(s.renew, true))
+	mux.HandleFunc("POST /api/v1/renew", s.deviceAuth(notWiped(s.renew), true))
 	// a device checks in every few minutes and polls every 10 to 30 seconds:
 	// the limits stop one runaway agent from taking the check in slots
 	mux.HandleFunc("POST /api/v1/checkin", s.deviceAuth(s.deviceLimit(checkinLimit, s.checkin), false))
 	mux.HandleFunc("POST /api/v1/poll", s.deviceAuth(s.deviceLimit(pollLimit, s.poll), false))
 	mux.HandleFunc("POST /api/v1/logs", s.deviceAuth(s.agentLogs, false)) // logs.go
-	mux.HandleFunc("POST /api/v1/network-cert", s.deviceAuth(s.deviceLimit(5, s.networkCert), false))
-	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(s.agentPackage, false))
-	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(s.catalogIcon, false))
-	mux.HandleFunc("GET /api/v1/artifacts/{sha}", s.deviceAuth(s.deviceLimit(10, s.agentArtifact), false)) // packages.go
-	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(s.deviceLimit(30, s.flathubSearchJSON), false))
-	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(s.deviceLimit(300, s.flathubIcon), false))
+	mux.HandleFunc("POST /api/v1/network-cert", s.deviceAuth(notWiped(s.deviceLimit(5, s.networkCert)), false))
+	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(notWiped(s.agentPackage), false))
+	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(notWiped(s.catalogIcon), false))
+	mux.HandleFunc("GET /api/v1/artifacts/{sha}", s.deviceAuth(notWiped(s.deviceLimit(10, s.agentArtifact)), false)) // packages.go
+	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(notWiped(s.deviceLimit(30, s.flathubSearchJSON)), false))
+	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(notWiped(s.deviceLimit(300, s.flathubIcon)), false))
 	s.shellAgentRoutes(mux)
 	// TLS ends here, so no HTTP proxy can have set X-Forwarded-For: rate
 	// limits and logs use the connection address (after a PROXY header)
@@ -697,6 +697,28 @@ type ctxKey int
 
 const deviceKey ctxKey = 1
 
+// deviceWipedKey marks a request of a device whose wipe reported ok
+// (devices.wiped_at): it may still report results and events, but gets
+// nothing new (no certificates, artifacts, packages, catalog, policy).
+const deviceWipedKey ctxKey = 3
+
+func deviceWiped(ctx context.Context) bool {
+	wiped, _ := ctx.Value(deviceWipedKey).(bool)
+	return wiped
+}
+
+// notWiped refuses device routes that hand out something new to a wiped
+// device.
+func notWiped(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if deviceWiped(r.Context()) {
+			problem(w, http.StatusForbidden, "device wiped")
+			return
+		}
+		next(w, r)
+	}
+}
+
 // expiredRenewGrace is how long after expiry a device may still renew, so a
 // laptop that was offline for a while does not need a new enrollment.
 const expiredRenewGrace = 180 * 24 * time.Hour
@@ -731,8 +753,8 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 		id, serial := leaf.Subject.CommonName, leaf.SerialNumber.Text(16)
 		var current string
 		var pending *string
-		var retired bool
-		err = s.db.QueryRow(r.Context(), `SELECT cert_serial, pending_serial, retired FROM devices WHERE id=$1`, id).Scan(&current, &pending, &retired)
+		var retired, wiped bool
+		err = s.db.QueryRow(r.Context(), `SELECT cert_serial, pending_serial, retired, wiped_at IS NOT NULL FROM devices WHERE id=$1`, id).Scan(&current, &pending, &retired, &wiped)
 		switch {
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			s.failAPI(w, err) // a database outage is not a revoked certificate
@@ -765,7 +787,8 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 			problem(w, http.StatusForbidden, "certificate revoked")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), deviceKey, id)))
+		ctx := context.WithValue(r.Context(), deviceKey, id)
+		next(w, r.WithContext(context.WithValue(ctx, deviceWipedKey, wiped)))
 	}
 }
 
@@ -1042,7 +1065,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !pending {
+	if !pending && !deviceWiped(ctx) {
 		// agent updates can be security fixes: a due version triggers a check in
 		// at once, unless it was handed out already: the agent installs it, or
 		// retries a failed attempt at its next check in (a stuck install
@@ -1262,6 +1285,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// an erased device still reports results and events (the end of the
+	// wipe), but gets nothing new from this check in on
+	wiped = wiped || deviceWiped(ctx)
 	if err := dropReplayed(ctx, tx, id, &req); err != nil {
 		s.failAPI(w, err)
 		return
@@ -1414,7 +1440,10 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
-	if resp.AgentUpdate, err = s.offerUpdate(ctx, tx, id, req.AgentVersion); err != nil {
+	if wiped {
+		resp.Declarations, resp.DeclarationsToken, resp.Catalog = nil, "", nil // the agent keeps what it has
+		resp.RenewCert, resp.RenewNetworkCert = false, false
+	} else if resp.AgentUpdate, err = s.offerUpdate(ctx, tx, id, req.AgentVersion); err != nil {
 		s.failAPI(w, err)
 		return
 	}
@@ -1454,7 +1483,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 // the hash is keyed (audit.go), so it cannot be recomputed from the database.
 func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string) error {
 	if d, ok := tx.(*auditTx); ok {
-		d.pending = append(d.pending, auditEntry{ctxTenant(ctx), actor, action, target, detail})
+		d.pending = append(d.pending, auditEntry{entryTenant(ctx), actor, action, target, detail})
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7363)`); err != nil {
@@ -1473,7 +1502,7 @@ func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string)
 	if keyID != nil && (auditKey == nil || *keyID != auditKeyCur) {
 		return errAuditKeyStale // without the current key an entry breaks the chain
 	}
-	tenant, err := auditTenant(ctx, tx, target)
+	tenant, err := auditTenant(ctx, tx, actor, target)
 	if err != nil {
 		return err
 	}
@@ -1494,7 +1523,7 @@ type auditTx struct {
 }
 
 type auditEntry struct {
-	tenant                        int64 // of the request (ctxTenant)
+	tenant                        int64 // of the request (entryTenant)
 	actor, action, target, detail string
 }
 
@@ -1512,24 +1541,30 @@ func (t *auditTx) Commit(ctx context.Context) error {
 	return t.Tx.Commit(ctx)
 }
 
-// auditTenant is the tenant of an entry: the tenant the request acts for,
-// else the tenant of the device it is about, else none (a global entry).
-func auditTenant(ctx context.Context, tx pgx.Tx, target string) (*int64, error) {
-	if t := ctxTenant(ctx); t != 0 {
+// auditTenant is the tenant of an entry: the tenant the request acts for
+// or the one its object belongs to (entryTenant), else the tenant of the
+// device it is about, else the tenant of the acting account (sign ins and
+// refusals run outside a tenant request), else none (a global entry).
+func auditTenant(ctx context.Context, tx pgx.Tx, actor, target string) (*int64, error) {
+	if t := entryTenant(ctx); t != 0 {
 		return &t, nil
 	}
-	if target == "" {
-		return nil, nil
+	var t *int64
+	if target != "" {
+		err := tx.QueryRow(ctx, `SELECT tenant_id FROM devices WHERE id=$1`, target).Scan(&t)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if t != nil {
+			return t, nil
+		}
 	}
-	var t int64
-	err := tx.QueryRow(ctx, `SELECT tenant_id FROM devices WHERE id=$1`, target).Scan(&t)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
-	case err != nil:
-		return nil, err
-	}
-	return &t, nil
+	// A group account without tenant that is no longer admin acts in the
+	// default tenant (loadTenant); its sign ins and sign outs belong there too.
+	err := tx.QueryRow(ctx, `SELECT coalesce((SELECT CASE WHEN tenant_id IS NULL AND from_group AND role <> 'admin'
+			AND EXISTS (SELECT 1 FROM tenants WHERE id <> 1) THEN 1 ELSE tenant_id END FROM console_users WHERE email=$1),
+		(SELECT tenant_id FROM local_admins WHERE 'local:' || name = $1))`, actor).Scan(&t)
+	return t, err
 }
 
 // auditAction runs an admin change and its audit entry in one transaction.
@@ -1796,7 +1831,12 @@ func (s *Server) notifyDevice(id string, notices []notice) {
 	}
 	var host string
 	var tenantID int64
-	_ = s.db.QueryRow(context.Background(), `SELECT hostname, tenant_id FROM devices WHERE id=$1`, id).Scan(&host, &tenantID)
+	// without its tenant a notice would go out as a global one (tenant 0):
+	// tenant channels would miss it and nothing says which tenant it is
+	if err := s.db.QueryRow(context.Background(), `SELECT hostname, tenant_id FROM devices WHERE id=$1`, id).Scan(&host, &tenantID); err != nil {
+		s.log.Error("device notice not sent", "device", id, "notices", len(notices), "err", err)
+		return
+	}
 	for _, n := range notices {
 		n.DeviceID, n.Hostname, n.Tenant = id, firstNonEmpty(n.Hostname, host), tenantID
 		if n.URL == "" {

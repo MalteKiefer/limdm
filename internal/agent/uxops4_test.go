@@ -55,7 +55,7 @@ func TestNewSlots(t *testing.T) {
 func TestEscrowErrors(t *testing.T) {
 	defer func() { addKeyFn = luksAddKey }()
 	a := &Agent{kick: make(chan struct{}, 1), log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
+	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[string][]time.Time{}}
 	d.info.Store(&desktopInfo{Need: []luksVolume{{"/dev/sda3", "u1"}}})
 	for _, c := range []struct {
 		err  error
@@ -76,7 +76,7 @@ func TestEscrowErrors(t *testing.T) {
 
 func TestEscrowUnknown(t *testing.T) {
 	a := &Agent{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
+	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[string][]time.Time{}}
 	d.info.Store(&desktopInfo{Need: []luksVolume{{"/dev/sda3", "u1"}}})
 	if r := d.serve(4242, DesktopRequest{Op: "escrow-unknown", UUID: "u2"}); r.OK {
 		t.Fatal("a volume without a missing key accepted")

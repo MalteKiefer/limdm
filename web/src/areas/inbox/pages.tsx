@@ -68,7 +68,8 @@ export function InboxPage() {
         expires: a.status === 'pending' ? a.expires_at : undefined,
         icon: a.action === 'remote_shell' ? TerminalSquare : ShieldAlert,
         title: `${actionLabel(a, t)} · ${a.target}`,
-        meta: `${a.requested_by} · ${ago(a.created_at)}`,
+        // where the request acts: one tenant, or all tenants for a global request (a.tenant empty)
+        meta: `${me.multi_tenant ? `${a.tenant || t('tenant.all')} · ` : ''}${a.requested_by} · ${ago(a.created_at)}`,
         approval: a,
       })
     }
@@ -90,12 +91,14 @@ export function InboxPage() {
     if (a?.exceptions_expiring_7d) warn('w-exc', 2, CircleAlert, t('inbox.w.exceptions', { count: a.exceptions_expiring_7d }), t('inbox.w.exceptionsText'), '/compliance', t('inbox.toCompliance'))
     if (a?.stale) warn('w-stale', 1, WifiOff, t('inbox.w.stale', { count: a.stale }), t('inbox.w.staleText', { hours: me.stale_hours }), '/devices', t('inbox.toDevices'), { q: 'status:stale' })
     return out.sort(byRisk)
-  }, [approvals.data, requests.data, commands.data, attention.data, audit.data, t, me.stale_hours])
+  }, [approvals.data, requests.data, commands.data, attention.data, audit.data, t, me.stale_hours, me.multi_tenant])
 
+  // mutes belong to the account and the tenant view, not to the browser
+  const who = `${me.login}|${me.tenant?.id ?? 0}`
   const showMuted = search.muted === '1'
-  const visible = rows.filter((r) => (group === 'all' || r.group === group) && (showMuted || !r.warning || !isMuted(r.id)))
-  const mutedCount = rows.filter((r) => r.warning && isMuted(r.id)).length
-  const count = (g: Exclude<Group, 'all'>) => rows.filter((r) => r.group === g && (r.group !== 'approvals' || r.approval?.status === 'pending') && !(r.warning && isMuted(r.id))).length
+  const visible = rows.filter((r) => (group === 'all' || r.group === group) && (showMuted || !r.warning || !isMuted(who, r.id)))
+  const mutedCount = rows.filter((r) => r.warning && isMuted(who, r.id)).length
+  const count = (g: Exclude<Group, 'all'>) => rows.filter((r) => r.group === g && (r.group !== 'approvals' || r.approval?.status === 'pending') && !(r.warning && isMuted(who, r.id))).length
   const sel = rows.find((r) => r.id === search.item)
   const idx = sel ? visible.findIndex((r) => r.id === sel.id) : -1
   const err = approvals.error ?? commands.error ?? attention.error
@@ -190,13 +193,13 @@ export function InboxPage() {
                 type="button"
                 className="btn"
                 onClick={() => {
-                  const on = !isMuted(sel.id)
-                  mute(sel.id, on)
+                  const on = !isMuted(who, sel.id)
+                  mute(who, sel.id, on)
                   toast(on ? t('inbox.mutedToast') : t('inbox.unmutedToast'))
                   setTick((n) => n + 1)
                 }}
               >
-                {isMuted(sel.id) ? <Bell size={14} aria-hidden /> : <BellOff size={14} aria-hidden />} {isMuted(sel.id) ? t('inbox.unmute') : t('inbox.mute')}
+                {isMuted(who, sel.id) ? <Bell size={14} aria-hidden /> : <BellOff size={14} aria-hidden />} {isMuted(who, sel.id) ? t('inbox.unmute') : t('inbox.mute')}
               </button>
             </div>
           </div>
@@ -293,6 +296,7 @@ function ApprovalDetail({ a, onDone }: { a: Approval; onDone: (credentials?: str
             <span className="font-mono">{a.target}</span>
           )}
         </Prop>
+        {me.multi_tenant && <Prop label={t('tenant.label')}>{a.tenant || <Badge tone="info">{t('tenant.all')}</Badge>}</Prop>}
         <Prop label={t('inbox.requestedBy')}>
           {a.requested_by} · {dateTime(a.created_at)}
         </Prop>

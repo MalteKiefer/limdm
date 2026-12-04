@@ -274,8 +274,10 @@ func (s *Server) apiFirewallRuleAction(w http.ResponseWriter, r *http.Request, c
 			s.apiFail(w, err)
 			return
 		}
+		// only an item the device can receive: of its tenant or the default tenant
 		var raw []byte
-		if err := s.db.QueryRow(ctx, `SELECT id, name, type, description, payload FROM library_items WHERE id=$1`, body.ItemID).
+		if err := s.db.QueryRow(ctx, `SELECT id, name, type, description, payload FROM library_items
+			WHERE id=$1 AND tenant_id IN (1, (SELECT tenant_id FROM devices WHERE id=$2))`, body.ItemID, id).
 			Scan(&it.ID, &it.Name, &it.Type, &it.Description, &raw); err != nil {
 			s.apiActionFail(w, err)
 			return
@@ -352,7 +354,8 @@ func firewallTargets(ctx context.Context, q pgx.Tx, deviceID string) ([]firewall
 		return nil, err
 	}
 	reach := map[int64]int{}
-	rows, err := q.Query(ctx, `SELECT `+effectiveBlueprintSQL+`, count(*)::int FROM devices d WHERE NOT d.retired GROUP BY 1`)
+	dcond, dargs := tenantDevices(ctx, 0) // a tenant learns nothing about other tenants' devices
+	rows, err := q.Query(ctx, `SELECT `+effectiveBlueprintSQL+`, count(*)::int FROM devices d WHERE NOT d.retired AND `+dcond+` GROUP BY 1`, dargs...)
 	if err != nil {
 		return nil, err
 	}
@@ -407,9 +410,15 @@ func firewallTargets(ctx context.Context, q pgx.Tx, deviceID string) ([]firewall
 		return n
 	}
 	t := ctxTenant(ctx)
+	var wide []int64 // what other tenants receive changes in the global view only (tenantGuard)
+	if t != 0 {
+		if wide, err = wideRows(ctx, q, "blueprints"); err != nil {
+			return nil, err
+		}
+	}
 	out := []firewallTarget{}
 	for _, b := range all {
-		if t != 0 && (b.tenant != t || b.GlobalDefault) || t == 0 && b.tenant != devTenant && b.tenant != defaultTenant {
+		if t != 0 && (b.tenant != t || b.GlobalDefault || slices.Contains(wide, b.ID)) || t == 0 && b.tenant != devTenant && b.tenant != defaultTenant {
 			continue
 		}
 		b.Devices = count(b.ID, 0)
@@ -481,7 +490,8 @@ func (s *Server) adoptIntoNewItem(ctx context.Context, actor, deviceID string, i
 		if err := writeItem(withTenant(ctx, tenant), tx, actor, "save", it, false); err != nil {
 			return err
 		}
-		if err := audit(ctx, tx, actor, "library.save", it.Name, itemDetail(*it, "save")); err != nil {
+		actx := withAuditTenant(ctx, tenant) // a global request: the entries go to the blueprint's tenant
+		if err := audit(actx, tx, actor, "library.save", it.Name, itemDetail(*it, "save")); err != nil {
 			return err
 		}
 		var tree []api.Node
@@ -502,6 +512,6 @@ func (s *Server) adoptIntoNewItem(ctx context.Context, actor, deviceID string, i
 		if err := recordBlueprintVersion(ctx, tx, blueprintID, actor, "save", false); err != nil {
 			return err
 		}
-		return audit(ctx, tx, actor, "blueprint.save", name, string(b))
+		return audit(actx, tx, actor, "blueprint.save", name, string(b))
 	})
 }

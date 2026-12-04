@@ -3,6 +3,7 @@
 // agent update, retire, delete, recovery keys, remote shell. One component
 // renders the open dialog; useDeviceMenu builds the action menu.
 import { useNavigate } from '@tanstack/react-router'
+import { useTenantName } from '../../app/tenants'
 import {
   Bot,
   Download,
@@ -57,7 +58,7 @@ export type Dialog =
   | { kind: 'user-password'; user: string }
   | { kind: 'recovery'; uuid: string; path: string }
 
-export type Target = { id: string; hostname: string; retired?: boolean; wiped?: boolean; detail?: DeviceDetail }
+export type Target = { id: string; hostname: string; retired?: boolean; wiped?: boolean; detail?: DeviceDetail; tenantId?: number }
 
 /** Whether a command needs a second admin under four eyes. */
 const fourEyes = (d: DeviceDetail | undefined, type: string) => !!d?.four_eyes_commands.includes(type)
@@ -165,14 +166,17 @@ function Text({ label, value, onChange, help, required, error, type = 'text', mo
 }
 
 /** "Type the host name {host} to confirm", the host name set as code, so it reads as what to type. */
-function ConfirmHostLabel({ host }: { host: string }) {
+// host names are unique per tenant only: in the view of all tenants the label also names the device's tenant
+function ConfirmHostLabel({ host, tenantId }: { host: string; tenantId?: number }) {
   const t = useT()
+  const tenantName = useTenantName()
   const [before, after = ''] = t('devices.f.confirmHost', { host: '\u0000' }).split('\u0000')
   return (
     <>
       {before}
       <code className="rounded bg-surface-2 px-1 py-0.5 font-mono text-meta">{host}</code>
       {after}
+      {tenantName && tenantId != null && <span className="block font-normal text-muted">{`${t('tenant.label')}: ${tenantName(tenantId)}`}</span>}
     </>
   )
 }
@@ -305,7 +309,7 @@ function ProtectDialog({ type, target, onClose }: { type: 'lost' | 'wipe'; targe
         <p className="rounded-lg bg-bad-soft p-3 text-body text-bad">{t(type === 'lost' ? 'devices.f.lostHelp' : 'devices.f.wipeHelp')}</p>
         {type === 'wipe' && <WipeMethod id={target.id} />}
         {type === 'lost' && <Text label={t('devices.f.lostMessage')} help={t('devices.f.lostMessageHelp')} value={message} onChange={setMessage} area={3} max={500} />}
-        <Text label={<ConfirmHostLabel host={target.hostname} />} value={confirm} onChange={setConfirm} required mono autoFocus />
+        <Text label={<ConfirmHostLabel host={target.hostname} tenantId={target.tenantId} />} value={confirm} onChange={setConfirm} required mono autoFocus />
         <Reason show={fourEyes(target.detail, type)} value={reason} onChange={setReason} />
       </form>
     </Modal>
@@ -606,7 +610,7 @@ function RetireDialog({ target, onClose }: { target: Target; onClose: () => void
         }}
       >
         <p className="text-body">{t('devices.retire.help')}</p>
-        <Text label={<ConfirmHostLabel host={target.hostname} />} value={confirm} onChange={setConfirm} required mono autoFocus />
+        <Text label={<ConfirmHostLabel host={target.hostname} tenantId={target.tenantId} />} value={confirm} onChange={setConfirm} required mono autoFocus />
         <Reason show={fourEyes(target.detail, 'wipe')} value={reason} onChange={setReason} />
       </form>
     </Modal>
@@ -630,7 +634,7 @@ function DeleteDialog({ target, onClose }: { target: Target; onClose: () => void
         }}
       >
         <p className="text-body">{t('devices.delete.help')}</p>
-        <Text label={<ConfirmHostLabel host={target.hostname} />} value={confirm} onChange={setConfirm} required mono autoFocus />
+        <Text label={<ConfirmHostLabel host={target.hostname} tenantId={target.tenantId} />} value={confirm} onChange={setConfirm} required mono autoFocus />
       </form>
     </Modal>
   )

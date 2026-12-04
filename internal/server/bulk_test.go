@@ -87,6 +87,10 @@ func TestRetireFourEyes(t *testing.T) {
 	if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname) VALUES ('d1','s1',now(),'pc1'), ('d2','s2',now(),'pc2')`); err != nil {
 		t.Fatal(err)
 	}
+	// the requester is checked again at approval: an enabled admin account
+	if _, err := db.Exec(ctx, `INSERT INTO console_users(email, role) VALUES ('admin@firma.de', 'admin')`); err != nil {
+		t.Fatal(err)
+	}
 	sess := session{Email: "admin@firma.de", Role: "admin", Super: true}
 	admin := apiCaller{Name: "admin@firma.de", Role: "admin", Sess: &sess}
 	retire := func(body string) (int, string) {

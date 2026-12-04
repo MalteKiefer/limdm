@@ -1,5 +1,5 @@
 // Inbox logic: the risk of an approval request, the order of the inbox and
-// muted warnings (a per browser convenience, 7 days).
+// muted warnings (a per browser convenience, 7 days, per account and tenant view).
 import type { Schemas } from '../../api/client'
 import type { MessageKey } from '../../i18n'
 import { catalogs } from '../../i18n/catalog'
@@ -52,24 +52,30 @@ export const MUTE_DAYS = 7
 
 type Muted = Record<string, number>
 
-function readMuted(): Muted {
+/**
+ * The mutes of one account in one tenant view (who): a warning muted by one
+ * person or for one tenant stays visible to another sharing the browser.
+ */
+const muteKey = (who: string) => `${MUTE_KEY}:${who}`
+
+function readMuted(who: string): Muted {
   try {
-    return JSON.parse(localStorage.getItem(MUTE_KEY) ?? '{}') as Muted
+    return JSON.parse(localStorage.getItem(muteKey(who)) ?? '{}') as Muted
   } catch {
     return {}
   }
 }
 
 /** Warnings muted in this browser until a time; expired entries count as not muted. */
-export function isMuted(id: string, now = Date.now()) {
-  return (readMuted()[id] ?? 0) > now
+export function isMuted(who: string, id: string, now = Date.now()) {
+  return (readMuted(who)[id] ?? 0) > now
 }
 
-export function mute(id: string, on: boolean, now = Date.now()) {
-  const m: Muted = Object.fromEntries(Object.entries(readMuted()).filter(([k, until]) => until > now && k !== id))
+export function mute(who: string, id: string, on: boolean, now = Date.now()) {
+  const m: Muted = Object.fromEntries(Object.entries(readMuted(who)).filter(([k, until]) => until > now && k !== id))
   if (on) m[id] = now + MUTE_DAYS * 86_400_000
   try {
-    localStorage.setItem(MUTE_KEY, JSON.stringify(m))
+    localStorage.setItem(muteKey(who), JSON.stringify(m))
   } catch {
     // private mode: muting lasts for this page only
   }

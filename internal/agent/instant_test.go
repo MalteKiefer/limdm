@@ -204,7 +204,7 @@ func TestWipedDesktop(t *testing.T) {
 	defer func() { wipedFile = old }()
 	wipedFile = filepath.Join(t.TempDir(), "wiped")
 	a := &Agent{}
-	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
+	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[string][]time.Time{}}
 	d.info.Store(&desktopInfo{Company: "ACME", Need: []luksVolume{{"/dev/sda3", "u1"}}})
 	if r := d.serve(1000, DesktopRequest{Op: "status"}); len(r.Need) != 1 {
 		t.Fatalf("before the wipe: %+v", r)

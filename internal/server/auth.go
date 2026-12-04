@@ -363,13 +363,21 @@ func lastActivity(r *http.Request, last, now time.Time) time.Time {
 	return now
 }
 
+// csrfInput is what the CSRF token of a session signs: the account, the
+// sign in and the tenant view. A tab still holding the token of another
+// view (switched in another tab, a disabled tenant) cannot write into the
+// view the session has now.
+func csrfInput(sess session) string {
+	return fmt.Sprintf("csrf|%s|%d|%d", sess.Email, sess.IAT.UnixNano(), sess.Tenant)
+}
+
 func (s *Server) csrfToken(sess session) string {
-	return s.mac(fmt.Sprintf("csrf|%s|%d", sess.Email, sess.IAT.UnixNano()))
+	return s.mac(csrfInput(sess))
 }
 
 func (s *Server) csrfOK(r *http.Request, sess session) bool {
 	if o := r.Header.Get("Origin"); o != "" && o != s.cfg.PublicURL {
 		return false
 	}
-	return s.macOK(fmt.Sprintf("csrf|%s|%d", sess.Email, sess.IAT.UnixNano()), r.FormValue("csrf"))
+	return s.macOK(csrfInput(sess), r.FormValue("csrf"))
 }

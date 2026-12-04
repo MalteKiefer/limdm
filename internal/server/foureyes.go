@@ -126,7 +126,14 @@ func applyItemApproval(ctx context.Context, tx pgx.Tx, a approval, approver stri
 		}
 		return err
 	}
-	return audit(ctx, tx, a.RequestedBy, c.Action, c.Item.Name, itemDetail(c.Item, note))
+	if c.Tenant == 0 { // a global request: file the entry under the tenant of the row it changed
+		t, err := rowTenant(ictx, tx, "library_items", c.Item.ID)
+		if err != nil {
+			return err
+		}
+		ictx = withAuditTenant(ictx, t)
+	}
+	return audit(ictx, tx, a.RequestedBy, c.Action, c.Item.Name, itemDetail(c.Item, note)) // filed under the item's tenant
 }
 
 // errMessage is the user facing text of a userError or unique violation.

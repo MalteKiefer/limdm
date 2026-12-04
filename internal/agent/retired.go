@@ -61,6 +61,9 @@ func (a *Agent) checkRetiredMarker() {
 // (retire: the screen lock policy no longer applies).
 func stopIdleLocks() {
 	for _, s := range graphicalSessions() {
+		if argvUser(s.user) != nil {
+			continue // never started for such a name (screenlock.go)
+		}
 		_, _ = run(10*time.Second, "systemctl", "--user", "--machine="+s.user+"@.host", "stop", "limdm-idle-lock")
 	}
 	idleMu.Lock()

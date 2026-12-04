@@ -679,8 +679,11 @@ function Detail({ cve, onClose, onPrev, onNext, onAccept, onReopen }: { cve: str
   const admin = useCan('admin')
   const q = useVuln(cve)
   const reopen = useReopen()
+  const me = useMe()
   const v = q.data
-  const activeAcc = (v?.acceptances ?? []).filter((a) => a.state === 'active')
+  // A tenant reads global acceptances but cannot reopen them (the server refuses).
+  const isGlobal = (a: { tenant_id?: number | null }) => !!me.tenant && a.tenant_id == null
+  const activeAcc = (v?.acceptances ?? []).filter((a) => a.state === 'active' && !isGlobal(a))
   return (
     <SideSheet
       title={<span className="font-mono">{cve}</span>}
@@ -808,7 +811,10 @@ function Detail({ cve, onClose, onPrev, onNext, onAccept, onReopen }: { cve: str
                   <li key={a.id} className="rounded-md border border-line p-2 text-meta">
                     <div className="flex items-start justify-between gap-2">
                       <span className="min-w-0 break-words">{a.reason}</span>
-                      <Badge tone={a.state === 'active' ? 'info' : 'off'}>{t(`vulns.detail.state.${a.state ?? 'active'}` as MessageKey)}</Badge>
+                      <span className="flex shrink-0 gap-1">
+                        {isGlobal(a) && <Badge tone="off">{t('tenant.all')}</Badge>}
+                        <Badge tone={a.state === 'active' ? 'info' : 'off'}>{t(`vulns.detail.state.${a.state ?? 'active'}` as MessageKey)}</Badge>
+                      </span>
                     </div>
                     <div className="mt-1 text-micro text-muted">
                       {a.device_id || t('vulns.detail.scopeAll')} · {a.package || t('vulns.detail.scopeAllPackages')} ·{' '}
@@ -817,7 +823,7 @@ function Detail({ cve, onClose, onPrev, onNext, onAccept, onReopen }: { cve: str
                         date: a.expires_at ? dateDay(lastDay(a.expires_at)) : '',
                       })}
                     </div>
-                    {admin && a.state === 'active' && (
+                    {admin && a.state === 'active' && !isGlobal(a) && (
                       <button
                         type="button"
                         className="btn btn-ghost mt-1 text-bad"

@@ -25,6 +25,7 @@ export default {
   'tenant.all': 'Tous les locataires',
   'tenant.choose': 'Choisir un locataire',
   'tenant.view': 'Vue',
+  'tenant.pick': 'Choisissez un locataire pour créer quelque chose ici.',
 
   'user.menu': 'Menu utilisateur',
   'user.appearance': 'Apparence',

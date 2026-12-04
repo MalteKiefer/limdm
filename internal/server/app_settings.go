@@ -171,7 +171,7 @@ func (s *Server) settingsView(r *http.Request, c apiCaller, set Settings) apiSet
 	if c.adminScope() { // the signing secret: only with the admin scope, not library
 		v.WebhookSecret = hex.EncodeToString(s.whKey)
 	}
-	if !c.can("admin") { // auditors see where events and feeds go, not the secrets in the URLs (as the audit log)
+	if !c.adminScope() { // auditors and tokens without the admin scope see where events and feeds go, not the secrets in the URLs (as the audit log)
 		if u, err := url.Parse(v.WebhookURL); err == nil && v.WebhookURL != "" {
 			v.WebhookURL = u.Scheme + "://" + u.Host + "/…"
 		}
@@ -395,7 +395,8 @@ func (s *Server) apiTenantSwitch(w http.ResponseWriter, r *http.Request, c apiCa
 			return
 		}
 	}
-	if err := s.auditAction(r.Context(), c.actor(), "tenant.switch", strconv.FormatInt(body.Tenant, 10), "", nil); err != nil {
+	// filed under the tenant switched to (0: global), not the one left
+	if err := s.auditAction(withTenant(r.Context(), body.Tenant), c.actor(), "tenant.switch", strconv.FormatInt(body.Tenant, 10), "", nil); err != nil {
 		s.apiFail(w, err)
 		return
 	}

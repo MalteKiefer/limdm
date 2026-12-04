@@ -4,6 +4,34 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.42.0 (Unreleased)
+
+A review of tenant separation, device scopes, roles, user actions and compliance across server, agent and console. Every finding was confirmed by an independent check.
+
+### Security
+- **Breaking**: Installation wide configuration is kept in the view of all tenants. Accounts and tokens of the default tenant (and super admins viewing it) can no longer change, roll back, pilot, rename or delete the "default" blueprint, shared blueprints, their parents, shared items or items those blueprints name, because every tenant's devices receive them ("only the all tenants view changes what other tenants receive").
+- **Breaking**: A shared blueprint that other tenants still use (devices, enrollment tokens, child blueprints, pilots) can no longer be unshared or deleted (409); "default" always stays shared. Deleting a library item checks its use in every tenant. A parent blueprint must belong to the same tenant or be shared by the default tenant.
+- A pilot copy is created in the original blueprint's tenant with its shared flag and only reaches devices allowed to use it. Firewall rule merges, upload deletes, version histories and group assignments stay within the tenant; tenants see versions of a shared item or blueprint only from while it was shared.
+- **Breaking**: The console's CSRF token is bound to the tenant view. A tab still showing another view gets 403 and reloads; switching the tenant reloads every other open tab.
+- A database error while loading an account's tenant ends the request instead of falling back to the global view. Group derived helpdesk and auditor accounts act in the default tenant at every check, not only at sign in.
+- Approval requests are filed in the tenant the requester works in, and an approval is refused when its content names another tenant. Before approving, the requester is checked again (token still valid, role still sufficient, device still in scope). Tokens limited to scopes cannot approve account or token requests, and settings payloads in the approval list are reduced for callers without the admin scope. Approvals filed before 0.41.0 for global requests are moved out of tenant 1.
+- A token whose creator was limited to a device scope after minting it works only if its tags stay within the creator's scope.
+- **Breaking**: A device whose wipe was reported still checks in and reports, but gets no new declarations, catalog, agent update, certificate renewal, network certificate or artifacts (403 "device wiped").
+- Network certificates name the device's tenant (OU tenant-<id> and URI SAN urn:limdm:tenant:<id>), so a RADIUS server can require its own tenant. A CA per tenant is not part of this release.
+- The automatic release block ignores devices an admin sent the update to on purpose and, with tenants, needs failures from at least two tenants.
+- Log alert rules can no longer be changed through an id in the request body; tests of an alert count within the rule's tenant, and device scoped accounts do not see alert counts.
+- **Breaking**: A risk exception belongs to one tenant: adding one in the view of all tenants asks to pick a tenant. Exceptions, the evidence bundle and exceptions.csv (new tenant_id column) show device scoped accounts only exceptions for their devices.
+- Device scoped accounts can no longer read blueprints, the library or the compliance policy catalog (403), and see the CVE feed state, catalog apps and audit status only for their devices and tenant. Helpdesk accounts see only their own remote shell commands.
+- Saved views, report schedule channels and notification channel names are separated per tenant (channel names are unique per tenant). Role change notices go to the account's tenant.
+- Audit entries land in the tenant of the object or account they are about, also when a global admin acts: library, blueprints, pilots, uploads, approvals, exceptions, enrollment tokens, channels, alerts, accounts, tokens, tenant edits and switches, sign ins of tenant accounts and failed token sign ins. Syslog forwarding adds the tenant as SD parameter tenant.
+- Agent: desktop sessions are matched by the logind rule (session-<id>.scope directly below the user slice, same uid), so a process in a user service cannot pass as a session. People are recognised by uid, class and state; names are checked only where they reach a command line. Account commands without admin rights use the same polkit check as the remote shell. Local users other than root and the shadow group get account check details blanked. App request names are stripped of control characters on agent, server and CLI. A new enrollment starts from the default declarations.
+- **Breaking**: Wrong escrow passphrases are counted per device and kept across agent restarts (5 within 15 minutes over all volumes and users).
+
+### Console
+- Super admins see the tenant of devices (list, header, search, destructive dialogs), approvals, tokens and exceptions; the current tenant stays visible with a collapsed sidebar and on small screens. Forms that need a tenant ask to pick one in the view of all tenants; others name where the object lands.
+- Inbox warning mutes are kept per account and tenant (earlier mutes are dropped once).
+- Global CVE risk acceptances are shown to tenants as such and cannot be reopened there.
+
 ## 0.41.1 (2026-12-04)
 
 ### Security

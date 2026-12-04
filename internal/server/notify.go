@@ -68,13 +68,18 @@ func (s *Server) notifyCommand(actor, deviceID, typ string) {
 
 var actionTitle = map[string]string{"wipe": "Wipe", "lost": "Lost mode"}
 
-// notifyRoleChange announces a changed console role.
-func (s *Server) notifyRoleChange(actor, login, from, to, approver string) {
+// notifyRoleChange announces a changed console role to the global channels
+// and those of the account's tenant.
+func (s *Server) notifyRoleChange(ctx context.Context, actor, login, from, to, approver string) {
 	text := fmt.Sprintf("%s changed the role of %s from %s to %s.", actor, login, from, to)
 	if approver != "" {
 		text += " Approved by " + approver + "."
 	}
-	s.notify(notice{Type: "user.role_change", Severity: "warning", Title: "Console role changed: " + login, Text: text, URL: s.cfg.PublicURL + "/users"})
+	tenant, err := accountTenant(ctx, s.db, login)
+	if err != nil {
+		s.log.Warn("tenant of a role change", "err", err) // the global channels still get it
+	}
+	s.notify(notice{Type: "user.role_change", Severity: "warning", Title: "Console role changed: " + login, Text: text, URL: s.cfg.PublicURL + "/users", Tenant: tenant})
 }
 
 // localNotice translates the title and text of n into lang: a known text as
@@ -843,21 +848,23 @@ func (s *Server) testChannel(ctx context.Context, sess session, id int64) error 
 
 // setChannel switches a channel on or off (op enable, disable) or deletes it.
 func (s *Server) setChannel(ctx context.Context, sess session, id int64, op string) error {
-	err := s.auditAction(ctx, sess.Email, "notification.channel_"+op, strconv.FormatInt(id, 10), "", func(tx pgx.Tx) error {
+	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		if err := tenantGuard(ctx, tx, "notification_channels", id); err != nil {
-			return err
+			return "", "", "", "", err
 		}
-		var tag interface{ RowsAffected() int64 }
-		var err error
+		q, args := `UPDATE notification_channels SET enabled=$2, updated_at=now() WHERE id=$1 RETURNING coalesce(tenant_id, 0)`, []any{id, op == "enable"}
 		if op == "delete" {
-			tag, err = tx.Exec(ctx, `DELETE FROM notification_channels WHERE id=$1`, id)
-		} else {
-			tag, err = tx.Exec(ctx, `UPDATE notification_channels SET enabled=$2, updated_at=now() WHERE id=$1`, id, op == "enable")
+			q, args = `DELETE FROM notification_channels WHERE id=$1 RETURNING coalesce(tenant_id, 0)`, []any{id}
 		}
-		if err == nil && tag.RowsAffected() == 0 {
+		var tenant int64
+		err := tx.QueryRow(ctx, q, args...).Scan(&tenant)
+		if errors.Is(err, pgx.ErrNoRows) {
 			err = errNoChannel
 		}
-		return err
+		if err == nil { // audited here under the channel's tenant (a global request has none)
+			err = audit(withAuditTenant(ctx, tenant), tx, sess.Email, "notification.channel_"+op, strconv.FormatInt(id, 10), "")
+		}
+		return "", "", "", "", err
 	})
 	if ue := (*userError)(nil); errors.As(err, &ue) {
 		return errNoChannel

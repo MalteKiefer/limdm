@@ -530,8 +530,11 @@ func postEnroll(c *http.Client, server string, er api.EnrollRequest) (api.Enroll
 // sequence numbers would keep the previous users (sudo included) and refuse
 // the new record's data signed at lower sequence numbers. Update ring waves
 // count per tenant: an old wave number would block the new ring's waves.
+// The declarations of the old tenant (Wi-Fi keys, OIDC secret) go too: the
+// device starts from the default declarations until the new ones arrive.
 var enrollmentKeys = []string{"command_key", "command_key_prev", "command_key_prev_until", "done_commands",
-	"escrowed", "escrow_notified", "signed_seq", "users", "catalog", "signed_data", "update_runs", "update_gate", "retired"}
+	"escrowed", "escrow_notified", "signed_seq", "users", "catalog", "signed_data", "update_runs", "update_gate", "retired",
+	"declarations", "declarations_token"}
 
 // resetEnrollment is forgetServerState for the state in memory; unsent
 // results go too.
@@ -541,6 +544,7 @@ func (s *State) resetEnrollment() {
 	s.Catalog, s.SignedData = nil, false
 	s.UpdateRuns, s.UpdateGate = nil, nil
 	s.Retired = false
+	s.Declarations, s.DeclToken = nil, ""
 }
 
 // forgetServerState drops what belonged to the previous enrollment (enrollmentKeys).
@@ -780,7 +784,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	wake := make(chan os.Signal, 1)
 	signal.Notify(wake, syscall.SIGUSR1) // "recovery-key" asks for an immediate check in
 	defer signal.Stop(wake)
-	a.desktop = &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
+	a.desktop = &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}}
 	a.store.jobs = map[string]*appJob{}
 	// the stored declarations (never synced: the baseline) say which disks
 	// need a recovery key: the desktop asks for it now, not after the first
