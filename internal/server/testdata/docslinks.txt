@@ -98,3 +98,12 @@ https://docs.limdm.com/security/network/#device-certificates-for-eap-tls
 https://docs.limdm.com/security/remote-shell/
 https://docs.limdm.com/security/sso/
 https://docs.limdm.com/security/wipe/
+https://docs.limdm.com/wireguard/
+https://docs.limdm.com/wireguard/console-access/
+https://docs.limdm.com/wireguard/enrollment/
+https://docs.limdm.com/wireguard/server/
+https://docs.limdm.com/wireguard/troubleshooting/#firewalld-and-ufw
+https://docs.limdm.com/wireguard/troubleshooting/#netbird
+https://docs.limdm.com/wireguard/troubleshooting/#networkmanager
+https://docs.limdm.com/wireguard/troubleshooting/#other-vpns
+https://docs.limdm.com/wireguard/troubleshooting/#status

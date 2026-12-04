@@ -3,7 +3,7 @@
 // With the WireGuard hub the console is not public: the token comes with an
 // enrollment bundle to carry to the device instead.
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, Copy, Download, KeyRound, Trash2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, Copy, Download, ExternalLink, KeyRound, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import type { operations } from '../../api/schema'
 import { useCan, useMe } from '../../api/me'
@@ -98,6 +98,9 @@ export function EnrollPage() {
             {created?.bundle ? (
               <div className="flex flex-col gap-2">
                 <p className="text-meta text-muted">{t('devices.enroll.bundleSub', { repo: i.release_repo })}</p>
+                <a className="inline-flex w-fit items-center gap-1 text-meta text-accent underline-offset-2 hover:underline" href="https://docs.limdm.com/wireguard/enrollment/" target="_blank" rel="noopener noreferrer">
+                  <BookOpen size={12} aria-hidden /> {t('settings.help.docs')} <ExternalLink size={12} aria-hidden />
+                </a>
                 <CopyBlock id="tok-install" text={bundleCommand(i.public_url, created.id)} label={t('devices.enroll.single')} />
               </div>
             ) : (

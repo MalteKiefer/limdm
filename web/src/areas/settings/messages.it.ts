@@ -39,7 +39,7 @@ export default {
   'settings.nav.users': 'Utenti e ruoli',
   'settings.nav.tenants': 'Tenant',
   'settings.nav.tokens': 'Token API',
-  'settings.nav.wireguard': 'Accesso alla console',
+  'settings.nav.wireguard': 'WireGuard',
   'settings.wg.sub': 'La console è raggiungibile tramite l’hub WireGuard. Ogni account della console riceve i propri peer (al massimo 5) con un indirizzo ciascuno; terminano con l’account (disattivato, eliminato, senza ruolo, spostato in un altro tenant) e con le sue sessioni (disconnetti ovunque, credenziali cambiate).',
   'settings.wg.hub': 'Hub WireGuard',
   'settings.wg.hubHelp': 'Impostato sul server con LIMDM_WG_ENDPOINT, LIMDM_WG_POOL, LIMDM_WG_LISTEN_PORT, LIMDM_WG_INTERFACE e LIMDM_WG_CONSOLE_ONLY.',

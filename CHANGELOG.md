@@ -4,6 +4,22 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## Unreleased
+
+### Added
+- Agent: `limdm0` is hidden from NetworkManager. The agent marks the interface unmanaged with a NetworkManager conf.d drop in, so GNOME does not show the management tunnel and NetworkManager never touches it ([NetworkManager](https://docs.limdm.com/wireguard/troubleshooting/#networkmanager)).
+- Agent: WireGuard packets bypass a full tunnel corporate VPN (FortiClient, OpenVPN `redirect-gateway`, NetworkManager VPNs). Like wg-quick, the agent sets a WireGuard firewall mark and a policy routing rule, so the encrypted UDP to the hub endpoint uses the main routing table and the physical uplink, while only the hub /32 is routed into `limdm0`. The kill switch of a corporate VPN still drops that traffic unless it has an exception for the hub endpoint (UDP host and port) ([other VPNs](https://docs.limdm.com/wireguard/troubleshooting/#other-vpns)).
+- Documentation: the WireGuard transport has its own section ([WireGuard](https://docs.limdm.com/wireguard/)) with server setup, enrollment, console access and troubleshooting. The console links it from Settings, WireGuard, from Add device with a bundle and from the management tunnel card of a device; the glossary explains management tunnel, hub, enrollment bundle, bootstrap slot and console access.
+
+### Changed
+- Settings: the WireGuard page is called WireGuard in the navigation instead of Console access, so it is no longer confused with the network lists of the same name.
+
+### Upgrade notes
+- From the first test on a real device (Fedora 45) with 0.44.0:
+  - NetBird adds its own `iifname wt0 accept` rules into the hub table `inet limdm_wg`. They are harmless: they accept only traffic arriving on NetBird's interface, the hub's rules for `limdmhub0` stay as they are ([NetBird](https://docs.limdm.com/wireguard/troubleshooting/#netbird)).
+  - `systemctl restart limdm-agent` is refused (tamper protection, the unit refuses a manual stop). The watchdog timer starts the agent again, so after `limdm-agent enroll --bundle` the agent comes back within 5 minutes.
+  - `install-agent.sh` needs `limdm_<version>_SHA256SUMS` and `limdm_<version>_SHA256SUMS.sig` of the release next to the package, also with `--bundle`.
+
 ## 0.44.0 (2026-12-04)
 
 WireGuard transport, off by default: with the hub on, agents reach the server only through a WireGuard tunnel and new devices join with an enrollment bundle. The console stays public unless `LIMDM_WG_CONSOLE_ONLY` is set. Reviewed in four independent rounds; not yet run on a real device, so test it on one device before switching a fleet.

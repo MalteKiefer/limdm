@@ -2,7 +2,7 @@
 // blueprints), network certificates (network CA, CRL token) and agent
 // updates (releases, spread in the fleet, outdated devices), console
 // access through the WireGuard hub (own peers, configs shown once).
-import { Cable, Download, FolderTree, Plus, RefreshCw, Search, ShieldOff, Wifi } from 'lucide-react'
+import { BookOpen, Cable, Download, ExternalLink, FolderTree, Plus, RefreshCw, Search, ShieldOff, Wifi } from 'lucide-react'
 import { useDeferredValue, useState, type ReactNode } from 'react'
 import { z } from '../../lib/zod'
 import { api, unwrap, type Schemas } from '../../api/client'
@@ -464,7 +464,15 @@ export function ConsoleAccess() {
   ]
   return (
     <>
-      <SectionHead title={t('settings.nav.wireguard')} sub={t('settings.wg.sub')} />
+      <SectionHead
+        title={t('settings.nav.wireguard')}
+        sub={t('settings.wg.sub')}
+        actions={
+          <a className="btn btn-ghost" href={h.enabled ? 'https://docs.limdm.com/wireguard/console-access/' : 'https://docs.limdm.com/wireguard/server/'} target="_blank" rel="noopener noreferrer">
+            <BookOpen size={14} aria-hidden /> {t('settings.help.docs')} <ExternalLink size={12} aria-hidden />
+          </a>
+        }
+      />
       <FormSection title={t('settings.wg.hub')} description={h.enabled ? t('settings.wg.hubHelp') : t('settings.wg.off')}>
         <Facts
           rows={

@@ -471,7 +471,7 @@ func listenPort(hostport string, def int) int {
 }
 
 // wgCapHint names what a hub needs from the host, for start errors.
-const wgCapHint = "CAP_NET_ADMIN and AF_NETLINK from the drop in /usr/share/limdm/limdm-server-wireguard.conf (install it to /etc/systemd/system/limdm-server.service.d/wireguard.conf)"
+const wgCapHint = "CAP_NET_ADMIN and AF_NETLINK from the drop in /usr/share/limdm/limdm-server-wireguard.conf (install it to /etc/systemd/system/limdm-server.service.d/wireguard.conf; https://docs.limdm.com/wireguard/server/)"
 
 // startWG brings up the hub with the peers of the database; New calls it
 // under the startup lock, so only one instance creates the key. The filter
@@ -553,7 +553,7 @@ func (s *Server) checkWGKey(ctx context.Context, key wgtypes.Key) error {
 	}
 	if stored != pub {
 		return fmt.Errorf("the WireGuard hub key %s in %s differs from the one the other server instances use: give every instance the same CA directory. "+
-			"After a deliberate key change (wg-hub.key lost or replaced; every device then enrolls again) remove the record with: DELETE FROM settings WHERE key = 'wg_hub_key'", wgKeyFile, s.cfg.CADir)
+			"After a deliberate key change (wg-hub.key lost or replaced; every device then enrolls again) remove the record with: DELETE FROM settings WHERE key = 'wg_hub_key' (https://docs.limdm.com/wireguard/server/)", wgKeyFile, s.cfg.CADir)
 	}
 	return nil
 }

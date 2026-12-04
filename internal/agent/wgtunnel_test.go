@@ -33,6 +33,7 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	dir := t.TempDir()
 	wgKeyFile, configFile = filepath.Join(dir, "wg.key"), filepath.Join(dir, "agent.json")
 	wgUpAt, wgSeen, wgEPTry = time.Time{}, time.Time{}, 0
+	fakeCoexist(t, dir)
 	wgNft = func(string) error { return nil }
 	wgNftHas = func() bool { return true }
 	wgIP = func(args ...string) error {
@@ -50,8 +51,15 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	}
 	wgConfigure = func(name string, c wgtypes.Config) error {
 		cfgs = append(cfgs, c)
+		if *dev != nil && c.PrivateKey == nil { // the mark alone (ensureCoexist)
+			(*dev).FirewallMark = *c.FirewallMark
+			return nil
+		}
 		if *dev != nil { // the link as the kernel shows it, without a handshake yet
 			d := &wgtypes.Device{PrivateKey: *c.PrivateKey, PublicKey: c.PrivateKey.PublicKey()}
+			if c.FirewallMark != nil {
+				d.FirewallMark = *c.FirewallMark
+			}
 			for _, p := range c.Peers {
 				d.Peers = append(d.Peers, wgtypes.Peer{PublicKey: p.PublicKey, Endpoint: p.Endpoint, AllowedIPs: p.AllowedIPs,
 					PersistentKeepaliveInterval: *p.PersistentKeepaliveInterval})

@@ -50,7 +50,7 @@ support, and data minimisation. Key handling and the compromise procedure are in
 
 Optional (`LIMDM_WG_ENDPOINT`), on host installs (deb, rpm, tarball) with the drop in
 /usr/share/limdm/limdm-server-wireguard.conf (`CAP_NET_ADMIN`, `AF_NETLINK`); the distroless
-container has neither `ip`, `nft` nor the capability.
+container has neither `ip`, `nft` nor the capability. Setup: [WireGuard server](https://docs.limdm.com/wireguard/server/).
 
 - What it protects: with the hub on, the agent API takes requests only through the tunnel
   interface (default `limdmhub0`); the only public LiMDM port of the agents is the UDP port of
@@ -82,7 +82,16 @@ container has neither `ip`, `nft` nor the capability.
   interface (the link stays) until a load succeeds. firewalld and ufw keep their own rules:
   open only the UDP port publicly and on the hub interface only the agent port (plus the
   console ports with `LIMDM_WG_CONSOLE_ONLY`), never a trusted zone or allow all for the
-  interface, so the host firewall stays a second layer.
+  interface, so the host firewall stays a second layer
+  ([firewalld and ufw](https://docs.limdm.com/wireguard/troubleshooting/#firewalld-and-ufw)).
+- Agent side: the tunnel `limdm0` is set up by the agent through the kernel module and marked
+  unmanaged for NetworkManager (conf.d drop in), so neither NetworkManager nor the desktop
+  changes it. The encrypted UDP to the hub endpoint carries a WireGuard firewall mark and a
+  policy routing rule sends it through the main routing table, so a full tunnel corporate VPN
+  (FortiClient, OpenVPN `redirect-gateway`, NetworkManager VPNs) does not capture it; only the
+  hub /32 is routed into `limdm0`, other traffic of the device keeps its routes. A VPN kill
+  switch that drops everything outside its tunnel needs an exception for the hub endpoint
+  ([other VPNs](https://docs.limdm.com/wireguard/troubleshooting/#other-vpns)).
 - Break glass: on the host (over SSH), `limdm-server wg-admin add LOGIN` prints console access
   shown once, for an enabled account in an enabled tenant.
 - Keys: devices and admin peers make or get their private key once (devices keep theirs, the

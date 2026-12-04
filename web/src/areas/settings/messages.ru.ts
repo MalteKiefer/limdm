@@ -39,7 +39,7 @@ export default {
   'settings.nav.users': 'Пользователи и роли',
   'settings.nav.tenants': 'Арендаторы',
   'settings.nav.tokens': 'Токены API',
-  'settings.nav.wireguard': 'Доступ к консоли',
+  'settings.nav.wireguard': 'WireGuard',
   'settings.wg.sub': 'Консоль доступна через хаб WireGuard. Каждая учётная запись консоли получает собственные пиры (не более 5) с одним адресом каждый; они прекращают действие вместе с учётной записью (отключена, удалена, без роли, перенесена в другой тенант) и с её сеансами (выход везде, изменены учётные данные).',
   'settings.wg.hub': 'Хаб WireGuard',
   'settings.wg.hubHelp': 'Задаётся на сервере через LIMDM_WG_ENDPOINT, LIMDM_WG_POOL, LIMDM_WG_LISTEN_PORT, LIMDM_WG_INTERFACE и LIMDM_WG_CONSOLE_ONLY.',
