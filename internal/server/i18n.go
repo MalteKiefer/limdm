@@ -850,6 +850,7 @@ var deCatalog = map[string]string{
 	"network certificate domain: a DNS domain such as devices.example.com":         "Domain der Netzwerkzertifikate: eine DNS Domain wie devices.example.com",
 	"enrollment token limits: 1 to 500 uses and 1 to 30 days":                      "Grenzen der Registrierungstokens: 1 bis 500 Nutzungen und 1 bis 30 Tage",
 	"enrollment token defaults must be within the limits":                          "Die Vorgaben der Registrierungstokens müssen innerhalb der Grenzen liegen",
+	"agent release hold: 1 minute to 90 days":                                      "Zurückhalten neuer Agent Versionen: 1 Minute bis 90 Tage",
 	"this enrollment needs a TPM bound key":                                        "Diese Registrierung braucht einen an das TPM gebundenen Schlüssel",
 	"this device needs a TPM bound key":                                            "Dieses Gerät braucht einen an das TPM gebundenen Schlüssel",
 	"TPM credential activation failed":                                             "TPM Credential Activation fehlgeschlagen",
