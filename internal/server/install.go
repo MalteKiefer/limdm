@@ -29,6 +29,8 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 #
 #    curl -fsSL [[.Console]]/install.sh | LIMDM_TOKEN=<token> sudo --preserve-env=LIMDM_TOKEN sh
 #   without curl (Ubuntu Desktop): wget -qO- [[.Console]]/install.sh | LIMDM_TOKEN=<token> sudo --preserve-env=LIMDM_TOKEN sh
+#   with the enrollment bundle of the console (server with WireGuard hub):
+#    curl -fsSL [[.Console]]/install.sh | LIMDM_BUNDLE=<bundle file> sudo --preserve-env=LIMDM_BUNDLE sh
 #
 # Fetch this script only over a verified TLS connection (never curl -k or
 # wget --no-check-certificate): it carries the trust anchors, the CA
@@ -40,7 +42,9 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 # with osquery, writes /etc/limdm/enroll.conf
 # and enrolls the device. The server must accept the token before anything
 # is installed. Without LIMDM_TOKEN an existing
-# /etc/limdm/enroll.conf is used (mass deployment).
+# /etc/limdm/enroll.conf is used (mass deployment). With LIMDM_BUNDLE the
+# device enrolls through the bundle's WireGuard bootstrap tunnel; the agent
+# port of such a server is not reachable before, so there is no token check.
 set -eu
 
 SERVER='[[.Server]]'
@@ -48,6 +52,7 @@ FINGERPRINT='[[.Fingerprint]]'
 REPO='[[.Repo]]'
 RELEASE_KEY='[[.ReleaseKey]]' # Ed25519 public release key (hex) of this server
 VERSION='[[.Version]]' # newest version approved on this server; empty: the latest release
+WG='[[.WG]]' # set: agents reach this server only through its WireGuard hub (enrollment bundle)
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 # os_family FILE: the package family from os-release ID and ID_LIKE, as the
@@ -164,10 +169,22 @@ check_token() {
         *) echo "token check at $1 failed with HTTP $code ($detail), nothing installed" >&2; exit 1 ;;
     esac
 }
+# check_bundle FILE: an enrollment bundle and what its tunnel needs here
+check_bundle() {
+    [ -f "$1" ] && [ -r "$1" ] || { echo "enrollment bundle $1 not found" >&2; exit 1; }
+    grep -q '"slots"' "$1" && grep -q '"token"' "$1" || { echo "$1 is not an enrollment bundle of the LiMDM console" >&2; exit 1; }
+    command -v ip >/dev/null 2>&1 || { echo "the ip command (iproute2) is missing: install the iproute2 package and run again" >&2; exit 1; }
+    [ -d /sys/module/wireguard ] || modprobe wireguard 2>/dev/null || { echo "WireGuard kernel support is missing (modprobe wireguard failed): the agent needs Linux 5.6 or newer, or the wireguard module" >&2; exit 1; }
+}
+wg_only() { echo "this server takes devices only through its WireGuard hub: download the enrollment bundle when creating the token in the console and run with LIMDM_BUNDLE=<bundle file>" >&2; exit 1; }
 # conf_value KEY: the value of KEY in /etc/limdm/enroll.conf
 conf_value() { awk -v k="$1" 'index($0, "=") { key = substr($0, 1, index($0, "=") - 1); gsub(/[ \t]/, "", key); if (key == k) { print substr($0, index($0, "=") + 1); exit } }' /etc/limdm/enroll.conf | tr -d " \t\"'"; }
-# check_conf: check_token with the server, fingerprint and token of /etc/limdm/enroll.conf
+# check_conf: check_token with the server, fingerprint and token of
+# /etc/limdm/enroll.conf, or check_bundle with its bundle
 check_conf() {
+    b=$(conf_value bundle)
+    if [ -n "$b" ]; then check_bundle "$b"; return 0; fi
+    [ -z "$WG" ] || wg_only
     srv=$(conf_value server)
     fpr=$(conf_value fingerprint)
     tok=$(conf_value token)
@@ -177,7 +194,7 @@ check_conf() {
     check_token "$srv" "$fpr" "$tok"
 }
 
-allow=false
+allow=false used_bundle=
 [ "${LIMDM_ALLOW_SCRIPTS:-}" = true ] && allow=true
 shell=false
 [ "${LIMDM_ALLOW_REMOTE_SHELL:-}" = true ] && shell=true
@@ -185,7 +202,8 @@ shell=false
 # online. An enrolled device only updates the agent and needs no token.
 if [ -f /etc/limdm/device.pem ]; then
     : # enrolled: the package updates the agent; a token is not needed and not kept on disk
-elif [ -n "${LIMDM_TOKEN:-}" ]; then
+elif [ -n "${LIMDM_TOKEN:-}" ] && [ -z "${LIMDM_BUNDLE:-}" ]; then
+    [ -z "$WG" ] || wg_only
     case "$LIMDM_TOKEN" in *[!A-Za-z0-9_-]*) echo "invalid token" >&2; exit 1 ;; esac
     check_token "$SERVER" "$FINGERPRINT" "$LIMDM_TOKEN"
     install -d -m 0700 /etc/limdm
@@ -197,10 +215,22 @@ token = "$LIMDM_TOKEN"
 allow_scripts = $allow
 allow_remote_shell = $shell
 CONF
+elif [ -n "${LIMDM_BUNDLE:-}" ]; then
+    check_bundle "$LIMDM_BUNDLE"
+    used_bundle=$LIMDM_BUNDLE
+    install -d -m 0700 /etc/limdm
+    umask 077
+    # the agent deletes both after enrolling: they hold the token and the bootstrap keys
+    cat "$LIMDM_BUNDLE" > /etc/limdm/enroll-bundle.json
+    cat > /etc/limdm/enroll.conf <<CONF
+bundle = /etc/limdm/enroll-bundle.json
+allow_scripts = $allow
+allow_remote_shell = $shell
+CONF
 elif [ -f /etc/limdm/enroll.conf ]; then
     check_conf
 else
-    echo "set LIMDM_TOKEN or place /etc/limdm/enroll.conf" >&2; exit 1
+    echo "set LIMDM_TOKEN or LIMDM_BUNDLE, or place /etc/limdm/enroll.conf" >&2; exit 1
 fi
 
 # The release signature needs OpenSSL 3: Ed25519 verification of raw input
@@ -337,6 +367,10 @@ if [ ! -f /etc/limdm/device.pem ]; then
     echo "limdm-agent $ver is installed but the device is not enrolled, so the agent cannot come online; see the enrollment error above" >&2
     exit 1
 fi
+# the downloaded bundle is spent: keep no copy of its keys around
+if [ -n "$used_bundle" ] && [ "${LIMDM_KEEP_BUNDLE:-}" != true ]; then
+    rm -f "$used_bundle" && echo "enrollment bundle $used_bundle deleted" >&2
+fi
 if [ -d /run/systemd/system ]; then
     systemctl enable --now limdm-agent.service
 elif [ "$ext" = xbps ]; then
@@ -349,6 +383,14 @@ else
 fi
 echo "limdm-agent $ver installed"
 `))
+
+// wgOn is "1" with the WireGuard hub, for the script's WG variable.
+func wgOn(c WGConfig) string {
+	if c.on() {
+		return "1"
+	}
+	return ""
+}
 
 func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 	repo := s.cfg.ReleaseRepo
@@ -376,7 +418,7 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 	}
 	var b strings.Builder
 	err := installTmpl.Execute(&b, map[string]string{"Console": s.cfg.PublicURL, "Server": s.cfg.AgentURL, "Version": version,
-		"Fingerprint": s.tlsCA().Fingerprint(), "Repo": repo, "OsqueryKey": strings.TrimSpace(api.OsqueryKey), "ReleaseKey": strings.ToLower(s.cfg.ReleaseKey)})
+		"Fingerprint": s.tlsCA().Fingerprint(), "Repo": repo, "WG": wgOn(s.cfg.WG), "OsqueryKey": strings.TrimSpace(api.OsqueryKey), "ReleaseKey": strings.ToLower(s.cfg.ReleaseKey)})
 	if err != nil {
 		s.fail(w, err)
 		return

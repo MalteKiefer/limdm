@@ -63,7 +63,7 @@ archives:
     ids: [server]
     formats: [tar.gz]
     name_template: "limdm-server_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
-    files: [LICENSE, README.md, packaging/limdm-server.service, packaging/server.env.example]
+    files: [LICENSE, README.md, packaging/limdm-server.service, packaging/limdm-server-wireguard.conf, packaging/server.env.example]
 
 nfpms:
   - id: agent
@@ -222,6 +222,10 @@ nfpms:
         file_info: {mode: 0o640}
       - src: packaging/limdm-server.sysusers
         dst: /usr/lib/sysusers.d/limdm-server.conf
+      - src: packaging/limdm-server-wireguard.conf
+        dst: /usr/share/limdm/limdm-server-wireguard.conf
+        file_info:
+          mode: 0o644
     scripts:
       preinstall: packaging/server-preinstall.sh
       postinstall: packaging/server-postinstall.sh

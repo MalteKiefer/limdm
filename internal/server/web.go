@@ -575,7 +575,7 @@ func (s *Server) createEnrollToken(ctx context.Context, sess session, note strin
 		_, err := tx.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, note, blueprint_id, uses_left, expires_at, created_by, tenant_id)
 			VALUES ($1,$2,$3,$4, now() + make_interval(days => $5), $6, $7)`, sha(token), note, bpID, uses, days, sess.Email, ownerTenant(ctx))
 		if err == nil && s.wg != nil {
-			bundle, err = s.wgBootstrap(actx, tx, sess.Email, token)
+			bundle, err = s.wgBootstrap(actx, tx, sess.Email, token, uses, ownerTenant(ctx))
 		}
 		return err
 	})

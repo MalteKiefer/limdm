@@ -452,6 +452,9 @@ func OpenKeys(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error
 // Close stops heartbeat and listener, deregisters the instance and closes
 // the database pool.
 func (s *Server) Close() {
+	if s.wg != nil {
+		s.stopWG()
+	}
 	if s.ha.cancel != nil {
 		s.ha.cancel()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -785,6 +788,7 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 			if p := s.retiredProof(id); p != "" {
 				w.Header().Set(api.RetiredHeader, p)
 			}
+			s.wgRetireDelivered(r.Context(), id) // the tunnel stayed for this answer
 			problem(w, http.StatusGone, "certificate revoked")
 			return
 		case err == nil && serial == current:
@@ -834,7 +838,15 @@ func (s *Server) enrollGate(w http.ResponseWriter, r *http.Request, token, what 
 		s.limit.allow(tokKey, 20, 5*time.Minute) // counts the failure
 		s.limit.allow(src, 200, 5*time.Minute)
 		s.log.Warn(what+" rejected", "remote", clientIP(r))
-		problem(w, http.StatusForbidden, "invalid or expired token")
+		// through a bootstrap slot 401: an installer tries its next slot
+		// only on 403 or 409 (a used or busy slot), a bad token fails them all
+		status := http.StatusForbidden
+		if s.wg != nil {
+			if p, ok := s.wg.peer(wgSource(r)); ok && p.kind == "bootstrap" {
+				status = http.StatusUnauthorized
+			}
+		}
+		problem(w, status, "invalid or expired token")
 	}, true
 }
 
@@ -967,15 +979,18 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	var tunnel *api.WGTunnel
 	if s.wg != nil {
-		_, addr, err := s.wg.cfg.addPeer(ctx, tx, "device:"+id, wgNewPeer{kind: "device", key: wgKey, device: id})
+		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, "device:"+id, []wgNewPeer{{kind: "device", key: wgKey, device: id}})
 		if errors.Is(err, errWGKeyInUse) {
 			problem(w, http.StatusConflict, err.Error())
 			return
-		} else if err != nil {
+		} else if err == nil {
+			err = s.wgSlotUsed(ctx, tx, r, th)
+		}
+		if err != nil {
 			s.failAPI(w, err)
 			return
 		}
-		t := s.wg.cfg.tunnel(s.wg.key, addr)
+		t := s.wg.cfg.tunnel(s.wg.key, addrs[0])
 		tunnel = &t
 	}
 	// the same machine ID enrolled again (reinstall): reported, not acted on.
@@ -1115,7 +1130,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 		pending = clearTarget || (rel != nil && !installing)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(api.PollResponse{Pending: pending})
+	_ = json.NewEncoder(w).Encode(api.PollResponse{Pending: pending, WG: s.wgTunnelOf(id)})
 }
 
 // checkinSlot bounds the check ins decoded and processed at once, and among
@@ -1345,7 +1360,8 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := api.CheckinResponse{ServerTime: time.Now().UTC(),
-		NeedStatus: statusHash != req.StatusHash, NeedPackages: pkgHash != req.PackagesHash, NeedFirewall: needFirewall, FallbackDNS: s.settings().FallbackDNS}
+		NeedStatus: statusHash != req.StatusHash, NeedPackages: pkgHash != req.PackagesHash, NeedFirewall: needFirewall, FallbackDNS: s.settings().FallbackDNS,
+		WG: s.wgTunnelOf(id)}
 	if err := s.keyCheckin(ctx, tx, id, r, req, &resp); err != nil {
 		s.failAPI(w, err)
 		return
@@ -1749,8 +1765,7 @@ func jsonb(v any) string {
 // reachable.
 func (s *Server) consoleFilter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if p == "/healthz" || p == "/readyz" || p == "/install.sh" || strings.HasPrefix(p, "/scim/") {
+		if consoleOpenPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1765,6 +1780,12 @@ func (s *Server) consoleFilter(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// consoleOpenPath: health checks, SCIM and the install script, which the
+// network lists of the console never block.
+func consoleOpenPath(p string) bool {
+	return p == "/healthz" || p == "/readyz" || p == "/install.sh" || strings.HasPrefix(p, "/scim/")
 }
 
 // storeEvents saves the device's event lines; tamper reports also go to the

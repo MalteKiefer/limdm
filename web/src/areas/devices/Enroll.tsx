@@ -98,7 +98,7 @@ export function EnrollPage() {
             {created?.bundle ? (
               <div className="flex flex-col gap-2">
                 <p className="text-meta text-muted">{t('devices.enroll.bundleSub', { repo: i.release_repo })}</p>
-                <CopyBlock id="tok-install" text={bundleCommand(created.id)} label={t('devices.enroll.single')} />
+                <CopyBlock id="tok-install" text={bundleCommand(i.public_url, created.id)} label={t('devices.enroll.single')} />
               </div>
             ) : (
               <CopyBlock id="tok-install" text={installCommand(i.public_url, shown)} label={t('devices.enroll.single')} />

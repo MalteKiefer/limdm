@@ -14,7 +14,9 @@ export const enrollConf = (agentURL: string, fingerprint: string, token: string)
   [`server = "${agentURL}"`, `fingerprint = "${fingerprint}"`, `token = "${token}"`, 'allow_scripts = false', 'allow_remote_shell = false'].join('\n')
 
 // With the WireGuard hub: the bundle file of a token (its id is the token's
-// SHA-256) and the installer run next to it on the device.
+// SHA-256) and the console installer run next to it on the device; the
+// installer enrolls through the bundle's tunnel and deletes the file.
 export const bundleName = (id: string) => `limdm-enroll-${id.slice(0, 8)}.json`
 
-export const bundleCommand = (id: string) => `sudo sh install-agent.sh <package> --bundle ${bundleName(id)}`
+export const bundleCommand = (publicURL: string, id: string) =>
+  `${fetchScript(publicURL)} | LIMDM_BUNDLE=${bundleName(id)} sudo --preserve-env=LIMDM_BUNDLE sh`

@@ -1325,3 +1325,21 @@ DROP TRIGGER IF EXISTS wg_dir_users ON dir_users;
 CREATE TRIGGER wg_dir_users AFTER UPDATE OF active ON dir_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
 -- the name an admin gave a console access peer (wgconsole.go)
 ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT '';
+-- A peer whose reason ended but whose last answer still has to get out
+-- through it: the 410 of a retired device, the enroll answer of a used
+-- bootstrap slot (wgReconcile revokes it at this time).
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS revoke_after TIMESTAMPTZ;
+-- A person deleted in the directory (SCIM DELETE) loses console access at
+-- once; tenants switched off and changed group memberships wake the hubs.
+CREATE OR REPLACE FUNCTION wg_dir_user_gone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE wg_peers SET revoke_after = now() WHERE kind = 'admin' AND revoked_at IS NULL AND lower(login) = lower(OLD.email);
+    PERFORM pg_notify('limdm_wg', '');
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS wg_dir_users_delete ON dir_users;
+CREATE TRIGGER wg_dir_users_delete AFTER DELETE ON dir_users FOR EACH ROW EXECUTE FUNCTION wg_dir_user_gone();
+DROP TRIGGER IF EXISTS wg_tenants ON tenants;
+CREATE TRIGGER wg_tenants AFTER UPDATE OF disabled ON tenants FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_dir_members ON dir_members;
+CREATE TRIGGER wg_dir_members AFTER INSERT OR DELETE ON dir_members FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();

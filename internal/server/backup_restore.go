@@ -586,6 +586,13 @@ func (s *Server) replay(ctx context.Context, actor string, head int64, entries [
 				continue
 			}
 			sql, args = `DELETE FROM enroll_tokens WHERE starts_with(encode(token_hash, 'hex'), $1)`, []any{e.Target}
+		case "wg.peer.revoke":
+			// "KIND ADDRESS: why" (wgRevoke): a peer revoked after the
+			// backup must not come back with it
+			kind, rest, _ := strings.Cut(e.Detail, " ")
+			addr, _, _ := strings.Cut(rest, ":")
+			sql, args = `UPDATE wg_peers SET revoked_at=now() WHERE revoked_at IS NULL AND kind=$1 AND host(address)=$2
+				AND coalesce(device_id, login, left(encode(token_hash, 'hex'), 12), '')=$3`, []any{kind, addr, e.Target}
 		case "api_token.revoke":
 			sql, args = `UPDATE api_tokens SET revoked_at=now() WHERE prefix=$1 AND revoked_at IS NULL`, []any{strings.TrimPrefix(e.Detail, "prefix=")}
 		default:

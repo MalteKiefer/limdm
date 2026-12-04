@@ -475,7 +475,7 @@ export function ConsoleAccess() {
                   [t('settings.wg.hubAddress'), <code className="font-mono text-meta">{h.hub_address}</code>],
                   [t('settings.wg.pool'), <code className="font-mono text-meta">{h.pool}</code>],
                   [t('settings.wg.interface'), <span className="flex flex-wrap items-center gap-2"><code className="font-mono text-meta">{h.interface}</code><Badge tone={h.interface_up ? 'ok' : 'bad'}>{t(h.interface_up ? 'settings.wg.up' : 'settings.wg.down')}</Badge></span>],
-                  [t('settings.wg.required'), yesNo(h.required)],
+                  [t('settings.wg.consoleOnly'), yesNo(h.console_only)],
                   [t('settings.wg.publicKey'), <code className="font-mono text-meta break-all">{h.hub_public_key}</code>],
                   ...(h.peers ? [[t('settings.wg.peers'), t('settings.wg.peerCounts', { devices: fmt(h.peers.device ?? 0), bootstrap: fmt(h.peers.bootstrap ?? 0), admins: fmt(h.peers.admin ?? 0) })] as [string, string]] : []),
                 ]

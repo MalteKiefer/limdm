@@ -74,8 +74,9 @@ type apiWGState struct {
 	Pool         string         `json:"pool"`
 	Interface    string         `json:"interface"`
 	InterfaceUp  bool           `json:"interface_up"`
-	Required     bool           `json:"required"`
-	Peers        map[string]int `json:"peers"` // live peers by kind; null for tenant accounts (the whole fleet's numbers)
+	Required     bool           `json:"required"`     // agents only through the tunnel: always with the hub
+	ConsoleOnly  bool           `json:"console_only"` // LIMDM_WG_CONSOLE_ONLY
+	Peers        map[string]int `json:"peers"`        // live peers by kind; null for tenant accounts (the whole fleet's numbers)
 }
 
 func (s *Server) apiWG(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -85,7 +86,7 @@ func (s *Server) apiWG(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	}
 	cfg := s.wg.cfg
 	st := apiWGState{Enabled: true, Endpoint: cfg.Endpoint, HubAddress: cfg.Hub.String(), HubPublicKey: s.wg.key.PublicKey().String(),
-		Pool: cfg.Pool.String(), Interface: cfg.Iface, Required: cfg.Required}
+		Pool: cfg.Pool.String(), Interface: cfg.Iface, Required: true, ConsoleOnly: cfg.ConsoleOnly}
 	if ifc, err := net.InterfaceByName(cfg.Iface); err == nil {
 		st.InterfaceUp = ifc.Flags&net.FlagUp != 0
 	}

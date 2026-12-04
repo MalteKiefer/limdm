@@ -677,7 +677,7 @@ export default {
   'devices.enroll.create': 'Crear token',
   'devices.enroll.bundle': 'Descargar paquete de inscripción',
   'devices.enroll.bundleSecret': 'El paquete contiene el token y la clave privada de su túnel de inscripción. Solo se puede descargar ahora: trátelo como una contraseña y elimínelo tras la inscripción.',
-  'devices.enroll.bundleSub': 'Este servidor solo es accesible a través de WireGuard, así que el dispositivo no puede cargar el instalador desde la consola. Copie el paquete, install-agent.sh y el paquete limdm-agent de github.com/{repo} al dispositivo y ejecute:',
+  'devices.enroll.bundleSub': 'Los agentes llegan a este servidor solo a través de WireGuard. Copie el paquete al dispositivo y ejecute este comando en la misma carpeta: el instalador se inscribe a través del túnel del paquete y luego elimina el archivo. Sin acceso a la consola: install-agent.sh <paquete> --bundle ARCHIVO con el paquete limdm-agent de github.com/{repo}.',
   'devices.net.tunnel': 'Túnel de gestión',
   'devices.net.tunnelSub': 'Túnel WireGuard del agente al servidor',
   'devices.net.handshake': 'Último handshake',

@@ -1405,7 +1405,7 @@ export interface paths {
         };
         /**
          * State of the WireGuard hub
-         * @description Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, LIMDM_WG_REQUIRED, and the live peers by kind (null for tenant accounts). Roles admin and auditor.
+         * @description Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, whether the console takes only admin peers (LIMDM_WG_CONSOLE_ONLY), and the live peers by kind (null for tenant accounts). Roles admin and auditor.
          */
         get: operations["wireguardState"];
         put?: never;
@@ -8534,7 +8534,7 @@ export interface operations {
                     "application/json": {
                         id: string;
                         token: string;
-                        /** @description Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added a bootstrap peer that reaches only the enrollment routes of the agent API and ends with the token (revoked, expired or used up). The bootstrap private key is in this answer only; the server keeps just the public key. Audited as wg.peer.add. */
+                        /** @description Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added one bootstrap peer (slot) per use that reaches only the enrollment routes of the agent API; a slot ends two minutes after an enrollment through it, all end with the token (revoked, expired or used up). A tenant holds at most 1000 open slots (409 beyond). The bootstrap private keys are in this answer only; the server keeps just the public keys. Audited as wg.peer.add. */
                         bundle?: {
                             /** @description Agent URL inside the tunnel, e.g. https://10.88.0.1:8444. */
                             server: string;
@@ -8542,7 +8542,7 @@ export interface operations {
                             fingerprint: string;
                             token: string;
                             bootstrap: {
-                                /** @description This side, CIDR, e.g. 10.88.0.5/32. */
+                                /** @description Empty: each slot brings its own address. */
                                 address: string;
                                 /** @description The hub's WireGuard public key, base64. */
                                 server_public_key: string;
@@ -8555,8 +8555,13 @@ export interface operations {
                                 /** @description Persistent keepalive in seconds. */
                                 keepalive: number;
                             };
-                            /** @description Base64 WireGuard private key of the bootstrap peer, shared by the uses of this token. */
-                            bootstrap_private_key: string;
+                            /** @description One bootstrap peer per use of the token: an installer picks a random slot and tries the next when the server answers 403 or 409 (used or busy). */
+                            slots: {
+                                /** @description CIDR /32 of the slot, e.g. 10.88.0.5/32. */
+                                address: string;
+                                /** @description Base64 WireGuard private key of the slot. */
+                                private_key: string;
+                            }[];
                         };
                     };
                 };
@@ -8619,8 +8624,10 @@ export interface operations {
                         pool: string;
                         interface: string;
                         interface_up: boolean;
-                        /** @description LIMDM_WG_REQUIRED: requests from outside the tunnel are refused. */
+                        /** @description Agents reach the agent API only through the tunnel: always true with the hub. */
                         required: boolean;
+                        /** @description LIMDM_WG_CONSOLE_ONLY: the console takes only admin peers and the host itself; off, it stays public. */
+                        console_only: boolean;
                         /** @description Live peers by kind; null for tenant accounts. */
                         peers: {
                             device?: number;

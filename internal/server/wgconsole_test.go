@@ -49,8 +49,10 @@ func TestWGConsole(t *testing.T) {
 	}
 	seen := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	handshakes := map[wgtypes.Key]time.Time{}
-	link, configure, device := wgLink, wgConfigure, wgDevice
-	t.Cleanup(func() { wgLink, wgConfigure, wgDevice = link, configure, device })
+	link, configure, device, exists, nft := wgLink, wgConfigure, wgDevice, wgLinkExists, nftRun
+	t.Cleanup(func() { wgLink, wgConfigure, wgDevice, wgLinkExists, nftRun = link, configure, device, exists, nft })
+	wgLinkExists = func(string) bool { return true }
+	nftRun = func(string) error { return nil }
 	wgLink = func(string, netip.Prefix) error { return nil }
 	wgConfigure = func(string, wgtypes.Config) error { return nil }
 	wgDevice = func(string) (*wgtypes.Device, error) {
@@ -122,7 +124,7 @@ func TestWGConsole(t *testing.T) {
 
 	// the hub state; peer numbers of the whole fleet only for global accounts
 	if code, st := call(auditor, "GET", "/api/v1/wireguard", ""); code != 200 || st["enabled"] != true || st["hub_address"] != "10.88.0.1" ||
-		st["pool"] != "10.88.0.0/24" || st["required"] != false || st["peers"] == nil {
+		st["pool"] != "10.88.0.0/24" || st["required"] != true || st["console_only"] != false || st["peers"] == nil {
 		t.Fatalf("state: %d %v", code, st)
 	}
 	if code, st := call(tenantA, "GET", "/api/v1/wireguard", ""); code != 200 || st["peers"] != nil {
@@ -225,7 +227,7 @@ func TestWGConsole(t *testing.T) {
 	csr := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
 	b, _ := json.Marshal(api.EnrollRequest{Token: token, CSR: csr, Hostname: "thief", WGPublicKey: victim.String()})
 	r := httptest.NewRequest("POST", "/api/v1/enroll", bytes.NewReader(b))
-	r.RemoteAddr = strings.TrimSuffix(bundle.Bootstrap.Address, "/32") + ":40000" // the token's bootstrap peer
+	r.RemoteAddr = strings.TrimSuffix(bundle.Slots[0].Address, "/32") + ":40000" // a bootstrap slot of the token
 	w := httptest.NewRecorder()
 	s.AgentHandler().ServeHTTP(w, r)
 	var live bool
