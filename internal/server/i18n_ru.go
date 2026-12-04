@@ -1047,6 +1047,7 @@ var ruCatalog = map[string]string{
 	"admin":                                                "администратор",
 	"advisory":                                             "только рекомендация",
 	"agent":                                                "агент",
+	"agent release hold: 1 minute to 90 days":              "задержка выпусков агента: от 1 минуты до 90 дней",
 	"agent update to %s did not complete; it will be offered again": "обновление агента до %s не завершено; оно будет предложено снова",
 	"agent update to %s failed: %v":                                 "не удалось обновить агент до %s: %v",
 	"agent update to %s rolled back to %s":                          "обновление агента до %s откачено до %s",

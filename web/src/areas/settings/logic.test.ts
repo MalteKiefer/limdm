@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest'
-import { ageRecipients, badNet, badTime, cleanSchedule, colorCheck, commaList, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
+import { ageRecipients, badNet, badTime, cleanSchedule, colorCheck, commaList, holdMinutes, holdParts, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
 
 describe('settings logic', () => {
+  it('converts the release hold', () => {
+    expect(holdParts(10)).toEqual({ value: '10', unit: 'minutes' })
+    expect(holdParts(120)).toEqual({ value: '2', unit: 'hours' })
+    expect(holdParts(2880)).toEqual({ value: '2', unit: 'days' })
+    expect(holdMinutes('3', 'days')).toBe(4320)
+    expect(holdMinutes(' 2 ', 'hours')).toBe(120)
+    expect(holdMinutes('1.5', 'hours')).toBeNaN()
+    expect(holdMinutes('', 'minutes')).toBeNaN()
+  })
   it('checks age recipients', () => {
     const x = 'age1' + 'q'.repeat(58)
     const pq = 'age1pq1' + 'q'.repeat(1900)

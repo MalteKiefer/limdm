@@ -14,7 +14,8 @@ import { Badge } from '../../components/ui'
 import { ago, dateTime, fmt } from '../../i18n/format'
 import { useT, type MessageKey } from '../../i18n'
 import { useAction, useAgents, useBlueprintNames, useDirectory, useDirectoryUsers, useNetwork, useSaveSection, useSettings } from './api'
-import { Confirm, Facts, ListField, OnceSecret, SectionHead, SettingsForm, TextField } from '../../components/settingsform'
+import { Confirm, Facts, ListField, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
+import { holdMinutes, holdParts, maxHold, type HoldUnit } from './logic'
 
 // ---- directory ----
 
@@ -298,9 +299,53 @@ export function Network() {
 
 // ---- agents ----
 
-// Read only: every release that is not blocked reaches the devices on its
-// own (spread over 6 hours); the only control is the update per device,
-// one at a time or as a bulk action in the device list.
+/** How long a new release waits after it was published before the server fetches it (global setting). */
+function ReleaseHold({ readOnly }: { readOnly: boolean }) {
+  const t = useT()
+  const q = useSettings()
+  const save = useSaveSection('agents')
+  if (q.isPending) return <LoadingState rows={2} />
+  if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+  const schema = z
+    .object({ agent_release_hold: z.boolean(), value: z.string(), unit: z.enum(['minutes', 'hours', 'days']) })
+    .superRefine((v, ctx) => {
+      const m = holdMinutes(v.value, v.unit)
+      if (v.agent_release_hold && !(m >= 1 && m <= maxHold)) ctx.addIssue({ code: 'custom', path: ['value'], message: t('settings.agents.holdBad') })
+    })
+  const units: HoldUnit[] = ['minutes', 'hours', 'days']
+  return (
+    <SettingsForm
+      readOnly={readOnly}
+      schema={schema}
+      values={{ agent_release_hold: !!q.data.agent_release_hold, ...holdParts(q.data.agent_release_hold_minutes ?? 10) }}
+      onSave={(v) => {
+        const m = holdMinutes(v.value, v.unit)
+        // off keeps the stored length when the field holds nothing valid
+        return save.mutateAsync({ agent_release_hold: v.agent_release_hold, ...(m >= 1 && m <= maxHold && { agent_release_hold_minutes: m }) })
+      }}
+    >
+      {(f) => {
+        const on = f.watch('agent_release_hold')
+        return (
+          <FormSection title={t('settings.agents.hold')} description={t('settings.agents.holdHelp')}>
+            <Toggle form={f} name="agent_release_hold" label={t('settings.agents.holdOn')} />
+            {on && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <TextField form={f} name="value" type="number" label={t('settings.agents.holdLength')} />
+                <SelectField form={f} name="unit" label={t('settings.agents.holdUnit')} options={units.map((u) => ({ value: u, label: t(`settings.agents.unit.${u}` as MessageKey) }))} />
+              </div>
+            )}
+          </FormSection>
+        )
+      }}
+    </SettingsForm>
+  )
+}
+
+// Every release that is not blocked reaches the devices on its own (spread
+// over 6 hours) once the server fetched it after the hold; besides the hold
+// the only control is the update per device, one at a time or as a bulk
+// action in the device list.
 export function Agents() {
   const t = useT()
   const admin = useCan('admin')
@@ -361,6 +406,7 @@ export function Agents() {
           )}
         </FormSection>
       )}
+      <ReleaseHold readOnly={!admin} />
       <section className="py-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{t('settings.agents.releases')}</h3>

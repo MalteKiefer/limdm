@@ -379,6 +379,13 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 	if !repoNameRe.MatchString(s.cfg.ReleaseRepo) {
 		return 0, nil
 	}
+	// off means no hold at all: a release fetched before its signature was
+	// uploaded is stored with an empty sums_sig, offered to no device and
+	// listed as unsigned until addReleaseSignature adds it at a later run
+	var hold time.Duration
+	if set := s.settings(); set.AgentReleaseHold {
+		hold = time.Duration(set.AgentReleaseHoldMinutes) * time.Minute
+	}
 	var rels []ghRelease
 	if err := getJSON(ctx, "https://api.github.com/repos/"+s.cfg.ReleaseRepo+"/releases?per_page=5", &rels); err != nil {
 		return 0, err
@@ -390,8 +397,8 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 		if rel.Draft || rel.Prerelease || !api.PackageRe.MatchString(api.PackageName(version, "amd64", "deb")) {
 			continue
 		}
-		if time.Since(rel.PublishedAt) < 10*time.Minute {
-			continue // the release workflow uploads the signature after publishing
+		if time.Since(rel.PublishedAt) < hold {
+			continue // not shown nor offered before the hold ends
 		}
 		var sig *string
 		if err := s.db.QueryRow(ctx, `SELECT sums_sig FROM agent_releases WHERE version=$1`, version).Scan(&sig); err != nil && !errors.Is(err, pgx.ErrNoRows) {

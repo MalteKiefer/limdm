@@ -118,3 +118,19 @@ export function ageRecipients(keys: string[]): boolean {
   const classic = keys.filter((x) => /^age1[0-9a-z]{58}$/.test(x)).length
   return pq + classic === keys.length && (pq === 0 || classic === 0)
 }
+
+export type HoldUnit = 'minutes' | 'hours' | 'days'
+const holdUnit: Record<HoldUnit, number> = { minutes: 1, hours: 60, days: 1440 }
+/** The agent release hold, at most 90 days in minutes (the server's limit). */
+export const maxHold = 90 * 1440
+
+/** Minutes in the largest unit that divides them evenly, for the form. */
+export function holdParts(minutes: number): { value: string; unit: HoldUnit } {
+  const unit: HoldUnit = minutes > 0 && minutes % 1440 === 0 ? 'days' : minutes > 0 && minutes % 60 === 0 ? 'hours' : 'minutes'
+  return { value: String(minutes / holdUnit[unit]), unit }
+}
+
+/** The minutes of a value in a unit; NaN when the value is no whole number. */
+export function holdMinutes(value: string, unit: HoldUnit): number {
+  return /^\d+$/.test(value.trim()) ? Number(value) * holdUnit[unit] : NaN
+}

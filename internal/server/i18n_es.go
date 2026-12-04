@@ -1047,6 +1047,7 @@ var esCatalog = map[string]string{
 	"admin":                                                "Admin",
 	"advisory":                                             "solo aviso",
 	"agent":                                                "agente",
+	"agent release hold: 1 minute to 90 days":              "retención de versiones del agente: de 1 minuto a 90 días",
 	"agent update to %s did not complete; it will be offered again": "la actualización del agente a %s no terminó; se ofrecerá de nuevo",
 	"agent update to %s failed: %v":                                 "error en la actualización del agente a %s: %v",
 	"agent update to %s rolled back to %s":                          "la actualización del agente a %s se revirtió a %s",

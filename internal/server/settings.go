@@ -89,7 +89,16 @@ type Settings struct {
 	Enroll   EnrollSettings  `json:"enrollment"`
 	CVEFeeds CVEFeedSettings `json:"cve_feeds"` // Debian and Ubuntu security data (app_patch_cve.go)
 	Logs     LogSettings     `json:"logs"`      // log management (logs.go)
+	// AgentReleaseHold: a new agent release is fetched, and so shown and
+	// offered, only AgentReleaseHoldMinutes after it was published: time to
+	// spot a broken release (fetchReleases). No omitempty: off must be
+	// stored, a missing field keeps the default of envSettings.
+	AgentReleaseHold        bool `json:"agent_release_hold"`
+	AgentReleaseHoldMinutes int  `json:"agent_release_hold_minutes"`
 }
+
+// maxReleaseHold is the longest agent release hold in minutes (90 days).
+const maxReleaseHold = 90 * 24 * 60
 
 // OpsSettings are the runtime operations of every instance (Settings,
 // Operations). The environment variables of the same name only give the
@@ -239,6 +248,7 @@ func envSettings(c Config) Settings {
 	}
 	return Settings{OIDCIssuer: c.OIDCIssuer, OIDCClientID: c.OIDCClientID, OIDCClientSecret: c.OIDCSecret,
 		AllowedDomain: c.AllowedDomain, LocalLogin: c.LocalLogin, StaleHours: int(c.StaleAfter.Hours()),
+		AgentReleaseHold: true, AgentReleaseHoldMinutes: 10,
 		Ops: OpsSettings{LogLevel: c.LogLevel, AccessLog: c.AccessLog, AuditAPIReads: c.AuditAPIReads,
 			UpdateDownloads: c.UpdateDownloads, MaxCheckins: c.MaxCheckins, AgentProxyFrom: proxies,
 			Syslog: c.Syslog, SyslogCA: c.SyslogCA}.withDefaults()}
@@ -472,7 +482,7 @@ func consoleAllowed(rt *runtimeState, ip string) bool {
 // ---- settings page ----
 
 // settingsSections are the sections saveSettings accepts.
-var settingsSections = []string{"general", "sso", "monitoring", "network", "branding", "security", "remote_shell", "operations", "retention", "enrollment", "cve_feeds", "logs"}
+var settingsSections = []string{"general", "sso", "monitoring", "network", "branding", "security", "remote_shell", "operations", "retention", "enrollment", "cve_feeds", "logs", "agents"}
 
 // saveSettings stores the fields of one settings section taken from in and
 // makes them active. The console form and the admin API both call it, so
@@ -655,6 +665,13 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 			}
 		}
 		set.Logs = in.Logs
+	case "agents":
+		set.AgentReleaseHold = in.AgentReleaseHold
+		if in.AgentReleaseHoldMinutes >= 1 && in.AgentReleaseHoldMinutes <= maxReleaseHold {
+			set.AgentReleaseHoldMinutes = in.AgentReleaseHoldMinutes
+		} else if in.AgentReleaseHold { // off keeps the last valid length
+			return reject(in, "agent release hold: 1 minute to 90 days")
+		}
 	}
 	if approved != nil {
 		var c settingsApproval
@@ -713,7 +730,8 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 		fmt.Sprintf(" log_level=%s access_log=%v audit_api_reads=%s update_downloads=%d max_checkins=%d agent_proxy_protocol=%q syslog=%q syslog_ca_bytes=%d",
 			set.Ops.LogLevel, set.Ops.AccessLog, set.Ops.AuditAPIReads, set.Ops.UpdateDownloads, set.Ops.MaxCheckins, set.Ops.AgentProxyFrom, set.Ops.Syslog, len(set.Ops.SyslogCA)) +
 		fmt.Sprintf(" cve_feeds=%+v", set.CVEFeeds.redacted()) + fmt.Sprintf(" logs=%+v", set.Logs.withDefaults()) +
-		fmt.Sprintf(" four_eyes_workloads=%v workloads_helpdesk=%v", set.FourEyesWorkloads, set.WorkloadsHelpdesk)
+		fmt.Sprintf(" four_eyes_workloads=%v workloads_helpdesk=%v", set.FourEyesWorkloads, set.WorkloadsHelpdesk) +
+		fmt.Sprintf(" agent_release_hold=%v agent_release_hold_minutes=%d", set.AgentReleaseHold, set.AgentReleaseHoldMinutes)
 	actor := sess.Email
 	if approved != nil {
 		actor, detail = approved.RequestedBy, detail+fmt.Sprintf(" (approval #%d by %s)", approved.ID, sess.Email)

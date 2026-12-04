@@ -4,6 +4,11 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## Unreleased
+
+### Added
+- Settings, Agents: a hold for new agent releases. The server keeps looking for releases every hour, but fetches, shows and offers a new one only once the hold after its publication has passed, which leaves time to spot a broken release. It can be switched off and set from 1 minute to 90 days in minutes, hours or days (default on, 10 minutes as before; `agent_release_hold`, `agent_release_hold_minutes` in the new settings section `agents`).
+
 ## 0.42.0 (2026-12-04)
 
 A review of tenant separation, device scopes, roles, user actions and compliance across server, agent and console. Every finding was confirmed by an independent check.

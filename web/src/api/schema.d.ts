@@ -1974,7 +1974,7 @@ export interface paths {
         head?: never;
         /**
          * Save one settings section
-         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. With four eyes on, a save that weakens it (four eyes or one of its options off, another OIDC issuer, client ID, client secret, allowed domain or role group mapping, local login on) is not applied: it waits as a settings.save approval (202) for another global administrator and is applied with the same checks on approval. Audited as settings.save.
+         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs), agents (agent_release_hold, agent_release_hold_minutes). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. With four eyes on, a save that weakens it (four eyes or one of its options off, another OIDC issuer, client ID, client secret, allowed domain or role group mapping, local login on) is not applied: it waits as a settings.save approval (202) for another global administrator and is applied with the same checks on approval. Audited as settings.save.
          */
         patch: operations["saveSettings"];
         trace?: never;
@@ -4682,6 +4682,10 @@ export interface components {
             remove_logo?: boolean;
             /** @description EAP-TLS certificates carry <device ID>.<domain> as DNS SAN; empty: no DNS SAN */
             network_cert_domain?: string;
+            /** @description New agent releases are fetched, shown and offered only after the hold (default on) */
+            agent_release_hold?: boolean;
+            /** @description Length of the agent release hold in minutes, 1 minute to 90 days (default 10) */
+            agent_release_hold_minutes?: number;
             enrollment?: components["schemas"]["EnrollSettings"];
             cve_feeds?: components["schemas"]["CVEFeedSettings"];
             logs?: components["schemas"]["LogSettings"];
@@ -4735,6 +4739,10 @@ export interface components {
             retention_kinds: components["schemas"]["RetentionKind"][];
             /** @description EAP-TLS certificates carry <device ID>.<domain> as DNS SAN; empty: no DNS SAN */
             network_cert_domain?: string;
+            /** @description New agent releases are fetched, shown and offered only after the hold (default on) */
+            agent_release_hold?: boolean;
+            /** @description Length of the agent release hold in minutes, 1 minute to 90 days (default 10) */
+            agent_release_hold_minutes?: number;
             enrollment: components["schemas"]["EnrollSettings"];
             cve_feeds?: components["schemas"]["CVEFeedSettings"];
             logs?: components["schemas"]["LogSettings"];
@@ -9511,7 +9519,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                section: "general" | "network" | "security" | "remote_shell" | "sso" | "monitoring" | "branding" | "operations" | "retention" | "enrollment" | "cve_feeds" | "logs";
+                section: "general" | "network" | "security" | "remote_shell" | "sso" | "monitoring" | "branding" | "operations" | "retention" | "enrollment" | "cve_feeds" | "logs" | "agents";
             };
             cookie?: never;
         };
