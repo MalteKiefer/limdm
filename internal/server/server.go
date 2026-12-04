@@ -313,6 +313,7 @@ type Server struct {
 	auditFull             singleflight.Group           // full audit chain verification (web.go)
 	wg                    *wgHub                       // nil: no WireGuard hub (wghub.go)
 	wgStray               atomic.Bool                  // without the hub while the installation runs it: no agent API (wgStrayCheck)
+	wgStrayConsole        atomic.Bool                  // ... and the installation's console only through the tunnel: no console either
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {

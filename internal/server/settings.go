@@ -717,6 +717,11 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 	if err != nil {
 		return reject(set, err.Error())
 	}
+	// as for LIMDM_AGENT_PROXY_PROTOCOL at the start: a PROXY source in the
+	// pool could name any address (the hub ignores PROXY sources anyway)
+	if s.cfg.WG.on() && slices.ContainsFunc(rt.proxy, s.cfg.WG.Pool.Overlaps) {
+		return reject(set, "PROXY protocol sources must not overlap the WireGuard pool (LIMDM_WG_POOL).")
+	}
 	enc, err := s.sealField("settings.oidc_client_secret", set.OIDCClientSecret)
 	if err != nil {
 		return set, err

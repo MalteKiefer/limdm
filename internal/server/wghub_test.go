@@ -251,8 +251,9 @@ func TestWGHub(t *testing.T) {
 		t.Fatalf("device B with its certificate: %d", w.Code)
 	}
 	// agents only through the tunnel: outside the pool (loopback too) an
-	// enrollment route points to the bundle, only the hub address passes
-	for remote, want := range map[string]int{"192.0.2.1": http.StatusBadRequest, "127.0.0.1": http.StatusBadRequest, "10.88.0.1": http.StatusOK, "10.88.0.2": http.StatusForbidden} {
+	// enrollment route points to the bundle; the hub address (the host)
+	// never reaches the enrollment routes (Z4)
+	for remote, want := range map[string]int{"192.0.2.1": http.StatusBadRequest, "127.0.0.1": http.StatusBadRequest, "10.88.0.1": http.StatusForbidden, "10.88.0.2": http.StatusForbidden} {
 		if w := call(remote, "GET", "/api/v1/ca", nil, nil); w.Code != want {
 			t.Fatalf("%s: %d, want %d", remote, w.Code, want)
 		}

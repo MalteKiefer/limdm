@@ -15,6 +15,7 @@ var ruCatalog = map[string]string{
 	"console access is personal: sign in to the console to create it":                                                  "доступ к консоли персональный: войдите в консоль, чтобы создать его",
 	"console access needs an enabled console account in an enabled tenant: its email, or local:NAME for a local admin": "для доступа к консоли нужна активная учётная запись консоли в активном арендаторе: её email или local:ИМЯ для локального администратора",
 	"this server instance runs without the WireGuard hub the installation uses: restart it with the hub settings":      "этот экземпляр сервера работает без хаба WireGuard, который использует установка: перезапустите его с настройками хаба",
+	"PROXY protocol sources must not overlap the WireGuard pool (LIMDM_WG_POOL).":                                      "Источники протокола PROXY не должны пересекаться с пулом WireGuard (LIMDM_WG_POOL).",
 	"management tunnel %s not up: %v":                                                                                  "туннель управления %s не поднят: %v",
 	"the device already runs this version or a newer one":                                                              "на устройстве уже эта или более новая версия",
 	"/bin/bash when empty.":                "/bin/bash, если пусто.",

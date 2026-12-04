@@ -47,10 +47,16 @@ type wgFake struct {
 func fakeWG(t *testing.T) *wgFake {
 	t.Helper()
 	f := &wgFake{linkUp: true, link: linkOK, kernel: map[wgtypes.Key]netip.Addr{}, shakes: map[wgtypes.Key]time.Time{}}
-	link, configure, state, nft, device, del, nets := wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel, wgHostNets
+	link, configure, state, nft, device, del, nets, hubLinks := wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel, wgHostNets, wgHubLinks
 	t.Cleanup(func() {
-		wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel, wgHostNets = link, configure, state, nft, device, del, nets
+		wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel, wgHostNets, wgHubLinks = link, configure, state, nft, device, del, nets, hubLinks
 	})
+	wgHubLinks = func(k wgtypes.Key) ([]string, error) { // the fake's one interface, when it runs the hub key
+		if f.linkUp && f.link != linkForeign && f.priv == k {
+			return []string{"limdmhub0"}, nil
+		}
+		return nil, nil
+	}
 	wgHostNets = func() (map[string][]netip.Prefix, error) { return nil, nil } // not the test machine's networks
 	wgLink = func(string, netip.Prefix, int) error {
 		f.ops = append(f.ops, "link")

@@ -46,7 +46,8 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 # device enrolls through the bundle's WireGuard bootstrap tunnel; the agent
 # port of such a server is not reachable before, so there is no token check.
 # An enrolled device updates the agent and hands the bundle to
-# limdm-agent enroll --bundle, which decides whether it enrolls again.
+# limdm-agent enroll --bundle, which decides whether it enrolls again; one
+# with its tunnel already ignores the bundle and installs nothing.
 # The bundle must be root's and not writable by others (it holds the token
 # and the tunnel keys), and must name this server's CA and tunnel address.
 set -eu
@@ -260,6 +261,12 @@ if [ -f /etc/limdm/device.pem ]; then
     # a bundle of the CA the device is enrolled with, on a device without a
     # tunnel (the rollout of the hub)
     if [ -n "${LIMDM_BUNDLE:-}" ]; then
+        # a device with its tunnel enrolled through a bundle already: the
+        # agent would refuse this one (and report it), nothing to do here
+        if grep -Eqs '"wg": *\{' /etc/limdm/agent.json; then
+            echo "this device has its WireGuard tunnel already: the bundle $LIMDM_BUNDLE is not used, nothing installed (it updates the agent itself)" >&2
+            exit 0
+        fi
         check_bundle "$LIMDM_BUNDLE"
         used_bundle=$LIMDM_BUNDLE reenroll=1
     fi
@@ -418,23 +425,27 @@ REPO
     dnf install -y -q --setopt=install_weak_deps=False "$tmp/$pkg"
 fi
 # an enrolled device with a bundle enrolls again through its tunnel
+failed=
 if [ -n "$reenroll" ]; then
     flags=
     if [ "$allow" = true ]; then flags="$flags --allow-scripts"; fi
     if [ "$shell" = true ]; then flags="$flags --allow-remote-shell"; fi
     # shellcheck disable=SC2086 # the flags are words
-    limdm-agent enroll --bundle "$bundle_copy" $flags || {
-        echo "limdm-agent $ver is installed, but enrolling this device again with the bundle failed (see the error above)" >&2; exit 1; }
+    limdm-agent enroll --bundle "$bundle_copy" $flags ||
+        failed="limdm-agent $ver is installed, but enrolling this device again with the bundle failed (see the error above)"
 fi
-# the package enrolls in its post install script and says how to finish when that fails
-if [ ! -f /etc/limdm/device.pem ]; then
-    echo "limdm-agent $ver is installed but the device is not enrolled, so the agent cannot come online; see the enrollment error above" >&2
-    exit 1
+# the package enrolls in its post install script and says how to finish when
+# that fails. device.pem.new: enrolled, the agent takes the identity up at its
+# start (the rename did not happen)
+if [ -z "$failed" ] && [ ! -f /etc/limdm/device.pem ] && [ ! -f /etc/limdm/device.pem.new ]; then
+    failed="limdm-agent $ver is installed but the device is not enrolled, so the agent cannot come online; see the enrollment error above"
 fi
 # the downloaded bundle is spent: keep no copy of its keys around
-if [ -n "$used_bundle" ] && [ "${LIMDM_KEEP_BUNDLE:-}" != true ]; then
+if [ -z "$failed" ] && [ -n "$used_bundle" ] && [ "${LIMDM_KEEP_BUNDLE:-}" != true ]; then
     rm -f "$used_bundle" && echo "enrollment bundle $used_bundle deleted" >&2
 fi
+# the service runs in any case: an enrolled agent keeps its old identity
+# after a failed new enrollment, one with enroll.conf retries it itself
 if [ -d /run/systemd/system ]; then
     systemctl enable --now limdm-agent.service
 elif [ "$ext" = xbps ]; then
@@ -444,6 +455,10 @@ elif [ "$ext" = xbps ]; then
     done
 else
     rc-update add limdm-agent default && rc-service limdm-agent start
+fi
+if [ -n "$failed" ]; then
+    echo "$failed" >&2
+    exit 1
 fi
 echo "limdm-agent $ver installed"
 `))

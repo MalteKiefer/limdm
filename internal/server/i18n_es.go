@@ -15,6 +15,7 @@ var esCatalog = map[string]string{
 	"console access is personal: sign in to the console to create it":                                                  "el acceso a la consola es personal: inicie sesión en la consola para crearlo",
 	"console access needs an enabled console account in an enabled tenant: its email, or local:NAME for a local admin": "el acceso a la consola necesita una cuenta de consola activa en un inquilino activo: su correo, o local:NOMBRE para un administrador local",
 	"this server instance runs without the WireGuard hub the installation uses: restart it with the hub settings":      "esta instancia del servidor funciona sin el hub WireGuard que usa la instalación: reiníciela con la configuración del hub",
+	"PROXY protocol sources must not overlap the WireGuard pool (LIMDM_WG_POOL).":                                      "Los orígenes del protocolo PROXY no deben solaparse con el pool de WireGuard (LIMDM_WG_POOL).",
 	"management tunnel %s not up: %v":                                                                                  "el túnel de gestión %s no está activo: %v",
 	"the device already runs this version or a newer one":                                                              "el dispositivo ya ejecuta esta versión o una más reciente",
 	"/bin/bash when empty.":                "/bin/bash si está vacío.",

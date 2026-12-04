@@ -472,8 +472,8 @@ func TestWGFix3Peers(t *testing.T) {
 	if _, _, err := s.createEnrollToken(ctx, admin, "big", 0, 100, 1); !errors.As(err, &ue) || ue.Status != http.StatusServiceUnavailable {
 		t.Fatalf("full pool: %v", err)
 	}
-	// the tenant's share counts quarantined addresses
-	s.wg.cfg.TenantQuota = 9
+	// the tenant's share counts its 4 devices, not the 4 slots they used (Z0)
+	s.wg.cfg.TenantQuota = 5
 	if _, _, err := s.createEnrollToken(withTenant(ctx, 2), admin, "quota", 0, 2, 1); !errors.As(err, &ue) || ue.Status != http.StatusConflict {
 		t.Fatalf("tenant quota: %v", err)
 	}
