@@ -136,22 +136,25 @@ func TestInfoHidesAccountDetails(t *testing.T) {
 	}
 }
 
-// Wrong escrow passphrases count for every user and volume of the device
-// and survive a restart of the agent (M60).
+// Wrong escrow passphrases count per user over all volumes and survive a
+// restart of the agent (M60); other users keep their own budget.
 func TestEscrowBrakePersists(t *testing.T) {
 	escrowTriesFile = filepath.Join(t.TempDir(), "escrow-attempts.json")
 	defer func() { escrowTriesFile = stateDir + "/escrow-attempts.json" }()
 	d := &desktopServer{a: &Agent{}}
 	for range 5 {
-		d.recordFailure("u1")
+		d.recordFailure("1001")
 	}
 	restarted := &desktopServer{a: &Agent{}}
-	if restarted.allowAttempt() {
+	if restarted.allowAttempt("1001") {
 		t.Fatal("a restart reset the brake")
 	}
 	restarted.info.Store(&desktopInfo{Need: []luksVolume{{"/dev/sdb1", "u2"}}})
 	if r := restarted.serve(1001, DesktopRequest{Op: "escrow", UUID: "u2", Passphrase: "x"}); r.Error != "too many attempts, try again later" {
-		t.Fatalf("another user or volume escapes the brake: %+v", r)
+		t.Fatalf("another volume escapes the brake: %+v", r)
+	}
+	if !restarted.allowAttempt("1000") {
+		t.Fatal("one user's wrong guesses lock out another user")
 	}
 	info, err := os.Stat(escrowTriesFile)
 	if err != nil || info.Mode().Perm() != 0o600 {

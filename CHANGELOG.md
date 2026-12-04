@@ -4,7 +4,7 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## 0.42.0 (Unreleased)
+## 0.42.0 (2026-12-04)
 
 A review of tenant separation, device scopes, roles, user actions and compliance across server, agent and console. Every finding was confirmed by an independent check.
 
@@ -25,7 +25,7 @@ A review of tenant separation, device scopes, roles, user actions and compliance
 - Saved views, report schedule channels and notification channel names are separated per tenant (channel names are unique per tenant). Role change notices go to the account's tenant.
 - Audit entries land in the tenant of the object or account they are about, also when a global admin acts: library, blueprints, pilots, uploads, approvals, exceptions, enrollment tokens, channels, alerts, accounts, tokens, tenant edits and switches, sign ins of tenant accounts and failed token sign ins. Syslog forwarding adds the tenant as SD parameter tenant.
 - Agent: desktop sessions are matched by the logind rule (session-<id>.scope directly below the user slice, same uid), so a process in a user service cannot pass as a session. People are recognised by uid, class and state; names are checked only where they reach a command line. Account commands without admin rights use the same polkit check as the remote shell. Local users other than root and the shadow group get account check details blanked. App request names are stripped of control characters on agent, server and CLI. A new enrollment starts from the default declarations.
-- **Breaking**: Wrong escrow passphrases are counted per device and kept across agent restarts (5 within 15 minutes over all volumes and users).
+- Wrong escrow passphrases are counted per user over all volumes and kept across agent restarts (5 within 15 minutes); one user's guesses never lock out another user.
 
 ### Console
 - Super admins see the tenant of devices (list, header, search, destructive dialogs), approvals, tokens and exceptions; the current tenant stays visible with a collapsed sidebar and on small screens. Forms that need a tenant ask to pick one in the view of all tenants; others name where the object lands.

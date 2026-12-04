@@ -401,13 +401,13 @@ func TestDesktopServer(t *testing.T) {
 	escrowTriesFile = filepath.Join(t.TempDir(), "escrow-attempts.json")
 	defer func() { escrowTriesFile = stateDir + "/escrow-attempts.json" }()
 	for range 5 {
-		d.recordFailure("u1")
+		d.recordFailure("1001")
 	}
 	if r := d.serve(1001, DesktopRequest{Op: "escrow", UUID: "u1", Passphrase: "x"}); !strings.Contains(r.Error, "too many") {
 		t.Fatalf("rate limit: %+v", r)
 	}
-	if d.allowAttempt() {
-		t.Fatal("rate limit must hold for every user and volume")
+	if !d.allowAttempt("1000") {
+		t.Fatal("one user's wrong guesses must not lock out another user")
 	}
 	// a remote peer learns that the journal was withheld instead of an empty log
 	if r := d.serve(1000, DesktopRequest{Op: "info", Logs: true, remote: true}); !r.LogsWithheld || len(r.LogLines) != 0 {
