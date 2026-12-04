@@ -74,7 +74,7 @@
     },
     {
       "name": "Access",
-      "description": "API tokens, console users and the directory (SCIM, Google Workspace)."
+      "description": "API tokens, console users, WireGuard console access and the directory (SCIM, Google Workspace)."
     },
     {
       "name": "Tenants",
@@ -5784,6 +5784,196 @@
         },
         "tags": [
           "Enrollment"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wireguard": {
+      "get": {
+        "operationId": "wireguardState",
+        "summary": "State of the WireGuard hub",
+        "description": "Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, LIMDM_WG_REQUIRED, and the live peers by kind (null for tenant accounts). Roles admin and auditor.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": { "type": "boolean" },
+                    "endpoint": { "type": "string", "description": "Public host:port written into configs (LIMDM_WG_ENDPOINT)." },
+                    "hub_address": { "type": "string", "description": "The server's tunnel address, where the console and agent listeners belong." },
+                    "hub_public_key": { "type": "string" },
+                    "pool": { "type": "string", "description": "LIMDM_WG_POOL" },
+                    "interface": { "type": "string" },
+                    "interface_up": { "type": "boolean" },
+                    "required": { "type": "boolean", "description": "LIMDM_WG_REQUIRED: requests from outside the tunnel are refused." },
+                    "peers": {
+                      "type": ["object", "null"],
+                      "description": "Live peers by kind; null for tenant accounts.",
+                      "properties": {
+                        "device": { "type": "integer" },
+                        "bootstrap": { "type": "integer" },
+                        "admin": { "type": "integer" }
+                      }
+                    }
+                  },
+                  "required": ["enabled", "endpoint", "hub_address", "hub_public_key", "pool", "interface", "interface_up", "required", "peers"]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wireguard/admin-peers": {
+      "get": {
+        "operationId": "wireguardAdminPeers",
+        "summary": "List console access peers",
+        "description": "The live WireGuard peers that reach the console: the caller's own, every one for a global admin with the admin scope (all is then true). last_handshake comes from the hub interface.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "all": { "type": "boolean", "description": "The list holds every account's peers." },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer" },
+                          "login": { "type": "string" },
+                          "note": { "type": "string" },
+                          "address": { "type": "string" },
+                          "created_at": { "type": "string", "format": "date-time" },
+                          "last_handshake": { "type": ["string", "null"], "format": "date-time" },
+                          "mine": { "type": "boolean" }
+                        },
+                        "required": ["id", "login", "note", "address", "created_at", "last_handshake", "mine"]
+                      }
+                    }
+                  },
+                  "required": ["all", "items"]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createWireguardAdminPeer",
+        "summary": "Create console access for the caller",
+        "description": "Adds a WireGuard peer with its own /32 for the signed in console account (never for someone else, and not for API tokens) and answers with its wg-quick configuration. The server generates the key pair; the private key is in this answer only and is stored nowhere. The peer ends with the account (disabled, deleted, without role). Audited as wg.peer.add. Role admin; 409 while the hub is off.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": { "type": "string", "maxLength": 200, "description": "A name for the peer, e.g. the laptop it goes on." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created; shown only once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "integer" },
+                    "login": { "type": "string" },
+                    "config": { "type": "string", "description": "wg-quick configuration with the private key." }
+                  },
+                  "required": ["id", "login", "config"]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" },
+          "409": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wireguard/admin-peers/{id}": {
+      "delete": {
+        "operationId": "revokeWireguardAdminPeer",
+        "summary": "Revoke console access",
+        "description": "Warning: revokes the peer; the API cannot undo it. The caller's own peer, or any with the admin scope of a global admin. Audited as wg.peer.revoke.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
         ],
         "security": [
           {
@@ -17138,6 +17328,15 @@
               "tpm_ek_sha256": {
                 "type": "string",
                 "description": "SHA-256 of the TPM endorsement key's public area, when bound"
+              },
+              "tunnel": {
+                "type": ["object", "null"],
+                "description": "The device's live WireGuard tunnel to the hub, null without one. last_handshake comes from the hub interface and is null when the hub is off or the interface cannot be read.",
+                "properties": {
+                  "address": { "type": "string", "description": "Tunnel address of the device, e.g. 10.88.0.5." },
+                  "last_handshake": { "type": ["string", "null"], "format": "date-time" }
+                },
+                "required": ["address", "last_handshake"]
               }
             },
             "required": [
@@ -17182,7 +17381,8 @@
               "four_eyes_recovery",
               "diagnostics",
               "tpm_bound",
-              "tpm_ek_sha256"
+              "tpm_ek_sha256",
+              "tunnel"
             ]
           }
         ]

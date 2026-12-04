@@ -4,6 +4,19 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## Unreleased
+
+### Added
+- WireGuard hub: with `LIMDM_WG_ENDPOINT` (the public host:port written into configs) the server runs the WireGuard interface `limdm0` and gives every device, enrolling installer and admin one /32 of `LIMDM_WG_POOL` (default 10.88.0.0/16, the server takes the first address). `LIMDM_WG_LISTEN_PORT` (default 51820) and `LIMDM_WG_INTERFACE` set the UDP port and the interface name; `LIMDM_WG_REQUIRED` refuses requests that do not come through the tunnel or from the host itself. The agent and console listeners can then be bound to the hub address, so the UDP port is the only public one. A device address works only with that device's client certificate; peers end with their device (retired, wiped, deleted), token or account. Off by default: without `LIMDM_WG_ENDPOINT` nothing changes.
+- Enrollment bundle: with the hub, a new enrollment token comes with a bundle (token, CA fingerprint and a bootstrap tunnel that reaches only the enrollment routes). Add device offers it as limdm-enroll-<id>.json together with `sudo sh install-agent.sh <package> --bundle FILE`, because the one line installer needs the public console. The bundle holds a secret and can be downloaded only once.
+- Agent: the management tunnel `limdm0` through the kernel module, without NetworkManager, so servers and minimal installs work too. The device makes its own key (it never leaves the device), the agent restores the tunnel at start and removes it on release, retire and wipe. `limdm-agent enroll --bundle` and `install-agent.sh --bundle` enroll through the bootstrap tunnel. A tunnel that does not come up is reported as device event.
+- `limdm-server wg-admin add|list|revoke`: break glass console access on the command line, a wg-quick configuration with a key shown once.
+- Settings, Console access: the hub state, your console access peers (a global admin sees and revokes all) and "Create access", which shows a wg-quick configuration once as text and file limdm-<login>.conf. The private key is made on the server and stored nowhere. API: `GET /api/v1/wireguard`, `GET`, `POST /api/v1/wireguard/admin-peers`, `DELETE /api/v1/wireguard/admin-peers/{id}`; the device detail has `tunnel` (address and last handshake), shown in the device's network tab.
+
+### Changed
+- **Breaking** for nobody unless the hub is enabled. The server unit gets `CAP_NET_ADMIN` and `AF_NETLINK` for the interface. Hosts need the wireguard module loaded at boot, e.g. with /etc/modules-load.d/wireguard.conf, because the unit may not load modules. With `LIMDM_WG_REQUIRED`, SCIM pushes and /healthz from outside the tunnel stop working. Devices enrolled before the hub was enabled enroll again with a bundle.
+- An enrollment that sends a WireGuard key already used by a live peer is refused (409) instead of replacing that peer, so nobody can take over another device's tunnel with its public key.
+
 ## 0.43.0 (2026-12-04)
 
 ### Added

@@ -178,6 +178,7 @@ type apiDeviceDetailDoc struct {
 	FourEyesCommands  []string                `json:"four_eyes_commands"`
 	FourEyesRecovery  bool                    `json:"four_eyes_recovery"`
 	Diagnostics       []apiDiagnostics        `json:"diagnostics"`
+	Tunnel            *apiDeviceTunnel        `json:"tunnel"` // WireGuard tunnel to the hub, null without one (wgconsole.go)
 	DeclarationStatus []api.DeclarationStatus `json:"-"`
 }
 
@@ -316,6 +317,10 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 	}
 	if len(d.AgentVersions) > 0 && api.NewerVersion(d.AgentVersions[0], d.AgentVersion) && d.WipedAt == nil {
 		d.AgentUpdate = d.AgentVersions[0]
+	}
+	if d.Tunnel, err = s.deviceTunnel(ctx, id); err != nil {
+		s.apiFail(w, err)
+		return
 	}
 	certs, err := s.networkCerts(ctx, id)
 	if err != nil {

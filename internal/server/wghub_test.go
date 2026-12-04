@@ -230,21 +230,24 @@ func TestWGHub(t *testing.T) {
 		}
 	}
 
-	// enrolling again with the same key replaces the peer; revoked addresses are free again
+	// a device enrolled again (reinstall) gets a new peer; revoked addresses are free again
+	if err := s.retireDevice(ctx, admin.Email, respA.DeviceID); err != nil {
+		t.Fatal(err)
+	}
 	token, bundle, err = s.createEnrollToken(ctx, admin, "again", 0, 1, 1)
 	if err != nil || bundle.Bootstrap.Address != "10.88.0.2/32" {
 		t.Fatalf("address of a revoked peer not reused: %+v %v", bundle, err)
 	}
 	sync()
-	respA2, _, code := enroll("10.88.0.2", keyA)
+	respA2, _, code := enroll("10.88.0.2", newKey())
 	if code != http.StatusOK || respA2.WG.Address != "10.88.0.3/32" {
 		t.Fatalf("enroll A again: %d %+v", code, respA2.WG)
 	}
 	var liveA, revokedA int
-	db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE revoked_at IS NULL AND device_id=$2), count(*) FILTER (WHERE revoked_at IS NOT NULL)
-		FROM wg_peers WHERE public_key=$1`, keyA, respA2.DeviceID).Scan(&liveA, &revokedA)
+	db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE revoked_at IS NULL AND device_id=$2), count(*) FILTER (WHERE revoked_at IS NOT NULL AND device_id=$1)
+		FROM wg_peers`, respA.DeviceID, respA2.DeviceID).Scan(&liveA, &revokedA)
 	if liveA != 1 || revokedA != 1 {
-		t.Fatalf("peer of A after enrolling again: live %d revoked %d", liveA, revokedA)
+		t.Fatalf("peers of A after enrolling again: live %d revoked %d", liveA, revokedA)
 	}
 
 	// retiring a device ends its peer
@@ -312,7 +315,7 @@ func TestWGHub(t *testing.T) {
 	}
 	var adds, revokes int
 	db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='wg.peer.add'), count(*) FILTER (WHERE action='wg.peer.revoke') FROM audit_log`).Scan(&adds, &revokes)
-	// peers: 2 bootstrap, A, B, A again, admin; revoked: both bootstrap, A replaced, B, admin, A by id
+	// peers: 2 bootstrap, A, B, A again, admin; revoked: both bootstrap, A retired, B, admin, A again by id
 	if adds != 6 || revokes != 6 {
 		t.Fatalf("audit: %d adds, %d revokes", adds, revokes)
 	}

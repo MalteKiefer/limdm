@@ -1323,3 +1323,5 @@ DROP TRIGGER IF EXISTS wg_local_admins ON local_admins;
 CREATE TRIGGER wg_local_admins AFTER UPDATE OF disabled, role OR DELETE ON local_admins FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
 DROP TRIGGER IF EXISTS wg_dir_users ON dir_users;
 CREATE TRIGGER wg_dir_users AFTER UPDATE OF active ON dir_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+-- the name an admin gave a console access peer (wgconsole.go)
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT '';

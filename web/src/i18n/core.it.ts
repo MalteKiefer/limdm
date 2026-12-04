@@ -81,6 +81,7 @@ export default {
   'common.back': 'Indietro',
   'common.next': 'Avanti',
   'common.done': 'Fine',
+  'common.download': 'Scarica',
   'common.required': '(obbligatorio)',
   'common.unchanged': 'invariato',
   'common.points': 'pt.',

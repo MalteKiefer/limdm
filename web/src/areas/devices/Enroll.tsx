@@ -1,10 +1,14 @@
 // Add device: create an enrollment token, then install the agent with the
 // one line command or distribute enroll.conf; active tokens with revoke.
+// With the WireGuard hub the console is not public: the token comes with an
+// enrollment bundle to carry to the device instead.
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, Copy, KeyRound, Trash2 } from 'lucide-react'
+import { ArrowLeft, Copy, Download, KeyRound, Trash2 } from 'lucide-react'
 import { useState } from 'react'
+import type { operations } from '../../api/schema'
 import { useCan, useMe } from '../../api/me'
 import { BlueprintSelect } from '../../components/blueprintselect'
+import { saveBlob } from '../../components/download'
 import { Field } from '../../components/form'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { copyText, toast } from '../../components/toast'
@@ -12,7 +16,9 @@ import { Card, Modal, PageHeader } from '../../components/ui'
 import { useT } from '../../i18n'
 import { dateTime, fmt } from '../../i18n/format'
 import { useEnrollment, useTokenCreate, useTokenRevoke } from './api'
-import { enrollConf, installCommand } from './enrolltext'
+import { bundleCommand, bundleName, enrollConf, installCommand } from './enrolltext'
+
+type Created = operations['createEnrollmentToken']['responses'][201]['content']['application/json']
 
 // The command wraps: one long line would widen the page, and the admin sees
 // all of it. When copying fails the text gets selected for a manual copy.
@@ -49,6 +55,8 @@ export function EnrollPage() {
   const [uses, setUses] = useState<string>()
   const [days, setDays] = useState<string>()
   const [token, setToken] = useState('')
+  // with the WireGuard hub: the bundle with the bootstrap tunnel, its key only in this answer
+  const [created, setCreated] = useState<Created>()
   const [err, setErr] = useState<string>()
   const [revoking, setRevoking] = useState<string | null>(null)
   if (info.error) return <ErrorState error={info.error} onRetry={() => void info.refetch()} />
@@ -70,12 +78,31 @@ export function EnrollPage() {
         <div role="status" className="flex flex-col gap-2 rounded-lg border border-ok/30 bg-ok-soft p-4">
           <strong>{t('devices.enroll.created')}</strong>
           <CopyBlock id="tok-created" text={token} label={t('devices.enroll.token')} />
+          {created?.bundle && (
+            <>
+              <p className="text-body">{t('devices.enroll.bundleSecret')}</p>
+              <button
+                type="button"
+                className="btn w-fit"
+                onClick={() => saveBlob(new Blob([JSON.stringify(created.bundle, null, 2)], { type: 'application/json' }), bundleName(created.id))}
+              >
+                <Download size={14} aria-hidden /> {t('devices.enroll.bundle')}
+              </button>
+            </>
+          )}
         </div>
       )}
       <div className="grid grid-cols-1 gap-[var(--gap)] xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-[var(--gap)]">
           <Card title={t('devices.enroll.single')} sub={t('devices.enroll.singleSub', { repo: i.release_repo })} id="en-single">
-            <CopyBlock id="tok-install" text={installCommand(i.public_url, shown)} label={t('devices.enroll.single')} />
+            {created?.bundle ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-meta text-muted">{t('devices.enroll.bundleSub', { repo: i.release_repo })}</p>
+                <CopyBlock id="tok-install" text={bundleCommand(created.id)} label={t('devices.enroll.single')} />
+              </div>
+            ) : (
+              <CopyBlock id="tok-install" text={installCommand(i.public_url, shown)} label={t('devices.enroll.single')} />
+            )}
           </Card>
           <Card title={t('devices.enroll.mass')} sub={t('devices.enroll.massSub')} id="en-mass">
             <div className="flex flex-col gap-3">
@@ -151,7 +178,7 @@ export function EnrollPage() {
                   setErr(undefined)
                   create.mutate(
                     { note, blueprint_id: Number(bp), uses: Number(usesV), days: Number(daysV) },
-                    { onSuccess: (r) => (setToken((r as { token: string }).token), setNote('')), onError: (er) => setErr(errorText(er)) },
+                    { onSuccess: (r) => (setToken(r.token), setCreated(r), setNote('')), onError: (er) => setErr(errorText(er)) },
                   )
                 }}
               >

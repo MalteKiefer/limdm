@@ -1396,6 +1396,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wireguard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * State of the WireGuard hub
+         * @description Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, LIMDM_WG_REQUIRED, and the live peers by kind (null for tenant accounts). Roles admin and auditor.
+         */
+        get: operations["wireguardState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wireguard/admin-peers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List console access peers
+         * @description The live WireGuard peers that reach the console: the caller's own, every one for a global admin with the admin scope (all is then true). last_handshake comes from the hub interface.
+         */
+        get: operations["wireguardAdminPeers"];
+        put?: never;
+        /**
+         * Create console access for the caller
+         * @description Adds a WireGuard peer with its own /32 for the signed in console account (never for someone else, and not for API tokens) and answers with its wg-quick configuration. The server generates the key pair; the private key is in this answer only and is stored nowhere. The peer ends with the account (disabled, deleted, without role). Audited as wg.peer.add. Role admin; 409 while the hub is off.
+         */
+        post: operations["createWireguardAdminPeer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wireguard/admin-peers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke console access
+         * @description Warning: revokes the peer; the API cannot undo it. The caller's own peer, or any with the admin scope of a global admin. Audited as wg.peer.revoke.
+         */
+        delete: operations["revokeWireguardAdminPeer"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/catalog-apps": {
         parameters: {
             query?: never;
@@ -4351,6 +4415,13 @@ export interface components {
             tpm_bound: boolean;
             /** @description SHA-256 of the TPM endorsement key's public area, when bound */
             tpm_ek_sha256: string;
+            /** @description The device's live WireGuard tunnel to the hub, null without one. last_handshake comes from the hub interface and is null when the hub is off or the interface cannot be read. */
+            tunnel: {
+                /** @description Tunnel address of the device, e.g. 10.88.0.5. */
+                address: string;
+                /** Format: date-time */
+                last_handshake: string | null;
+            } | null;
         };
         ConfigDeleted: {
             id: number;
@@ -8505,6 +8576,142 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    wireguardState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                        /** @description Public host:port written into configs (LIMDM_WG_ENDPOINT). */
+                        endpoint: string;
+                        /** @description The server's tunnel address, where the console and agent listeners belong. */
+                        hub_address: string;
+                        hub_public_key: string;
+                        /** @description LIMDM_WG_POOL */
+                        pool: string;
+                        interface: string;
+                        interface_up: boolean;
+                        /** @description LIMDM_WG_REQUIRED: requests from outside the tunnel are refused. */
+                        required: boolean;
+                        /** @description Live peers by kind; null for tenant accounts. */
+                        peers: {
+                            device?: number;
+                            bootstrap?: number;
+                            admin?: number;
+                        } | null;
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    wireguardAdminPeers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description The list holds every account's peers. */
+                        all: boolean;
+                        items: {
+                            id: number;
+                            login: string;
+                            note: string;
+                            address: string;
+                            /** Format: date-time */
+                            created_at: string;
+                            /** Format: date-time */
+                            last_handshake: string | null;
+                            mine: boolean;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    createWireguardAdminPeer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description A name for the peer, e.g. the laptop it goes on. */
+                    note?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Created; shown only once */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: number;
+                        login: string;
+                        /** @description wg-quick configuration with the private key. */
+                        config: string;
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+        };
+    };
+    revokeWireguardAdminPeer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
             };
             cookie?: never;
         };

@@ -360,17 +360,29 @@ type wgNewPeer struct {
 	device    string
 	tokenHash []byte
 	login     string
+	note      string
 }
 
+// errWGKeyInUse: a live peer has the key. Never replaced: anyone with an
+// enrollment token could otherwise end another device's tunnel by sending
+// its public key, and agents make a fresh key for every enrollment.
+var errWGKeyInUse = errors.New("the WireGuard key is already in use by another peer")
+
 // addPeer allocates the lowest free pool address and adds the peer in tx;
-// a live peer with the same key (the device enrolled again) is replaced.
+// a device's earlier peer is replaced, a key in use refused.
 func (c WGConfig) addPeer(ctx context.Context, tx pgx.Tx, actor string, p wgNewPeer) (int64, netip.Addr, error) {
-	if err := wgRevoke(ctx, tx, actor, "replaced by a new peer with the same key", `public_key = $1`, p.key.String()); err != nil {
-		return 0, netip.Addr{}, err
+	if p.device != "" {
+		if err := wgRevoke(ctx, tx, actor, "replaced by the device's new peer", `kind = 'device' AND device_id = $1`, p.device); err != nil {
+			return 0, netip.Addr{}, err
+		}
 	}
 	// one allocation at a time across instances, until the commit
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockWGPool); err != nil {
 		return 0, netip.Addr{}, err
+	}
+	var inUse bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wg_peers WHERE public_key = $1 AND revoked_at IS NULL)`, p.key.String()).Scan(&inUse); err != nil || inUse {
+		return 0, netip.Addr{}, cmp.Or(err, errWGKeyInUse)
 	}
 	rows, err := tx.Query(ctx, `SELECT address FROM wg_peers WHERE revoked_at IS NULL`)
 	if err != nil {
@@ -396,8 +408,8 @@ func (c WGConfig) addPeer(ctx context.Context, tx pgx.Tx, actor string, p wgNewP
 		return 0, addr, errors.New("the WireGuard pool (LIMDM_WG_POOL) has no free address")
 	}
 	var id int64
-	err = tx.QueryRow(ctx, `INSERT INTO wg_peers(kind, public_key, address, device_id, token_hash, login) VALUES ($1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''))
-		RETURNING id`, p.kind, p.key.String(), netip.PrefixFrom(addr, 32), p.device, p.tokenHash, p.login).Scan(&id)
+	err = tx.QueryRow(ctx, `INSERT INTO wg_peers(kind, public_key, address, device_id, token_hash, login, note) VALUES ($1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''), $7)
+		RETURNING id`, p.kind, p.key.String(), netip.PrefixFrom(addr, 32), p.device, p.tokenHash, p.login, p.note).Scan(&id)
 	if err != nil {
 		return 0, addr, err
 	}
@@ -582,19 +594,26 @@ func WGAdmin(ctx context.Context, databaseURL, op, arg string) (string, error) {
 	if !ok {
 		return "", errors.New("add needs an enabled console account: its email, or local:NAME for a local admin")
 	}
+	_, conf, err := c.adminPeer(ctx, tx, hubKey, actor, arg, "")
+	if err != nil {
+		return "", err
+	}
+	return conf, tx.Commit(ctx)
+}
+
+// adminPeer adds console access for login in tx and returns its id and
+// wg-quick configuration; the private key exists only in that text.
+func (c WGConfig) adminPeer(ctx context.Context, tx pgx.Tx, hubKey wgtypes.Key, actor, login, note string) (int64, string, error) {
 	k, err := wgtypes.GeneratePrivateKey()
 	if err != nil {
-		return "", err
+		return 0, "", err
 	}
-	id, addr, err := c.addPeer(ctx, tx, actor, wgNewPeer{kind: "admin", key: k.PublicKey(), login: arg})
+	id, addr, err := c.addPeer(ctx, tx, actor, wgNewPeer{kind: "admin", key: k.PublicKey(), login: login, note: note})
 	if err != nil {
-		return "", err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return "", err
+		return 0, "", err
 	}
 	t := c.tunnel(hubKey, addr)
-	return fmt.Sprintf(`# LiMDM console access for %s (peer %d). The private key is shown only now and
+	return id, fmt.Sprintf(`# LiMDM console access for %s (peer %d). The private key is shown only now and
 # stored nowhere: save this as /etc/wireguard/limdm.conf (mode 0600) and run
 # wg-quick up limdm, then open the console at the hub address %s.
 [Interface]
@@ -606,7 +625,7 @@ PublicKey = %s
 Endpoint = %s
 AllowedIPs = %s
 PersistentKeepalive = %d
-`, arg, id, t.ServerAddress, k, t.Address, t.ServerPublicKey, t.Endpoint, strings.Join(t.AllowedIPs, ", "), t.Keepalive), nil
+`, login, id, t.ServerAddress, k, t.Address, t.ServerPublicKey, t.Endpoint, strings.Join(t.AllowedIPs, ", "), t.Keepalive), nil
 }
 
 func wgList(ctx context.Context, db *pgxpool.Pool) (string, error) {

@@ -727,6 +727,16 @@ function Network({ d }: { d: DeviceDetail }) {
           />
         </Card>
       )}
+      {d.tunnel && (
+        <Card title={t('devices.net.tunnel')} sub={t('devices.net.tunnelSub')} id="dv-tun">
+          <KV
+            rows={[
+              [t('devices.net.address'), mono(d.tunnel.address)],
+              [t('devices.net.handshake'), d.tunnel.last_handshake ? ago(d.tunnel.last_handshake) : t('devices.never')],
+            ]}
+          />
+        </Card>
+      )}
       <Card title={t('devices.net.interfaces')} id="dv-if">
         <Table
           caption={t('devices.net.interfaces')}

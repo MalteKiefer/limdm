@@ -63,3 +63,5 @@ export const useAgents = () => useQuery({ queryKey: ['settings', 'agents'], quer
 export const useProfile = () => useQuery({ queryKey: ['settings', 'profile'], queryFn: () => unwrap(api.GET('/api/v1/profile')) })
 export const useBlueprintNames = () =>
   useQuery({ queryKey: ['settings', 'blueprints'], queryFn: () => unwrap(api.GET('/api/v1/blueprints', { params: { query: { limit: 500 } } })) })
+export const useWireGuard = () => useQuery({ queryKey: ['settings', 'wireguard'], queryFn: () => unwrap(api.GET('/api/v1/wireguard')) })
+export const useWGPeers = () => useQuery({ queryKey: ['settings', 'wireguard', 'peers'], queryFn: () => unwrap(api.GET('/api/v1/wireguard/admin-peers')) })

@@ -94,6 +94,7 @@ export default {
   'common.back': 'Назад',
   'common.next': 'Далее',
   'common.done': 'Готово',
+  'common.download': 'Скачать',
   'common.required': '(обязательно)',
   'common.unchanged': 'без изменений',
   'common.points': 'б.',

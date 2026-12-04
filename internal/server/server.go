@@ -968,7 +968,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	var tunnel *api.WGTunnel
 	if s.wg != nil {
 		_, addr, err := s.wg.cfg.addPeer(ctx, tx, "device:"+id, wgNewPeer{kind: "device", key: wgKey, device: id})
-		if err != nil {
+		if errors.Is(err, errWGKeyInUse) {
+			problem(w, http.StatusConflict, err.Error())
+			return
+		} else if err != nil {
 			s.failAPI(w, err)
 			return
 		}

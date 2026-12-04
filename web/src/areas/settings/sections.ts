@@ -1,8 +1,9 @@
 // The sections of the settings page, in navigation order. tenant:
 // "only-global" hides a section from tenant accounts and accounts with a
 // device scope (the server refuses them too), "multi" shows it only with
-// multi tenancy; admin hides it from auditors.
-import { Archive, Bell, Building2, Cpu, DatabaseBackup, Fingerprint, FolderTree, Gauge, Globe, KeyRound, LockKeyhole, Network, ScrollText, ShieldAlert, ShieldCheck, SquareTerminal, Stamp, TicketCheck, UserCog, Users, Wifi, type LucideIcon } from 'lucide-react'
+// multi tenancy; admin hides it from auditors. wireguard (console access)
+// is personal, so tenant accounts see it with their own peers.
+import { Archive, Cable, Bell, Building2, Cpu, DatabaseBackup, Fingerprint, FolderTree, Gauge, Globe, KeyRound, LockKeyhole, Network, ScrollText, ShieldAlert, ShieldCheck, SquareTerminal, Stamp, TicketCheck, UserCog, Users, Wifi, type LucideIcon } from 'lucide-react'
 
 export type SectionId =
   | 'general'
@@ -14,6 +15,7 @@ export type SectionId =
   | 'shell'
   | 'enroll'
   | 'keys'
+  | 'wireguard'
   | 'users'
   | 'tenants'
   | 'tokens'
@@ -39,6 +41,7 @@ export const sections: SectionMeta[] = [
   { id: 'shell', icon: SquareTerminal, group: 'security', tenant: 'only-global' },
   { id: 'enroll', icon: TicketCheck, group: 'security', tenant: 'only-global' },
   { id: 'keys', icon: KeyRound, group: 'security', tenant: 'only-global', admin: true },
+  { id: 'wireguard', icon: Cable, group: 'security' },
   { id: 'users', icon: Users, group: 'people' },
   { id: 'tenants', icon: Building2, group: 'people', tenant: 'multi' },
   { id: 'tokens', icon: UserCog, group: 'people' },
