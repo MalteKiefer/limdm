@@ -732,6 +732,9 @@ type EnrollRequest struct {
 	MachineID string `json:"machine_id"`
 	// TPM is set when the key of the CSR lives in the device's TPM 2.0.
 	TPM *TPMEvidence `json:"tpm,omitempty"`
+	// WGPublicKey is the device's WireGuard public key (base64), generated
+	// on the device; set when the server runs the WireGuard hub.
+	WGPublicKey string `json:"wg_public_key,omitempty"`
 }
 
 // TPMEvidence shows that a key is held by a TPM 2.0 and cannot leave it.
@@ -765,6 +768,32 @@ type EnrollResponse struct {
 	// activated credential.
 	TPMChallenge *TPMChallenge `json:"tpm_challenge,omitempty"`
 	TPMBound     bool          `json:"tpm_bound,omitempty"` // the server accepted the key as TPM bound
+	// WG is the device's tunnel to the server when the server runs the
+	// WireGuard hub; from then on the agent talks only through it.
+	WG *WGTunnel `json:"wg,omitempty"`
+}
+
+// WGTunnel is one WireGuard tunnel from a device (or an enrolling
+// installer) to the server's hub. The private key is not part of it: the
+// device generates its own; only a bootstrap bundle carries one.
+type WGTunnel struct {
+	Address         string   `json:"address"`           // this side, CIDR, e.g. 10.88.0.5/32
+	ServerPublicKey string   `json:"server_public_key"` // base64
+	Endpoint        string   `json:"endpoint"`          // public host:port of the hub
+	ServerAddress   string   `json:"server_address"`    // the hub address the agent and console listen on, e.g. 10.88.0.1
+	AllowedIPs      []string `json:"allowed_ips"`       // routed through the tunnel, at least ServerAddress/32
+	Keepalive       int      `json:"keepalive"`         // persistent keepalive in seconds
+}
+
+// EnrollBundle is the enrollment file an admin downloads and carries to a
+// device when the agent port is reachable only through WireGuard: the token,
+// the CA pin and a bootstrap tunnel that reaches only the enrollment routes.
+type EnrollBundle struct {
+	Server       string   `json:"server"`      // agent URL inside the tunnel, e.g. https://10.88.0.1:8444
+	Fingerprint  string   `json:"fingerprint"` // SHA256 of the device CA
+	Token        string   `json:"token"`
+	Bootstrap    WGTunnel `json:"bootstrap"`
+	BootstrapKey string   `json:"bootstrap_private_key"` // base64, shared by the uses of one token
 }
 
 // UbuntuPro is the output of pro status: attached to a subscription and
