@@ -558,6 +558,11 @@ func (s *Server) createEnrollToken(ctx context.Context, sess session, note strin
 	if err != nil {
 		return "", nil, err
 	}
+	// with the hub every token takes pool addresses (slots, 10 minutes of
+	// quarantine after a revocation): churn must not drain the pool
+	if s.wg != nil && !s.limit.allow("wg-token:"+sess.Email, 30, 5*time.Minute) {
+		return "", nil, &userError{http.StatusTooManyRequests, "too many attempts, try again later"}
+	}
 	var bpID *int64
 	if blueprintID > 0 {
 		// the token's tenant decides, not the caller's (a super admin sees all)
@@ -592,6 +597,9 @@ func (s *Server) revokeEnrollToken(ctx context.Context, sess session, hash []byt
 		err := tx.QueryRow(ctx, `DELETE FROM enroll_tokens WHERE token_hash=$1 AND `+tcond+` RETURNING note, tenant_id`, append([]any{hash}, targs...)...).Scan(&note, &tenant)
 		if err == nil { // audited here under the token's tenant (a global request has none)
 			err = audit(withAuditTenant(ctx, tenant), tx, sess.Email, "token.revoke", hex.EncodeToString(hash)[:12], note)
+		}
+		if err == nil { // its bootstrap slots end with it, under the same tenant
+			err = wgRevoke(ctx, tx, sess.Email, "enrollment token revoked", `kind = 'bootstrap' AND token_hash = $1`, hash)
 		}
 		return "", "", "", "", err
 	})

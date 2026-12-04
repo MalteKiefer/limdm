@@ -45,6 +45,8 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 # /etc/limdm/enroll.conf is used (mass deployment). With LIMDM_BUNDLE the
 # device enrolls through the bundle's WireGuard bootstrap tunnel; the agent
 # port of such a server is not reachable before, so there is no token check.
+# The bundle must be root's and not writable by others (it holds the token
+# and the tunnel keys), and must name this server's CA and tunnel address.
 set -eu
 
 SERVER='[[.Server]]'
@@ -53,6 +55,8 @@ REPO='[[.Repo]]'
 RELEASE_KEY='[[.ReleaseKey]]' # Ed25519 public release key (hex) of this server
 VERSION='[[.Version]]' # newest version approved on this server; empty: the latest release
 WG='[[.WG]]' # set: agents reach this server only through its WireGuard hub (enrollment bundle)
+WG_SERVER='[[.WGServer]]' # the agent API inside the tunnel, as the bundle names it
+WG_MIN='[[.WGMin]]' # the first agent version with the tunnel
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 # os_family FILE: the package family from os-release ID and ID_LIKE, as the
@@ -169,12 +173,43 @@ check_token() {
         *) echo "token check at $1 failed with HTTP $code ($detail), nothing installed" >&2; exit 1 ;;
     esac
 }
-# check_bundle FILE: an enrollment bundle and what its tunnel needs here
+# older A B: version A is older than B (major.minor.patch)
+older() {
+    awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, /[.-]/); split(b, y, /[.-]/); for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0); exit 1 }'
+}
+# json_value KEY FILE: the string value of KEY in a JSON file
+json_value() {
+    sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p' "$2" | head -n1
+}
+# bundle_matches FILE: an enrollment bundle of this server: the pinned CA
+# fingerprint and the agent address inside its tunnel. A bundle of another
+# server would enroll the device there.
+bundle_matches() {
+    grep -q '"slots"' "$1" && grep -q '"token"' "$1" || { echo "$1 is not an enrollment bundle of the LiMDM console" >&2; return 1; }
+    [ "$(json_value fingerprint "$1" | tr -d ':' | tr 'A-F' 'a-f')" = "$(printf '%s' "$FINGERPRINT" | tr -d ':' | tr 'A-F' 'a-f')" ] ||
+        { echo "the bundle pins another CA fingerprint than this server ($FINGERPRINT): a bundle of another server, nothing installed" >&2; return 1; }
+    [ "$(json_value server "$1")" = "$WG_SERVER" ] || { echo "the bundle names another server than $WG_SERVER, nothing installed" >&2; return 1; }
+}
+# check_bundle FILE: an enrollment bundle and what its tunnel needs here.
+# The file is opened once; owner, mode and content are those of the opened
+# file (a name swapped meanwhile does not count), copied to $bundle_copy.
 check_bundle() {
-    [ -f "$1" ] && [ -r "$1" ] || { echo "enrollment bundle $1 not found" >&2; exit 1; }
-    grep -q '"slots"' "$1" && grep -q '"token"' "$1" || { echo "$1 is not an enrollment bundle of the LiMDM console" >&2; exit 1; }
+    [ ! -L "$1" ] || { echo "enrollment bundle $1 is a symbolic link: name the file itself" >&2; exit 1; }
+    [ -f "$1" ] || { echo "enrollment bundle $1 not found" >&2; exit 1; }
+    exec 3< "$1" || exit 1
+    st=$(stat -L -c '%u %a' /dev/fd/3 2>/dev/null) || { echo "cannot read owner and mode of $1" >&2; exit 1; }
+    case "$st" in
+        "0 "*[2367]?|"0 "*[2367]) echo "enrollment bundle $1 is writable by group or others: sudo chmod 600 '$1'" >&2; exit 1 ;;
+        "0 "*) ;;
+        *) echo "enrollment bundle $1 must be root's (it holds the token and the tunnel keys): sudo chown root:root '$1' && sudo chmod 600 '$1'" >&2; exit 1 ;;
+    esac
     command -v ip >/dev/null 2>&1 || { echo "the ip command (iproute2) is missing: install the iproute2 package and run again" >&2; exit 1; }
     [ -d /sys/module/wireguard ] || modprobe wireguard 2>/dev/null || { echo "WireGuard kernel support is missing (modprobe wireguard failed): the agent needs Linux 5.6 or newer, or the wireguard module" >&2; exit 1; }
+    # the copy holds the keys: removed on every failure, by the caller after use
+    bundle_copy=$(umask 077 && mktemp) || exit 1
+    cat <&3 > "$bundle_copy"
+    exec 3<&-
+    bundle_matches "$bundle_copy" || { rm -f "$bundle_copy"; exit 1; }
 }
 wg_only() { echo "this server takes devices only through its WireGuard hub: download the enrollment bundle when creating the token in the console and run with LIMDM_BUNDLE=<bundle file>" >&2; exit 1; }
 # conf_value KEY: the value of KEY in /etc/limdm/enroll.conf
@@ -183,7 +218,7 @@ conf_value() { awk -v k="$1" 'index($0, "=") { key = substr($0, 1, index($0, "="
 # /etc/limdm/enroll.conf, or check_bundle with its bundle
 check_conf() {
     b=$(conf_value bundle)
-    if [ -n "$b" ]; then check_bundle "$b"; return 0; fi
+    if [ -n "$b" ]; then check_bundle "$b"; rm -f "$bundle_copy"; return 0; fi
     [ -z "$WG" ] || wg_only
     srv=$(conf_value server)
     fpr=$(conf_value fingerprint)
@@ -201,7 +236,11 @@ shell=false
 # no installation with a token the server refuses: the agent would never come
 # online. An enrolled device only updates the agent and needs no token.
 if [ -f /etc/limdm/device.pem ]; then
-    : # enrolled: the package updates the agent; a token is not needed and not kept on disk
+    # enrolled: the package updates the agent; a token is not needed and not
+    # kept on disk. A bundle is never ignored silently: the device enrolls
+    # again only after its release in the console
+    [ -z "${LIMDM_BUNDLE:-}" ] || {
+        echo "this device is enrolled already, nothing installed: release it in the console (allow the uninstall for this device) while the agent port is still reachable without the tunnel, let it check in, then run again with the bundle" >&2; exit 1; }
 elif [ -n "${LIMDM_TOKEN:-}" ] && [ -z "${LIMDM_BUNDLE:-}" ]; then
     [ -z "$WG" ] || wg_only
     case "$LIMDM_TOKEN" in *[!A-Za-z0-9_-]*) echo "invalid token" >&2; exit 1 ;; esac
@@ -220,8 +259,10 @@ elif [ -n "${LIMDM_BUNDLE:-}" ]; then
     used_bundle=$LIMDM_BUNDLE
     install -d -m 0700 /etc/limdm
     umask 077
-    # the agent deletes both after enrolling: they hold the token and the bootstrap keys
-    cat "$LIMDM_BUNDLE" > /etc/limdm/enroll-bundle.json
+    # the agent deletes both after enrolling: they hold the token and the
+    # bootstrap keys. The checked copy, never the file by its name again
+    cat "$bundle_copy" > /etc/limdm/enroll-bundle.json
+    rm -f "$bundle_copy"
     cat > /etc/limdm/enroll.conf <<CONF
 bundle = /etc/limdm/enroll-bundle.json
 allow_scripts = $allow
@@ -266,6 +307,10 @@ else
 fi
 case "$tag" in v[0-9]*) ;; *) echo "no release found in $REPO" >&2; exit 1 ;; esac
 ver=${tag#v}
+# with the hub an agent without the tunnel could never reach this server
+if [ -n "$WG" ] && older "$ver" "$WG_MIN"; then
+    echo "limdm-agent $ver has no WireGuard tunnel, which this server needs ($WG_MIN or newer): approve a newer agent release in the console, nothing installed" >&2; exit 1
+fi
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 pkg="limdm-agent_${ver}_linux_${arch}.${ext}"
 base="https://github.com/$REPO/releases/download/$tag"
@@ -384,6 +429,12 @@ fi
 echo "limdm-agent $ver installed"
 `))
 
+// wgMinAgent is the first agent release with the management tunnel: an
+// older one could never reach a server running the hub (install.sh refuses
+// it; the server offers agents no downgrade, so a device with a tunnel
+// never gets one).
+const wgMinAgent = "0.44.0"
+
 // wgOn is "1" with the WireGuard hub, for the script's WG variable.
 func wgOn(c WGConfig) string {
 	if c.on() {
@@ -417,7 +468,11 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var b strings.Builder
-	err := installTmpl.Execute(&b, map[string]string{"Console": s.cfg.PublicURL, "Server": s.cfg.AgentURL, "Version": version,
+	wgServer := ""
+	if s.cfg.WG.on() {
+		wgServer = s.wgAgentURL()
+	}
+	err := installTmpl.Execute(&b, map[string]string{"Console": s.cfg.PublicURL, "Server": s.cfg.AgentURL, "Version": version, "WGServer": wgServer, "WGMin": wgMinAgent,
 		"Fingerprint": s.tlsCA().Fingerprint(), "Repo": repo, "WG": wgOn(s.cfg.WG), "OsqueryKey": strings.TrimSpace(api.OsqueryKey), "ReleaseKey": strings.ToLower(s.cfg.ReleaseKey)})
 	if err != nil {
 		s.fail(w, err)

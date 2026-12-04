@@ -226,6 +226,12 @@ nfpms:
         dst: /usr/share/limdm/limdm-server-wireguard.conf
         file_info:
           mode: 0o644
+    # the WireGuard hub (optional) runs ip and nft
+    overrides:
+      deb:
+        suggests: [nftables, iproute2]
+      rpm:
+        suggests: [nftables, iproute]
     scripts:
       preinstall: packaging/server-preinstall.sh
       postinstall: packaging/server-postinstall.sh

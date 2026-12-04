@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -16,12 +17,14 @@ import (
 // Console side of the WireGuard hub (wghub.go): its state, the console
 // access peers of the caller (Settings, Console access) and the tunnel of a
 // device. Console access is personal: everybody sees and revokes their own
-// peers, a global admin all of them; a tenant admin only their own.
+// peers, a global admin all of them; a tenant admin only their own. Every
+// console account may create its own (at most wgMaxAdminPeers); it ends
+// with the account, its role, its tenant and its sessions (wgReconcile).
 
 func (s *Server) wgConsoleRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/wireguard", s.need("audit", s.apiWG))
+	m.HandleFunc("GET /api/v1/wireguard", s.need("read", s.apiWG))
 	m.HandleFunc("GET /api/v1/wireguard/admin-peers", s.need("read", s.apiWGAdminPeers))
-	m.HandleFunc("POST /api/v1/wireguard/admin-peers", s.need("admin", s.apiWGAdminPeerCreate))
+	m.HandleFunc("POST /api/v1/wireguard/admin-peers", s.need("self", s.apiWGAdminPeerCreate))
 	m.HandleFunc("DELETE /api/v1/wireguard/admin-peers/{id}", s.need("self", s.apiWGAdminPeerRevoke))
 }
 
@@ -35,24 +38,17 @@ var wgDevice = func(iface string) (*wgtypes.Device, error) {
 	return cl.Device(iface)
 }
 
-// wgHandshakes are the last handshakes by public key; empty when the hub is
-// off or its interface cannot be read (the console shows none then).
+// wgHandshakes are the last handshakes by public key as the last sync read
+// them from this instance's interface (wgCheckKernel); with several
+// instances a peer's handshake shows only on the one its packets reach,
+// elsewhere it is unknown. Empty when the hub is off.
 func (s *Server) wgHandshakes() map[string]time.Time {
-	out := map[string]time.Time{}
-	if s.wg == nil {
-		return out
-	}
-	d, err := wgDevice(s.wg.cfg.Iface)
-	if err != nil {
-		s.log.Warn("reading the WireGuard interface", "err", err)
-		return out
-	}
-	for _, p := range d.Peers {
-		if !p.LastHandshakeTime.IsZero() {
-			out[p.PublicKey.String()] = p.LastHandshakeTime
+	if s.wg != nil {
+		if m := s.wg.hs.Load(); m != nil {
+			return *m
 		}
 	}
-	return out
+	return map[string]time.Time{}
 }
 
 func handshake(m map[string]time.Time, key string) *time.Time {
@@ -76,7 +72,10 @@ type apiWGState struct {
 	InterfaceUp  bool           `json:"interface_up"`
 	Required     bool           `json:"required"`     // agents only through the tunnel: always with the hub
 	ConsoleOnly  bool           `json:"console_only"` // LIMDM_WG_CONSOLE_ONLY
-	Peers        map[string]int `json:"peers"`        // live peers by kind; null for tenant accounts (the whole fleet's numbers)
+	Peers        map[string]int `json:"peers"`        // live peers by kind; null unless the caller sees the whole fleet
+	// devices that are not retired and have no tunnel: they cannot reach
+	// the server while the hub runs (enroll them again); null as peers
+	Untunneled *int `json:"devices_without_tunnel"`
 }
 
 func (s *Server) apiWG(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -90,8 +89,15 @@ func (s *Server) apiWG(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	if ifc, err := net.InterfaceByName(cfg.Iface); err == nil {
 		st.InterfaceUp = ifc.Flags&net.FlagUp != 0
 	}
-	if c.sess().Super {
+	// fleet wide numbers only for callers who see the whole fleet (as /metrics)
+	if sess := c.sess(); sess.Super && !sess.TenantOnly() && !sess.scoped() && c.Role != "helpdesk" && (len(c.Scopes) == 0 || slices.Contains(c.Scopes, "read")) {
 		st.Peers = map[string]int{"device": 0, "bootstrap": 0, "admin": 0}
+		st.Untunneled = new(int)
+		if err := s.db.QueryRow(r.Context(), `SELECT count(*) FROM devices d WHERE NOT d.retired
+			AND NOT EXISTS (SELECT 1 FROM wg_peers p WHERE p.kind = 'device' AND p.device_id = d.id AND p.revoked_at IS NULL)`).Scan(st.Untunneled); err != nil {
+			s.apiFail(w, err)
+			return
+		}
 		rows, err := s.db.Query(r.Context(), `SELECT kind, count(*)::int FROM wg_peers WHERE revoked_at IS NULL GROUP BY kind`)
 		if err != nil {
 			s.apiFail(w, err)
@@ -159,10 +165,15 @@ func (s *Server) apiWGAdminPeerCreate(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	login := c.Sess.Email
+	// revoked peers keep their address 10 minutes: churn must not drain the pool
+	if !s.limit.allow("wg-access:"+login, 10, 5*time.Minute) {
+		problem(w, http.StatusTooManyRequests, "too many attempts, try again later")
+		return
+	}
 	var id int64
 	var conf string
 	err := pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) (err error) {
-		id, conf, err = s.wg.cfg.adminPeer(r.Context(), tx, s.wg.key, login, login, truncate(body.Note, 200))
+		id, conf, err = s.wg.cfg.adminPeer(r.Context(), tx, s.wg.key, login, login, truncate(body.Note, 200), s.cfg.PublicURL)
 		return err
 	})
 	if err != nil {
@@ -202,8 +213,12 @@ type apiDeviceTunnel struct {
 	Handshake *time.Time `json:"last_handshake"`
 }
 
-// deviceTunnel is the live tunnel of a device, nil without one.
+// deviceTunnel is the live tunnel of a device, nil without one or without
+// the hub.
 func (s *Server) deviceTunnel(ctx context.Context, id string) (*apiDeviceTunnel, error) {
+	if s.wg == nil {
+		return nil, nil
+	}
 	var t apiDeviceTunnel
 	var key string
 	err := s.db.QueryRow(ctx, `SELECT host(address), public_key FROM wg_peers WHERE kind = 'device' AND device_id = $1 AND revoked_at IS NULL

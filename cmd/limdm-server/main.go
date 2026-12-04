@@ -100,6 +100,7 @@ func serve(log *slog.Logger) error {
 	newServer := func(addr string, h http.Handler, tc *tls.Config) *http.Server {
 		return &http.Server{
 			Addr: addr, Handler: h, TLSConfig: tc,
+			ConnContext: server.ConnContext, // the socket's addresses for the WireGuard source checks
 			// TLS handshake and protocol errors as structured lines, not plain stderr
 			ErrorLog:          slog.NewLogLogger(log.Handler(), slog.LevelWarn),
 			ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 60 * time.Second, WriteTimeout: 5 * time.Minute, IdleTimeout: 120 * time.Second,

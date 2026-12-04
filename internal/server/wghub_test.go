@@ -35,7 +35,7 @@ func setWGEnv(t *testing.T, env map[string]string) {
 func TestWGConfig(t *testing.T) {
 	setWGEnv(t, nil)
 	c, err := wgConfigFromEnv()
-	if err != nil || c.on() || c.Port != 51820 || c.Iface != "limdm0" || c.Hub != netip.MustParseAddr("10.88.0.1") {
+	if err != nil || c.on() || c.Port != 51820 || c.Iface != "limdmhub0" || c.Hub != netip.MustParseAddr("10.88.0.1") {
 		t.Fatalf("defaults: %+v %v", c, err)
 	}
 	for _, bad := range []map[string]string{
@@ -82,11 +82,14 @@ func TestWGHub(t *testing.T) {
 	}
 	var links []string
 	var confs []wgtypes.Config
-	link, configure, exists, nft := wgLink, wgConfigure, wgLinkExists, nftRun
-	t.Cleanup(func() { wgLink, wgConfigure, wgLinkExists, nftRun = link, configure, exists, nft })
-	wgLink = func(iface string, a netip.Prefix) error { links = append(links, iface+" "+a.String()); return nil }
+	link, configure, state, nft := wgLink, wgConfigure, wgLinkState, nftRun
+	t.Cleanup(func() { wgLink, wgConfigure, wgLinkState, nftRun = link, configure, state, nft })
+	wgLink = func(iface string, a netip.Prefix, _ int) error {
+		links = append(links, iface+" "+a.String())
+		return nil
+	}
 	wgConfigure = func(_ string, c wgtypes.Config) error { confs = append(confs, c); return nil }
-	wgLinkExists = func(string) bool { return true }
+	wgLinkState = func(string, netip.Prefix, int) wgLinkStatus { return linkOK }
 	nftRun = func(string) error { return nil }
 
 	s := &Server{db: db, cmdKey: testCmdKey, ca: ca, log: slog.New(slog.NewTextHandler(io.Discard, nil)), cfg: Config{
@@ -98,7 +101,7 @@ func TestWGHub(t *testing.T) {
 	if fi, err := os.Stat(filepath.Join(caDir, wgKeyFile)); err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("hub key file: %v %v", fi, err)
 	}
-	if len(links) != 1 || links[0] != "limdm0 10.88.0.1/24" || len(confs) != 1 || !confs[0].ReplacePeers || confs[0].PrivateKey == nil {
+	if len(links) != 1 || links[0] != "limdmhub0 10.88.0.1/24" || len(confs) != 1 || !confs[0].ReplacePeers || confs[0].PrivateKey == nil {
 		t.Fatalf("start: %v %+v", links, confs)
 	}
 	sync := func() {
@@ -155,8 +158,7 @@ func TestWGHub(t *testing.T) {
 	call := func(remote, method, path string, body any, leaf *x509.Certificate) *httptest.ResponseRecorder {
 		t.Helper()
 		b, _ := json.Marshal(body)
-		r := httptest.NewRequest(method, path, strings.NewReader(string(b)))
-		r.RemoteAddr = remote + ":40000"
+		r := sock(httptest.NewRequest(method, path, strings.NewReader(string(b))), remote)
 		if leaf != nil {
 			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
 		}
@@ -334,10 +336,10 @@ func TestWGHub(t *testing.T) {
 		t.Fatalf("admin peer on the agent listener: %d", w.Code)
 	}
 	// the console stays public by default; devices never reach it
-	console := s.wgConsoleFilter(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+	pass := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})
+	console := s.wgConsoleFilter(pass, pass)
 	for remote, want := range map[string]int{adminAddr[0]: http.StatusOK, "10.88.0.7": http.StatusForbidden, "192.0.2.1": http.StatusOK, "127.0.0.1": http.StatusOK} {
-		r := httptest.NewRequest("GET", "/app/", nil)
-		r.RemoteAddr = remote + ":40000"
+		r := sock(httptest.NewRequest("GET", "/app/", nil), remote)
 		w := httptest.NewRecorder()
 		console.ServeHTTP(w, r)
 		if w.Code != want {
@@ -352,19 +354,16 @@ func TestWGHub(t *testing.T) {
 	if a := live("admin"); len(a) != 0 {
 		t.Fatalf("admin peer of a disabled account: %v", a)
 	}
-	// the command line revokes any peer by id
+	// the command line never revokes a device's tunnel (X30: retire the device)
 	var idA string
 	db.QueryRow(ctx, `SELECT id FROM wg_peers WHERE kind='device' AND revoked_at IS NULL`).Scan(&idA)
-	if _, err := WGAdmin(ctx, dsn, "revoke", idA); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := WGAdmin(ctx, dsn, "revoke", idA); err == nil {
-		t.Fatal("revoked twice")
+	if _, err := WGAdmin(ctx, dsn, "revoke", idA); err == nil || !strings.Contains(err.Error(), "retire") {
+		t.Fatalf("device peer revoked on the command line: %v", err)
 	}
 	var adds, revokes int
 	db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE action='wg.peer.add'), count(*) FILTER (WHERE action='wg.peer.revoke') FROM audit_log`).Scan(&adds, &revokes)
-	// added: 2 slots (one entry), A, B, 1 slot, A again, admin; revoked: 2 slots, A, the slot, B, admin, A again by id
-	if adds != 6 || revokes != 7 {
+	// added: 2 slots (one entry), A, B, 1 slot, A again, admin; revoked: 2 slots, A, the slot, B, admin
+	if adds != 6 || revokes != 6 {
 		t.Fatalf("audit: %d adds, %d revokes", adds, revokes)
 	}
 }

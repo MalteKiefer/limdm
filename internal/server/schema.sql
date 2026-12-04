@@ -1318,9 +1318,9 @@ CREATE TRIGGER wg_enroll_tokens AFTER UPDATE OF uses_left ON enroll_tokens FOR E
 DROP TRIGGER IF EXISTS wg_enroll_tokens_delete ON enroll_tokens;
 CREATE TRIGGER wg_enroll_tokens_delete AFTER DELETE ON enroll_tokens FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
 DROP TRIGGER IF EXISTS wg_console_users ON console_users;
-CREATE TRIGGER wg_console_users AFTER UPDATE OF disabled, role, from_group OR DELETE ON console_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+CREATE TRIGGER wg_console_users AFTER UPDATE OF disabled, role, from_group, session_gen, tenant_id OR DELETE ON console_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
 DROP TRIGGER IF EXISTS wg_local_admins ON local_admins;
-CREATE TRIGGER wg_local_admins AFTER UPDATE OF disabled, role OR DELETE ON local_admins FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+CREATE TRIGGER wg_local_admins AFTER UPDATE OF disabled, role, session_gen, tenant_id OR DELETE ON local_admins FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
 DROP TRIGGER IF EXISTS wg_dir_users ON dir_users;
 CREATE TRIGGER wg_dir_users AFTER UPDATE OF active ON dir_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
 -- the name an admin gave a console access peer (wgconsole.go)
@@ -1343,3 +1343,26 @@ DROP TRIGGER IF EXISTS wg_tenants ON tenants;
 CREATE TRIGGER wg_tenants AFTER UPDATE OF disabled ON tenants FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
 DROP TRIGGER IF EXISTS wg_dir_members ON dir_members;
 CREATE TRIGGER wg_dir_members AFTER INSERT OR DELETE ON dir_members FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+-- The tenant a peer belongs to, set at insert: quotas and the audit of
+-- revocations whose device, token or account is gone. Console access also
+-- records the account's session generation and ends with its sessions
+-- (sign out everywhere, credential change). A device peer keeps its
+-- enrollment token and certificate, so an installer whose answer got lost
+-- gets the same answer again (wgEnrolledAgain).
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS session_gen BIGINT;
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS enroll_cert TEXT;
+CREATE INDEX IF NOT EXISTS wg_peers_device ON wg_peers (device_id) WHERE revoked_at IS NULL;
+-- A deleted device: a retired one keeps its peer for the 410 until its
+-- certificate can no longer be renewed (180 days after it expires,
+-- expiredRenewGrace); one deleted without retirement never gets a 410 and
+-- loses its peer at once.
+CREATE OR REPLACE FUNCTION wg_device_deleted() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE wg_peers SET revoke_after = CASE WHEN OLD.retired
+            THEN greatest(OLD.cert_not_after, OLD.pending_not_after) + interval '180 days' ELSE now() END
+        WHERE kind = 'device' AND device_id = OLD.id AND revoked_at IS NULL AND (revoke_after IS NULL OR NOT OLD.retired);
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS wg_device_deleted ON devices;
+CREATE TRIGGER wg_device_deleted AFTER DELETE ON devices FOR EACH ROW EXECUTE FUNCTION wg_device_deleted();

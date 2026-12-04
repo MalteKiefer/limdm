@@ -1057,7 +1057,10 @@ func (s *Server) apiEnrollTokenCreate(w http.ResponseWriter, r *http.Request, c 
 	}
 	token, bundle, err := s.createEnrollToken(r.Context(), c.sess(), body.Note, body.BlueprintID, body.Uses, body.Days)
 	var ue *userError
-	if errors.As(err, &ue) {
+	if errors.As(err, &ue) && ue.Status != http.StatusBadRequest {
+		problem(w, ue.Status, ue.Msg) // WireGuard: slots or pool full (409, 503), too many tokens (429)
+		return
+	} else if errors.As(err, &ue) {
 		field := "uses"
 		if strings.Contains(ue.Msg, "blueprint") {
 			field = "blueprint_id"

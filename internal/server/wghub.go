@@ -1,8 +1,14 @@
 package server
 
 import (
+	"bytes"
 	"cmp"
 	"context"
+	"crypto"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"net"
@@ -28,11 +34,12 @@ import (
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// WireGuard hub: the server runs the interface limdm0, every device,
+// WireGuard hub: the server runs the interface limdmhub0, every device,
 // enrolling installer and admin gets one /32 of the pool, and agents reach
 // the agent listener only through it. Peers live in wg_peers; every
 // instance keeps its interface and its nftables filter in line with the
-// live rows (wgSync), woken by NOTIFY limdm_wg and once a minute.
+// live rows and checks the kernel state (wgSync), woken by NOTIFY limdm_wg
+// and once a minute.
 
 // WGConfig is the hub configuration; off without LIMDM_WG_ENDPOINT. With the
 // hub on, the agent listener takes requests only through the tunnel; the
@@ -43,15 +50,22 @@ type WGConfig struct {
 	Pool        netip.Prefix // peer addresses
 	Hub         netip.Addr   // the server's address, the first of the pool
 	Iface       string
+	MTU         int  // LIMDM_WG_MTU of the hub interface and admin configs
+	TenantQuota int  // LIMDM_WG_TENANT_QUOTA: addresses a tenant may hold, live and quarantined; 0: no share, only the pool
 	ConsoleOnly bool // LIMDM_WG_CONSOLE_ONLY: the console only for admin peers and the host
+	Force       bool // LIMDM_WG_FORCE: start although the change cuts off devices with a tunnel (they enroll again)
 }
 
 func (c WGConfig) on() bool { return c.Endpoint != "" }
 
 var wgIfaceRe = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,15}$`)
 
+// agentIface is the agent's own tunnel: a server that is also a managed
+// device would have its hub and its agent fight over one interface.
+const agentIface = "limdm0"
+
 func wgConfigFromEnv() (WGConfig, error) {
-	c := WGConfig{Endpoint: os.Getenv("LIMDM_WG_ENDPOINT"), Iface: envOr("LIMDM_WG_INTERFACE", "limdm0")}
+	c := WGConfig{Endpoint: os.Getenv("LIMDM_WG_ENDPOINT"), Iface: envOr("LIMDM_WG_INTERFACE", "limdmhub0")}
 	if c.Endpoint != "" {
 		host, port, err := net.SplitHostPort(c.Endpoint)
 		if p, perr := strconv.Atoi(port); err != nil || host == "" || perr != nil || p < 1 || p > 65535 {
@@ -62,14 +76,23 @@ func wgConfigFromEnv() (WGConfig, error) {
 	if c.Port, err = envInt("LIMDM_WG_LISTEN_PORT", 51820, 1, 65535); err != nil {
 		return c, err
 	}
+	if c.MTU, err = envInt("LIMDM_WG_MTU", 1420, 1280, 9000); err != nil {
+		return c, err
+	}
+	if c.TenantQuota, err = envInt("LIMDM_WG_TENANT_QUOTA", 0, 0, 1<<24); err != nil {
+		return c, err
+	}
 	c.Pool, err = netip.ParsePrefix(envOr("LIMDM_WG_POOL", "10.88.0.0/16"))
 	// IPv4 only, and room for the hub and at least one peer
 	if err != nil || !c.Pool.Addr().Is4() || c.Pool != c.Pool.Masked() || c.Pool.Bits() < 8 || c.Pool.Bits() > 30 {
 		return c, errors.New("LIMDM_WG_POOL must be an IPv4 network from /8 to /30, e.g. 10.88.0.0/16")
 	}
 	c.Hub = c.Pool.Addr().Next()
-	if !wgIfaceRe.MatchString(c.Iface) {
+	if !wgIfaceRe.MatchString(c.Iface) || c.Iface == "." || c.Iface == ".." {
 		return c, errors.New("LIMDM_WG_INTERFACE must be an interface name of up to 15 letters, digits, _ . or -")
+	}
+	if c.Iface == agentIface {
+		return c, errors.New("LIMDM_WG_INTERFACE must not be limdm0, the tunnel of the LiMDM agent (default limdmhub0)")
 	}
 	// LIMDM_WG_REQUIRED is implied by the hub (agents only through the
 	// tunnel) and kept for configurations that set it
@@ -84,15 +107,38 @@ func wgConfigFromEnv() (WGConfig, error) {
 			return c, errors.New("LIMDM_WG_REQUIRED=false is not possible with the hub: agents reach the server only through the tunnel (remove the setting; the console stays public unless LIMDM_WG_CONSOLE_ONLY=true)")
 		}
 	}
-	if v := os.Getenv("LIMDM_WG_CONSOLE_ONLY"); v != "" {
-		if c.ConsoleOnly, err = strconv.ParseBool(v); err != nil {
-			return c, errors.New("LIMDM_WG_CONSOLE_ONLY must be true or false")
+	for _, b := range []struct {
+		env string
+		v   *bool
+	}{{"LIMDM_WG_CONSOLE_ONLY", &c.ConsoleOnly}, {"LIMDM_WG_FORCE", &c.Force}} {
+		if v := os.Getenv(b.env); v != "" {
+			if *b.v, err = strconv.ParseBool(v); err != nil {
+				return c, fmt.Errorf("%s must be true or false", b.env)
+			}
 		}
 	}
 	if c.ConsoleOnly && !c.on() {
 		return c, errors.New("LIMDM_WG_CONSOLE_ONLY needs the hub: set LIMDM_WG_ENDPOINT")
 	}
 	return c, nil
+}
+
+// wgListenCheck is the agent listener with the hub on: the hub address by
+// default; all addresses pass (the nftables table and the source check
+// keep the port closed outside the tunnel), another specific address not:
+// it would offer the agent API where no tunnel leads.
+func wgListenCheck(c WGConfig, listen string, set bool) (string, error) {
+	if !set {
+		return net.JoinHostPort(c.Hub.String(), "8444"), nil
+	}
+	host, _, err := net.SplitHostPort(listen)
+	if err != nil {
+		return listen, fmt.Errorf("LIMDM_AGENT_LISTEN: %w", err)
+	}
+	if a, err := netip.ParseAddr(host); host == "" || err == nil && (a.IsUnspecified() || a == c.Hub) {
+		return listen, nil
+	}
+	return listen, fmt.Errorf("LIMDM_AGENT_LISTEN=%s: with the WireGuard hub the agent listener binds the hub address %s (the default) or all addresses, no other", listen, c.Hub)
 }
 
 // tunnel is the configuration for a peer at addr.
@@ -138,6 +184,7 @@ func loadWGKey(dir string, create bool) (wgtypes.Key, error) {
 type wgPeer struct {
 	kind, device string
 	key          wgtypes.Key
+	token        []byte // a bootstrap slot's token hash: the slot enrolls only with it
 	ending       bool
 }
 
@@ -153,12 +200,13 @@ type wgHub struct {
 	agentPort    int
 	consolePorts []int // the console listener and the public URL (a reverse proxy)
 	kick         chan struct{}
-	peers        atomic.Pointer[wgPeers] // for the source checks and the tunnel in poll answers
+	peers        atomic.Pointer[wgPeers]              // for the source checks and the tunnel in poll answers
+	hs           atomic.Pointer[map[string]time.Time] // last handshakes by public key, read at each sync (console)
 
 	mu      sync.Mutex                 // one sync at a time, none after stop
 	applied map[wgtypes.Key]netip.Addr // on the interface; nil: replace everything at the next sync
 	live    map[wgtypes.Key]netip.Addr // on the interface after the last successful configure
-	fw      string                     // the nftables script applied last
+	resetAt map[wgtypes.Key]time.Time  // when a silent peer was last put back (wgCheckKernel)
 	stopped bool
 }
 
@@ -171,11 +219,25 @@ func (h *wgHub) peer(a netip.Addr) (wgPeer, bool) {
 	return p, ok
 }
 
-// wgLink creates and addresses the interface (wgctrl cannot create links),
-// wgLinkExists tells whether it is there, wgConfigure sets key and peers,
-// nftRun loads an nftables script. Variables so tests run without root.
+// addr is the hub's address on its interface.
+func (h *wgHub) addr() netip.Prefix { return netip.PrefixFrom(h.cfg.Hub, h.cfg.Pool.Bits()) }
+
+// wgLinkStatus is what the kernel has under the hub's interface name.
+type wgLinkStatus int
+
+const (
+	linkMissing wgLinkStatus = iota
+	linkForeign              // an interface of another kind (a network card): never filtered, never taken over
+	linkDrift                // the WireGuard interface, but down, without the hub address or with another MTU
+	linkOK
+)
+
+// wgLink creates, addresses and raises the interface (wgctrl cannot create
+// links), wgLinkState reads it, wgLinkDel removes it, wgConfigure sets key
+// and peers, nftRun loads an nftables script. Variables so tests run
+// without root.
 var (
-	wgLink = func(iface string, addr netip.Prefix) error {
+	wgLink = func(iface string, addr netip.Prefix, mtu int) error {
 		if _, err := net.InterfaceByName(iface); err != nil {
 			if err := ipCmd("link", "add", "dev", iface, "type", "wireguard"); err != nil {
 				return err
@@ -184,12 +246,33 @@ var (
 		if err := ipCmd("address", "replace", addr.String(), "dev", iface); err != nil {
 			return err
 		}
-		return ipCmd("link", "set", "up", "dev", iface)
+		return ipCmd("link", "set", "dev", iface, "mtu", strconv.Itoa(mtu), "up")
 	}
-	wgLinkExists = func(iface string) bool {
-		_, err := net.InterfaceByName(iface)
-		return err == nil
+	wgLinkState = func(iface string, addr netip.Prefix, mtu int) wgLinkStatus {
+		ifc, err := net.InterfaceByName(iface)
+		if err != nil {
+			return linkMissing
+		}
+		// the name is checked (wgIfaceRe, not . or ..)
+		if b, _ := os.ReadFile("/sys/class/net/" + iface + "/uevent"); !bytes.Contains(b, []byte("DEVTYPE=wireguard")) {
+			return linkForeign
+		}
+		if ifc.Flags&net.FlagUp == 0 || ifc.MTU != mtu {
+			return linkDrift
+		}
+		as, _ := ifc.Addrs()
+		for _, a := range as {
+			if n, ok := a.(*net.IPNet); ok {
+				ip, _ := netip.AddrFromSlice(n.IP)
+				ones, _ := n.Mask.Size()
+				if netip.PrefixFrom(ip.Unmap(), ones) == addr {
+					return linkOK
+				}
+			}
+		}
+		return linkDrift
 	}
+	wgLinkDel   = func(iface string) error { return ipCmd("link", "del", "dev", iface) }
 	wgConfigure = func(iface string, c wgtypes.Config) error {
 		cl, err := wgctrl.New()
 		if err != nil {
@@ -223,16 +306,24 @@ func ipCmd(args ...string) error {
 // (Docker, firewalld and ufw keep theirs).
 const wgTable = "limdm_wg"
 
+// wgDropTable removes the table whether it exists or not.
+const wgDropTable = "table inet " + wgTable + " {}\ndelete table inet " + wgTable + "\n"
+
 // rules is the nftables filter of the hub interface: peers reach the agent
 // port of the hub address, admin peers also the console ports, nothing else
-// of this host, and nothing is forwarded to or from the tunnel (Docker's
-// published ports are DNAT and go through forward). The first two lines
-// make the load atomic whether the table exists or not.
+// of this host, nothing is forwarded to or from the tunnel (Docker's
+// published ports are DNAT and go through forward), and the host opens no
+// connection into the tunnel (it only answers). From any other interface
+// nothing may claim a pool address, and the agent port is closed there even
+// with the agent listener on all addresses. The first two lines make the
+// load atomic whether the table exists or not.
 func (h *wgHub) rules(admins []netip.Addr) string {
 	i := strconv.Quote(h.cfg.Iface)
 	var b strings.Builder
 	fmt.Fprintf(&b, "table inet %[1]s {}\ndelete table inet %[1]s\ntable inet %[1]s {\n", wgTable)
 	b.WriteString("\tchain input {\n\t\ttype filter hook input priority -10; policy accept;\n")
+	fmt.Fprintf(&b, "\t\tiifname != { %s, \"lo\" } ip saddr %s drop\n", i, h.cfg.Pool)
+	fmt.Fprintf(&b, "\t\tiifname != { %s, \"lo\" } tcp dport %d drop\n", i, h.agentPort)
 	fmt.Fprintf(&b, "\t\tiifname %s ct state established,related accept\n", i)
 	fmt.Fprintf(&b, "\t\tiifname %s ip daddr %s tcp dport %d accept\n", i, h.cfg.Hub, h.agentPort)
 	if len(admins) > 0 {
@@ -248,7 +339,9 @@ func (h *wgHub) rules(admins []netip.Addr) string {
 	}
 	fmt.Fprintf(&b, "\t\tiifname %s drop\n\t}\n", i)
 	b.WriteString("\tchain forward {\n\t\ttype filter hook forward priority -10; policy accept;\n")
-	fmt.Fprintf(&b, "\t\tiifname %s drop\n\t\toifname %s drop\n\t}\n}\n", i, i)
+	fmt.Fprintf(&b, "\t\tiifname %s drop\n\t\toifname %s drop\n\t}\n", i, i)
+	b.WriteString("\tchain output {\n\t\ttype filter hook output priority -10; policy accept;\n")
+	fmt.Fprintf(&b, "\t\toifname %s ct state established,related accept\n\t\toifname %s drop\n\t}\n}\n", i, i)
 	return b.String()
 }
 
@@ -261,9 +354,13 @@ func listenPort(hostport string, def int) int {
 	return def
 }
 
+// wgCapHint names what a hub needs from the host, for start errors.
+const wgCapHint = "CAP_NET_ADMIN and AF_NETLINK from the drop in /usr/share/limdm/limdm-server-wireguard.conf (install it to /etc/systemd/system/limdm-server.service.d/wireguard.conf)"
+
 // startWG brings up the hub with the peers of the database; New calls it
 // under the startup lock, so only one instance creates the key. The filter
-// comes first: the interface is never up without it.
+// comes first: the interface is never up without it. A failed start takes
+// down what it set up.
 func (s *Server) startWG(ctx context.Context) error {
 	key, err := loadWGKey(s.cfg.CADir, true)
 	if err != nil {
@@ -273,7 +370,7 @@ func (s *Server) startWG(ctx context.Context) error {
 		return err
 	}
 	c := s.cfg.WG
-	h := &wgHub{cfg: c, key: key, kick: make(chan struct{}, 1), agentPort: listenPort(s.cfg.AgentListen, 8444)}
+	h := &wgHub{cfg: c, key: key, kick: make(chan struct{}, 1), agentPort: listenPort(s.cfg.AgentListen, 8444), resetAt: map[wgtypes.Key]time.Time{}}
 	h.consolePorts = []int{listenPort(s.cfg.Listen, 8443)}
 	if u, err := url.Parse(s.cfg.PublicURL); err == nil && u.Host != "" {
 		h.consolePorts = append(h.consolePorts, listenPort(u.Host, 443))
@@ -281,14 +378,24 @@ func (s *Server) startWG(ctx context.Context) error {
 	slices.Sort(h.consolePorts)
 	h.consolePorts = slices.Compact(h.consolePorts)
 	s.wg = h
-	h.fw = h.rules(nil)
-	if err := nftRun(h.fw); err != nil {
-		return fmt.Errorf("nftables filter for %s (the hub needs the nft command; without the filter every peer reaches every port of this host): %w", c.Iface, err)
+	if host, _, _ := net.SplitHostPort(s.cfg.AgentListen); host == "" || host == "0.0.0.0" || host == "::" {
+		s.log.Warn("WireGuard hub: the agent listener is on all addresses; the nftables table and the source check keep it closed outside the tunnel, binding it to the hub address (unset LIMDM_AGENT_LISTEN) closes it for good", "listen", s.cfg.AgentListen)
 	}
-	if err := wgLink(c.Iface, netip.PrefixFrom(c.Hub, c.Pool.Bits())); err != nil {
-		return fmt.Errorf("WireGuard interface %s (the server needs CAP_NET_ADMIN and the wireguard kernel module): %w", c.Iface, err)
+	if wgLinkState(c.Iface, h.addr(), c.MTU) == linkForeign {
+		return fmt.Errorf("the interface %s exists and is no WireGuard device: choose another LIMDM_WG_INTERFACE", c.Iface)
 	}
-	return s.wgSync(ctx)
+	if err := nftRun(h.rules(nil)); err != nil {
+		return fmt.Errorf("nftables filter for %s (the hub needs the nft command and %s; without the filter every peer reaches every port of this host): %w", c.Iface, wgCapHint, err)
+	}
+	if err := wgLink(c.Iface, h.addr(), c.MTU); err != nil {
+		s.wgTeardown()
+		return fmt.Errorf("WireGuard interface %s (the server needs %s and the wireguard kernel module): %w", c.Iface, wgCapHint, err)
+	}
+	if err := s.wgSync(ctx); err != nil {
+		s.wgTeardown()
+		return err
+	}
+	return nil
 }
 
 // checkWGKey makes every instance run the same hub key: agents trust one
@@ -302,26 +409,145 @@ func (s *Server) checkWGKey(ctx context.Context, key wgtypes.Key) error {
 		return err
 	}
 	if stored != pub {
-		return fmt.Errorf("the WireGuard hub key %s in %s differs from the one the other server instances use: give every instance the same CA directory", wgKeyFile, s.cfg.CADir)
+		return fmt.Errorf("the WireGuard hub key %s in %s differs from the one the other server instances use: give every instance the same CA directory. "+
+			"After a deliberate key change (wg-hub.key lost or replaced; every device then enrolls again) remove the record with: DELETE FROM settings WHERE key = 'wg_hub_key'", wgKeyFile, s.cfg.CADir)
 	}
 	return nil
 }
 
-// stopWG takes the peers off the interface, then the filter: without peers
-// nothing arrives, the other order would leave the interface open a moment.
-// Close calls it at shutdown; a server started without the hub finds both
-// gone.
+// wgState is the hub configuration of the installation, recorded at each
+// start (settings wg_state): every instance runs the same, and a change
+// that would cut off the devices needs LIMDM_WG_FORCE.
+type wgState struct {
+	On          bool   `json:"on"`
+	Endpoint    string `json:"endpoint,omitempty"`
+	Port        int    `json:"port,omitempty"`
+	Pool        string `json:"pool,omitempty"`
+	ConsoleOnly bool   `json:"console_only,omitempty"`
+}
+
+func (c WGConfig) state() wgState {
+	if !c.on() {
+		return wgState{}
+	}
+	return wgState{true, c.Endpoint, c.Port, c.Pool.String(), c.ConsoleOnly}
+}
+
+func (st wgState) String() string {
+	if !st.On {
+		return "hub off"
+	}
+	return fmt.Sprintf("endpoint %s, listen port %d, pool %s, console only %v", st.Endpoint, st.Port, st.Pool, st.ConsoleOnly)
+}
+
+// checkWGState compares this instance's hub settings with the recorded
+// ones (New, under the startup lock) and records them. Refused: settings
+// other than those of the instances running now (the hub runs on all with
+// the same pool, endpoint, port and console rule; to change them, stop
+// all), and without LIMDM_WG_FORCE turning the hub off or changing its
+// listen port or pool while devices have a tunnel (the agent reaches the
+// server only through it; they would need a new enrollment), or live peers
+// outside the pool. Forced, peers outside the new pool are revoked. It
+// returns whether the hub was on.
+func (s *Server) checkWGState(ctx context.Context) (bool, error) {
+	c := s.cfg.WG
+	cur := c.state()
+	var old wgState
+	var raw []byte
+	switch err := s.db.QueryRow(ctx, `SELECT value FROM settings WHERE key = 'wg_state'`).Scan(&raw); {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
+		return false, err
+	default:
+		if err := json.Unmarshal(raw, &old); err != nil {
+			return false, fmt.Errorf("settings wg_state: %w", err)
+		}
+	}
+	var devices, outside int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FILTER (WHERE kind = 'device'), count(*) FILTER (WHERE $1 AND NOT address <<= $2::inet)
+		FROM wg_peers WHERE revoked_at IS NULL`, cur.On, c.Pool).Scan(&devices, &outside); err != nil {
+		return old.On, err
+	}
+	if old == cur && outside == 0 {
+		return old.On, nil
+	}
+	if old.On && old != cur {
+		host, _ := os.Hostname()
+		var others int
+		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM server_instances WHERE seen_at > now() - interval '30 seconds' AND hostname <> $1`, host).Scan(&others); err != nil {
+			return old.On, err
+		}
+		if others > 0 {
+			return old.On, fmt.Errorf("the other server instances run with the WireGuard settings %s, this one with %s: every instance needs the same LIMDM_WG_ENDPOINT, LIMDM_WG_LISTEN_PORT, LIMDM_WG_POOL and LIMDM_WG_CONSOLE_ONLY (to change them, stop every instance first)", old, cur)
+		}
+	}
+	strands := old.On && devices > 0 && (!cur.On || cur.Port != old.Port || cur.Pool != old.Pool)
+	if (strands || outside > 0) && !c.Force {
+		return old.On, fmt.Errorf("%d devices have a WireGuard tunnel (%d live peers outside the pool) with the settings of the last start (%s); this start (%s) would cut them off for good, the agent reaches the server only through the tunnel. Undo the change, or set LIMDM_WG_FORCE=true for one start and enroll those devices again", devices, outside, old, cur)
+	}
+	b, err := json.Marshal(cur)
+	if err != nil {
+		return old.On, err
+	}
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if outside > 0 {
+			s.log.Warn("WireGuard: LIMDM_WG_FORCE revokes the peers outside the pool", "peers", outside, "pool", c.Pool.String())
+			if err := wgRevoke(ctx, tx, "system", "outside the WireGuard pool after a forced change (LIMDM_WG_FORCE)", `NOT address <<= $1::inet`, c.Pool); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('wg_state', $1) ON CONFLICT (key) DO UPDATE SET value = $1, updated_at = now()`, b)
+		return err
+	})
+	if err == nil && strands {
+		s.log.Warn("WireGuard: LIMDM_WG_FORCE: the hub settings changed although devices have a tunnel; they enroll again", "devices", devices, "was", old.String(), "now", cur.String())
+	}
+	return old.On, err
+}
+
+// wgOff runs at a start with the hub off: what a hub of an earlier run left
+// (a crash skips stopWG) goes, its nftables table and its interface. A
+// server that never ran the hub does nothing.
+func (s *Server) wgOff(wasOn bool) {
+	c := s.cfg.WG
+	st := wgLinkState(c.Iface, netip.Prefix{}, 0)
+	if !wasOn && st == linkMissing {
+		return
+	}
+	if st != linkMissing && st != linkForeign {
+		if err := wgLinkDel(c.Iface); err != nil {
+			s.log.Error("WireGuard hub off: removing the interface left by an earlier run failed, remove it with ip link del", "iface", c.Iface, "err", err)
+		}
+	}
+	if err := nftRun(wgDropTable); err != nil {
+		s.log.Error("WireGuard hub off: removing the nftables table left by an earlier run failed, remove it with nft delete table inet "+wgTable, "err", err)
+	}
+}
+
+// stopWG takes the hub down at shutdown (Close) and stops its syncs.
 func (s *Server) stopWG() {
 	h := s.wg
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.stopped = true
-	if err := wgConfigure(h.cfg.Iface, wgtypes.Config{ReplacePeers: true}); err != nil {
-		s.log.Error("WireGuard: removing the peers at shutdown, the filter stays", "err", err)
-		return
+	s.wgTeardown()
+}
+
+// wgTeardown takes the peers off the interface, then the filter: without
+// peers nothing arrives, the other order would leave the interface open a
+// moment. When the peers cannot be removed the filter stays; a link that
+// is gone has no peers, its table goes all the same.
+func (s *Server) wgTeardown() {
+	h := s.wg
+	if wgLinkState(h.cfg.Iface, h.addr(), h.cfg.MTU) != linkMissing {
+		if err := wgConfigure(h.cfg.Iface, wgtypes.Config{ReplacePeers: true}); err != nil {
+			s.log.Error("WireGuard: removing the peers, the filter stays", "err", err)
+			return
+		}
 	}
-	if err := nftRun("delete table inet " + wgTable + "\n"); err != nil {
-		s.log.Error("WireGuard: removing the nftables filter at shutdown", "err", err)
+	h.applied = nil
+	if err := nftRun(wgDropTable); err != nil {
+		s.log.Error("WireGuard: removing the nftables filter", "err", err)
 	}
 }
 
@@ -354,9 +580,11 @@ func (s *Server) wgLoop(ctx context.Context) {
 	}
 }
 
-// wgSync revokes peers whose device, token or account is gone, then puts
-// the live peers on the interface, each allowed exactly its /32, and the
-// admin peers into the filter.
+// wgSync revokes peers whose device, token or account is gone, then makes
+// the kernel match the database, checked each time and never taken from a
+// cache: the interface up with the hub address (created again when gone),
+// the filter loaded (atomic, so a flushed ruleset comes back within a
+// minute), the live peers on the interface, each allowed exactly its /32.
 func (s *Server) wgSync(ctx context.Context) error {
 	h := s.wg
 	h.mu.Lock()
@@ -367,7 +595,7 @@ func (s *Server) wgSync(ctx context.Context) error {
 	if err := s.wgReconcile(ctx); err != nil {
 		s.log.Error("WireGuard peer revocation", "err", err) // the interface still follows the database
 	}
-	rows, err := s.db.Query(ctx, `SELECT kind, public_key, address, coalesce(device_id, ''), revoke_after IS NOT NULL FROM wg_peers WHERE revoked_at IS NULL`)
+	rows, err := s.db.Query(ctx, `SELECT kind, public_key, address, coalesce(device_id, ''), revoke_after IS NOT NULL, token_hash FROM wg_peers WHERE revoked_at IS NULL`)
 	if err != nil {
 		return err
 	}
@@ -379,7 +607,7 @@ func (s *Server) wgSync(ctx context.Context) error {
 		var p wgPeer
 		var pub string
 		var addr netip.Prefix
-		if err := rows.Scan(&p.kind, &pub, &addr, &p.device, &p.ending); err != nil {
+		if err := rows.Scan(&p.kind, &pub, &addr, &p.device, &p.ending, &p.token); err != nil {
 			return err
 		}
 		if p.key, err = wgtypes.ParseKey(pub); err != nil {
@@ -398,15 +626,23 @@ func (s *Server) wgSync(ctx context.Context) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	// the link may be gone (ip link del, a network restart): make it again
-	// and put every peer on it
-	if !wgLinkExists(h.cfg.Iface) {
-		if err := wgLink(h.cfg.Iface, netip.PrefixFrom(h.cfg.Hub, h.cfg.Pool.Bits())); err != nil {
+	switch wgLinkState(h.cfg.Iface, h.addr(), h.cfg.MTU) {
+	case linkForeign:
+		return fmt.Errorf("the interface %s is no WireGuard device anymore: it was replaced behind the server's back", h.cfg.Iface)
+	case linkMissing: // ip link del, a network restart: make it again with every peer
+		h.applied = nil
+		fallthrough
+	case linkDrift: // taken down or readdressed
+		if err := wgLink(h.cfg.Iface, h.addr(), h.cfg.MTU); err != nil {
 			return err
 		}
-		h.applied = nil
 	}
-	if err := s.wgApply(want); err != nil {
+	slices.SortFunc(admins, netip.Addr.Compare)
+	if err := nftRun(h.rules(admins)); err != nil {
+		return fmt.Errorf("nftables filter: %w", err)
+	}
+	stale := s.wgCheckKernel(want)
+	if err := s.wgApply(want, stale); err != nil {
 		// revocations count at once, new peers once they are on the interface
 		for a, p := range st.byAddr {
 			if h.live[p.key] != a {
@@ -418,33 +654,85 @@ func (s *Server) wgSync(ctx context.Context) error {
 		return err
 	}
 	h.peers.Store(&st)
-	slices.SortFunc(admins, netip.Addr.Compare)
-	if fw := h.rules(admins); fw != h.fw {
-		if err := nftRun(fw); err != nil {
-			return fmt.Errorf("nftables filter: %w", err)
-		}
-		h.fw = fw
-	}
 	return nil
 }
 
-// wgApply puts want on the interface: the changes, or everything after a
-// failure or a new link.
-func (s *Server) wgApply(want map[wgtypes.Key]netip.Addr) error {
+// wgCheckKernel reads the interface: another key, listen port or peer set
+// than applied (wg set by hand, a peer removed) makes the next configure
+// replace everything. It keeps the last handshakes for the console (of
+// this instance: each instance has its own interface) and returns the
+// peers to put back: a device whose clock went back sends handshakes older
+// than the last one the hub stored, which WireGuard drops until the peer is
+// new, so a peer silent for 5 minutes is put back, at most every 10.
+func (s *Server) wgCheckKernel(want map[wgtypes.Key]netip.Addr) []wgtypes.Key {
+	h := s.wg
+	d, err := wgDevice(h.cfg.Iface)
+	if err != nil {
+		s.log.Warn("WireGuard: reading the interface", "err", err)
+		return nil
+	}
+	if d.PrivateKey != h.key || d.ListenPort != h.cfg.Port || len(d.Peers) != len(h.applied) {
+		h.applied = nil
+	}
+	prev := map[string]time.Time{}
+	if m := h.hs.Load(); m != nil {
+		prev = *m
+	}
+	hs := map[string]time.Time{}
+	var stale []wgtypes.Key
+	now := time.Now()
+	for _, p := range d.Peers {
+		a, ok := h.applied[p.PublicKey]
+		if !ok || len(p.AllowedIPs) != 1 || p.AllowedIPs[0].String() != netip.PrefixFrom(a, 32).String() {
+			h.applied = nil
+		}
+		k := p.PublicKey.String()
+		t := p.LastHandshakeTime
+		if t.IsZero() {
+			t = prev[k]
+		}
+		if !t.IsZero() && want[p.PublicKey].IsValid() {
+			hs[k] = t // a peer put back has none until its next handshake
+		}
+		if t := p.LastHandshakeTime; !t.IsZero() && now.Sub(t) > 5*time.Minute && now.Sub(h.resetAt[p.PublicKey]) > 10*time.Minute {
+			stale = append(stale, p.PublicKey)
+			h.resetAt[p.PublicKey] = now
+		}
+	}
+	for k, t := range h.resetAt {
+		if now.Sub(t) > time.Hour {
+			delete(h.resetAt, k)
+		}
+	}
+	h.hs.Store(&hs)
+	return stale
+}
+
+// wgApply puts want on the interface: the changes and the silent peers to
+// put back, or everything after a failure, a new link or a kernel state
+// that differs.
+func (s *Server) wgApply(want map[wgtypes.Key]netip.Addr, stale []wgtypes.Key) error {
 	h := s.wg
 	var c wgtypes.Config
 	if h.applied == nil {
 		c.PrivateKey, c.ListenPort, c.ReplacePeers = &h.key, &h.cfg.Port, true
 	}
+	peer := func(k wgtypes.Key, a netip.Addr) wgtypes.PeerConfig {
+		return wgtypes.PeerConfig{PublicKey: k, ReplaceAllowedIPs: true, AllowedIPs: []net.IPNet{{IP: a.AsSlice(), Mask: net.CIDRMask(32, 32)}}}
+	}
 	for k, a := range want {
 		if old, ok := h.applied[k]; !ok || old != a {
-			c.Peers = append(c.Peers, wgtypes.PeerConfig{PublicKey: k, ReplaceAllowedIPs: true,
-				AllowedIPs: []net.IPNet{{IP: a.AsSlice(), Mask: net.CIDRMask(32, 32)}}})
+			c.Peers = append(c.Peers, peer(k, a))
 		}
 	}
 	for k := range h.applied {
 		if _, ok := want[k]; !ok {
 			c.Peers = append(c.Peers, wgtypes.PeerConfig{PublicKey: k, Remove: true})
+		}
+	}
+	for _, k := range stale {
+		if a, ok := want[k]; ok && h.applied != nil && h.applied[k] == a {
+			c.Peers = append(c.Peers, wgtypes.PeerConfig{PublicKey: k, Remove: true}, peer(k, a))
 		}
 	}
 	if h.applied != nil && len(c.Peers) == 0 {
@@ -459,7 +747,8 @@ func (s *Server) wgApply(want map[wgtypes.Key]netip.Addr) error {
 }
 
 // wgTunnelOf is the current tunnel of a device for its poll and check in
-// answers (a changed endpoint or hub key reaches the fleet), nil without one.
+// answers (a changed endpoint reaches the fleet), nil without one. Address
+// and hub address never change for a peer.
 func (s *Server) wgTunnelOf(id string) *api.WGTunnel {
 	if s.wg == nil {
 		return nil
@@ -488,15 +777,22 @@ func (s *Server) wgRetireDelivered(ctx context.Context, id string) {
 	}
 }
 
-// wgReconcile revokes the peers whose reason to exist ended: the device was
-// retired or deleted (after its 410 got out, at the latest after 30 days)
-// or wiped an hour ago (its final reports), the token revoked, expired or
-// used up, a bootstrap slot used (two minutes after, for the enroll
-// answer), the console account disabled, deleted, without role or its
-// tenant disabled, or deleted in the directory. Every instance runs it; the
-// UPDATE lets only one of them revoke and audit a peer.
+// wgReconcile revokes the peers whose reason to exist ended: the device
+// was retired or deleted (after its 410 got out, at the latest when its
+// certificate can no longer be renewed, so the 410 still reaches a device
+// that was offline; a device deleted without retirement never gets one),
+// its certificate expired beyond the renewal grace, or it was wiped an hour
+// ago (its final reports); the token revoked, expired or used up, a
+// bootstrap slot used (two minutes after, for the enroll answer); the
+// console account disabled, deleted, without role or its tenant disabled
+// or changed, its sessions ended (sign out everywhere, credential change,
+// account edit: wg_peers.session_gen), or deleted in the directory. Every
+// instance runs it; the UPDATE lets only one of them revoke and audit a
+// peer.
 func (s *Server) wgReconcile(ctx context.Context) error {
 	rows, err := s.db.Query(ctx, `SELECT p.id, p.login, (c.email IS NOT NULL OR l.name IS NOT NULL)
+			AND coalesce(c.session_gen, l.session_gen) IS NOT DISTINCT FROM p.session_gen
+			AND coalesce(c.tenant_id, l.tenant_id) IS NOT DISTINCT FROM p.tenant_id
 			AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.disabled AND t.id = coalesce(c.tenant_id, l.tenant_id)),
 			coalesce(c.from_group, false), coalesce(c.oidc_groups, '{}')
 		FROM wg_peers p LEFT JOIN console_users c ON c.email = p.login AND NOT c.disabled
@@ -530,44 +826,66 @@ func (s *Server) wgReconcile(ctx context.Context) error {
 			gone = append(gone, a.id)
 		}
 	}
+	grace := expiredRenewGrace.Seconds()
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	// a retired or deleted device keeps its peer for the 410 that makes the
-	// agent release its management (deviceAuth, wgRetireDelivered)
-	if _, err := tx.Exec(ctx, `UPDATE wg_peers p SET revoke_after = now() + interval '30 days'
-		WHERE kind = 'device' AND revoked_at IS NULL AND revoke_after IS NULL
-		AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = p.device_id AND NOT d.retired)`); err != nil {
-		return err
-	}
-	for _, r := range []struct{ why, cond string }{
-		{"device retired or deleted: its retire answer delivered or 30 days passed", `kind = 'device' AND revoke_after <= now()`},
-		{"device wiped an hour ago", `kind = 'device' AND EXISTS (SELECT 1 FROM devices d WHERE d.id = p.device_id AND d.wiped_at < now() - interval '1 hour')`},
-		{"enrollment slot used, or the token revoked, expired or used up", `kind = 'bootstrap' AND (revoke_after <= now() OR revoke_after IS NULL AND NOT EXISTS (SELECT 1 FROM enroll_tokens t
-			WHERE t.token_hash = p.token_hash AND t.uses_left > 0 AND t.expires_at > now() AND t.tenant_id IN (SELECT id FROM tenants WHERE NOT disabled)))`},
-		{"console account disabled, deleted or without role, its tenant disabled, or deleted in the directory", `kind = 'admin' AND (id = ANY($1::bigint[]) OR revoke_after <= now()
-			OR EXISTS (SELECT 1 FROM dir_users u WHERE lower(u.email) = lower(p.login) AND NOT u.active))`},
+	// a retired device keeps its peer for the 410 that makes the agent
+	// release its management (deviceAuth, wgRetireDelivered) as long as its
+	// certificate can still be renewed (wg_device_deleted does the same
+	// when the record is deleted); rows deleted before that trigger
+	for _, q := range []string{
+		`UPDATE wg_peers p SET revoke_after = greatest(d.cert_not_after, d.pending_not_after) + make_interval(secs => $1)
+			FROM devices d WHERE p.kind = 'device' AND p.revoked_at IS NULL AND p.revoke_after IS NULL AND d.id = p.device_id AND d.retired`,
+		`UPDATE wg_peers p SET revoke_after = CASE WHEN EXISTS (SELECT 1 FROM deleted_devices t WHERE t.id = p.device_id)
+				THEN now() + make_interval(secs => $1::float8 + $2::float8) ELSE now() END
+			WHERE p.kind = 'device' AND p.revoked_at IS NULL AND p.revoke_after IS NULL AND NOT EXISTS (SELECT 1 FROM devices d WHERE d.id = p.device_id)`,
 	} {
-		args := []any{}
-		if strings.Contains(r.cond, "$1") {
-			args = append(args, gone)
+		args := []any{grace}
+		if strings.Contains(q, "$2") {
+			args = append(args, deviceCertTTL.Seconds())
 		}
-		if err := wgRevoke(ctx, tx, "system", r.why, r.cond, args...); err != nil {
+		if _, err := tx.Exec(ctx, q, args...); err != nil {
+			return err
+		}
+	}
+	for _, r := range []struct {
+		why, cond string
+		args      []any
+	}{
+		{"device retired or deleted: its retire answer delivered, or its certificate can no longer be renewed", `kind = 'device' AND revoke_after <= now()`, nil},
+		{"device certificate expired beyond the renewal grace", `kind = 'device' AND EXISTS (SELECT 1 FROM devices d WHERE d.id = p.device_id
+			AND greatest(d.cert_not_after, d.pending_not_after) < now() - make_interval(secs => $1))`, []any{grace}},
+		{"device wiped an hour ago", `kind = 'device' AND EXISTS (SELECT 1 FROM devices d WHERE d.id = p.device_id AND d.wiped_at < now() - interval '1 hour')`, nil},
+		{"enrollment slot used, or the token revoked, expired or used up", `kind = 'bootstrap' AND (revoke_after <= now() OR revoke_after IS NULL AND NOT EXISTS (SELECT 1 FROM enroll_tokens t
+			WHERE t.token_hash = p.token_hash AND t.uses_left > 0 AND t.expires_at > now() AND t.tenant_id IN (SELECT id FROM tenants WHERE NOT disabled)))`, nil},
+		{"console account disabled, deleted, changed or without role, its sessions ended, its tenant disabled, or deleted in the directory", `kind = 'admin' AND (id = ANY($1::bigint[]) OR revoke_after <= now()
+			OR EXISTS (SELECT 1 FROM dir_users u WHERE lower(u.email) = lower(p.login) AND NOT u.active))`, []any{gone}},
+	} {
+		if err := wgRevoke(ctx, tx, "system", r.why, r.cond, r.args...); err != nil {
 			return err
 		}
 	}
 	return tx.Commit(ctx)
 }
 
+// wgAuditCtx files audit entries under tenant, the tenant of the peer,
+// whatever tenant the request views (a super admin in a tenant's view acts
+// on a peer of another).
+func wgAuditCtx(ctx context.Context, tenant int64) context.Context {
+	return withAuditTenant(withTenant(ctx, 0), tenant)
+}
+
 // wgRevoke revokes the live peers matching cond (on wg_peers p) and files
-// each under the tenant of its device, token or account; the hubs resync
-// at the commit.
+// each under the tenant recorded with the peer (rows from before that:
+// the tenant of its device, token or account); the hubs resync at the
+// commit.
 func wgRevoke(ctx context.Context, tx pgx.Tx, actor, why, cond string, args ...any) error {
 	rows, err := tx.Query(ctx, `UPDATE wg_peers p SET revoked_at = now() WHERE revoked_at IS NULL AND (`+cond+`)
 		RETURNING kind, host(address), coalesce(device_id, login, left(encode(token_hash, 'hex'), 12), ''),
-		coalesce((SELECT tenant_id FROM devices WHERE id = p.device_id), (SELECT tenant_id FROM enroll_tokens WHERE token_hash = p.token_hash),
+		coalesce(tenant_id, (SELECT tenant_id FROM devices WHERE id = p.device_id), (SELECT tenant_id FROM enroll_tokens WHERE token_hash = p.token_hash),
 			(SELECT tenant_id FROM console_users WHERE email = p.login), (SELECT tenant_id FROM local_admins WHERE 'local:' || name = p.login), 0)`, args...)
 	if err != nil {
 		return err
@@ -583,7 +901,7 @@ func wgRevoke(ctx context.Context, tx pgx.Tx, actor, why, cond string, args ...a
 		return err
 	}
 	for _, p := range gone {
-		if err := audit(withAuditTenant(ctx, p.tenant), tx, actor, "wg.peer.revoke", p.target, p.kind+" "+p.addr+": "+why); err != nil {
+		if err := audit(wgAuditCtx(ctx, p.tenant), tx, actor, "wg.peer.revoke", p.target, p.kind+" "+p.addr+": "+why); err != nil {
 			return err
 		}
 	}
@@ -597,9 +915,12 @@ type wgNewPeer struct {
 	kind      string
 	key       wgtypes.Key // public
 	device    string
-	tokenHash []byte
+	tokenHash []byte // a slot's token; a device's enrollment token (wgEnrolledAgain)
 	login     string
 	note      string
+	tenant    int64  // of the device, token or account; 0: an account of the whole installation
+	gen       *int64 // the account's session generation: console access ends with its sessions
+	cert      string // a device's certificate, for an enrollment answer sent again
 }
 
 // errWGKeyInUse: a live peer has the key. Never replaced: anyone with an
@@ -611,9 +932,26 @@ var errWGKeyInUse = errors.New("the WireGuard key is already in use by another p
 // so a packet or a source map entry of the old peer never meets a new one.
 const wgQuarantine = "10 minutes"
 
+// wgMaxAdminPeers bounds the console access peers of one account.
+const wgMaxAdminPeers = 5
+
+// wgPoolLock serializes the address allocation across instances until the
+// commit. The audit lock comes first, as in an enrollment (audit, then
+// allocation): the other order, which token creation had, deadlocks
+// against it.
+func wgPoolLock(ctx context.Context, tx pgx.Tx) error {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7363)`); err != nil {
+		return err
+	}
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockWGPool)
+	return err
+}
+
 // addPeers allocates the lowest free pool addresses and adds the peers of
-// one kind in tx under one audit entry; a device's earlier peer is
-// replaced, a key in use refused.
+// one kind and tenant in tx under one audit entry; a device's earlier peer
+// is replaced, a key in use refused. A full pool, a tenant over its share
+// (LIMDM_WG_TENANT_QUOTA, counting quarantined addresses) and an account
+// with wgMaxAdminPeers are refused.
 func (c WGConfig) addPeers(ctx context.Context, tx pgx.Tx, actor string, ps []wgNewPeer) ([]int64, []netip.Addr, error) {
 	keys := make([]string, len(ps))
 	for i, p := range ps {
@@ -624,13 +962,31 @@ func (c WGConfig) addPeers(ctx context.Context, tx pgx.Tx, actor string, ps []wg
 			}
 		}
 	}
-	// one allocation at a time across instances, until the commit
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockWGPool); err != nil {
+	if err := wgPoolLock(ctx, tx); err != nil {
 		return nil, nil, err
 	}
 	var inUse bool
 	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wg_peers WHERE public_key = ANY($1) AND revoked_at IS NULL)`, keys).Scan(&inUse); err != nil || inUse {
 		return nil, nil, cmp.Or(err, errWGKeyInUse)
+	}
+	p := ps[0]
+	if p.kind == "admin" {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM wg_peers WHERE kind = 'admin' AND login = $1 AND revoked_at IS NULL`, p.login).Scan(&n); err != nil {
+			return nil, nil, err
+		}
+		if n+len(ps) > wgMaxAdminPeers {
+			return nil, nil, &userError{http.StatusConflict, "an account holds at most 5 console access peers: revoke one first"}
+		}
+	}
+	if c.TenantQuota > 0 && p.tenant != 0 {
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM wg_peers WHERE tenant_id = $1 AND (revoked_at IS NULL OR revoked_at > now() - interval '`+wgQuarantine+`')`, p.tenant).Scan(&n); err != nil {
+			return nil, nil, err
+		}
+		if n+len(ps) > c.TenantQuota {
+			return nil, nil, &userError{http.StatusConflict, "the tenant's share of the WireGuard pool (LIMDM_WG_TENANT_QUOTA) is used up: revoke unused enrollment tokens or console access peers"}
+		}
 	}
 	rows, err := tx.Query(ctx, `SELECT address FROM wg_peers WHERE revoked_at IS NULL OR revoked_at > now() - interval '`+wgQuarantine+`'`)
 	if err != nil {
@@ -652,19 +1008,19 @@ func (c WGConfig) addPeers(ctx context.Context, tx pgx.Tx, actor string, ps []wg
 		}
 	}
 	if len(addrs) < len(ps) {
-		return nil, nil, errors.New("the WireGuard pool (LIMDM_WG_POOL) has no free address")
+		return nil, nil, &userError{http.StatusServiceUnavailable, "the WireGuard pool (LIMDM_WG_POOL) has no free address: enlarge the pool or revoke unused peers"}
 	}
 	ids := make([]int64, len(ps))
 	for i, p := range ps {
-		err = tx.QueryRow(ctx, `INSERT INTO wg_peers(kind, public_key, address, device_id, token_hash, login, note) VALUES ($1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''), $7)
-			RETURNING id`, p.kind, keys[i], netip.PrefixFrom(addrs[i], 32), p.device, p.tokenHash, p.login, p.note).Scan(&ids[i])
+		err = tx.QueryRow(ctx, `INSERT INTO wg_peers(kind, public_key, address, device_id, token_hash, login, note, tenant_id, session_gen, enroll_cert)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5, NULLIF($6, ''), $7, NULLIF($8, 0), $9, NULLIF($10, '')) RETURNING id`,
+			p.kind, keys[i], netip.PrefixFrom(addrs[i], 32), p.device, p.tokenHash, p.login, p.note, p.tenant, p.gen, p.cert).Scan(&ids[i])
 		if err != nil {
 			return nil, nil, err
 		}
 	}
-	p := ps[0]
 	target := cmp.Or(p.device, p.login)
-	if p.tokenHash != nil {
+	if target == "" && p.tokenHash != nil {
 		target = fmt.Sprintf("%x", p.tokenHash)[:12]
 	}
 	// a short key fingerprint: enough to match the interface, no key material in the log
@@ -672,7 +1028,7 @@ func (c WGConfig) addPeers(ctx context.Context, tx pgx.Tx, actor string, ps []wg
 	if len(ps) > 1 {
 		detail = fmt.Sprintf("%s %d slots from %s to %s", p.kind, len(ps), addrs[0], addrs[len(addrs)-1])
 	}
-	if err := audit(ctx, tx, actor, "wg.peer.add", target, detail); err != nil {
+	if err := audit(wgAuditCtx(ctx, p.tenant), tx, actor, "wg.peer.add", target, detail); err != nil {
 		return nil, nil, err
 	}
 	_, err = tx.Exec(ctx, `SELECT pg_notify('limdm_wg', '')`)
@@ -696,20 +1052,20 @@ func (s *Server) wgDeviceKey(req api.EnrollRequest) (wgtypes.Key, error) {
 	return k, nil
 }
 
-// wgMaxSlots bounds the live bootstrap slots of a tenant, so enrollment
-// tokens cannot drain the pool the devices need.
+// wgMaxSlots bounds the bootstrap slots of a tenant, live and quarantined,
+// so enrollment tokens cannot drain the pool the devices need.
 const wgMaxSlots = 1000
 
 // wgBootstrap adds one bootstrap slot per use of a new token and returns
 // the bundle that carries their private keys, the only copy.
 func (s *Server) wgBootstrap(ctx context.Context, tx pgx.Tx, actor, token string, uses int, tenant int64) (*api.EnrollBundle, error) {
 	n := min(uses, tokenHardUses)
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, lockWGPool); err != nil {
+	if err := wgPoolLock(ctx, tx); err != nil {
 		return nil, err
 	}
 	var open int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FROM wg_peers p JOIN enroll_tokens t ON t.token_hash = p.token_hash
-		WHERE p.kind = 'bootstrap' AND p.revoked_at IS NULL AND t.tenant_id = $1`, tenant).Scan(&open); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM wg_peers WHERE kind = 'bootstrap' AND tenant_id = $1
+		AND (revoked_at IS NULL OR revoked_at > now() - interval '`+wgQuarantine+`')`, tenant).Scan(&open); err != nil {
 		return nil, err
 	}
 	if open+n > wgMaxSlots {
@@ -722,14 +1078,13 @@ func (s *Server) wgBootstrap(ctx context.Context, tx pgx.Tx, actor, token string
 		if err != nil {
 			return nil, err
 		}
-		privs[i], ps[i] = k, wgNewPeer{kind: "bootstrap", key: k.PublicKey(), tokenHash: sha(token)}
+		privs[i], ps[i] = k, wgNewPeer{kind: "bootstrap", key: k.PublicKey(), tokenHash: sha(token), tenant: tenant}
 	}
 	_, addrs, err := s.wg.cfg.addPeers(ctx, tx, actor, ps)
 	if err != nil {
 		return nil, err
 	}
-	b := &api.EnrollBundle{Server: "https://" + net.JoinHostPort(s.wg.cfg.Hub.String(), strconv.Itoa(s.wg.agentPort)), Fingerprint: s.tlsCA().Fingerprint(),
-		Token: token, Bootstrap: s.wg.cfg.tunnel(s.wg.key, addrs[0])}
+	b := &api.EnrollBundle{Server: s.wgAgentURL(), Fingerprint: s.tlsCA().Fingerprint(), Token: token, Bootstrap: s.wg.cfg.tunnel(s.wg.key, addrs[0])}
 	b.Bootstrap.Address = "" // each slot brings its own
 	for i, a := range addrs {
 		b.Slots = append(b.Slots, api.BootstrapSlot{Address: netip.PrefixFrom(a, 32).String(), PrivateKey: privs[i].String()})
@@ -737,46 +1092,154 @@ func (s *Server) wgBootstrap(ctx context.Context, tx pgx.Tx, actor, token string
 	return b, nil
 }
 
+// wgAgentURL is the agent API inside the tunnel, as bundles name it.
+func (s *Server) wgAgentURL() string {
+	return "https://" + net.JoinHostPort(s.cfg.WG.Hub.String(), strconv.Itoa(listenPort(s.cfg.AgentListen, 8444)))
+}
+
+// wgSlotHeader marks a refusal of a bootstrap slot (used, ending, unknown,
+// revoked or bound to another token): only then an installer tries its next
+// slot; any other 403 (TPM, a refused token) ends its attempts.
+const wgSlotHeader = "X-Limdm-Slot"
+
+func slotRefused(w http.ResponseWriter) {
+	w.Header().Set(wgSlotHeader, "refused")
+	problem(w, http.StatusForbidden, "this enrollment slot is used, ending or bound to another token: try the next slot")
+}
+
+// errSlotUsed: an enrollment went through the slot since the last sync.
+var errSlotUsed = errors.New("enrollment slot used")
+
 // wgSlotUsed: the bootstrap slot an enrollment came through goes two
-// minutes after the commit, when the answer is out.
+// minutes after the commit, when the answer is out; a slot used already
+// (another enrollment since the last sync) is errSlotUsed.
 func (s *Server) wgSlotUsed(ctx context.Context, tx pgx.Tx, r *http.Request, tokenHash []byte) error {
 	if s.wg == nil {
 		return nil
 	}
-	a := wgSource(r)
+	a := s.wg.from(r)
 	if p, ok := s.wg.peer(a); !ok || p.kind != "bootstrap" {
 		return nil
 	}
-	_, err := tx.Exec(ctx, `UPDATE wg_peers SET revoke_after = now() + interval '2 minutes'
+	tag, err := tx.Exec(ctx, `UPDATE wg_peers SET revoke_after = now() + interval '2 minutes'
 		WHERE kind = 'bootstrap' AND address = $1 AND token_hash = $2 AND revoked_at IS NULL AND revoke_after IS NULL`, netip.PrefixFrom(a, 32), tokenHash)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = errSlotUsed
+	}
 	return err
 }
 
-// wgSource is the request's source address: the connection address, after
-// a PROXY header or the X-Forwarded-For of a trusted proxy (clientIP).
-func wgSource(r *http.Request) netip.Addr {
-	a, _ := netip.ParseAddr(clientIP(r))
-	return a.Unmap()
+// wgSlotMismatch: the request came through a bootstrap slot of another
+// token (the slot of one bundle, the token of another), which would use
+// a token without ever ending the slot.
+func (s *Server) wgSlotMismatch(r *http.Request, tokenHash []byte) bool {
+	if s.wg == nil {
+		return false
+	}
+	p, ok := s.wg.peer(s.wg.from(r))
+	return ok && p.kind == "bootstrap" && !bytes.Equal(p.token, tokenHash)
+}
+
+// wgEnrolledAgain is the answer of an enrollment that already succeeded
+// with the same WireGuard key, certificate key and token in the last 10
+// minutes: an installer whose answer got lost (network error, a slot
+// ending meanwhile) asks again through its next slot and gets the same
+// device, certificate and tunnel, without a second token use or a second
+// device. Nil when there is none.
+func (s *Server) wgEnrolledAgain(ctx context.Context, req api.EnrollRequest, wgKey wgtypes.Key, tokenHash []byte) (*api.EnrollResponse, error) {
+	if s.wg == nil {
+		return nil, nil
+	}
+	var resp api.EnrollResponse
+	var addr netip.Prefix
+	err := s.db.QueryRow(ctx, `SELECT p.device_id, p.enroll_cert, p.address, d.tpm_bound FROM wg_peers p JOIN devices d ON d.id = p.device_id
+		WHERE p.kind = 'device' AND p.public_key = $1 AND p.token_hash = $2 AND p.revoked_at IS NULL AND p.enroll_cert IS NOT NULL
+		AND p.created_at > now() - interval '10 minutes' AND NOT d.retired`, wgKey.String(), tokenHash).Scan(&resp.DeviceID, &resp.Cert, &addr, &resp.TPMBound)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	csr, err := parseCSR(req.CSR)
+	if err != nil {
+		return nil, nil // enroll answers the bad request
+	}
+	blk, _ := pem.Decode([]byte(resp.Cert))
+	if blk == nil {
+		return nil, errors.New("stored enrollment certificate unreadable")
+	}
+	cert, err := x509.ParseCertificate(blk.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	if pk, ok := csr.PublicKey.(interface{ Equal(crypto.PublicKey) bool }); !ok || !pk.Equal(cert.PublicKey) {
+		return nil, nil // another certificate key: enroll refuses the key in use (409)
+	}
+	t := s.wg.cfg.tunnel(s.wg.key, addr.Addr())
+	resp.WG = &t
+	return &resp, nil
+}
+
+// rawRemoteKey holds the address a connection really comes from.
+type rawRemoteKey struct{}
+
+// ConnContext records the far end of a connection before a PROXY header
+// renames it; the WireGuard source checks read only this and the local
+// address (main sets it on both listeners). Without it no request counts
+// as coming through the tunnel.
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	if t, ok := c.(*tls.Conn); ok {
+		c = t.NetConn()
+	}
+	if p, ok := c.(*proxyConn); ok {
+		c = p.Conn
+	}
+	return context.WithValue(ctx, rawRemoteKey{}, c.RemoteAddr())
+}
+
+func addrOf(a net.Addr) netip.Addr {
+	if a == nil {
+		return netip.Addr{}
+	}
+	ap, err := netip.ParseAddrPort(a.String())
+	if err != nil {
+		return netip.Addr{}
+	}
+	return ap.Addr().Unmap()
+}
+
+// from is the address a request came from through the tunnel: the far end
+// of a connection that arrived at the hub address, else the zero address
+// (from outside the tunnel). Read from the socket only: X-Forwarded-For and
+// PROXY headers never name a peer or the host.
+func (h *wgHub) from(r *http.Request) netip.Addr {
+	la, _ := r.Context().Value(http.LocalAddrContextKey).(net.Addr)
+	if addrOf(la) != h.cfg.Hub {
+		return netip.Addr{}
+	}
+	ra, _ := r.Context().Value(rawRemoteKey{}).(net.Addr)
+	return addrOf(ra)
 }
 
 // wgAgentFilter applies the tunnel identities on the agent listener: a
 // bootstrap address reaches only the enrollment routes, a device address
 // only with that device's client certificate (a retired one only the 410
 // of deviceAuth), an admin address nothing, and nothing from outside the
-// pool but the host itself through the hub address (break glass).
+// tunnel but the host itself through the hub address (break glass).
 func (s *Server) wgAgentFilter(next http.Handler) http.Handler {
 	if s.wg == nil {
 		return next
 	}
 	enrollRoutes := map[string]bool{"GET /api/v1/ca": true, "POST /api/v1/enroll": true, "POST /api/v1/enroll/check": true}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a := wgSource(r)
+		a := s.wg.from(r)
 		p, isPeer := s.wg.peer(a)
 		route := enrollRoutes[r.Method+" "+r.URL.Path]
-		ok := true
+		ok, slot := true, false
 		switch {
 		case isPeer && p.kind == "bootstrap":
-			ok = route && !p.ending
+			ok, slot = route && !p.ending, true
 		case isPeer && p.kind == "device":
 			leaf, err := s.verifyDevice(r, true)
 			ok = err == nil && leaf.Subject.CommonName == p.device && (!p.ending || !route)
@@ -784,21 +1247,25 @@ func (s *Server) wgAgentFilter(next http.Handler) http.Handler {
 			ok = false // admin peers reach the console only
 		case a == s.wg.cfg.Hub:
 			// only the host holds the hub address: peers cannot send from it
-			// (WireGuard allows each its /32), other interfaces drop it as a
-			// martian. A local reverse proxy on loopback does not count.
+			// (WireGuard allows each its /32), other interfaces drop pool
+			// sources (the nftables table). A local reverse proxy does not count.
+		case a.IsValid():
+			ok, slot = false, true // through the tunnel, but its peer was revoked a moment ago
 		default:
-			ok = false // outside the tunnel, or a peer revoked a moment ago
+			ok = false // outside the tunnel
 		}
 		if !ok {
 			s.log.Warn("agent request refused by the WireGuard source check", "ip", a.String(), "path", logSafe(r.URL.Path))
-			// 403 tells an installer to try its next bootstrap slot; an
-			// enrollment from outside the tunnel is a request error (400,
-			// wg_public_key: the agent points to the bundle)
-			if !isPeer && route && !s.wg.cfg.Pool.Contains(a) {
+			switch {
+			case !a.IsValid() && route:
+				// an enrollment from outside the tunnel is a request error
+				// (400, wg_public_key: the agent points to the bundle)
 				problem(w, http.StatusBadRequest, wgBundleHint)
-				return
+			case slot:
+				slotRefused(w)
+			default:
+				problem(w, http.StatusForbidden, "access from this network is not allowed")
 			}
-			problem(w, http.StatusForbidden, "access from this network is not allowed")
 			return
 		}
 		next.ServeHTTP(w, r)
@@ -807,42 +1274,39 @@ func (s *Server) wgAgentFilter(next http.Handler) http.Handler {
 
 // wgConsoleFilter keeps device and bootstrap peers off the console; with
 // LIMDM_WG_CONSOLE_ONLY only admin peers and the host itself (break glass:
-// an SSH port forward to the hub address) reach it. Health checks, SCIM,
-// metrics, the install script and the CRL stay open for the machines that
-// use them.
-func (s *Server) wgConsoleFilter(next http.Handler) http.Handler {
+// an SSH port forward to the hub address) reach it. Admin peers and the
+// host skip the console's network lists (filtered): those name public
+// networks, the tunnel is authenticated by its key. Health checks, SCIM,
+// the install script and the CRL stay open for the machines that use
+// them, /metrics only without the opt in.
+func (s *Server) wgConsoleFilter(filtered, unfiltered http.Handler) http.Handler {
 	if s.wg == nil {
-		return next
+		return filtered
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if p := r.URL.Path; consoleOpenPath(p) || p == "/metrics" || p == "/network/crl.pem" {
-			next.ServeHTTP(w, r)
+		if p := r.URL.Path; consoleOpenPath(p) || p == "/network/crl.pem" || p == "/metrics" && !s.wg.cfg.ConsoleOnly {
+			filtered.ServeHTTP(w, r)
 			return
 		}
-		a := wgSource(r)
-		p, isPeer := s.wg.peer(a)
-		ok := true
-		switch {
-		case isPeer:
-			ok = p.kind == "admin" && !p.ending
-		case a == s.wg.cfg.Hub: // the host itself, as on the agent listener
-		case s.wg.cfg.Pool.Contains(a):
-			ok = false
-		default:
-			ok = !s.wg.cfg.ConsoleOnly
+		a := s.wg.from(r)
+		if p, isPeer := s.wg.peer(a); isPeer && p.kind == "admin" && !p.ending || a == s.wg.cfg.Hub {
+			unfiltered.ServeHTTP(w, r)
+			return
 		}
-		if !ok {
+		// through the tunnel but no admin: a device, a bootstrap slot or a revoked peer
+		if a.IsValid() || s.wg.cfg.ConsoleOnly {
 			s.log.Warn("console request refused by the WireGuard source check", "ip", a.String())
 			s.errorPage(w, r, session{}, http.StatusForbidden, "access from this network is not allowed")
 			return
 		}
-		next.ServeHTTP(w, r)
+		filtered.ServeHTTP(w, r)
 	})
 }
 
 // WGAdmin is limdm-server wg-admin: break glass console access when no
 // admin can reach the console. add prints a wg-quick configuration with a
-// key made here and shown once, list the live peers, revoke ends one.
+// key made here and shown once, list the live peers, revoke ends one
+// (never a device's: retire the device instead).
 func WGAdmin(ctx context.Context, databaseURL, op, arg string) (string, error) {
 	c, err := wgConfigFromEnv()
 	if err != nil {
@@ -888,55 +1352,89 @@ func WGAdmin(ctx context.Context, databaseURL, op, arg string) (string, error) {
 		if err != nil {
 			return "", errors.New("revoke needs the peer id (wg-admin list)")
 		}
-		var live bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM wg_peers WHERE id=$1 AND revoked_at IS NULL)`, id).Scan(&live); err != nil || !live {
-			return "", cmp.Or(err, fmt.Errorf("no live peer %d", id))
+		var kind string
+		if err := tx.QueryRow(ctx, `SELECT kind FROM wg_peers WHERE id=$1 AND revoked_at IS NULL`, id).Scan(&kind); err != nil {
+			return "", cmp.Or(ignoreNoRows(err), fmt.Errorf("no live peer %d", id))
+		}
+		if kind == "device" {
+			// the agent reaches the server only through it: a revoked device
+			// peer strands the device, retiring it lets it release itself
+			return "", fmt.Errorf("peer %d is a device's tunnel: retire or delete the device in the console instead", id)
 		}
 		if err := wgRevoke(ctx, tx, actor, "revoked on the command line", `id = $1`, id); err != nil {
 			return "", err
 		}
 		return fmt.Sprintf("peer %d revoked\n", id), tx.Commit(ctx)
 	}
-	var ok bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM console_users WHERE email=$1 AND NOT disabled)
-		OR EXISTS(SELECT 1 FROM local_admins WHERE $2 || name = $1 AND NOT disabled)`, arg, localPrefix).Scan(&ok); err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", errors.New("add needs an enabled console account: its email, or local:NAME for a local admin")
-	}
-	_, conf, err := c.adminPeer(ctx, tx, hubKey, actor, arg, "")
+	_, conf, err := c.adminPeer(ctx, tx, hubKey, actor, arg, "", os.Getenv("LIMDM_PUBLIC_URL"))
 	if err != nil {
 		return "", err
 	}
 	return conf, tx.Commit(ctx)
 }
 
+// ignoreNoRows is nil for pgx.ErrNoRows.
+func ignoreNoRows(err error) error {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
 // adminPeer adds console access for login in tx and returns its id and
-// wg-quick configuration; the private key exists only in that text.
-func (c WGConfig) adminPeer(ctx context.Context, tx pgx.Tx, hubKey wgtypes.Key, actor, login, note string) (int64, string, error) {
+// wg-quick configuration; the private key exists only in that text. The
+// account must be enabled in an enabled tenant; the peer records its
+// tenant and session generation and ends with either (wgReconcile).
+func (c WGConfig) adminPeer(ctx context.Context, tx pgx.Tx, hubKey wgtypes.Key, actor, login, note, consoleURL string) (int64, string, error) {
+	var tenant *int64
+	var gen int64
+	err := tx.QueryRow(ctx, `SELECT tenant_id, session_gen FROM (
+			SELECT tenant_id, session_gen FROM console_users WHERE email = $1 AND NOT disabled
+			UNION ALL SELECT tenant_id, session_gen FROM local_admins WHERE $2 || name = $1 AND NOT disabled) a
+		WHERE NOT EXISTS (SELECT 1 FROM tenants t WHERE t.id = a.tenant_id AND t.disabled) LIMIT 1`, login, localPrefix).Scan(&tenant, &gen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return 0, "", errors.New("console access needs an enabled console account in an enabled tenant: its email, or local:NAME for a local admin")
+	}
+	if err != nil {
+		return 0, "", err
+	}
 	k, err := wgtypes.GeneratePrivateKey()
 	if err != nil {
 		return 0, "", err
 	}
-	ids, addrs, err := c.addPeers(ctx, tx, actor, []wgNewPeer{{kind: "admin", key: k.PublicKey(), login: login, note: note}})
+	ids, addrs, err := c.addPeers(ctx, tx, actor, []wgNewPeer{{kind: "admin", key: k.PublicKey(), login: login, note: note, tenant: deref(tenant), gen: &gen}})
 	if err != nil {
 		return 0, "", err
+	}
+	host := "<console name>"
+	if u, err := url.Parse(consoleURL); err == nil && u.Hostname() != "" {
+		host = u.Hostname()
 	}
 	id, t := ids[0], c.tunnel(hubKey, addrs[0])
 	return id, fmt.Sprintf(`# LiMDM console access for %s (peer %d). The private key is shown only now and
 # stored nowhere: save this as /etc/wireguard/limdm.conf (mode 0600) and run
-# wg-quick up limdm, then open the console at the hub address %s.
+# wg-quick up limdm, or import it into the WireGuard app. Open the console by
+# its public name %s and let that name resolve to the hub address %s on this
+# machine (split horizon DNS, or the line "%s %s" in /etc/hosts): the hub
+# address itself fails the certificate and the sign in.
 [Interface]
 PrivateKey = %s
 Address = %s
+MTU = %d
 
 [Peer]
 PublicKey = %s
 Endpoint = %s
 AllowedIPs = %s
 PersistentKeepalive = %d
-`, login, id, t.ServerAddress, k, t.Address, t.ServerPublicKey, t.Endpoint, strings.Join(t.AllowedIPs, ", "), t.Keepalive), nil
+`, login, id, host, t.ServerAddress, t.ServerAddress, host, k, t.Address, c.MTU, t.ServerPublicKey, t.Endpoint, strings.Join(t.AllowedIPs, ", "), t.Keepalive), nil
+}
+
+func deref(p *int64) int64 {
+	if p == nil {
+		return 0
+	}
+	return *p
 }
 
 func wgList(ctx context.Context, db *pgxpool.Pool) (string, error) {

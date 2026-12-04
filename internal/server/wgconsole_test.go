@@ -49,11 +49,11 @@ func TestWGConsole(t *testing.T) {
 	}
 	seen := time.Date(2026, 12, 4, 10, 0, 0, 0, time.UTC)
 	handshakes := map[wgtypes.Key]time.Time{}
-	link, configure, device, exists, nft := wgLink, wgConfigure, wgDevice, wgLinkExists, nftRun
-	t.Cleanup(func() { wgLink, wgConfigure, wgDevice, wgLinkExists, nftRun = link, configure, device, exists, nft })
-	wgLinkExists = func(string) bool { return true }
+	link, configure, device, state, nft := wgLink, wgConfigure, wgDevice, wgLinkState, nftRun
+	t.Cleanup(func() { wgLink, wgConfigure, wgDevice, wgLinkState, nftRun = link, configure, device, state, nft })
+	wgLinkState = func(string, netip.Prefix, int) wgLinkStatus { return linkOK }
 	nftRun = func(string) error { return nil }
-	wgLink = func(string, netip.Prefix) error { return nil }
+	wgLink = func(string, netip.Prefix, int) error { return nil }
 	wgConfigure = func(string, wgtypes.Config) error { return nil }
 	wgDevice = func(string) (*wgtypes.Device, error) {
 		d := &wgtypes.Device{}
@@ -130,23 +130,25 @@ func TestWGConsole(t *testing.T) {
 	if code, st := call(tenantA, "GET", "/api/v1/wireguard", ""); code != 200 || st["peers"] != nil {
 		t.Fatalf("state for a tenant admin: %d %v", code, st)
 	}
-	if code, _ := call(help, "GET", "/api/v1/wireguard", ""); code != http.StatusForbidden {
-		t.Fatalf("state for helpdesk: %d", code)
+	// X9: every role reads the state, the fleet numbers stay with those who see the fleet
+	if code, st := call(help, "GET", "/api/v1/wireguard", ""); code != 200 || st["peers"] != nil || st["devices_without_tunnel"] != nil {
+		t.Fatalf("state for helpdesk: %d %v", code, st)
 	}
 
-	// console access is created for the caller only, by admins, never stored with its private key
+	// console access is created for the caller only, by every role (X9), never stored with its private key
 	rootID, rootKey := create(root, "laptop")
 	aID, _ := create(tenantA, "")
 	cID, _ := create(tenantC, "")
-	if code, _ := call(help, "POST", "/api/v1/wireguard/admin-peers", `{}`); code != http.StatusForbidden {
-		t.Fatalf("helpdesk creates console access: %d", code)
-	}
+	create(help, "")
 	var note, stored string
 	db.QueryRow(ctx, `SELECT note, public_key FROM wg_peers WHERE id=$1`, int64(rootID)).Scan(&note, &stored)
 	if note != "laptop" || stored != rootKey.String() {
 		t.Fatalf("stored peer: %q %q", note, stored)
 	}
 	handshakes[rootKey] = seen
+	if err := s.wgSync(ctx); err != nil { // handshakes come from the last sync (X32)
+		t.Fatal(err)
+	}
 
 	list := func(se session) (all bool, logins []string, items []any) {
 		t.Helper()
@@ -160,7 +162,7 @@ func TestWGConsole(t *testing.T) {
 		}
 		return out["all"] == true, logins, items
 	}
-	if all, logins, items := list(root); !all || len(logins) != 3 || items[0].(map[string]any)["last_handshake"] != seen.Format(time.RFC3339) ||
+	if all, logins, items := list(root); !all || len(logins) != 4 || items[0].(map[string]any)["last_handshake"] != seen.Format(time.RFC3339) ||
 		items[0].(map[string]any)["mine"] != true || items[1].(map[string]any)["mine"] != false {
 		t.Fatalf("global admin's list: %v %v", all, items)
 	}
@@ -205,6 +207,9 @@ func TestWGConsole(t *testing.T) {
 		t.Fatal(err)
 	}
 	handshakes[victim] = seen
+	if err := s.wgSync(ctx); err != nil {
+		t.Fatal(err)
+	}
 	code, d := call(tenantA, "GET", "/api/v1/devices/d1/detail", "")
 	tun, _ := d["tunnel"].(map[string]any)
 	if code != 200 || tun["address"] != "10.88.0.9" || tun["last_handshake"] != seen.Format(time.RFC3339) {
@@ -226,8 +231,7 @@ func TestWGConsole(t *testing.T) {
 	der, _ := x509.CreateCertificateRequest(rand.Reader, &x509.CertificateRequest{}, key)
 	csr := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE REQUEST", Bytes: der}))
 	b, _ := json.Marshal(api.EnrollRequest{Token: token, CSR: csr, Hostname: "thief", WGPublicKey: victim.String()})
-	r := httptest.NewRequest("POST", "/api/v1/enroll", bytes.NewReader(b))
-	r.RemoteAddr = strings.TrimSuffix(bundle.Slots[0].Address, "/32") + ":40000" // a bootstrap slot of the token
+	r := sock(httptest.NewRequest("POST", "/api/v1/enroll", bytes.NewReader(b)), strings.TrimSuffix(bundle.Slots[0].Address, "/32")) // a bootstrap slot of the token
 	w := httptest.NewRecorder()
 	s.AgentHandler().ServeHTTP(w, r)
 	var live bool
@@ -250,7 +254,7 @@ func TestWGConsole(t *testing.T) {
 	if code, _ := call(root, "POST", "/api/v1/wireguard/admin-peers", `{}`); code != http.StatusConflict {
 		t.Fatalf("create with the hub off: %d", code)
 	}
-	if code, d := call(tenantA, "GET", "/api/v1/devices/d1/detail", ""); code != 200 || d["tunnel"].(map[string]any)["last_handshake"] != nil {
+	if code, d := call(tenantA, "GET", "/api/v1/devices/d1/detail", ""); code != 200 || d["tunnel"] != nil { // X11: no tunnel without the hub
 		t.Fatalf("device tunnel with the hub off: %d %v", code, d["tunnel"])
 	}
 }

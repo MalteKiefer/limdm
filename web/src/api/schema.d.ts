@@ -1405,7 +1405,7 @@ export interface paths {
         };
         /**
          * State of the WireGuard hub
-         * @description Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, whether the console takes only admin peers (LIMDM_WG_CONSOLE_ONLY), and the live peers by kind (null for tenant accounts). Roles admin and auditor.
+         * @description Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, whether the console takes only admin peers (LIMDM_WG_CONSOLE_ONLY), the live peers by kind and the devices without a tunnel (both null unless the caller sees the whole fleet: global, no device scope, not helpdesk). Every role.
          */
         get: operations["wireguardState"];
         put?: never;
@@ -1425,13 +1425,13 @@ export interface paths {
         };
         /**
          * List console access peers
-         * @description The live WireGuard peers that reach the console: the caller's own, every one for a global admin with the admin scope (all is then true). last_handshake comes from the hub interface.
+         * @description The live WireGuard peers that reach the console: the caller's own, every one for a global admin with the admin scope (all is then true). last_handshake comes from the hub interface of the instance that answers, read at its last sync (once a minute); with several instances a handshake on another one is unknown here.
          */
         get: operations["wireguardAdminPeers"];
         put?: never;
         /**
          * Create console access for the caller
-         * @description Adds a WireGuard peer with its own /32 for the signed in console account (never for someone else, and not for API tokens) and answers with its wg-quick configuration. The server generates the key pair; the private key is in this answer only and is stored nowhere. The peer ends with the account (disabled, deleted, without role). Audited as wg.peer.add. Role admin; 409 while the hub is off.
+         * @description Adds a WireGuard peer with its own /32 for the signed in console account (never for someone else, and not for API tokens) and answers with its wg-quick configuration. The server generates the key pair; the private key is in this answer only and is stored nowhere. The peer ends with the account (disabled, deleted, without role, moved to another tenant) and with its sessions (sign out everywhere, credential change, account edit). Audited as wg.peer.add under the account's tenant. Every role; at most 5 per account (409), 10 within 5 minutes (429); 409 while the hub is off, 503 when the pool is full.
          */
         post: operations["createWireguardAdminPeer"];
         delete?: never;
@@ -8534,7 +8534,7 @@ export interface operations {
                     "application/json": {
                         id: string;
                         token: string;
-                        /** @description Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added one bootstrap peer (slot) per use that reaches only the enrollment routes of the agent API; a slot ends two minutes after an enrollment through it, all end with the token (revoked, expired or used up). A tenant holds at most 1000 open slots (409 beyond). The bootstrap private keys are in this answer only; the server keeps just the public keys. Audited as wg.peer.add. */
+                        /** @description Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added one bootstrap peer (slot) per use that reaches only the enrollment routes of the agent API; a slot ends two minutes after an enrollment through it, all end with the token (revoked, expired or used up). A tenant holds at most 1000 slots, revoked ones counting 10 minutes (409 beyond), and its share of the pool when LIMDM_WG_TENANT_QUOTA is set (409); a full pool answers 503, more than 30 tokens within 5 minutes per account 429. The bootstrap private keys are in this answer only; the server keeps just the public keys. Audited as wg.peer.add. */
                         bundle?: {
                             /** @description Agent URL inside the tunnel, e.g. https://10.88.0.1:8444. */
                             server: string;
@@ -8555,7 +8555,7 @@ export interface operations {
                                 /** @description Persistent keepalive in seconds. */
                                 keepalive: number;
                             };
-                            /** @description One bootstrap peer per use of the token: an installer picks a random slot and tries the next when the server answers 403 or 409 (used or busy). */
+                            /** @description One bootstrap peer per use of the token: an installer picks a random slot and tries the next when the server refuses the slot (403 with the header X-Limdm-Slot: refused: used, ending, revoked or bound to another token) or on a network error. The same WireGuard key, certificate key and token within 10 minutes get the same enrollment answer again without a second use. */
                             slots: {
                                 /** @description CIDR /32 of the slot, e.g. 10.88.0.5/32. */
                                 address: string;
@@ -8628,12 +8628,14 @@ export interface operations {
                         required: boolean;
                         /** @description LIMDM_WG_CONSOLE_ONLY: the console takes only admin peers and the host itself; off, it stays public. */
                         console_only: boolean;
-                        /** @description Live peers by kind; null for tenant accounts. */
+                        /** @description Live peers by kind; null unless the caller sees the whole fleet. */
                         peers: {
                             device?: number;
                             bootstrap?: number;
                             admin?: number;
                         } | null;
+                        /** @description Devices not retired without a live tunnel: they cannot reach the server while the hub runs and enroll again with a bundle. Null as peers. */
+                        devices_without_tunnel: number | null;
                     };
                 };
             };
@@ -8711,6 +8713,8 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
         };
     };
     revokeWireguardAdminPeer: {

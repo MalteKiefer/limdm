@@ -13,47 +13,94 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
-// wgFake records what the hub does to the host instead of doing it.
+// wgFake records what the hub does to the host instead of doing it, and
+// keeps the interface's peers like the kernel (wgDevice reads them back).
 type wgFake struct {
 	ops       []string // "nft", "link", "configure", in order
 	nft       []string
 	confs     []wgtypes.Config
 	linkUp    bool
+	link      wgLinkStatus // what wgLinkState reports while linkUp
 	failNft   bool
 	failConf  bool
 	linkCalls int
+	kernel    map[wgtypes.Key]netip.Addr
+	shakes    map[wgtypes.Key]time.Time
+	priv      wgtypes.Key
+	port      int
 }
 
 func fakeWG(t *testing.T) *wgFake {
 	t.Helper()
-	f := &wgFake{linkUp: true}
-	link, configure, exists, nft := wgLink, wgConfigure, wgLinkExists, nftRun
-	t.Cleanup(func() { wgLink, wgConfigure, wgLinkExists, nftRun = link, configure, exists, nft })
-	wgLink = func(string, netip.Prefix) error {
+	f := &wgFake{linkUp: true, link: linkOK, kernel: map[wgtypes.Key]netip.Addr{}, shakes: map[wgtypes.Key]time.Time{}}
+	link, configure, state, nft, device, del := wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel
+	t.Cleanup(func() {
+		wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel = link, configure, state, nft, device, del
+	})
+	wgLink = func(string, netip.Prefix, int) error {
 		f.ops = append(f.ops, "link")
 		f.linkCalls++
-		f.linkUp = true
+		if !f.linkUp {
+			f.kernel = map[wgtypes.Key]netip.Addr{} // a new link has no peers
+		}
+		f.linkUp, f.link = true, linkOK
 		return nil
 	}
-	wgLinkExists = func(string) bool { return f.linkUp }
+	wgLinkState = func(string, netip.Prefix, int) wgLinkStatus {
+		if !f.linkUp {
+			return linkMissing
+		}
+		return f.link
+	}
+	wgLinkDel = func(string) error {
+		f.ops, f.linkUp = append(f.ops, "del"), false
+		return nil
+	}
 	wgConfigure = func(_ string, c wgtypes.Config) error {
 		if f.failConf {
 			return errors.New("netlink down")
 		}
 		f.ops, f.confs = append(f.ops, "configure"), append(f.confs, c)
+		if c.PrivateKey != nil {
+			f.priv = *c.PrivateKey
+		}
+		if c.ListenPort != nil {
+			f.port = *c.ListenPort
+		}
+		if c.ReplacePeers {
+			f.kernel = map[wgtypes.Key]netip.Addr{}
+		}
+		for _, p := range c.Peers {
+			delete(f.kernel, p.PublicKey)
+			delete(f.shakes, p.PublicKey)
+			if !p.Remove {
+				a, _ := netip.AddrFromSlice(p.AllowedIPs[0].IP)
+				f.kernel[p.PublicKey] = a.Unmap()
+			}
+		}
 		return nil
+	}
+	wgDevice = func(string) (*wgtypes.Device, error) {
+		d := &wgtypes.Device{PrivateKey: f.priv, ListenPort: f.port}
+		for k, a := range f.kernel {
+			d.Peers = append(d.Peers, wgtypes.Peer{PublicKey: k, LastHandshakeTime: f.shakes[k],
+				AllowedIPs: []net.IPNet{{IP: a.AsSlice(), Mask: net.CIDRMask(32, 32)}}})
+		}
+		return d, nil
 	}
 	nftRun = func(s string) error {
 		if f.failNft {
@@ -69,7 +116,7 @@ func fakeWG(t *testing.T) *wgFake {
 // peers the console ports, nothing else of the host, nothing forwarded; it
 // lives in its own table and replaces itself atomically.
 func TestWGRules(t *testing.T) {
-	h := &wgHub{cfg: WGConfig{Iface: "limdm0", Hub: netip.MustParseAddr("10.88.0.1")}, agentPort: 8444, consolePorts: []int{443, 8443}}
+	h := &wgHub{cfg: WGConfig{Iface: "limdm0", Hub: netip.MustParseAddr("10.88.0.1"), Pool: netip.MustParsePrefix("10.88.0.0/16")}, agentPort: 8444, consolePorts: []int{443, 8443}}
 	r := h.rules(nil)
 	for _, want := range []string{
 		"table inet limdm_wg {}\ndelete table inet limdm_wg\ntable inet limdm_wg {",
@@ -177,6 +224,10 @@ func TestWGFix(t *testing.T) {
 		t.Fatal(err)
 	}
 	sync()
+	// revoked slots count against the limit while quarantined (X5)
+	if _, err := db.Exec(ctx, `UPDATE wg_peers SET revoked_at = now() - interval '11 minutes' WHERE revoked_at IS NOT NULL`); err != nil {
+		t.Fatal(err)
+	}
 	token, bundle, err := s.createEnrollToken(ctx, admin, "wg", 0, 2, 1)
 	if err != nil {
 		t.Fatal(err)
@@ -188,8 +239,7 @@ func TestWGFix(t *testing.T) {
 	call := func(remote, method, path string, body any, leaf *x509.Certificate) *httptest.ResponseRecorder {
 		t.Helper()
 		b, _ := json.Marshal(body)
-		r := httptest.NewRequest(method, path, bytes.NewReader(b))
-		r.RemoteAddr = remote + ":40000"
+		r := sock(httptest.NewRequest(method, path, bytes.NewReader(b)), remote)
 		if leaf != nil {
 			r.TLS = &tls.ConnectionState{PeerCertificates: []*x509.Certificate{leaf}}
 		}
@@ -276,7 +326,11 @@ func TestWGFix(t *testing.T) {
 		t.Helper()
 		tx, _ := db.Begin(ctx)
 		defer tx.Rollback(ctx)
-		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, login, []wgNewPeer{{kind: "admin", key: devKey.PublicKey(), login: login}})
+		// the peer records the account's tenant and session generation (X9)
+		var tenant *int64
+		var gen int64
+		tx.QueryRow(ctx, `SELECT tenant_id, session_gen FROM console_users WHERE email=$1`, login).Scan(&tenant, &gen)
+		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, login, []wgNewPeer{{kind: "admin", key: devKey.PublicKey(), login: login, tenant: deref(tenant), gen: &gen}})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -333,7 +387,7 @@ func TestWGFix(t *testing.T) {
 	s.wg.stopped, f.failConf = false, false
 	s.stopWG()
 	if len(f.ops) != 2 || f.ops[0] != "configure" || !f.confs[len(f.confs)-1].ReplacePeers || len(f.confs[len(f.confs)-1].Peers) != 0 ||
-		f.ops[1] != "nft" || f.nft[len(f.nft)-1] != "delete table inet limdm_wg\n" {
+		f.ops[1] != "nft" || f.nft[len(f.nft)-1] != wgDropTable {
 		t.Fatalf("shutdown: %v", f.ops)
 	}
 	if err := s.wgSync(ctx); err != nil || len(f.ops) != 2 {
@@ -352,7 +406,8 @@ func TestWGConsoleOnly(t *testing.T) {
 	if err := s.startWG(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	console := s.wgConsoleFilter(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	ok := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
+	console := s.wgConsoleFilter(ok, ok)
 	for _, c := range []struct {
 		remote, path string
 		want         int
@@ -365,10 +420,9 @@ func TestWGConsoleOnly(t *testing.T) {
 		{"192.0.2.1", "/install.sh", http.StatusOK},
 		{"192.0.2.1", "/scim/v2/Users", http.StatusOK},
 		{"192.0.2.1", "/network/crl.pem", http.StatusOK},
-		{"192.0.2.1", "/metrics", http.StatusOK},
+		{"192.0.2.1", "/metrics", http.StatusForbidden}, // open only without the opt in (X9)
 	} {
-		r := httptest.NewRequest("GET", c.path, nil)
-		r.RemoteAddr = c.remote + ":40000"
+		r := sock(httptest.NewRequest("GET", c.path, nil), c.remote)
 		w := httptest.NewRecorder()
 		console.ServeHTTP(w, r)
 		if w.Code != c.want {

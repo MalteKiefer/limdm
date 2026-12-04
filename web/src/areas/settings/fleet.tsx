@@ -3,7 +3,7 @@
 // updates (releases, spread in the fleet, outdated devices), console
 // access through the WireGuard hub (own peers, configs shown once).
 import { Cable, Download, FolderTree, Plus, RefreshCw, Search, ShieldOff, Wifi } from 'lucide-react'
-import { useDeferredValue, useState } from 'react'
+import { useDeferredValue, useState, type ReactNode } from 'react'
 import { z } from '../../lib/zod'
 import { api, unwrap, type Schemas } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
@@ -425,12 +425,11 @@ export function Agents() {
 
 // ---- console access (WireGuard) ----
 
-/** A file name for a login: local:bob and mail addresses become limdm-local-bob.conf, limdm-jane@firma.de.conf. */
-export const confName = (login: string) => `limdm-${login.replace(/[^A-Za-z0-9@._-]+/g, '-')}.conf`
+/** The file name of a console access config: wg-quick names the interface after the file, which allows at most 15 letters, digits, _ = + . and - (never the login). */
+export const confName = () => 'limdm.conf'
 
 export function ConsoleAccess() {
   const t = useT()
-  const admin = useCan('admin')
   const me = useMe()
   const hub = useWireGuard()
   const peers = useWGPeers()
@@ -478,12 +477,15 @@ export function ConsoleAccess() {
                   [t('settings.wg.consoleOnly'), yesNo(h.console_only)],
                   [t('settings.wg.publicKey'), <code className="font-mono text-meta break-all">{h.hub_public_key}</code>],
                   ...(h.peers ? [[t('settings.wg.peers'), t('settings.wg.peerCounts', { devices: fmt(h.peers.device ?? 0), bootstrap: fmt(h.peers.bootstrap ?? 0), admins: fmt(h.peers.admin ?? 0) })] as [string, string]] : []),
+                  ...(h.devices_without_tunnel != null
+                    ? [[t('settings.wg.untunneled'), h.devices_without_tunnel > 0 ? <Badge tone="bad">{t('settings.wg.untunneledHelp', { count: fmt(h.devices_without_tunnel) })}</Badge> : fmt(0)] as [string, ReactNode]]
+                    : []),
                 ]
               : [[t('settings.wg.state'), <Badge tone="off">{t('settings.wg.disabled')}</Badge>]]
           }
         />
       </FormSection>
-      {h.enabled && admin && (
+      {h.enabled && (
         <FormSection title={t('settings.wg.create')} description={t('settings.wg.createHelp', { login: me.login })}>
           <form
             className="flex flex-wrap items-end gap-2"
@@ -524,7 +526,7 @@ export function ConsoleAccess() {
         busy={del.isPending}
         onConfirm={() => revoke && void del.mutateAsync(revoke.id).then(() => setRevoke(null))}
       />
-      {conf && <OnceSecret title={t('settings.wg.config')} note={t('settings.wg.configNote')} value={conf.config} file={confName(conf.login)} onClose={() => setConf(undefined)} />}
+      {conf && <OnceSecret title={t('settings.wg.config')} note={t('settings.wg.configNote')} value={conf.config} file={confName()} onClose={() => setConf(undefined)} />}
     </>
   )
 }

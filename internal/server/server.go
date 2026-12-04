@@ -168,6 +168,18 @@ func ConfigFromEnv() (Config, error) {
 	if c.WG, err = wgConfigFromEnv(); err != nil {
 		return c, err
 	}
+	if c.WG.on() {
+		if c.AgentListen, err = wgListenCheck(c.WG, c.AgentListen, os.Getenv("LIMDM_AGENT_LISTEN") != ""); err != nil {
+			return c, err
+		}
+		// a proxy whose X-Forwarded-For or PROXY header could name a pool
+		// address: the WireGuard checks read the socket, this is refused anyway
+		for _, p := range slices.Concat(c.TrustedProxies, c.AgentProxyFrom) {
+			if p.Overlaps(c.WG.Pool) {
+				return c, fmt.Errorf("LIMDM_TRUSTED_PROXIES or LIMDM_AGENT_PROXY_PROTOCOL (%s) overlaps LIMDM_WG_POOL (%s): proxies are never inside the WireGuard pool", p, c.WG.Pool)
+			}
+		}
+	}
 	if c.DBMaxConns, err = envInt("LIMDM_DB_MAX_CONNS", 32, 4, 1000); err != nil {
 		return c, err
 	}
@@ -384,10 +396,16 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.loadSettings(ctx); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
+	wasOn, err := s.checkWGState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
 	if cfg.WG.on() {
 		if err := s.startWG(ctx); err != nil {
 			return nil, fmt.Errorf("WireGuard hub: %w", err)
 		}
+	} else {
+		s.wgOff(wasOn)
 	}
 	if err := s.startCluster(); err != nil {
 		return nil, err
@@ -576,7 +594,7 @@ func (s *Server) AdminHandler() http.Handler {
 	s.webRoutes(mux)
 	s.apiRoutes(mux)
 	s.webappRoutes(mux) // console app under /app/ (webapp.go)
-	return s.countRequests("console", securityHeaders(s.wgConsoleFilter(s.consoleFilter(mux))))
+	return s.countRequests("console", securityHeaders(s.wgConsoleFilter(s.consoleFilter(mux), mux)))
 }
 
 // AgentHandler serves the agent API. Everything except fetching the CA,
@@ -842,7 +860,7 @@ func (s *Server) enrollGate(w http.ResponseWriter, r *http.Request, token, what 
 		// only on 403 or 409 (a used or busy slot), a bad token fails them all
 		status := http.StatusForbidden
 		if s.wg != nil {
-			if p, ok := s.wg.peer(wgSource(r)); ok && p.kind == "bootstrap" {
+			if p, ok := s.wg.peer(s.wg.from(r)); ok && p.kind == "bootstrap" {
 				status = http.StatusUnauthorized
 			}
 		}
@@ -873,6 +891,10 @@ func (s *Server) enrollCheck(w http.ResponseWriter, r *http.Request) {
 		reject()
 		return
 	}
+	if s.wgSlotMismatch(r, th) {
+		slotRefused(w)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -892,6 +914,14 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if again, err := s.wgEnrolledAgain(ctx, req, wgKey, th); err != nil {
+		s.failAPI(w, err)
+		return
+	} else if again != nil {
+		s.log.Info("enrollment answered again (same WireGuard and certificate key)", "device", again.DeviceID)
+		writeJSON(w, *again)
+		return
+	}
 	// a TPM bound key: evidence checked, then two rounds (tpmattest.go)
 	var tpmBound bool
 	if ev := req.TPM; ev != nil {
@@ -912,6 +942,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 			}
 			if !ok {
 				reject()
+				return
+			}
+			if s.wgSlotMismatch(r, th) {
+				slotRefused(w)
 				return
 			}
 			ch, err := s.tpmChallenge(th, req.CSR, ev, akName, time.Now())
@@ -950,6 +984,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
+	if s.wgSlotMismatch(r, th) { // the use above rolls back
+		slotRefused(w)
+		return
+	}
 	if (requireTPM || s.settings().Enroll.RequireTPM) && !tpmBound {
 		s.log.Warn("enroll rejected: no TPM bound key", "remote", clientIP(r))
 		problem(w, http.StatusForbidden, "this enrollment needs a TPM bound key")
@@ -979,14 +1017,22 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	var tunnel *api.WGTunnel
 	if s.wg != nil {
-		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, "device:"+id, []wgNewPeer{{kind: "device", key: wgKey, device: id}})
-		if errors.Is(err, errWGKeyInUse) {
-			problem(w, http.StatusConflict, err.Error())
-			return
-		} else if err == nil {
+		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, "device:"+id, []wgNewPeer{{kind: "device", key: wgKey, device: id, tokenHash: th, tenant: tenantID, cert: cert}})
+		if err == nil {
 			err = s.wgSlotUsed(ctx, tx, r, th)
 		}
-		if err != nil {
+		var ue *userError
+		switch {
+		case errors.Is(err, errWGKeyInUse):
+			problem(w, http.StatusConflict, err.Error())
+			return
+		case errors.Is(err, errSlotUsed):
+			slotRefused(w)
+			return
+		case errors.As(err, &ue): // the pool or the tenant's share is full
+			problem(w, ue.Status, ue.Msg)
+			return
+		case err != nil:
 			s.failAPI(w, err)
 			return
 		}
