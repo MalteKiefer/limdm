@@ -47,10 +47,11 @@ type wgFake struct {
 func fakeWG(t *testing.T) *wgFake {
 	t.Helper()
 	f := &wgFake{linkUp: true, link: linkOK, kernel: map[wgtypes.Key]netip.Addr{}, shakes: map[wgtypes.Key]time.Time{}}
-	link, configure, state, nft, device, del := wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel
+	link, configure, state, nft, device, del, nets := wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel, wgHostNets
 	t.Cleanup(func() {
-		wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel = link, configure, state, nft, device, del
+		wgLink, wgConfigure, wgLinkState, nftRun, wgDevice, wgLinkDel, wgHostNets = link, configure, state, nft, device, del, nets
 	})
+	wgHostNets = func() (map[string][]netip.Prefix, error) { return nil, nil } // not the test machine's networks
 	wgLink = func(string, netip.Prefix, int) error {
 		f.ops = append(f.ops, "link")
 		f.linkCalls++
@@ -278,8 +279,9 @@ func TestWGFix(t *testing.T) {
 	f.failConf = false
 	sync()
 
-	// the used slot answers 403 (try the next), the device gets its tunnel in every poll
-	if w := call(slot, "POST", "/api/v1/enroll/check", api.EnrollRequest{Token: token}, nil); w.Code != http.StatusForbidden {
+	// the used slot answers only its own enrollment again (Y3): another one
+	// gets 403 (try the next), the device gets its tunnel in every poll
+	if w := call(slot, "POST", "/api/v1/enroll", api.EnrollRequest{Token: token, CSR: csr(), WGPublicKey: newWGKey().String()}, nil); w.Code != http.StatusForbidden {
 		t.Fatalf("used slot: %d", w.Code)
 	}
 	var poll api.PollResponse
@@ -395,8 +397,8 @@ func TestWGFix(t *testing.T) {
 	}
 }
 
-// TestWGConsoleOnly: the opt in limits the console to admin peers and the
-// host (an SSH forward to the hub address), never a loopback reverse proxy,
+// TestWGConsoleOnly: the opt in limits the console to admin
+// peers (the host and a proxy on it no longer, Y1), never a loopback reverse proxy,
 // and keeps the machine routes open.
 func TestWGConsoleOnly(t *testing.T) {
 	s, _ := wgTestServer(t, map[string]string{"LIMDM_WG_CONSOLE_ONLY": "true"})
@@ -414,7 +416,7 @@ func TestWGConsoleOnly(t *testing.T) {
 	}{
 		{"192.0.2.1", "/app/", http.StatusForbidden},
 		{"127.0.0.1", "/app/", http.StatusForbidden}, // a local reverse proxy
-		{"10.88.0.1", "/app/", http.StatusOK},        // break glass
+		{"10.88.0.1", "/app/", http.StatusForbidden}, // the host or a proxy on it is no admin peer (Y1)
 		{"192.0.2.1", "/healthz", http.StatusOK},
 		{"192.0.2.1", "/readyz", http.StatusOK},
 		{"192.0.2.1", "/install.sh", http.StatusOK},

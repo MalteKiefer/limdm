@@ -8555,7 +8555,7 @@ export interface operations {
                                 /** @description Persistent keepalive in seconds. */
                                 keepalive: number;
                             };
-                            /** @description One bootstrap peer per use of the token: an installer picks a random slot and tries the next when the server refuses the slot (403 with the header X-Limdm-Slot: refused: used, ending, revoked or bound to another token) or on a network error. The same WireGuard key, certificate key and token within 10 minutes get the same enrollment answer again without a second use. */
+                            /** @description One bootstrap peer per use of the token: an installer picks a random slot and tries the next when the server refuses the slot (403 with the header X-Limdm-Slot: refused: used, unknown, revoked or bound to another token) or after a second network error on it. The same WireGuard key, certificate key and token within 10 minutes get the same enrollment answer again without a second use, also through the slot that made the enrollment: a used slot still reaches /ca, /enroll/check and /enroll for 10 minutes, and /enroll answers there only that repeat. */
                             slots: {
                                 /** @description CIDR /32 of the slot, e.g. 10.88.0.5/32. */
                                 address: string;
@@ -8634,7 +8634,7 @@ export interface operations {
                             bootstrap?: number;
                             admin?: number;
                         } | null;
-                        /** @description Devices not retired without a live tunnel: they cannot reach the server while the hub runs and enroll again with a bundle. Null as peers. */
+                        /** @description Devices not retired without a live tunnel, not counting records replaced by a newer enrollment of the same machine ID (retire those): they cannot reach the server while the hub runs and enroll again with a bundle. Null as peers. */
                         devices_without_tunnel: number | null;
                     };
                 };

@@ -179,6 +179,9 @@ func ConfigFromEnv() (Config, error) {
 				return c, fmt.Errorf("LIMDM_TRUSTED_PROXIES or LIMDM_AGENT_PROXY_PROTOCOL (%s) overlaps LIMDM_WG_POOL (%s): proxies are never inside the WireGuard pool", p, c.WG.Pool)
 			}
 		}
+		if err := wgConsoleCheck(c.WG, c.Listen, c.TrustedProxies); err != nil {
+			return c, err
+		}
 	}
 	if c.DBMaxConns, err = envInt("LIMDM_DB_MAX_CONNS", 32, 4, 1000); err != nil {
 		return c, err
@@ -309,6 +312,7 @@ type Server struct {
 	rolloutC              atomic.Pointer[rolloutCache] // agentupdates.go
 	auditFull             singleflight.Group           // full audit chain verification (web.go)
 	wg                    *wgHub                       // nil: no WireGuard hub (wghub.go)
+	wgStray               atomic.Bool                  // without the hub while the installation runs it: no agent API (wgStrayCheck)
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {
@@ -396,16 +400,23 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.loadSettings(ctx); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
-	wasOn, err := s.checkWGState(ctx)
+	old, err := s.checkWGState(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("WireGuard hub: %w", err)
 	}
 	if cfg.WG.on() {
-		if err := s.startWG(ctx); err != nil {
-			return nil, fmt.Errorf("WireGuard hub: %w", err)
-		}
+		err = s.startWG(ctx) // a failed start takes down what it set up
 	} else {
-		s.wgOff(wasOn)
+		err = s.wgOff(old)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
+	if err := s.recordWGState(ctx); err != nil { // only after the start succeeded
+		if s.wg != nil {
+			s.stopWG()
+		}
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
 	}
 	if err := s.startCluster(); err != nil {
 		return nil, err
@@ -883,6 +894,16 @@ func (s *Server) enrollCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.wgSlotEnding(r) {
+		// a used slot with its own token: enroll answers the enrollment
+		// made through it again (same keys), the token may be spent by it
+		if s.wgSlotMismatch(r, th) {
+			slotRefused(w)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
 		s.failAPI(w, err)
 		return
@@ -920,6 +941,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	} else if again != nil {
 		s.log.Info("enrollment answered again (same WireGuard and certificate key)", "device", again.DeviceID)
 		writeJSON(w, *again)
+		return
+	}
+	if s.wgSlotEnding(r) { // a used slot serves only the enrollment it made
+		slotRefused(w)
 		return
 	}
 	// a TPM bound key: evidence checked, then two rounds (tpmattest.go)
@@ -1017,7 +1042,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	var tunnel *api.WGTunnel
 	if s.wg != nil {
-		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, "device:"+id, []wgNewPeer{{kind: "device", key: wgKey, device: id, tokenHash: th, tenant: tenantID, cert: cert}})
+		// a slot here is one of this token (wgSlotMismatch above)
+		p, viaSlot := s.wg.peer(s.wg.from(r))
+		viaSlot = viaSlot && p.kind == "bootstrap"
+		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, "device:"+id, []wgNewPeer{{kind: "device", key: wgKey, device: id, tokenHash: th, tenant: tenantID, cert: cert, viaSlot: viaSlot}})
 		if err == nil {
 			err = s.wgSlotUsed(ctx, tx, r, th)
 		}

@@ -258,12 +258,11 @@ func TestWGFix3Kernel(t *testing.T) {
 	}
 	// a start with the hub off clears what a crashed hub left
 	f.linkUp, f.ops = true, nil
-	s.wgOff(true)
-	if len(f.ops) != 2 || f.ops[0] != "del" || f.nft[len(f.nft)-1] != wgDropTable {
-		t.Fatalf("hub off: %v", f.ops)
+	if err := s.wgOff(wgState{On: true, Iface: "limdmhub0"}); err != nil || len(f.ops) != 2 || f.ops[0] != "del" || f.nft[len(f.nft)-1] != wgDropTable {
+		t.Fatalf("hub off: %v %v", f.ops, err)
 	}
 	f.ops = nil
-	s.wgOff(false)
+	_ = s.wgOff(wgState{})
 	if len(f.ops) != 0 {
 		t.Fatalf("a server that never ran the hub touched the host: %v", f.ops)
 	}
@@ -277,17 +276,17 @@ func TestWGFix3State(t *testing.T) {
 	ctx := context.Background()
 	s, _ := wgTestServer(t, nil)
 	db := s.db
-	if was, err := s.checkWGState(ctx); err != nil || was {
+	if was, err := s.checkWGState(ctx); err != nil || was.On || s.recordWGState(ctx) != nil {
 		t.Fatalf("first start: %v %v", was, err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO wg_peers(kind, public_key, address, device_id) VALUES ('device', $1, '10.88.0.9/32', 'd1')`, newWGKey().String()); err != nil {
 		t.Fatal(err)
 	}
-	if was, err := s.checkWGState(ctx); err != nil || !was {
+	if was, err := s.checkWGState(ctx); err != nil || !was.On {
 		t.Fatalf("same settings: %v %v", was, err)
 	}
 	// another instance runs: settings must match
-	if _, err := db.Exec(ctx, `INSERT INTO server_instances(id, hostname, version) VALUES ('other-1', 'other-host', 'x')`); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO server_instances(id, hostname, version, wg_on) VALUES ('other-1', 'other-host', 'x', true)`); err != nil {
 		t.Fatal(err)
 	}
 	s.cfg.WG.ConsoleOnly = true
@@ -308,7 +307,7 @@ func TestWGFix3State(t *testing.T) {
 		t.Fatal("pool moved with device tunnels")
 	}
 	s.cfg.WG.Force = true
-	if _, err := s.checkWGState(ctx); err != nil {
+	if _, err := s.checkWGState(ctx); err != nil || s.recordWGState(ctx) != nil {
 		t.Fatal(err)
 	}
 	var live int
@@ -608,7 +607,7 @@ func TestWGFix3Peers(t *testing.T) {
 	}
 }
 
-// TestWGFix3Console: with LIMDM_WG_CONSOLE_ONLY and a console allowlist,
+// admin peers skip the allowlist (X6; the host no longer, Y1), a public client passes
 // admin peers and the host skip the allowlist (X6), a public client passes
 // through it.
 func TestWGFix3Console(t *testing.T) {
@@ -630,7 +629,7 @@ func TestWGFix3Console(t *testing.T) {
 	s.rt.Store(&runtimeState{set: Settings{}, allow: []netip.Prefix{netip.MustParsePrefix("198.51.100.0/24")}})
 	final := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	h := s.wgConsoleFilter(s.consoleFilter(final), final)
-	for remote, want := range map[string]int{peer: 200, "10.88.0.1": 200, "198.51.100.7": 403, "127.0.0.1": 403} {
+	for remote, want := range map[string]int{peer: 200, "10.88.0.1": 403, "198.51.100.7": 403, "127.0.0.1": 403} {
 		w := httptest.NewRecorder()
 		h.ServeHTTP(w, sock(httptest.NewRequest("GET", "/app/", nil), remote))
 		if w.Code != want {
@@ -674,10 +673,6 @@ func TestWGFix3InstallScript(t *testing.T) {
 	script := w.Body.String()
 	if !strings.Contains(script, "WG_SERVER='https://10.88.0.1:8444'") || !strings.Contains(script, "WG_MIN='"+wgMinAgent+"'") {
 		t.Fatal("script lacks the tunnel server or the minimum agent version")
-	}
-	if !strings.Contains(script, `[ -z "${LIMDM_BUNDLE:-}" ] || {
-        echo "this device is enrolled already`) {
-		t.Fatal("an enrolled device must refuse a bundle")
 	}
 	// the variables and functions, without the installation itself
 	fn := func(name string) string {

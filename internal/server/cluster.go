@@ -38,6 +38,7 @@ const (
 	lockBlueprintTree = 7372 // blueprint inheritance changes (checkInheritance)
 	lockLogArchive    = 7373 // one log archive run at a time across instances
 	lockWGPool        = 7374 // WireGuard address allocation (wghub.go)
+	lockWGReconcile   = 7375 // one instance revokes ended WireGuard peers at a time (wgReconcile)
 )
 
 const (
@@ -94,12 +95,14 @@ func (s *Server) startCluster() error {
 }
 
 func (s *Server) heartbeat(ctx context.Context, host string) error {
-	if _, err := s.db.Exec(ctx, `INSERT INTO server_instances(id, hostname, version) VALUES ($1, $2, $3)
-		ON CONFLICT (id) DO UPDATE SET seen_at = now()`, s.ha.id, host, Version); err != nil {
+	if _, err := s.db.Exec(ctx, `INSERT INTO server_instances(id, hostname, version, wg_on) VALUES ($1, $2, $3, $4)
+		ON CONFLICT (id) DO UPDATE SET seen_at = now()`, s.ha.id, host, Version, s.wg != nil); err != nil {
 		return err
 	}
-	_, err := s.db.Exec(ctx, `DELETE FROM server_instances WHERE seen_at < now() - interval '1 day'`)
-	return err
+	if _, err := s.db.Exec(ctx, `DELETE FROM server_instances WHERE seen_at < now() - interval '1 day'`); err != nil {
+		return err
+	}
+	return s.wgStrayCheck(ctx)
 }
 
 // listen keeps one connection listening for notifications, reconnecting

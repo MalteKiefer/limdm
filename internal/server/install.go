@@ -45,6 +45,8 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 # /etc/limdm/enroll.conf is used (mass deployment). With LIMDM_BUNDLE the
 # device enrolls through the bundle's WireGuard bootstrap tunnel; the agent
 # port of such a server is not reachable before, so there is no token check.
+# An enrolled device updates the agent and hands the bundle to
+# limdm-agent enroll --bundle, which decides whether it enrolls again.
 # The bundle must be root's and not writable by others (it holds the token
 # and the tunnel keys), and must name this server's CA and tunnel address.
 set -eu
@@ -229,7 +231,23 @@ check_conf() {
     check_token "$srv" "$fpr" "$tok"
 }
 
-allow=false used_bundle=
+# the release first: a refused version leaves nothing behind (no
+# enroll.conf, no bundle copy)
+if [ -n "$VERSION" ]; then
+    tag="v$VERSION" # no GitHub API call: it allows 60 requests an hour per address
+else
+    tag=$(fetch "https://api.github.com/repos/$REPO/releases/latest" - | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
+fi
+case "$tag" in v[0-9]*) ;; *) echo "no release found in $REPO" >&2; exit 1 ;; esac
+ver=${tag#v}
+# with the hub an agent without the tunnel could never reach this server
+if [ -n "$WG" ] && older "$ver" "$WG_MIN"; then
+    echo "limdm-agent $ver has no WireGuard tunnel, which this server needs ($WG_MIN or newer): approve a newer agent release in the console, nothing installed" >&2; exit 1
+fi
+bundle_copy=
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"; [ -z "$bundle_copy" ] || rm -f "$bundle_copy"' EXIT
+
+allow=false used_bundle= reenroll=
 [ "${LIMDM_ALLOW_SCRIPTS:-}" = true ] && allow=true
 shell=false
 [ "${LIMDM_ALLOW_REMOTE_SHELL:-}" = true ] && shell=true
@@ -237,10 +255,14 @@ shell=false
 # online. An enrolled device only updates the agent and needs no token.
 if [ -f /etc/limdm/device.pem ]; then
     # enrolled: the package updates the agent; a token is not needed and not
-    # kept on disk. A bundle is never ignored silently: the device enrolls
-    # again only after its release in the console
-    [ -z "${LIMDM_BUNDLE:-}" ] || {
-        echo "this device is enrolled already, nothing installed: release it in the console (allow the uninstall for this device) while the agent port is still reachable without the tunnel, let it check in, then run again with the bundle" >&2; exit 1; }
+    # kept on disk. A bundle goes to limdm-agent enroll --bundle after the
+    # update, which decides: without a release in the console it takes only
+    # a bundle of the CA the device is enrolled with, on a device without a
+    # tunnel (the rollout of the hub)
+    if [ -n "${LIMDM_BUNDLE:-}" ]; then
+        check_bundle "$LIMDM_BUNDLE"
+        used_bundle=$LIMDM_BUNDLE reenroll=1
+    fi
 elif [ -n "${LIMDM_TOKEN:-}" ] && [ -z "${LIMDM_BUNDLE:-}" ]; then
     [ -z "$WG" ] || wg_only
     case "$LIMDM_TOKEN" in *[!A-Za-z0-9_-]*) echo "invalid token" >&2; exit 1 ;; esac
@@ -300,18 +322,6 @@ if ! command -v openssl >/dev/null 2>&1; then
 fi
 openssl_ok || { echo "this system is not supported by the LiMDM agent: OpenSSL 3 or newer required, found $(openssl version 2>/dev/null)" >&2; exit 1; }
 
-if [ -n "$VERSION" ]; then
-    tag="v$VERSION" # no GitHub API call: it allows 60 requests an hour per address
-else
-    tag=$(fetch "https://api.github.com/repos/$REPO/releases/latest" - | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
-fi
-case "$tag" in v[0-9]*) ;; *) echo "no release found in $REPO" >&2; exit 1 ;; esac
-ver=${tag#v}
-# with the hub an agent without the tunnel could never reach this server
-if [ -n "$WG" ] && older "$ver" "$WG_MIN"; then
-    echo "limdm-agent $ver has no WireGuard tunnel, which this server needs ($WG_MIN or newer): approve a newer agent release in the console, nothing installed" >&2; exit 1
-fi
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 pkg="limdm-agent_${ver}_linux_${arch}.${ext}"
 base="https://github.com/$REPO/releases/download/$tag"
 fetch "$base/$pkg" "$tmp/$pkg"
@@ -406,6 +416,15 @@ REPO
     # stack and firewalld; the agent installs what it needs itself
     dnf install -y -q --setopt=install_weak_deps=False osquery || echo "osquery not installed, the agent retries it" >&2
     dnf install -y -q --setopt=install_weak_deps=False "$tmp/$pkg"
+fi
+# an enrolled device with a bundle enrolls again through its tunnel
+if [ -n "$reenroll" ]; then
+    flags=
+    if [ "$allow" = true ]; then flags="$flags --allow-scripts"; fi
+    if [ "$shell" = true ]; then flags="$flags --allow-remote-shell"; fi
+    # shellcheck disable=SC2086 # the flags are words
+    limdm-agent enroll --bundle "$bundle_copy" $flags || {
+        echo "limdm-agent $ver is installed, but enrolling this device again with the bundle failed (see the error above)" >&2; exit 1; }
 fi
 # the package enrolls in its post install script and says how to finish when that fails
 if [ ! -f /etc/limdm/device.pem ]; then

@@ -73,8 +73,9 @@ type apiWGState struct {
 	Required     bool           `json:"required"`     // agents only through the tunnel: always with the hub
 	ConsoleOnly  bool           `json:"console_only"` // LIMDM_WG_CONSOLE_ONLY
 	Peers        map[string]int `json:"peers"`        // live peers by kind; null unless the caller sees the whole fleet
-	// devices that are not retired and have no tunnel: they cannot reach
-	// the server while the hub runs (enroll them again); null as peers
+	// devices that are not retired and have no tunnel, without records a
+	// newer enrollment of the same machine replaced: they cannot reach the
+	// server while the hub runs (enroll them again); null as peers
 	Untunneled *int `json:"devices_without_tunnel"`
 }
 
@@ -93,8 +94,12 @@ func (s *Server) apiWG(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	if sess := c.sess(); sess.Super && !sess.TenantOnly() && !sess.scoped() && c.Role != "helpdesk" && (len(c.Scopes) == 0 || slices.Contains(c.Scopes, "read")) {
 		st.Peers = map[string]int{"device": 0, "bootstrap": 0, "admin": 0}
 		st.Untunneled = new(int)
+		// a record replaced by a newer enrollment of the same machine (the
+		// re-enrollment of the rollout) does not count: retire it
 		if err := s.db.QueryRow(r.Context(), `SELECT count(*) FROM devices d WHERE NOT d.retired
-			AND NOT EXISTS (SELECT 1 FROM wg_peers p WHERE p.kind = 'device' AND p.device_id = d.id AND p.revoked_at IS NULL)`).Scan(st.Untunneled); err != nil {
+			AND NOT EXISTS (SELECT 1 FROM wg_peers p WHERE p.kind = 'device' AND p.device_id = d.id AND p.revoked_at IS NULL)
+			AND NOT EXISTS (SELECT 1 FROM devices n WHERE d.machine_id <> '' AND n.machine_id = d.machine_id AND n.tenant_id = d.tenant_id
+				AND n.enrolled_at > d.enrolled_at AND NOT n.retired)`).Scan(st.Untunneled); err != nil {
 			s.apiFail(w, err)
 			return
 		}
@@ -191,6 +196,10 @@ func (s *Server) apiWGAdminPeerRevoke(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	err = pgx.BeginFunc(r.Context(), s.db, func(tx pgx.Tx) error {
+		// the audit lock before the peer row, in the order of wgReconcile
+		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(7363)`); err != nil {
+			return err
+		}
 		var login string
 		err := tx.QueryRow(r.Context(), `SELECT login FROM wg_peers WHERE id = $1 AND kind = 'admin' AND revoked_at IS NULL FOR UPDATE`, id).Scan(&login)
 		if err != nil {

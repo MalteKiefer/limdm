@@ -1366,3 +1366,7 @@ BEGIN
 END $$;
 DROP TRIGGER IF EXISTS wg_device_deleted ON devices;
 CREATE TRIGGER wg_device_deleted AFTER DELETE ON devices FOR EACH ROW EXECUTE FUNCTION wg_device_deleted();
+-- Whether an instance runs the WireGuard hub: one with the hub refuses to
+-- start while a live instance runs without it (checkWGState). NULL: an
+-- instance of an older version, which has no hub.
+ALTER TABLE server_instances ADD COLUMN IF NOT EXISTS wg_on BOOLEAN;

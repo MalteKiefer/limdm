@@ -58,26 +58,39 @@ container has neither `ip`, `nft` nor the capability.
   read from the socket: `X-Forwarded-For` and PROXY headers never name a peer or the host. A
   device address works only with that device's client certificate (mTLS stays inside the
   tunnel), a bootstrap slot reaches only the enrollment routes and only with its own token,
-  an admin peer only the console. The console stays public unless `LIMDM_WG_CONSOLE_ONLY=true`.
+  an admin peer only the console. The console stays public unless `LIMDM_WG_CONSOLE_ONLY=true`;
+  it knows no host exemption (a request from the hub address, e.g. a proxy upstream there,
+  is outside the tunnel). Admin peers, recognised by the socket alone, skip the console's
+  allowed and blocked networks whatever their role. The opt in needs the console listener
+  reached directly through the tunnel: on the hub address or all addresses, no reverse proxy
+  (`LIMDM_TRUSTED_PROXIES` is refused with it). The agent listener still lets the host reach
+  it through the hub address (a server that manages itself; mTLS applies, TLS ends there):
+  never point a proxy at the hub address. The pool must lie in one RFC 1918 range and overlap
+  no network of another host interface (refused at start).
 - nftables: the hub keeps its own table `inet limdm_wg` and touches no other. Input from the
   hub interface reaches only the agent port of the hub address (admin peers also the console
   ports); nothing is forwarded to or from it; the host opens no connection into the tunnel
   (output only established); no other interface may send pool addresses or reach the agent
   port. Every sync (once a minute and at each change) reloads the table atomically and checks
-  interface, address, key and peers in the kernel. firewalld and ufw keep their own rules:
-  allow the UDP port and the interface there (`firewall-cmd --zone=trusted --add-interface=limdmhub0`,
-  `ufw allow in on limdmhub0`).
-- Break glass: on the host, `limdm-server wg-admin add LOGIN` prints console access shown once,
-  or an SSH port forward to the hub address (`ssh -L 8443:10.88.0.1:8443 host`, the console
-  listener must listen there). Only connections to and from the hub address count as the host,
-  a reverse proxy on loopback does not.
+  interface, address, key and peers in the kernel; every 10 seconds a missing table is loaded
+  again. Revocations never fail open: a revoked peer stops counting at once and leaves the
+  interface even when the link or filter step fails. firewalld and ufw keep their own rules:
+  open only the UDP port publicly and on the hub interface only the agent port (plus the
+  console ports with `LIMDM_WG_CONSOLE_ONLY`), never a trusted zone or allow all for the
+  interface, so the host firewall stays a second layer.
+- Break glass: on the host (over SSH), `limdm-server wg-admin add LOGIN` prints console access
+  shown once, for an enabled account in an enabled tenant.
 - Keys: devices and admin peers make or get their private key once (devices keep theirs, the
   server stores only public keys). The hub's private key is wg-hub.key in the CA directory:
   back it up with the CA (a change triggers a backup), give every instance the same file. It
   cannot be rotated by push: a lost or changed hub key means every device enrolls again.
 - Rollout: turning the hub on cuts off every device without a tunnel at once, and so does
   turning it off or moving its pool or port (the server refuses to start then unless
-  `LIMDM_WG_FORCE=true`). Release enrolled devices in the console while the agent port is still
-  public, let them check in, switch the offline lock off for the change, then enable the hub
-  and run the bundle installer. In a cluster enable it only once every instance runs this
-  version; instances refuse settings that differ from the running ones.
+  `LIMDM_WG_FORCE=true`, which is refused where nothing needs it). Switch the offline lock off
+  for the change, enable the hub, then run the bundle installer on the enrolled devices: the
+  agent takes a bundle without a console release only when its CA fingerprint is the pinned
+  /etc/limdm/ca.crt and the device has no tunnel yet; retire the old records afterwards. A
+  used enrollment slot answers only the enrollment it made (same WireGuard and certificate
+  public key) for 10 minutes. In a cluster an instance with the hub refuses to start next to
+  a live one without it, and one without the hub stops its agent API (503) once the hub is
+  on; instances refuse settings that differ from the running ones.
