@@ -47,7 +47,7 @@ func TestSignNetworkCSR(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	certPEM, row, err := netCA.signNetworkCSR(testCSR(t), "dev1", netCertDNSName("dev1", "devices.example.com"), "alice@example.com")
+	certPEM, row, err := netCA.signNetworkCSR(testCSR(t), "dev1", 1, netCertDNSName("dev1", "devices.example.com"), "alice@example.com")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -71,11 +71,11 @@ func TestSignNetworkCSR(t *testing.T) {
 	if _, err := c.Verify(opts); err == nil {
 		t.Fatal("a network certificate must not pass as a device mTLS certificate")
 	}
-	if _, _, err := netCA.signNetworkCSR("garbage", "dev1", "", ""); err == nil {
+	if _, _, err := netCA.signNetworkCSR("garbage", "dev1", 1, "", ""); err == nil {
 		t.Fatal("garbage CSR signed")
 	}
 	// invalid host names and addresses stay out of the certificate
-	certPEM, _, _ = netCA.signNetworkCSR(testCSR(t), "dev1", "bad host", "not an email")
+	certPEM, _, _ = netCA.signNetworkCSR(testCSR(t), "dev1", 1, "bad host", "not an email")
 	b, _ = pem.Decode([]byte(certPEM))
 	c, _ = x509.ParseCertificate(b.Bytes)
 	if len(c.DNSNames)+len(c.EmailAddresses) != 0 {

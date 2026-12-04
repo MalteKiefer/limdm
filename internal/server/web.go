@@ -189,6 +189,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 type deviceRow struct {
 	ID, Hostname, OS, AgentVersion, Blueprints string
 	BlueprintID                                int64 // the effective blueprint; names are unique per tenant only
+	TenantID                                   int64
 	Tags                                       []string
 	Desktop                                    string
 	MemoryMB                                   uint64
@@ -237,14 +238,14 @@ func (s *Server) listDevicesWhere(ctx context.Context, where string, args ...any
 func (s *Server) listDevicesQuery(ctx context.Context, where, tail string, args ...any) ([]deviceRow, error) {
 	rows, err := s.db.Query(ctx, `SELECT d.id, d.hostname, d.os_name, d.agent_version,
 		coalesce(b.name, 'default'), coalesce(b.id, 0), d.tags,
-		d.desktop, d.memory_mb, d.failing, d.checks_count, d.last_seen, d.retired, d.grace_until, d.auto_locked, d.wiped_at`+
+		d.desktop, d.memory_mb, d.failing, d.checks_count, d.last_seen, d.retired, d.grace_until, d.auto_locked, d.wiped_at, d.tenant_id`+
 		deviceFrom+` WHERE `+where+tail, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deviceRow, error) {
 		var d deviceRow
-		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.BlueprintID, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked, &d.WipedAt)
+		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.BlueprintID, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked, &d.WipedAt, &d.TenantID)
 		s.status(&d)
 		return d, err
 	})
@@ -566,7 +567,8 @@ func (s *Server) createEnrollToken(ctx context.Context, sess session, note strin
 	}
 	token := "lmt_" + randToken(24)
 	note = truncate(note, 200)
-	err = s.auditAction(ctx, sess.Email, "token.create", note, fmt.Sprintf("uses=%d days=%d blueprint=%d", uses, days, blueprintID), func(tx pgx.Tx) error {
+	// a global request files the entry under the token's tenant
+	err = s.auditAction(withAuditTenant(ctx, ownerTenant(ctx)), sess.Email, "token.create", note, fmt.Sprintf("uses=%d days=%d blueprint=%d", uses, days, blueprintID), func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, note, blueprint_id, uses_left, expires_at, created_by, tenant_id)
 			VALUES ($1,$2,$3,$4, now() + make_interval(days => $5), $6, $7)`, sha(token), note, bpID, uses, days, sess.Email, ownerTenant(ctx))
 		return err
@@ -579,9 +581,13 @@ func (s *Server) createEnrollToken(ctx context.Context, sess session, note strin
 func (s *Server) revokeEnrollToken(ctx context.Context, sess session, hash []byte) error {
 	return s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		var note string
+		var tenant int64
 		tcond, targs := tenantCond(sess, "tenant_id", 1)
-		err := tx.QueryRow(ctx, `DELETE FROM enroll_tokens WHERE token_hash=$1 AND `+tcond+` RETURNING note`, append([]any{hash}, targs...)...).Scan(&note)
-		return sess.Email, "token.revoke", hex.EncodeToString(hash)[:12], note, err
+		err := tx.QueryRow(ctx, `DELETE FROM enroll_tokens WHERE token_hash=$1 AND `+tcond+` RETURNING note, tenant_id`, append([]any{hash}, targs...)...).Scan(&note, &tenant)
+		if err == nil { // audited here under the token's tenant (a global request has none)
+			err = audit(withAuditTenant(ctx, tenant), tx, sess.Email, "token.revoke", hex.EncodeToString(hash)[:12], note)
+		}
+		return "", "", "", "", err
 	})
 }
 
@@ -866,11 +872,11 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request, sess session) {
 		s.evidenceExport(w, r, sess, kind)
 		return
 	case "exceptions.csv":
-		header = []string{"id", "check_id", "mode", "tag", "reason", "owner", "approver", "expires_at", "created_by", "created_at", "state"}
+		header = []string{"id", "check_id", "mode", "tag", "reason", "owner", "approver", "expires_at", "created_by", "created_at", "state", "tenant_id"}
 		var xcond string
-		xcond, args = tenantCond(sess, "x.tenant_id", 0)
+		xcond, args = exceptionCond(sess, 0)
 		q = `SELECT id::text, check_id, mode, tag, reason, owner, approver, expires_at::text, created_by, created_at::text,
-			CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at <= now() THEN 'expired' ELSE 'active' END
+			CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at <= now() THEN 'expired' ELSE 'active' END, tenant_id::text
 			FROM risk_exceptions x WHERE ` + xcond + ` ORDER BY id`
 	default:
 		s.notFound(w, r, sess)

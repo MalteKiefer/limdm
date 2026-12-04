@@ -3,6 +3,7 @@
 // saved views, bulk actions and the side sheet. The whole view state lives
 // in the URL (q, sort, sel).
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { useTenantName } from '../../app/tenants'
 import { Bot, Download, FileCode2, Layers, Lock, LockOpen, Monitor, MoreHorizontal, Package, Plus, Power, RefreshCw, Server, Tag, Trash2, Unplug } from 'lucide-react'
 import { useCallback, useMemo, useState } from 'react'
 import { useCan } from '../../api/me'
@@ -154,6 +155,8 @@ export function DevicesPage() {
 
 function useColumns(): GridColumn<Device>[] {
   const t = useT()
+  // host names are unique per tenant only: the view of all tenants names each device's tenant
+  const tenantName = useTenantName()
   return useMemo<GridColumn<Device>[]>(
     () => [
       {
@@ -172,6 +175,7 @@ function useColumns(): GridColumn<Device>[] {
           </div>
         ),
       },
+      ...(tenantName ? [{ id: 'tenant', header: t('tenant.label'), meta: { label: t('tenant.label') }, cell: ({ row: { original: d } }) => <span className="truncate">{tenantName(d.tenant_id)}</span> } as GridColumn<Device>] : []),
       { id: 'status', header: t('devices.col.status'), meta: { label: t('devices.col.status') }, cell: ({ row: { original: d } }) => <StatusPill status={d.status as DeviceStatus} /> },
       {
         id: 'failing',
@@ -200,7 +204,7 @@ function useColumns(): GridColumn<Device>[] {
         cell: ({ row: { original: d } }) => <span className="whitespace-nowrap text-muted">{d.last_seen ? ago(d.last_seen) : t('devices.never')}</span>,
       },
     ],
-    [t],
+    [t, tenantName],
   )
 }
 
@@ -226,7 +230,7 @@ function DeviceSheet({ d, onClose, onPrev, onNext }: { d: Device; onClose: () =>
   const detail = useDetail(d.id)
   const cmds = useTimeline(d.id, 'command', 5)
   const [dialog, setDialog] = useState<Dialog | null>(null)
-  const target = { id: d.id, hostname: d.hostname, retired: d.retired, wiped: !!d.wiped_at, detail: detail.data }
+  const target = { id: d.id, hostname: d.hostname, retired: d.retired, wiped: !!d.wiped_at, detail: detail.data, tenantId: d.tenant_id }
   const menu = useDeviceMenu(target, setDialog)
   const admin = useCan('admin')
   const failing = (detail.data?.check_results ?? []).filter((c) => c.status === 'fail') as { id: string; title: string; detail?: string }[]
@@ -337,6 +341,7 @@ function BulkBar({ rows, onClear }: { rows: Device[]; onClear: () => void }) {
   const admin = useCan('admin')
   const commands = useCan('commands')
   const bulk = useBulk()
+  const tenantName = useTenantName()
   const [dialog, setDialog] = useState<BulkDialog>(null)
   if (!commands) return null
   const ids = rows.map((r) => r.id)
@@ -429,6 +434,7 @@ function BulkBar({ rows, onClear }: { rows: Device[]; onClear: () => void }) {
         <BulkConfirm
           kind={dialog}
           count={dialog === 'retire' ? active : retired}
+          tenants={tenantName ? [...new Set(rows.filter((r) => r.retired === (dialog === 'delete')).map((r) => tenantName(r.tenant_id)))].join(', ') : ''}
           busy={busy}
           onClose={() => setDialog(null)}
           onRun={(p) => send(dialog, p, (count) => t(dialog === 'retire' ? 'devices.bulk.retired' : 'devices.bulk.deleted', { count }))}
@@ -471,7 +477,7 @@ function BulkReboot({ count, busy, onClose, onRun }: { count: number; busy: bool
 }
 
 /** Retire or delete many devices: typing their number confirms it; a retire may become one request per device. */
-function BulkConfirm({ kind, count, busy, onClose, onRun }: { kind: 'retire' | 'delete'; count: number; busy: boolean; onClose: () => void; onRun: (p: Params) => void }) {
+function BulkConfirm({ kind, count, tenants, busy, onClose, onRun }: { kind: 'retire' | 'delete'; count: number; tenants: string; busy: boolean; onClose: () => void; onRun: (p: Params) => void }) {
   const t = useT()
   const [confirm, setConfirm] = useState('')
   const [reason, setReason] = useState('')
@@ -495,6 +501,7 @@ function BulkConfirm({ kind, count, busy, onClose, onRun }: { kind: 'retire' | '
     >
       <form id="bulk-confirm" className="flex flex-col gap-4" onSubmit={(e) => (e.preventDefault(), onRun({ confirm: confirm.trim(), ...(reason ? { reason } : {}) }))}>
         <p className="text-body">{t(kind === 'retire' ? 'devices.bulk.retireHelp' : 'devices.bulk.deleteHelp', { count })}</p>
+        {tenants && <p className="text-body font-medium">{`${t('tenant.label')}: ${tenants}`}</p>}
         <Field label={t('devices.bulk.confirmCount', { count })}>
           {({ id }) => <input id={id} className="field w-32 font-mono" inputMode="numeric" autoComplete="off" value={confirm} onChange={(e) => setConfirm(e.target.value)} autoFocus />}
         </Field>

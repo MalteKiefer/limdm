@@ -278,7 +278,7 @@ func TestAppDevicesAPI(t *testing.T) {
 		INSERT INTO console_users(email, role, tenant_id) VALUES ('tadmin@b.de', 'admin', 2)`); err != nil {
 		t.Fatal(err)
 	}
-	tadmin := session{Email: "tadmin@b.de", Role: "admin", IAT: time.Now(), Last: time.Now()}
+	tadmin := session{Email: "tadmin@b.de", Role: "admin", Tenant: 2, IAT: time.Now(), Last: time.Now()}
 	if code, p := call(tadmin, "GET", "/api/v1/devices/primary-users?q=", ""); code != 200 || len(p["items"].([]any)) != 1 || p["items"].([]any)[0] != "bob@b.de" {
 		t.Fatalf("tenant people: %d %v", code, p)
 	}

@@ -24,7 +24,7 @@ func (s *Server) appComplianceRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/compliance/checks/{id}", s.need("read", s.apiComplianceCheck))
 	m.HandleFunc("GET /api/v1/compliance/heatmap", s.need("read", s.apiComplianceHeatmap))
 	m.HandleFunc("GET /api/v1/compliance/history", s.need("read", s.apiComplianceHistory))
-	m.HandleFunc("GET /api/v1/compliance/policies", s.need("read", s.apiCompliancePolicies))
+	m.HandleFunc("GET /api/v1/compliance/policies", s.need("read", unscopedAPI(s.apiCompliancePolicies)))
 	m.HandleFunc("GET /api/v1/exports/{kind}", s.need("audit", s.apiExport))
 	m.HandleFunc("POST /api/v1/exception-requests", s.need("helpdesk", s.apiExceptionRequest))
 }

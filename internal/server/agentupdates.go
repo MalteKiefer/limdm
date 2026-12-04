@@ -208,9 +208,11 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	}
 	// only the version offered to this device counts; a report of another
 	// one changes nothing but the audit log
-	var offered bool
-	if err := tx.QueryRow(ctx, `SELECT (update_state='offered' AND update_version=$2) OR update_target=$2 FROM devices WHERE id=$1 AND NOT retired`,
-		deviceID, res.To).Scan(&offered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	// requested: an admin sent this device the update (update now, a picked
+	// version, or one picked before that failed here)
+	var offered, requested bool
+	if err := tx.QueryRow(ctx, `SELECT (update_state='offered' AND update_version=$2) OR update_target=$2, update_requested OR update_target=$2
+		FROM devices WHERE id=$1 AND NOT retired`, deviceID, res.To).Scan(&offered, &requested); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if !offered {
@@ -222,8 +224,12 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	if !offered || state == "download failed" || state == "install incomplete" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `UPDATE devices SET update_state=$2, update_version=$3, update_at=now(), update_requested=false, update_target='' WHERE id=$1`,
-		deviceID, state, truncate(res.To, 32)); err != nil {
+	// a failure of a requested update keeps the version in update_target:
+	// it marks the device as one that does not vote on the release below
+	// (update_requested is cleared, so the version is not offered again)
+	if _, err := tx.Exec(ctx, `UPDATE devices SET update_state=$2, update_version=$3, update_at=now(), update_requested=false,
+		update_target=CASE WHEN $4 AND $2 <> 'ok' THEN $3 ELSE '' END WHERE id=$1`,
+		deviceID, state, truncate(res.To, 32), requested); err != nil {
 		return err
 	}
 	if state == "ok" {
@@ -233,16 +239,21 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	// devices that got it. Only devices enrolled well before the release
 	// count: the reports are the devices' word, and a few enrollments made
 	// for it (a leaked enrollment token) must not block a release fleet wide.
+	// Devices an admin sent the version to do not count either: a request
+	// is no rollout. With tenants, failures of one tenant's devices (whose
+	// admins have root on them) must not block the release for everybody:
+	// at least two tenants must report failures.
 	// The others still roll back on their own and notify the admins.
-	// ponytail: an attacker with old enrollments can still block; corroborate with watchdog events if that is seen.
-	var n, tried int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE update_state IN ('rolled_back','failed')), count(*)
-		FROM devices WHERE update_version=$1 AND update_state <> '' AND NOT retired
+	// ponytail: attackers with old enrollments in two tenants can still block; corroborate with watchdog events if that is seen.
+	var n, tried, tenants int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE update_state IN ('rolled_back','failed')), count(*),
+		count(DISTINCT tenant_id) FILTER (WHERE update_state IN ('rolled_back','failed'))
+		FROM devices WHERE update_version=$1 AND update_state <> '' AND NOT retired AND update_target <> $1
 		AND enrolled_at < (SELECT fetched_at FROM agent_releases WHERE version=$1) - $2::interval`,
-		res.To, updateVoterAge).Scan(&n, &tried); err != nil {
+		res.To, updateVoterAge).Scan(&n, &tried, &tenants); err != nil {
 		return err
 	}
-	if n < max(rollbackLimit, tried/20) {
+	if n < max(rollbackLimit, tried/20) || s.cfg.MultiTenant && tenants < 2 {
 		return nil
 	}
 	s.forgetRollout()

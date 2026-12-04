@@ -203,6 +203,16 @@ export function Confirm({ open, onClose, title, body, confirm, danger, reason, b
   )
 }
 
+/** A dialog help text plus the tenant a new object lands in (multi tenancy). */
+export function TargetHelp({ text, target }: { text: string; target: string }) {
+  return (
+    <>
+      {text}
+      {target && <span className="mt-1 block font-medium text-fg">{target}</span>}
+    </>
+  )
+}
+
 /** A secret shown once (credentials, tokens, recovery codes) with a copy button. */
 export function OnceSecret({ title, value, onClose, note }: { title: ReactNode; value: string; onClose: () => void; note?: ReactNode }) {
   const t = useT()

@@ -7,7 +7,7 @@ import { useState } from 'react'
 import { z } from '../../lib/zod'
 import { api, unwrap } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
-import { switchTenant } from '../../app/tenants'
+import { switchTenant, useTenantName, useTenantTarget } from '../../app/tenants'
 import { DataGrid, type GridColumn } from '../../components/datagrid'
 import { Field, FormSection } from '../../components/form'
 import { SideSheet, SplitView } from '../../components/layout'
@@ -17,7 +17,7 @@ import { Badge, Modal } from '../../components/ui'
 import { ago, dateTime, fmt } from '../../i18n/format'
 import { useT, type MessageKey } from '../../i18n'
 import { useAction, useShared, useTenant, useTenantList, useTokens, useUsers } from './api'
-import { Confirm, Facts, NOT_APPLIED, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
+import { Confirm, Facts, NOT_APPLIED, OnceSecret, SectionHead, SelectField, SettingsForm, TargetHelp, TextField, Toggle } from '../../components/settingsform'
 import { colorCheck, commaList, fileBase64, lines } from './logic'
 import { FilePreview } from '../../lib/blob'
 
@@ -138,6 +138,7 @@ const roleOptions = (t: ReturnType<typeof useT>) => ['admin', 'helpdesk', 'audit
 
 function AddUser({ oidc, localLogin, fourEyes, onClose, onSecret }: { oidc: boolean; localLogin: boolean; fourEyes: boolean; onClose: () => void; onSecret: (s: string) => void }) {
   const t = useT()
+  const target = useTenantTarget()
   const add = useAction(['settings', 'users'], (body: { kind: 'oidc' | 'local'; login: string; role: 'admin' | 'helpdesk' | 'auditor'; reason?: string }) => unwrap(api.POST('/api/v1/users', { body })))
   const schema = z
     .object({ kind: z.enum(['oidc', 'local']), login: z.string().trim().min(1, t('settings.err.required')), role: z.enum(['admin', 'helpdesk', 'auditor']), reason: z.string().max(500) })
@@ -146,7 +147,7 @@ function AddUser({ oidc, localLogin, fourEyes, onClose, onSecret }: { oidc: bool
       if (v.kind === 'local' && !/^[a-z0-9][a-z0-9._-]{1,31}$/.test(v.login.trim().toLowerCase())) ctx.addIssue({ code: 'custom', path: ['login'], message: t('settings.users.nameBad') })
     })
   return (
-    <Modal open onClose={onClose} title={t('settings.users.add')} description={t('settings.users.addHelp')} wide>
+    <Modal open onClose={onClose} title={t('settings.users.add')} description={<TargetHelp text={t('settings.users.addHelp')} target={target} />} wide>
       <SettingsForm
         schema={schema}
         values={{ kind: oidc ? 'oidc' : 'local', login: '', role: 'helpdesk', reason: '' }}
@@ -259,7 +260,7 @@ function UserSheet({ user, fourEyes, onClose, onPrev, onNext, onSecret }: { user
 
 // ---- API tokens ----
 
-type Token = { id?: number; name?: string; prefix?: string; role?: string; read_only?: boolean; created_by?: string; created_at?: string; expires_at?: string; last_used_at?: string | null; revoked_at?: string | null; scope_tags?: string[]; scopes?: string[] }
+type Token = { id?: number; name?: string; prefix?: string; role?: string; read_only?: boolean; created_by?: string; created_at?: string; expires_at?: string; last_used_at?: string | null; revoked_at?: string | null; scope_tags?: string[]; scopes?: string[]; tenant_id?: number | null }
 const scopeList = ['read', 'commands', 'library', 'audit', 'admin'] as const
 
 function tokenState(x: Token): 'active' | 'expired' | 'revoked' {
@@ -273,6 +274,7 @@ export function Tokens() {
   const admin = useCan('admin')
   const me = useMe()
   const q = useTokens()
+  const tenantName = useTenantName()
   const [adding, setAdding] = useState(false)
   const [secret, setSecret] = useState('')
   const [revoke, setRevoke] = useState<Token | null>(null)
@@ -294,6 +296,19 @@ export function Tokens() {
       ),
     },
     { id: 'scopes', header: t('settings.tokens.scopes'), cell: (c) => [...(c.row.original.scopes ?? []), ...(c.row.original.scope_tags ?? []).map((x) => `#${x}`)].join(', ') || <span className="text-muted">{t('settings.tokens.allScopes')}</span> },
+    // like the user list: where the token works, global (null) or one tenant
+    ...(me.multi_tenant
+      ? [
+          {
+            id: 'tenant',
+            header: t('settings.users.tenant'),
+            cell: (c: { row: { original: Token } }) => {
+              const id = c.row.original.tenant_id
+              return id ? (tenantName?.(id) ?? me.tenant?.name ?? `#${id}`) : t('settings.users.global')
+            },
+          } as GridColumn<Token>,
+        ]
+      : []),
     { id: 'used', header: t('settings.tokens.used'), cell: (c) => (c.row.original.last_used_at ? ago(c.row.original.last_used_at) : t('settings.never')) },
     {
       id: 'state',
@@ -372,11 +387,12 @@ export function Tokens() {
 
 function AddToken({ onClose, onSecret }: { onClose: () => void; onSecret: (s: string) => void }) {
   const t = useT()
+  const target = useTenantTarget()
   const add = useAction(['settings', 'tokens'], (body: { name: string; role: 'admin' | 'helpdesk' | 'auditor' | 'metrics'; days: number; read_only: boolean; scope_tags: string[]; scopes: (typeof scopeList)[number][] }) =>
     unwrap(api.POST('/api/v1/tokens', { body })),
   )
   return (
-    <Modal open onClose={onClose} title={t('settings.tokens.add')} description={t('settings.tokens.addHelp')} wide>
+    <Modal open onClose={onClose} title={t('settings.tokens.add')} description={<TargetHelp text={t('settings.tokens.addHelp')} target={target} />} wide>
       <SettingsForm
         schema={z.object({
           name: z.string().trim().min(1, t('settings.err.required')).max(80),

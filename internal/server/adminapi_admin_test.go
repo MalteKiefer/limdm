@@ -177,7 +177,13 @@ func TestAdminAPIManagement(t *testing.T) {
 	// exceptions: with four eyes on the request goes to the inbox; the
 	// admin who approves it is recorded as approver
 	day := time.Now().AddDate(0, 1, 0).Format(time.DateOnly)
-	resp, body = call(alice, "POST", "/api/v1/exceptions", `{"check_id":"disk.recovery","mode":"advisory","reason":"lab","owner":"cto","approver":"ciso","expires":"`+day+`"}`)
+	exBody := `{"check_id":"disk.recovery","mode":"advisory","reason":"lab","owner":"cto","approver":"ciso","expires":"` + day + `"}`
+	if resp, _ = call(alice, "POST", "/api/v1/exceptions", exBody); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("exception in the view of all tenants: %d", resp.StatusCode) // it belongs to one tenant
+	}
+	s.cfg.MultiTenant = false // one tenant: a global token files it under the default tenant
+	resp, body = call(alice, "POST", "/api/v1/exceptions", exBody)
+	s.cfg.MultiTenant = true
 	if resp.StatusCode != http.StatusAccepted || !strings.HasPrefix(resp.Header.Get("Location"), "/api/v1/approvals/") {
 		t.Fatalf("exception request: %d %s", resp.StatusCode, body)
 	}

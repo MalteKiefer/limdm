@@ -124,13 +124,20 @@ func auditTokenFailure() bool {
 // token minted by a token lives only while that one is valid, and the person
 // at the end must still have an enabled account with at least the token's
 // role. Disabling, demoting or removing an account ends its tokens at once.
-func (s *Server) tokenOwnerRefusal(ctx context.Context, createdBy, role string) string {
+// A person limited to devices since keeps only tokens within that scope:
+// tags (the token's device scope) must be a part of the person's tags.
+func (s *Server) tokenOwnerRefusal(ctx context.Context, createdBy, role string, tags []string) string {
 	for range 10 {
 		rest, ok := strings.CutPrefix(createdBy, "api:")
 		if !ok {
 			owner, _ := s.account(ctx, createdBy)
 			if owner == "" || roleRank[owner] < roleRank[role] {
 				return "the token's creator no longer has this role"
+			}
+			sess := session{Email: createdBy, Role: owner}
+			if err := s.loadScope(ctx, &sess); err != nil || sess.scoped() && (len(sess.Groups) > 0 || len(tags) == 0 ||
+				slices.ContainsFunc(tags, func(t string) bool { return !slices.Contains(sess.Tags, t) })) {
+				return "the token's creator no longer sees every device of this token"
 			}
 			return ""
 		}
@@ -154,13 +161,18 @@ func (s *Server) tokenOwnerRefusal(ctx context.Context, createdBy, role string) 
 // apiTokenCaller checks current token permissions without consuming a request
 // quota or updating token activity. An empty refusal means the token is valid.
 func (s *Server) apiTokenCaller(ctx context.Context, hash []byte) (apiCaller, string, error) {
+	return s.tokenCaller(ctx, "k.token_hash=$1", hash)
+}
+
+// tokenCaller is apiTokenCaller for the token matching cond on api_tokens k.
+func (s *Server) tokenCaller(ctx context.Context, cond string, arg any) (apiCaller, string, error) {
 	var c apiCaller
 	var expires time.Time
 	var revoked *time.Time
 	var tenantOff bool
 	var createdBy string
 	err := s.db.QueryRow(ctx, `SELECT k.id, k.name, k.role, k.read_only, k.scope_tags, coalesce(k.tenant_id, 0), coalesce(t.disabled, false), k.expires_at, k.revoked_at, k.scopes, k.created_by
-		FROM api_tokens k LEFT JOIN tenants t ON t.id=k.tenant_id WHERE k.token_hash=$1`, hash).
+		FROM api_tokens k LEFT JOIN tenants t ON t.id=k.tenant_id WHERE `+cond, arg).
 		Scan(&c.ID, &c.Name, &c.Role, &c.ReadOnly, &c.Tags, &c.Tenant, &tenantOff, &expires, &revoked, &c.Scopes, &createdBy)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
@@ -174,7 +186,7 @@ func (s *Server) apiTokenCaller(ctx context.Context, hash []byte) (apiCaller, st
 	case tenantOff:
 		return c, "tenant disabled", nil
 	}
-	return c, s.tokenOwnerRefusal(ctx, createdBy, c.Role), nil
+	return c, s.tokenOwnerRefusal(ctx, createdBy, c.Role, c.Tags), nil
 }
 
 func requestBearerToken(r *http.Request) (string, bool) {
@@ -212,7 +224,11 @@ func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (apiCaller, bool
 			s.log.Warn("api token refused", "reason", reason, "remote", auditIP(r), "request_id", requestID(w))
 		}
 		if reason != "" && auditTokenFailure() {
-			if err := s.auditAction(ctx, "api", "api.auth_failed", c.Name, reason+" from "+auditIP(r), nil); err != nil {
+			actx := ctx
+			if c.Tenant != 0 { // a known token's failures belong to its tenant
+				actx = withTenant(ctx, c.Tenant)
+			}
+			if err := s.auditAction(actx, "api", "api.auth_failed", c.Name, reason+" from "+auditIP(r), nil); err != nil {
 				s.log.Error("audit api.auth_failed", "err", err)
 			}
 		}
@@ -461,7 +477,9 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 // allows. read: devices, commands, library items, blueprints and tags;
 // commands: send device commands; library: change library items,
 // blueprints and devices; audit: the audit log; admin: approvals,
-// exceptions, tokens and tenants.
+// exceptions, tokens and tenants. commands opens every route of the helpdesk
+// level: besides device commands also remote shells, recovery keys and
+// diagnostics bundles.
 var tokenScopes = []string{"read", "commands", "library", "audit", "admin"}
 
 // tokenSpec is a new API token, from the console form or the admin API.
@@ -527,13 +545,18 @@ func (s *Server) createAPIToken(ctx context.Context, sess session, t tokenSpec) 
 }
 
 // revokeAPIToken revokes an active token of the session's tenant;
-// pgx.ErrNoRows when there is none.
+// pgx.ErrNoRows when there is none. The entry goes to the token's tenant.
 func (s *Server) revokeAPIToken(ctx context.Context, sess session, id int64) error {
-	return s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var name, prefix string
+		var tenant *int64
 		tcond, targs := tenantCond(sess, "tenant_id", 1)
-		err := tx.QueryRow(ctx, `UPDATE api_tokens SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL AND `+tcond+` RETURNING name, prefix`, append([]any{id}, targs...)...).Scan(&name, &prefix)
-		return sess.Email, "api_token.revoke", name, "prefix=" + prefix, err
+		err := tx.QueryRow(ctx, `UPDATE api_tokens SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL AND `+tcond+` RETURNING name, prefix, tenant_id`,
+			append([]any{id}, targs...)...).Scan(&name, &prefix, &tenant)
+		if err != nil {
+			return err
+		}
+		return audit(withAuditTenant(ctx, derefTenant(tenant)), tx, sess.Email, "api_token.revoke", name, "prefix="+prefix)
 	})
 }
 
@@ -620,6 +643,7 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 type apiDevice struct {
 	ID           string          `json:"id"`
 	Hostname     string          `json:"hostname"`
+	TenantID     int64           `json:"tenant_id"`
 	OS           string          `json:"os"`
 	AgentVersion string          `json:"agent_version"`
 	Blueprint    string          `json:"blueprint"`
@@ -645,7 +669,7 @@ func toAPIDevice(d deviceRow) apiDevice {
 	if d.Tags == nil {
 		d.Tags = []string{}
 	}
-	return apiDevice{ID: d.ID, Hostname: d.Hostname, OS: d.OS, AgentVersion: d.AgentVersion, Blueprint: d.Blueprints, Tags: d.Tags,
+	return apiDevice{ID: d.ID, Hostname: d.Hostname, TenantID: d.TenantID, OS: d.OS, AgentVersion: d.AgentVersion, Blueprint: d.Blueprints, Tags: d.Tags,
 		Status: d.Status, Failing: d.Failing, Checks: d.Checks, LastSeen: d.LastSeen, Retired: d.Retired, WipedAt: d.WipedAt,
 		Desktop: d.Desktop, MemoryMB: d.MemoryMB, Locked: d.AutoLocked}
 }
@@ -981,12 +1005,23 @@ func collectOne[T any](ctx context.Context, db *pgxpool.Pool, fn pgx.RowToFunc[T
 	return pgx.CollectExactlyOneRow(rows, fn)
 }
 
+// shellCond hides other people's remote shell commands from the helpdesk,
+// as the device timeline and the shell session list do; alias is the
+// commands table's ("c.") or "", arguments numbered after n.
+func shellCond(sess session, alias string, n int) (string, []any) {
+	if sess.Role != "helpdesk" {
+		return "TRUE", nil
+	}
+	return "(" + alias + "type <> 'shell' OR " + alias + "created_by = $" + strconv.Itoa(n+1) + ")", []any{sess.Email}
+}
+
 func (s *Server) apiCommandGet(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	id, ok := pathID(w, r)
 	if !ok {
 		return
 	}
-	cmd, err := collectOne(r.Context(), s.db, pgx.RowToStructByPos[apiCommand], `SELECT `+apiCommandCols+` FROM commands WHERE id=$1`, id)
+	cond, args := shellCond(c.sess(), "", 1)
+	cmd, err := collectOne(r.Context(), s.db, pgx.RowToStructByPos[apiCommand], `SELECT `+apiCommandCols+` FROM commands WHERE id=$1 AND `+cond, append([]any{id}, args...)...)
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !s.inScope(r.Context(), c.sess(), cmd.DeviceID) {
 		problem(w, http.StatusNotFound, "command not found")
 		return
@@ -1015,8 +1050,9 @@ func (s *Server) apiDeviceCommands(w http.ResponseWriter, r *http.Request, c api
 	if before == 0 {
 		before = 1<<63 - 1
 	}
-	list, err := collect(r.Context(), s.db, pgx.RowToStructByPos[apiCommand], `SELECT `+apiCommandCols+` FROM commands WHERE device_id=$1 AND id < $2 ORDER BY id DESC LIMIT $3`,
-		r.PathValue("id"), before, limit+1)
+	cond, args := shellCond(c.sess(), "", 3)
+	list, err := collect(r.Context(), s.db, pgx.RowToStructByPos[apiCommand], `SELECT `+apiCommandCols+` FROM commands WHERE device_id=$1 AND id < $2 AND `+cond+` ORDER BY id DESC LIMIT $3`,
+		append([]any{r.PathValue("id"), before, limit + 1}, args...)...)
 	if err != nil {
 		s.apiFail(w, err)
 		return

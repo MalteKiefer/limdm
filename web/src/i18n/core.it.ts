@@ -23,6 +23,7 @@ export default {
   'tenant.all': 'Tutti i tenant',
   'tenant.choose': 'Scegli tenant',
   'tenant.view': 'Vista',
+  'tenant.pick': 'Scegli un tenant per creare qualcosa qui.',
   'user.menu': 'Menu utente',
   'user.appearance': 'Aspetto',
   'user.themeSystem': 'Tema di sistema',

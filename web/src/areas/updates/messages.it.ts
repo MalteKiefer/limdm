@@ -58,7 +58,6 @@ export default {
   'updates.ring.done.resume': 'Anello {name} ripreso',
   'updates.ring.done.approve': 'Anello {name} approvato',
   'updates.wave.start': 'Avvia nuova ondata',
-  'updates.wave.pickTenant': 'Scegli un tenant per creare anelli e avviare ondate.',
   'updates.wave.started': 'Ondata {wave} avviata',
   'updates.waves.title': 'Ondate',
   'updates.waves.sub': 'Le ultime 20 ondate. Un’ondata installa ciò che i repository offrono nel momento in cui un dispositivo la esegue.',

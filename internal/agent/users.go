@@ -40,9 +40,11 @@ func (a *Agent) userCommand(typ, payload string) (string, error) {
 	}
 	// an account with uid 0 is root under another name; commands of the
 	// helpdesk role (NoAdmin, signed by the server) never touch accounts
-	// that can reach root
-	if why := privileged(u.Username); typ != "user_create" && why != "" && (u.NoAdmin || lu.Uid == "0") {
-		return "", errors.New("refused: " + why + "; accounts with admin rights are changed by an admin")
+	// that can reach root, polkit grants included (like the shell guard)
+	if typ != "user_create" && (u.NoAdmin || lu.Uid == "0") {
+		if why := rootRoute(lu, polkitProbe(lu)); why != "" {
+			return "", errors.New("refused: " + why + "; accounts with admin rights are changed by an admin")
+		}
 	}
 	switch typ {
 	case "user_create":

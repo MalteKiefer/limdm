@@ -3320,6 +3320,8 @@ export interface components {
         Device: {
             id: string;
             hostname: string;
+            /** @description Tenant the device belongs to (1 is the default tenant) */
+            tenant_id: number;
             os: string;
             agent_version: string;
             /** @description Effective blueprint name */
@@ -3506,6 +3508,8 @@ export interface components {
             /** @description command, user.update, user.add, user.reset, recovery.view or remote_shell */
             action: string;
             target: string;
+            /** @description Name of the tenant the request belongs to; empty for a global request (all tenants) */
+            tenant: string;
             /** @description The request as stored; its shape depends on action */
             payload: {
                 [key: string]: unknown;
@@ -3533,6 +3537,8 @@ export interface components {
         Exception: {
             id?: number;
             check_id?: string;
+            /** @description Tenant the exception belongs to */
+            tenant_id?: number;
             /** @enum {string} */
             mode?: "exclude" | "advisory";
             tag?: string;
@@ -3569,6 +3575,8 @@ export interface components {
             name?: string;
             prefix?: string;
             role?: string;
+            /** @description Tenant the token works in; null for a global token */
+            tenant_id?: number | null;
             read_only?: boolean;
             created_by?: string;
             /** Format: date-time */

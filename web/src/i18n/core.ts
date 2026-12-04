@@ -25,6 +25,7 @@ export const de = {
   'tenant.all': 'Alle Mandanten',
   'tenant.choose': 'Mandant wählen',
   'tenant.view': 'Sicht',
+  'tenant.pick': 'Wählen Sie einen Mandanten, um hier etwas anzulegen.',
 
   'user.menu': 'Benutzermenü',
   'user.appearance': 'Darstellung',
@@ -214,6 +215,7 @@ export const en: Record<keyof typeof de, Msg> = {
   'tenant.all': 'All tenants',
   'tenant.choose': 'Choose tenant',
   'tenant.view': 'View',
+  'tenant.pick': 'Pick a tenant to add something here.',
 
   'user.menu': 'User menu',
   'user.appearance': 'Appearance',

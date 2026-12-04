@@ -7,6 +7,7 @@ import type { FieldValues, Path, UseFormReturn } from 'react-hook-form'
 import { z } from '../../lib/zod'
 import { api, unwrap, type Schemas } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
+import { useTenantTarget } from '../../app/tenants'
 import { DataGrid, type GridColumn } from '../../components/datagrid'
 import { FormSection } from '../../components/form'
 import { EmptyState, ErrorState, errorText, LoadingState } from '../../components/states'
@@ -15,7 +16,7 @@ import { ago, bytes, dateTime, fmt } from '../../i18n/format'
 import { currentLocale, locales, useT, type MessageKey } from '../../i18n'
 import type { Locale } from '../../lib/prefs'
 import { useAction, useBackup, useChannels, useKeys, useSettings } from './api'
-import { Confirm, Facts, ListField, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
+import { Confirm, Facts, ListField, OnceSecret, SectionHead, SelectField, SettingsForm, TargetHelp, TextField, Toggle } from '../../components/settingsform'
 import { ageRecipients, badTime, cleanSchedule, keepEmpty, lines, parseTimes, unlines, weekOrder, type Keep, type Schedule } from './logic'
 import { Monitoring } from './server'
 
@@ -161,7 +162,7 @@ export function Notifications() {
         <span className="flex flex-wrap gap-1">
           {t(`settings.notify.k.${c.row.original.kind}` as MessageKey)}
           {!c.row.original.enabled && <Badge tone="off">{t('settings.notify.off')}</Badge>}
-          {c.row.original.global && me.tenant && <Badge tone="info">{t('settings.users.global')}</Badge>}
+          {c.row.original.global && !me.tenant && <Badge tone="info">{t('settings.users.global')}</Badge>}
         </span>
       ),
     },
@@ -272,6 +273,7 @@ function GlobalMonitoring() {
 
 function AddChannel({ events, onClose }: { events: { type: string; label: string }[]; onClose: () => void }) {
   const t = useT()
+  const target = useTenantTarget()
   const add = useAction(['settings', 'channels'], (body: Schemas['ChannelInput']) => unwrap(api.POST('/api/v1/notification-channels', { body })))
   const schema = z
     .object({
@@ -297,7 +299,7 @@ function AddChannel({ events, onClose }: { events: { type: string; label: string
       }
     })
   return (
-    <Modal open wide onClose={onClose} title={t('settings.notify.add')} description={t('settings.notify.addHelp')}>
+    <Modal open wide onClose={onClose} title={t('settings.notify.add')} description={<TargetHelp text={t('settings.notify.addHelp')} target={target} />}>
       <SettingsForm
         schema={schema}
         values={{ kind: 'slack', name: '', url: '', host: '', port: 587, tls: 'starttls', user: '', password: '', from: '', to: '', events: [], lang: currentLocale() }}

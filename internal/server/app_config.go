@@ -23,9 +23,9 @@ import (
 // functions; everything here calls the same functions as the console pages.
 
 func (s *Server) appConfigRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/config/blueprints", s.need("read", s.apiConfigBlueprints))
+	m.HandleFunc("GET /api/v1/config/blueprints", s.need("read", unscopedAPI(s.apiConfigBlueprints)))
 	m.HandleFunc("POST /api/v1/config/blueprints/preview", s.need("admin", unscopedAPI(s.apiConfigBlueprintPreview)))
-	m.HandleFunc("GET /api/v1/config/library", s.need("read", s.apiConfigLibrary))
+	m.HandleFunc("GET /api/v1/config/library", s.need("read", unscopedAPI(s.apiConfigLibrary)))
 	m.HandleFunc("POST /api/v1/config/library/preview", s.need("admin", unscopedAPI(s.apiConfigItemPreview)))
 	m.HandleFunc("GET /api/v1/config/library/template", s.need("admin", unscopedAPI(s.apiConfigItemTemplate)))
 	m.HandleFunc("POST /api/v1/config/library/render", s.need("admin", s.apiConfigItemRender))
@@ -132,7 +132,8 @@ func treeItems(nodes []api.Node, out []int64) []int64 {
 }
 
 // owned reports which of ids (rows of table) the tenant a request acts for
-// may change: global requests every row, tenants only their own.
+// may change: global requests every row, tenants only their own, and the
+// default tenant not those other tenants receive (tenantGuard).
 func (s *Server) owned(ctx context.Context, table string) (func(int64) bool, error) {
 	t := ctxTenant(ctx)
 	if t == 0 {
@@ -146,7 +147,13 @@ func (s *Server) owned(ctx context.Context, table string) (func(int64) bool, err
 	if err != nil {
 		return nil, err
 	}
-	return func(id int64) bool { return slices.Contains(ids, id) }, nil
+	var wide []int64
+	if t == defaultTenant {
+		if wide, err = wideRows(ctx, s.db, table); err != nil {
+			return nil, err
+		}
+	}
+	return func(id int64) bool { return slices.Contains(ids, id) && !slices.Contains(wide, id) }, nil
 }
 
 func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c apiCaller) {

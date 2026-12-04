@@ -250,12 +250,12 @@ func TestGovernance(t *testing.T) {
 	}
 	// role changes wait too, and the last two admins stay admins
 	ui("PATCH", "/api/v1/users/h@x.de", `{"role":"auditor"}`, "a@x.de", "admin")
-	if s.currentRole(ctx, "h@x.de") != "helpdesk" {
+	if role, _ := s.currentRole(ctx, "h@x.de"); role != "helpdesk" {
 		t.Fatal("role changed without approval")
 	}
 	db.QueryRow(ctx, `SELECT id FROM approvals WHERE status='pending' AND action='user.update'`).Scan(&id)
 	ui("POST", "/api/v1/approvals/"+strconv.FormatInt(id, 10)+"/approve", "", "b@x.de", "admin")
-	if s.currentRole(ctx, "h@x.de") != "auditor" {
+	if role, _ := s.currentRole(ctx, "h@x.de"); role != "auditor" {
 		t.Fatal("approved role change not applied")
 	}
 	must(`UPDATE approvals SET status='pending', expires_at=now() - interval '1 minute' WHERE id=$1`, id)
@@ -270,7 +270,7 @@ func TestGovernance(t *testing.T) {
 
 	// ---- account management cannot get around four eyes ----
 	ui("POST", "/api/v1/users", `{"kind":"local","login":"second","role":"admin"}`, "a@x.de", "admin")
-	if s.currentRole(ctx, "local:second") != "" {
+	if role, _ := s.currentRole(ctx, "local:second"); role != "" {
 		t.Fatal("an admin account was created without approval")
 	}
 	var addID int64
@@ -278,7 +278,7 @@ func TestGovernance(t *testing.T) {
 	if code, body := ui("POST", "/api/v1/approvals/"+strconv.FormatInt(addID, 10)+"/approve", "", "b@x.de", "admin"); code != http.StatusOK || !strings.Contains(body, "otpauth://") {
 		t.Fatalf("approved admin account: %d, credentials not shown to the approver", code)
 	}
-	if s.currentRole(ctx, "local:second") != "admin" {
+	if role, _ := s.currentRole(ctx, "local:second"); role != "admin" {
 		t.Fatal("approved admin account not created")
 	}
 	ui("POST", "/api/v1/users/local:second/reset", "", "a@x.de", "admin")

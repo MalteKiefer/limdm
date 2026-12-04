@@ -65,13 +65,11 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 	}
 	var id int64
 	var tenant *int64
-	// a tenant account requests for its tenant; a global account's request
-	// belongs to the target device's or account's tenant, to the tenant it
-	// views, and to no tenant when approving it acts beyond one tenant
-	own := int64(0)
-	if sess.TenantOnly() {
-		own = sess.Tenant
-	}
+	// a request belongs to the tenant its caller acts for (a tenant account's
+	// or the one a global account views); in the global view to the target
+	// device's or account's tenant; to no tenant when approving it acts
+	// beyond one tenant
+	own := sess.Tenant
 	global := globalRequest(approval{Action: action, Payload: b})
 	detail := truncate(string(b), 2000)
 	if action == "settings.save" { // the settings document holds webhook and feed URLs
@@ -79,16 +77,20 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 		_ = json.Unmarshal(b, &c)
 		detail = fmt.Sprintf("section=%s weakens=%s", c.Section, strings.Join(c.Weakens, ","))
 	}
-	err = s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
+	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `INSERT INTO approvals(action, target, payload, reason, requested_by, expires_at, tenant_id)
 			VALUES ($1,$2,$3,$4,$5, now() + make_interval(secs => $6),
 				CASE WHEN $8 OR $1 IN ('user.update', 'user.reset') AND (EXISTS(SELECT 1 FROM console_users WHERE email=$2 AND tenant_id IS NULL)
 					OR EXISTS(SELECT 1 FROM local_admins WHERE 'local:' || name = $2 AND tenant_id IS NULL)) THEN NULL
 				ELSE coalesce(nullif($7::bigint, 0), (SELECT tenant_id FROM devices WHERE id=$2), (SELECT tenant_id FROM console_users WHERE email=$2),
-					(SELECT tenant_id FROM local_admins WHERE 'local:' || name = $2), nullif($9::bigint, 0), 1) END)
+					(SELECT tenant_id FROM local_admins WHERE 'local:' || name = $2), 1) END)
 			RETURNING id, tenant_id`,
-			action, target, b, reason, sess.Email, approvalTTL.Seconds(), own, global, sess.Tenant).Scan(&id, &tenant)
-		return sess.Email, "approval.request", target, fmt.Sprintf("#%d %s %s reason=%q", id, action, detail, reason), err
+			action, target, b, reason, sess.Email, approvalTTL.Seconds(), own, global).Scan(&id, &tenant)
+		if err != nil {
+			return err
+		}
+		// filed under the request's tenant, so its auditors see it
+		return audit(withAuditTenant(ctx, derefTenant(tenant)), tx, sess.Email, "approval.request", target, fmt.Sprintf("#%d %s %s reason=%q", id, action, detail, reason))
 	})
 	if err != nil {
 		return 0, err
@@ -121,13 +123,14 @@ func (s *Server) expireApprovals(ctx context.Context) error {
 	defer tx.Rollback(ctx)
 	rows, err := tx.Query(ctx, `UPDATE approvals SET status='expired'
 		WHERE (status = 'pending' OR status = 'approved' AND action IN ('recovery.view', 'remote_shell')) AND expires_at < now()
-		RETURNING id, action, target, requested_by`)
+		RETURNING id, action, target, requested_by, tenant_id`)
 	if err != nil {
 		return err
 	}
 	type row struct {
 		ID                  int64
 		Action, Target, Req string
+		Tenant              *int64
 	}
 	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
 	if err != nil {
@@ -135,7 +138,7 @@ func (s *Server) expireApprovals(ctx context.Context) error {
 	}
 	var drops []func()
 	for _, a := range list {
-		if err := audit(ctx, tx, "system", "approval.expire", a.Target, fmt.Sprintf("#%d %s requested by %s", a.ID, a.Action, a.Req)); err != nil {
+		if err := audit(withAuditTenant(ctx, derefTenant(a.Tenant)), tx, "system", "approval.expire", a.Target, fmt.Sprintf("#%d %s requested by %s", a.ID, a.Action, a.Req)); err != nil {
 			return err
 		}
 		if a.Action == "artifact.upload" {
@@ -252,6 +255,79 @@ func globalRequest(a approval) bool {
 	return false
 }
 
+// payloadInTenant reports whether the tenant the payload of a creates its
+// object in (0 global) is tenant, the one a was filed in (0 global).
+func payloadInTenant(a approval, tenant int64) bool {
+	switch a.Action {
+	case "token.add", "user.add", "exception.add", "library.save", "artifact.upload":
+	default:
+		return true
+	}
+	var p struct {
+		Tenant *int64 `json:"tenant"`
+	}
+	return json.Unmarshal(a.Payload, &p) == nil && derefTenant(p.Tenant) == tenant
+}
+
+// requesterRefusal checks the requester of a again before it is approved:
+// the approved action runs as the requester, who must still be allowed to
+// ask for it now (an enabled account or valid token with the role it
+// needs) and still see the device it is about. tenant is the request's.
+func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64) error {
+	need, device := "admin", false
+	switch a.Action {
+	case "recovery.view", "remote_shell":
+		need, device = "helpdesk", true
+	case "exception.add": // the helpdesk asks for exceptions too
+		need = "helpdesk"
+	case "command":
+		device = true
+		var c commandApproval
+		if json.Unmarshal(a.Payload, &c) == nil && c.Type == "workload_action" {
+			need = "workload"
+		}
+	case "device.retire":
+		device = true
+	}
+	var req session
+	if id, ok := tokenActorID(a.RequestedBy); ok {
+		c, refusal, err := s.tokenCaller(ctx, "k.id=$1", id)
+		if err != nil {
+			return err
+		}
+		if refusal != "" || c.ReadOnly {
+			return errApproval("the requester can no longer make this request")
+		}
+		req = c.sess()
+	} else {
+		var err error
+		if req, err = s.accountSession(ctx, a.RequestedBy, tenant); err != nil {
+			return errApproval("the requester can no longer make this request")
+		}
+	}
+	allowed := roleRank[req.Role] >= roleRank[need]
+	if need == "workload" {
+		allowed = s.mayControlWorkloads(req.Role)
+	}
+	switch {
+	case !allowed:
+		return errApproval("the requester can no longer make this request")
+	case device && !s.inScope(ctx, req, a.Target):
+		return errApproval("the device is no longer in the requester's scope")
+	}
+	return nil
+}
+
+// tokenActorID is the token id of an actor "api:name#id".
+func tokenActorID(actor string) (int64, bool) {
+	rest, ok := strings.CutPrefix(actor, "api:")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(rest[strings.LastIndexByte(rest, '#')+1:], 10, 64)
+	return id, err == nil
+}
+
 // decideApproval approves or rejects a pending request for the console and
 // the admin API, with the decider's reason (may be empty). It returns new
 // local credentials (shown once to the approver) and notifications to send
@@ -267,13 +343,16 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 		}
 		defer tx.Rollback(ctx)
 		var a approval
+		var tenant *int64
 		tcond, targs := tenantCond(sess, "tenant_id", 1)
-		err = tx.QueryRow(ctx, `SELECT id, action, target, payload, reason, requested_by, status, decided_by, decided_at, created_at, expires_at
+		err = tx.QueryRow(ctx, `SELECT id, action, target, payload, reason, requested_by, status, decided_by, decided_at, created_at, expires_at, tenant_id
 			FROM approvals WHERE id=$1 AND `+tcond+` FOR UPDATE`, append([]any{id}, targs...)...).Scan(&a.ID, &a.Action, &a.Target, &a.Payload, &a.Reason, &a.RequestedBy, &a.Status,
-			&a.DecidedBy, &a.DecidedAt, &a.CreatedAt, &a.ExpiresAt)
+			&a.DecidedBy, &a.DecidedAt, &a.CreatedAt, &a.ExpiresAt, &tenant)
 		if err != nil {
 			return err
 		}
+		// a global decider's steps are filed under the request's tenant
+		ctx := withAuditTenant(ctx, derefTenant(tenant))
 		switch {
 		case a.Status != "pending":
 			return errApproval("this request was decided already")
@@ -285,6 +364,15 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			// stored under tenant 1 (or the tenant its name matched), but
 			// approving it acts for every tenant
 			return errApproval("a global request is decided in the global view")
+		case op == "approve" && !payloadInTenant(a, derefTenant(tenant)):
+			// what it creates would land in another tenant than the one
+			// whose admins decide it
+			return errApproval("this request names another tenant than the one it was filed in")
+		}
+		if op == "approve" {
+			if err := s.requesterRefusal(ctx, a, derefTenant(tenant)); err != nil {
+				return err
+			}
 		}
 		status, expires := "rejected", a.ExpiresAt
 		if op != "approve" && a.Action == "artifact.upload" {
@@ -340,7 +428,10 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				if err := json.Unmarshal(a.Payload, &c); err != nil {
 					return err
 				}
-				old := s.currentRole(ctx, a.Target)
+				old, err := s.currentRole(ctx, a.Target)
+				if err != nil {
+					return err
+				}
 				if c.Base != nil {
 					now, err := s.storedUserChange(ctx, a.Target)
 					if err != nil {
@@ -356,7 +447,9 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				if err := audit(ctx, tx, a.RequestedBy, "user.update", a.Target, c.String()+fmt.Sprintf(" (approval #%d by %s)", a.ID, sess.Email)); err != nil {
 					return err
 				}
-				notices = append(notices, func() { s.notifyRoleChange(a.RequestedBy, a.Target, old, c.Role, sess.Email) })
+				if old != c.Role {
+					notices = append(notices, func() { s.notifyRoleChange(ctx, a.RequestedBy, a.Target, old, c.Role, sess.Email) })
+				}
 			case "user.add":
 				var c userAddition
 				if err := json.Unmarshal(a.Payload, &c); err != nil {

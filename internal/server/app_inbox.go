@@ -60,9 +60,11 @@ func (s *Server) apiCommands(w http.ResponseWriter, r *http.Request, c apiCaller
 		days = n
 	}
 	scope, args := scopeCond(c.sess(), 4)
+	shells, sargs := shellCond(c.sess(), "c.", 4+len(args))
+	args = append(args, sargs...)
 	list, err := collect(r.Context(), s.db, pgx.RowToStructByPos[apiFleetCommand], `SELECT c.id, c.device_id, d.hostname, c.type, c.status, c.output, c.created_by, c.created_at, c.updated_at
 		FROM commands c JOIN devices d ON d.id = c.device_id
-		WHERE c.id < $1 AND ($2 = '' OR c.status = $2) AND c.updated_at > now() - make_interval(days => $3) AND `+scope+`
+		WHERE c.id < $1 AND ($2 = '' OR c.status = $2) AND c.updated_at > now() - make_interval(days => $3) AND `+scope+` AND `+shells+`
 		ORDER BY c.id DESC LIMIT $4`, append([]any{before, status, days, limit + 1}, args...)...)
 	if err != nil {
 		s.apiFail(w, err)

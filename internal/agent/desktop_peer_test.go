@@ -15,8 +15,8 @@ import (
 func TestRemoteRequest(t *testing.T) {
 	sessionsDir = t.TempDir()
 	defer func() { sessionsDir = "/run/systemd/sessions" }()
-	os.WriteFile(sessionsDir+"/3", []byte("UID=1000\nTYPE=wayland\nSEAT=seat0\nREMOTE=0\n"), 0o644)
-	os.WriteFile(sessionsDir+"/9", []byte("UID=1000\nTYPE=unspecified\nREMOTE=0\nSERVICE=runuser\n"), 0o644)
+	os.WriteFile(sessionsDir+"/3", []byte("SCOPE=session-3.scope\nUID=1000\nTYPE=wayland\nSEAT=seat0\nREMOTE=0\n"), 0o644)
+	os.WriteFile(sessionsDir+"/9", []byte("SCOPE=session-9.scope\nUID=1000\nTYPE=unspecified\nREMOTE=0\nSERVICE=runuser\n"), 0o644)
 	const (
 		tray    = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-gnome-limdm\\x2ddesktop-4546.scope\n"
 		dialog  = "0::/user.slice/user-1000.slice/user@1000.service/app.slice/limdm-reboot-dialog-1.service\n"

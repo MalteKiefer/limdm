@@ -81,7 +81,8 @@ func viewTenant(c apiCaller) *int64 {
 const savedViewCols = `id, list, name, query, sort, columns, shared, owner, owner = $1, updated_at`
 
 // apiViews lists the caller's own views and the views shared in its
-// tenant, optionally of one list (?list=devices).
+// tenant view, optionally of one list (?list=devices). A view belongs to the
+// tenant view it was made in.
 func (s *Server) apiViews(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	list := r.URL.Query().Get("list")
 	if list != "" && !viewListRe.MatchString(list) {
@@ -89,7 +90,7 @@ func (s *Server) apiViews(w http.ResponseWriter, r *http.Request, c apiCaller) {
 		return
 	}
 	views, err := collect(r.Context(), s.db, pgx.RowToStructByPos[savedView], `SELECT `+savedViewCols+` FROM saved_views
-		WHERE (owner = $1 OR shared AND tenant_id IS NOT DISTINCT FROM $2) AND ($3 = '' OR list = $3)
+		WHERE (owner = $1 OR shared) AND tenant_id IS NOT DISTINCT FROM $2 AND ($3 = '' OR list = $3)
 		ORDER BY list, shared, lower(name), id`, c.actor(), viewTenant(c), list)
 	if err != nil {
 		s.apiFail(w, err)
@@ -112,7 +113,7 @@ func (s *Server) apiViewSave(w http.ResponseWriter, r *http.Request, c apiCaller
 		s.apiFail(w, err)
 		return
 	}
-	if in.Shared && !c.can("admin") {
+	if in.Shared && !c.adminScope() {
 		s.deny(w, r, c, "only admins share views")
 		return
 	}
@@ -162,9 +163,10 @@ func (s *Server) saveView(ctx context.Context, c apiCaller, id int64, in savedVi
 				VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, c.actor(), tenant, in.List, in.Name, in.Query, in.Sort, in.Columns, in.Shared).Scan(&id)
 		}
 		var was bool
+		// only in the tenant view it was made in: shared there, never elsewhere
 		err := tx.QueryRow(ctx, `UPDATE saved_views n SET list=$3, name=$4, query=$5, sort=$6, columns=$7, shared=$8, updated_at=now()
-			FROM saved_views o WHERE n.id=$1 AND o.id=n.id AND n.owner=$2 RETURNING o.shared`,
-			id, c.actor(), in.List, in.Name, in.Query, in.Sort, in.Columns, in.Shared).Scan(&was)
+			FROM saved_views o WHERE n.id=$1 AND o.id=n.id AND n.owner=$2 AND n.tenant_id IS NOT DISTINCT FROM $9 RETURNING o.shared`,
+			id, c.actor(), in.List, in.Name, in.Query, in.Sort, in.Columns, in.Shared, tenant).Scan(&was)
 		return was || in.Shared, err
 	}
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
@@ -187,8 +189,8 @@ func (s *Server) apiViewDelete(w http.ResponseWriter, r *http.Request, c apiCall
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		var name string
 		var shared bool
-		err := tx.QueryRow(ctx, `DELETE FROM saved_views WHERE id=$1 AND (owner=$2 OR $3 AND shared AND tenant_id IS NOT DISTINCT FROM $4) RETURNING name, shared`,
-			id, c.actor(), c.can("admin"), viewTenant(c)).Scan(&name, &shared)
+		err := tx.QueryRow(ctx, `DELETE FROM saved_views WHERE id=$1 AND (owner=$2 OR $3 AND shared) AND tenant_id IS NOT DISTINCT FROM $4 RETURNING name, shared`,
+			id, c.actor(), c.adminScope(), viewTenant(c)).Scan(&name, &shared)
 		if err != nil || !shared {
 			return err
 		}

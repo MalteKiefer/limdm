@@ -13393,6 +13393,10 @@
           "hostname": {
             "type": "string"
           },
+          "tenant_id": {
+            "type": "integer",
+            "description": "Tenant the device belongs to (1 is the default tenant)"
+          },
           "os": {
             "type": "string"
           },
@@ -13482,6 +13486,7 @@
         "required": [
           "id",
           "hostname",
+          "tenant_id",
           "os",
           "agent_version",
           "blueprint",
@@ -13993,6 +13998,10 @@
           "target": {
             "type": "string"
           },
+          "tenant": {
+            "type": "string",
+            "description": "Name of the tenant the request belongs to; empty for a global request (all tenants)"
+          },
           "payload": {
             "type": "object",
             "additionalProperties": true,
@@ -14048,6 +14057,7 @@
           "id",
           "action",
           "target",
+          "tenant",
           "payload",
           "reason",
           "requested_by",
@@ -14081,6 +14091,10 @@
           },
           "check_id": {
             "type": "string"
+          },
+          "tenant_id": {
+            "type": "integer",
+            "description": "Tenant the exception belongs to"
           },
           "mode": {
             "type": "string",
@@ -14187,6 +14201,13 @@
           },
           "role": {
             "type": "string"
+          },
+          "tenant_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Tenant the token works in; null for a global token"
           },
           "read_only": {
             "type": "boolean"

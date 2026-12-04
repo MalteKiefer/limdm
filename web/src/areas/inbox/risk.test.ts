@@ -28,10 +28,17 @@ describe('inbox risk', () => {
   })
 
   it('mutes a warning for seven days', () => {
-    mute('w-stale', true, 0)
-    expect(isMuted('w-stale', 1)).toBe(true)
-    expect(isMuted('w-stale', 8 * 86_400_000)).toBe(false)
-    mute('w-stale', false, 1)
-    expect(isMuted('w-stale', 1)).toBe(false)
+    mute('a@x|2', 'w-stale', true, 0)
+    expect(isMuted('a@x|2', 'w-stale', 1)).toBe(true)
+    expect(isMuted('a@x|2', 'w-stale', 8 * 86_400_000)).toBe(false)
+    mute('a@x|2', 'w-stale', false, 1)
+    expect(isMuted('a@x|2', 'w-stale', 1)).toBe(false)
+  })
+
+  it('keeps mutes per account and tenant view', () => {
+    mute('a@x|2', 'w-nc', true, 0)
+    expect(isMuted('a@x|2', 'w-nc', 1)).toBe(true)
+    expect(isMuted('a@x|3', 'w-nc', 1)).toBe(false)
+    expect(isMuted('b@x|2', 'w-nc', 1)).toBe(false)
   })
 })

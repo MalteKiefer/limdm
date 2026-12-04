@@ -378,11 +378,12 @@ func TestLogs(t *testing.T) {
 	if counts["scoped"] != 0 || counts["orphan"] != 0 || counts["tenant two"] != 1 || counts["MX down"] != 1 {
 		t.Fatalf("alert scope: %v", counts)
 	}
-	// the test button counts with the caller's scope: the global admin sees every tenant
+	// the test button counts with the caller's scope within the rule's tenant:
+	// the global admin does not count other tenants' lines into its notice
 	if code, body := call(tenant2, "POST", "/api/v1/logs/alerts/"+strconv.FormatInt(t2alert.ID, 10)+"/test", ""); code != 200 || !strings.Contains(body, `"count":1`) {
 		t.Fatalf("tenant test: %d %s", code, body)
 	}
-	if code, body := call(dashAdmin, "POST", "/api/v1/logs/alerts/"+strconv.FormatInt(t2alert.ID, 10)+"/test", ""); code != 200 || !strings.Contains(body, `"count":3`) {
+	if code, body := call(dashAdmin, "POST", "/api/v1/logs/alerts/"+strconv.FormatInt(t2alert.ID, 10)+"/test", ""); code != 200 || !strings.Contains(body, `"count":1`) {
 		t.Fatalf("global test: %d %s", code, body)
 	}
 

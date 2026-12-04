@@ -82,6 +82,14 @@ func (s *Server) apiConfigPilotStart(w http.ResponseWriter, r *http.Request, c a
 		s.apiFail(w, err)
 		return
 	}
+	// the copy belongs where the original does, shared like it: a pilot of
+	// a shared blueprint can hold devices of every tenant
+	var bpTenant int64
+	var bpShared bool
+	if err := s.db.QueryRow(ctx, `SELECT tenant_id, shared OR name = 'default' FROM blueprints WHERE id=$1`, id).Scan(&bpTenant, &bpShared); err != nil {
+		s.apiFail(w, err)
+		return
+	}
 	running, err := s.pilots(ctx)
 	if err != nil {
 		s.apiFail(w, err)
@@ -99,6 +107,8 @@ func (s *Server) apiConfigPilotStart(w http.ResponseWriter, r *http.Request, c a
 		s.apiFail(w, err)
 		return
 	}
+	slices.Sort(in.Devices)
+	in.Devices = slices.Compact(in.Devices) // counted against the rows the update changes
 	if len(in.Devices) == 0 || len(in.Devices) > 1000 || slices.ContainsFunc(in.Devices, func(d string) bool {
 		return !slices.ContainsFunc(devs, func(x deviceRow) bool { return x.ID == d })
 	}) {
@@ -110,16 +120,24 @@ func (s *Server) apiConfigPilotStart(w http.ResponseWriter, r *http.Request, c a
 		name = name[:58]
 	}
 	pilot := blueprintRec{Name: name + ".pilot", Desc: truncate("Pilot of "+bp.Name, 300), Parent: bp.Parent, Tree: in.Tree}
-	if err := s.saveBlueprint(ctx, c.actor(), &pilot); err != nil {
+	if err := s.saveBlueprint(withTenant(ctx, bpTenant), c.actor(), &pilot); err != nil {
 		s.apiFail(w, err)
 		return
 	}
-	err = s.auditAction(ctx, c.actor(), "blueprint.pilot", bp.Name, strings.Join(in.Devices, " "), func(tx pgx.Tx) error {
+	err = s.auditAction(withAuditTenant(ctx, bpTenant), c.actor(), "blueprint.pilot", bp.Name, strings.Join(in.Devices, " "), func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, `UPDATE blueprints SET shared=$2 WHERE id=$1`, pilot.ID, bpShared); err != nil {
+			return err
+		}
 		if _, err := tx.Exec(ctx, `INSERT INTO blueprint_pilots(pilot_id, blueprint_id, device_id, prev_blueprint_id, created_by)
 			SELECT $1, $2, d.id, d.blueprint_id, $4 FROM devices d WHERE d.id = ANY($3)`, pilot.ID, id, in.Devices, c.actor()); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `UPDATE devices SET blueprint_id=$1 WHERE id = ANY($2)`, pilot.ID, in.Devices)
+		// the rule of PATCH and bulk: a blueprint of the device's tenant or a shared default one
+		tag, err := tx.Exec(ctx, `UPDATE devices d SET blueprint_id=$1 WHERE d.id = ANY($2)
+			AND EXISTS(SELECT 1 FROM blueprints b WHERE b.id=$1 AND (b.tenant_id=d.tenant_id OR b.tenant_id=1 AND b.shared))`, pilot.ID, in.Devices)
+		if err == nil && tag.RowsAffected() != int64(len(in.Devices)) {
+			err = invalid("devices", errors.New("pick 1 to 1000 devices that use this blueprint"))
+		}
 		return err
 	})
 	if err != nil {
@@ -157,6 +175,11 @@ func (s *Server) apiConfigPilotEnd(w http.ResponseWriter, r *http.Request, c api
 		problem(w, http.StatusNotFound, "no pilot of this blueprint is running")
 		return
 	}
+	var bpTenant int64
+	if err := s.db.QueryRow(ctx, `SELECT tenant_id FROM blueprints WHERE id=$1`, id).Scan(&bpTenant); err != nil {
+		s.apiFail(w, err)
+		return
+	}
 	if op == "promote" {
 		bp, err := scanBlueprint(s.db.QueryRow(ctx, `SELECT `+blueprintCols+` FROM blueprints WHERE id=$1`, id))
 		if err == nil && bp.Updated.After(p.At) {
@@ -176,7 +199,7 @@ func (s *Server) apiConfigPilotEnd(w http.ResponseWriter, r *http.Request, c api
 			return
 		}
 	}
-	err = s.auditAction(ctx, c.actor(), "blueprint.pilot_end", strconv.FormatInt(id, 10), op, func(tx pgx.Tx) error {
+	err = s.auditAction(withAuditTenant(ctx, bpTenant), c.actor(), "blueprint.pilot_end", strconv.FormatInt(id, 10), op, func(tx pgx.Tx) error {
 		// back to what the devices had set; a blueprint deleted meanwhile falls back
 		if _, err := tx.Exec(ctx, `UPDATE devices d SET blueprint_id = (SELECT b.id FROM blueprints b WHERE b.id = p.prev_blueprint_id)
 			FROM blueprint_pilots p WHERE p.pilot_id=$1 AND d.id=p.device_id AND d.blueprint_id=$1`, p.ID); err != nil {

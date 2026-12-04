@@ -1458,7 +1458,7 @@ func TestAgentUpdates(t *testing.T) {
 	}
 	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	s.rt.Store(&runtimeState{set: Settings{StaleHours: 24}, auth: &oidcAuth{}})
-	for _, id := range []string{"d1", "d2", "d3", "d4"} {
+	for _, id := range []string{"d1", "d2", "d3", "d4", "d9"} {
 		if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname) VALUES ($1, $1, now(), $1)`, id); err != nil {
 			t.Fatal(err)
 		}
@@ -1489,7 +1489,7 @@ func TestAgentUpdates(t *testing.T) {
 	}
 	db.Exec(ctx, `UPDATE agent_releases SET fetched_at=now() - interval '7 hours'`)
 	db.Exec(ctx, `UPDATE devices SET enrolled_at=now() - interval '30 days'`) // failures count from devices older than the release
-	for _, id := range []string{"d1", "d3"} {
+	for _, id := range []string{"d1", "d3", "d9"} {
 		if u := offer(id); u == nil || u.Version != "1.1.0" {
 			t.Fatalf("due update not offered to %s: %+v", id, u)
 		}
@@ -1513,6 +1513,11 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatalf("blocked=%v requested=%v after two failures", blocked, requested)
 	}
 	report("d3", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "dpkg failed"})
+	db.QueryRow(ctx, `SELECT blocked FROM agent_releases WHERE version='1.1.0'`).Scan(&blocked)
+	if blocked {
+		t.Fatal("blocked by a device an admin sent the update to (d2)")
+	}
+	report("d9", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "dpkg failed"})
 	db.QueryRow(ctx, `SELECT blocked FROM agent_releases WHERE version='1.1.0'`).Scan(&blocked)
 	if !blocked {
 		t.Fatal("version not blocked after three failures")

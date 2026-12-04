@@ -25,6 +25,7 @@ export default {
   'tenant.all': 'Все арендаторы',
   'tenant.choose': 'Выбрать арендатора',
   'tenant.view': 'Вид',
+  'tenant.pick': 'Выберите арендатора, чтобы что-то здесь создать.',
 
   'user.menu': 'Меню пользователя',
   'user.appearance': 'Оформление',

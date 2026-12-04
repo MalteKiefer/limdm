@@ -31,6 +31,9 @@ func runInSession(timeout time.Duration, name, uid string, env []string, prog st
 // resolve: with a cleared environment (env -i) and, with systemd, in a
 // scope in the user's slice, like startWithInput.
 func runuserFallback(timeout time.Duration, name, uid string, env []string, prog string, args ...string) (string, error) {
+	if err := argvUser(name); err != nil {
+		return "", err
+	}
 	argv, _ := sessionArgv(name, uid, txUnits(), time.Now(), append([]string{"-i", userPath}, env...), userLabel(uid), prog, args...)
 	return run(timeout, argv[0], argv[1:]...)
 }

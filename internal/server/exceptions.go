@@ -34,6 +34,7 @@ type riskException struct {
 	CreatedBy                         string
 	Created                           time.Time
 	Revoked                           *time.Time
+	Tenant                            int64
 }
 
 // State is active, expired or revoked.
@@ -47,14 +48,28 @@ func (e riskException) State() string {
 	return "active"
 }
 
-func (s *Server) riskExceptions(ctx context.Context) ([]riskException, error) {
-	cond, args := tenantCond(session{Tenant: ctxTenant(ctx)}, "x.tenant_id", 0)
-	rows, err := s.db.Query(ctx, `SELECT id, check_id, mode, tag, reason, owner, approver, expires_at, created_by, created_at, revoked_at
+// riskExceptions lists the exceptions sess may see (exceptionCond).
+func (s *Server) riskExceptions(ctx context.Context, sess session) ([]riskException, error) {
+	cond, args := exceptionCond(sess, 0)
+	rows, err := s.db.Query(ctx, `SELECT id, check_id, mode, tag, reason, owner, approver, expires_at, created_by, created_at, revoked_at, tenant_id
 		FROM risk_exceptions x WHERE `+cond+` ORDER BY (`+activeExceptionSQL+`) DESC, expires_at`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, pgx.RowToStructByPos[riskException])
+}
+
+// exceptionCond limits risk exceptions (alias x) to the tenant of sess and,
+// for a device scoped account, to those for every device (no tag) or for a
+// tag a device in its scope carries, as CVE acceptances are.
+func exceptionCond(sess session, n int) (string, []any) {
+	cond, args := tenantCond(sess, "x.tenant_id", n)
+	if !sess.scoped() {
+		return cond, args
+	}
+	scope, sargs := scopeCond(sess, n+len(args))
+	return cond + ` AND (x.tag = '' OR EXISTS (SELECT 1 FROM devices d WHERE d.tenant_id = x.tenant_id AND x.tag = ANY(d.tags) AND ` + scope + `))`,
+		append(args, sargs...)
 }
 
 // applyExceptions merges the active exceptions of a device into its
@@ -102,6 +117,11 @@ func applyExceptions(ctx context.Context, q pgx.Tx, deviceID string, decls []api
 // a request leaves it to the admin who approves it. Validation errors are
 // userErrors (400).
 func (s *Server) checkException(ctx context.Context, sess session, e *riskException, expires string, approver bool) error {
+	// it applies to the devices of one tenant: the view of all tenants would
+	// file it under the default tenant (ownerTenant) while it looks global
+	if s.cfg.MultiTenant && ctxTenant(ctx) == 0 {
+		return &userError{http.StatusBadRequest, "a risk exception is per tenant: pick a tenant first"}
+	}
 	bad := func(msg string) error { return &userError{http.StatusBadRequest, msg} }
 	e.CheckID, e.Reason, e.Owner, e.Approver, e.CreatedBy = strings.TrimSpace(e.CheckID), strings.TrimSpace(e.Reason),
 		strings.TrimSpace(e.Owner), strings.TrimSpace(e.Approver), sess.Email
@@ -141,10 +161,11 @@ func (s *Server) addException(ctx context.Context, sess session, e riskException
 		return 0, err
 	}
 	var id int64
-	err := s.auditAction(ctx, sess.Email, "exception.add", e.CheckID, fmt.Sprintf("mode=%s tag=%q owner=%q approver=%q expires=%s reason=%q",
+	tenant := ownerTenant(ctx)
+	err := s.auditAction(withAuditTenant(ctx, tenant), sess.Email, "exception.add", e.CheckID, fmt.Sprintf("mode=%s tag=%q owner=%q approver=%q expires=%s reason=%q",
 		e.Mode, e.Tag, e.Owner, e.Approver, e.Expires.Format(time.DateOnly), e.Reason), func(tx pgx.Tx) error {
 		var err error
-		id, err = insertException(ctx, tx, e, ownerTenant(ctx))
+		id, err = insertException(ctx, tx, e, tenant)
 		return err
 	})
 	return id, err
@@ -203,7 +224,7 @@ func applyExceptionApproval(ctx context.Context, tx pgx.Tx, a approval, approver
 	if err != nil {
 		return err
 	}
-	return audit(ctx, tx, a.RequestedBy, "exception.add", c.CheckID, fmt.Sprintf("#%d mode=%s tag=%q owner=%q approver=%q expires=%s reason=%q (approval #%d by %s)",
+	return audit(withAuditTenant(ctx, c.Tenant), tx, a.RequestedBy, "exception.add", c.CheckID, fmt.Sprintf("#%d mode=%s tag=%q owner=%q approver=%q expires=%s reason=%q (approval #%d by %s)",
 		id, c.Mode, c.Tag, c.Owner, approver, c.Expires.Format(time.DateOnly), c.Reason, a.ID, approver))
 }
 
@@ -212,9 +233,13 @@ func applyExceptionApproval(ctx context.Context, tx pgx.Tx, a approval, approver
 func (s *Server) revokeException(ctx context.Context, sess session, id int64) error {
 	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		var check string
+		var tenant int64
 		tcond, targs := tenantCond(sess, "tenant_id", 1)
-		err := tx.QueryRow(ctx, `UPDATE risk_exceptions SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL AND `+tcond+` RETURNING check_id`, append([]any{id}, targs...)...).Scan(&check)
-		return sess.Email, "exception.revoke", check, "#" + strconv.FormatInt(id, 10), err
+		err := tx.QueryRow(ctx, `UPDATE risk_exceptions SET revoked_at=now() WHERE id=$1 AND revoked_at IS NULL AND `+tcond+` RETURNING check_id, tenant_id`, append([]any{id}, targs...)...).Scan(&check, &tenant)
+		if err == nil { // audited here under the exception's tenant (a global request has none)
+			err = audit(withAuditTenant(ctx, tenant), tx, sess.Email, "exception.revoke", check, "#"+strconv.FormatInt(id, 10))
+		}
+		return "", "", "", "", err
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		if !s.tenantOwns(ctx, sess, "risk_exceptions", id, false) {

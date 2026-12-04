@@ -229,6 +229,17 @@ func (s *Server) catalogApps(ctx context.Context, q querier, where string, args 
 	return pgx.CollectRows(rows, scanCatalog)
 }
 
+// catalogTenantCond limits catalog apps to those a tenant's devices can get:
+// an empty scope, or one naming a blueprint the tenant uses (its own or a
+// shared one). Apps scoped to other tenants' blueprints stay hidden.
+func catalogTenantCond(sess session, n int) (string, []any) {
+	if sess.Tenant == 0 {
+		return "TRUE", nil
+	}
+	cond, args := sharedCond(sess, "b", n)
+	return `(cardinality(scope) = 0 OR EXISTS (SELECT 1 FROM blueprints b WHERE b.id = ANY(scope) AND ` + cond + `))`, args
+}
+
 // deviceCatalog is the catalog a device gets: enabled apps whose scope is
 // empty or contains one of its blueprints, with the device's requests.
 // A store policy declaration of the device overrides the console default.
@@ -333,6 +344,9 @@ func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []a
 		if len(r.User) > 64 || len(r.Note) > 500 || len(r.Name) > 80 {
 			continue
 		}
+		// device supplied text the console, the CLI and notifications show:
+		// no control characters (terminal escapes), names on one line
+		r.Name, r.User, r.Note = oneLine(cleanText(r.Name)), oneLine(cleanText(r.User)), cleanText(r.Note)
 		if r.App == "" && r.Flatpak != "" {
 			ok, err := recordNewAppRequest(ctx, tx, deviceID, r, catalog)
 			if err != nil {

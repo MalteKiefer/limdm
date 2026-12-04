@@ -2,6 +2,7 @@
 // risk owner, approver (four eyes: another person), expiry and tag scope,
 // revoking, and the CSV. The server applies the same rules (addException).
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { useTenantName } from '../../app/tenants'
 import { Download, Plus, ShieldOff } from 'lucide-react'
 import { useMemo, useState, type FormEvent } from 'react'
 import { useCan, useMe } from '../../api/me'
@@ -27,7 +28,11 @@ export function ExceptionsPage() {
   const go = (patch: Record<string, string | undefined>) => void navigate({ to: '/compliance/exceptions', search: { ...s, ...patch } as never, replace: true })
   const admin = useCan('admin')
   const canExport = useCan('audit')
-  const path = exceptionPath(useMe())
+  const me = useMe()
+  // an exception belongs to one tenant: in the view of all tenants the server would pick the default tenant
+  const pick = me.multi_tenant && !me.tenant
+  const path = pick ? null : exceptionPath(me)
+  const tenantName = useTenantName()
   const q = useExceptions()
   const [revoking, setRevoking] = useState<Exception>()
   const revoke = useRevokeException()
@@ -37,6 +42,7 @@ export function ExceptionsPage() {
   const columns = useMemo<GridColumn<Exception>[]>(
     () => [
       { id: 'check', header: t('compliance.exc.col.check'), cell: ({ row: { original: e } }) => <Link to="/compliance" search={{ sel: e.check_id } as never} className="font-mono text-meta hover:text-accent">{e.check_id}</Link> },
+      ...(tenantName ? [{ id: 'tenant', header: t('tenant.label'), cell: ({ row: { original: e } }) => tenantName(e.tenant_id) } as GridColumn<Exception>] : []),
       { id: 'mode', header: t('compliance.exc.col.mode'), cell: ({ row: { original: e } }) => t(`compliance.exc.mode.${e.mode}` as MessageKey) },
       { id: 'scope', header: t('compliance.exc.col.scope'), cell: ({ row: { original: e } }) => (e.tag ? <Link to="/devices" search={{ q: `tag:${e.tag}` } as never} className="hover:text-accent">{e.tag}</Link> : t('compliance.exc.allDevices')) },
       {
@@ -68,7 +74,7 @@ export function ExceptionsPage() {
           ]
         : []),
     ],
-    [t, admin],
+    [t, admin, tenantName],
   )
   return (
     <div className="flex flex-col">
@@ -82,6 +88,7 @@ export function ExceptionsPage() {
                 <Download size={15} aria-hidden /> {t('compliance.exc.csv')}
               </button>
             )}
+            {pick && exceptionPath(me) && <span className="self-center text-meta text-muted">{t('tenant.pick')}</span>}
             {path && (
               <button type="button" className="btn btn-primary" onClick={() => go({ new: '1' })}>
                 <Plus size={15} aria-hidden /> {t(path === 'direct' ? 'compliance.exc.add' : 'compliance.exc.request')}

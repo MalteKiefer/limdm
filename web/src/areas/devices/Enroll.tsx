@@ -3,7 +3,7 @@
 import { Link } from '@tanstack/react-router'
 import { ArrowLeft, Copy, KeyRound, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { useCan } from '../../api/me'
+import { useCan, useMe } from '../../api/me'
 import { BlueprintSelect } from '../../components/blueprintselect'
 import { Field } from '../../components/form'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
@@ -38,6 +38,9 @@ function CopyBlock({ id, text, label }: { id: string; text: string; label: strin
 export function EnrollPage() {
   const t = useT()
   const admin = useCan('admin')
+  const me = useMe()
+  // an enrollment token belongs to one tenant: in the view of all tenants the server would pick the default tenant
+  const allTenants = me.multi_tenant && !me.tenant
   const info = useEnrollment()
   const create = useTokenCreate()
   const revoke = useTokenRevoke()
@@ -134,7 +137,12 @@ export function EnrollPage() {
             <p className="mt-3 mb-2 text-meta text-muted">{t('devices.enroll.fingerprint')}</p>
             <CopyBlock id="tok-fp" text={i.fingerprint} label={t('devices.enroll.fingerprintLabel')} />
           </Card>
-          {admin && (
+          {admin && allTenants && (
+            <Card title={t('devices.enroll.new')} id="en-new">
+              <p className="text-meta text-muted">{t('tenant.pick')}</p>
+            </Card>
+          )}
+          {admin && !allTenants && (
             <Card title={t('devices.enroll.new')} id="en-new">
               <form
                 className="flex flex-col gap-4"

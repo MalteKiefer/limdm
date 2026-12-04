@@ -1272,3 +1272,15 @@ ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS totp_pending_at TIMESTAMPTZ;
 -- to no tenant: under tenant 1 the accounts of that tenant could read them.
 ALTER TABLE approvals ALTER COLUMN tenant_id DROP NOT NULL;
 ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS handed_to TEXT;
+-- Requests filed before global requests had no tenant kept tenant 1 or the
+-- viewed tenant: the rules of globalRequest and requestApproval (approvals.go)
+-- move them out, so that tenant's accounts no longer read their payloads.
+UPDATE approvals SET tenant_id = NULL WHERE tenant_id IS NOT NULL AND (action IN ('catalog.save', 'settings.save')
+    OR action IN ('user.add', 'token.add') AND payload->>'tenant' IS NULL
+    OR action = 'library.save' AND coalesce(payload->>'tenant', '0') = '0'
+    OR action IN ('user.update', 'user.reset') AND (EXISTS(SELECT 1 FROM console_users WHERE email = target AND tenant_id IS NULL)
+        OR EXISTS(SELECT 1 FROM local_admins WHERE 'local:' || name = target AND tenant_id IS NULL)));
+-- Notification channel names are unique per tenant (global channels count
+-- as one more): a name in use elsewhere is neither revealed nor blocked.
+ALTER TABLE notification_channels DROP CONSTRAINT IF EXISTS notification_channels_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS notification_channels_tenant_name ON notification_channels ((coalesce(tenant_id, 0)), name);
