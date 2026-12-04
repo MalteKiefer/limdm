@@ -61,6 +61,12 @@ const wgStale = 3 * time.Minute
 // fallback, is due. Under wgMu.
 var wgUpAt, wgSeen time.Time
 
+// wgEgressAt is when the main loop last brought outbound deny in line with
+// a changed tunnel (syncTunnelEgress). A tunnel's wait for its first
+// handshake starts only then: before, outbound deny may still drop its
+// endpoint, and the fallback must not blame the tunnel for that. Under wgMu.
+var wgEgressAt time.Time
+
 // wgRetryRefused: a tunnel the server sent that never got a handshake is
 // not taken again for this long, so a wrong push does not cut the device
 // off every few minutes; the event tells IT.
@@ -158,7 +164,15 @@ var wgLinkOK = func(t api.WGTunnel) bool {
 	if !slices.ContainsFunc(as, func(a net.Addr) bool { return samePrefix(a.String(), t.Address) }) {
 		return false
 	}
-	return wgRouteDev(t.ServerAddress) == wgIface
+	return wgRouteOK(t.ServerAddress)
+}
+
+// wgRouteOK: the kernel routes the server address through limdm0, or the
+// address is local (lo: the agent runs on the hub host, the hub interface
+// holds it); the tunnel is rebuilt for neither.
+func wgRouteOK(server string) bool {
+	dev := wgRouteDev(server)
+	return dev == wgIface || dev == "lo"
 }
 
 // wgRouteDev is the interface the kernel picks for addr (ip route get, so
@@ -564,6 +578,15 @@ func (a *Agent) ensureTunnelLocked() {
 			"reached through %s instead (a gateway or DNS server there stops working); IT should choose a WireGuard pool no device network uses",
 			t.ServerAddress, lan, wgIface))
 	}
+	// the device's own address in a LAN: its hosts reach the device there
+	// through limdm0's address (ARP answers on every interface), an event,
+	// the tunnel still works
+	if p, err := netip.ParsePrefix(t.Address); err == nil {
+		if lan := lanCollision(p.Addr().String()); lan != "" {
+			a.event("%s", fmt.Sprintf("management tunnel: the device's tunnel address %s lies in the network %s: hosts there may reach "+
+				"the device at that address; IT should choose a WireGuard pool no device network uses", p.Addr(), lan))
+		}
+	}
 	key, err := loadWGKey(a.cfg.WGPublicKey)
 	if err != nil {
 		a.event("%s", fmt.Sprintf("management tunnel %s not up: %v", wgIface, err))
@@ -585,7 +608,12 @@ func (a *Agent) ensureTunnelLocked() {
 		a.ensureFilter()
 		return
 	}
-	if !wgUpAt.IsZero() && time.Since(wgUpAt) >= wgStale && wgSeen.Before(wgUpAt) { // built, never answered
+	since := wgUpAt
+	if wgEgressAt.After(since) {
+		since = wgEgressAt
+	}
+	// built, never answered, and outbound deny let it through all along
+	if !wgUpAt.IsZero() && !a.egressWait && time.Since(since) >= wgStale && wgSeen.Before(wgUpAt) {
 		wgEPTry++ // an endpoint name: its next address
 		switch {
 		case a.wgPrev != nil:
@@ -625,7 +653,8 @@ func (a *Agent) useTunnel(t, prev *api.WGTunnel) {
 // the one it falls back to). A changed tunnel must not wait for the next
 // full cycle, its first handshake has only wgStale: the main loop, woken
 // now, updates the rules first thing (syncTunnelEgress).
-func (a *Agent) egressChanged() {
+func (a *Agent) egressChanged() { // under wgMu
+	a.egressWait = true
 	a.egressDirty.Store(true)
 	select {
 	case a.kick <- struct{}{}:
@@ -635,13 +664,26 @@ func (a *Agent) egressChanged() {
 
 // syncTunnelEgress brings the outbound rules in line with the tunnel
 // endpoints after egressChanged; main loop only (it owns the policy and
-// the firewall state).
+// the firewall state, setTunnel runs in the poll loop and must not sync
+// itself). The fallback of a tunnel without handshake waits for this
+// (egressWait, wgEgressAt) unless a newer change came in meanwhile.
 func (a *Agent) syncTunnelEgress() {
-	if !a.egressDirty.Swap(false) || !a.pol.Firewall.Enforce || !egressDeny(a.pol.Firewall) {
+	if !a.egressDirty.Swap(false) {
 		return
 	}
-	if err := a.syncFirewallRules(); err != nil {
-		a.log.Warn("outbound rules for the management tunnel", "err", err)
+	deny := a.pol.Firewall.Enforce && egressDeny(a.pol.Firewall)
+	if deny {
+		if err := a.syncFirewallRules(); err != nil {
+			a.log.Warn("outbound rules for the management tunnel", "err", err)
+		}
+	}
+	wgMu.Lock()
+	defer wgMu.Unlock()
+	if !a.egressDirty.Load() {
+		a.egressWait = false
+		if deny { // the endpoint may have been dropped until now
+			wgEgressAt = time.Now()
+		}
 	}
 }
 
@@ -665,13 +707,17 @@ func lanCollision(server string) string {
 	return ""
 }
 
+// wgHubIface is the hub interface of a LiMDM server (its default name): on
+// the hub host it holds the pool, which is no LAN collision.
+const wgHubIface = "limdmhub0"
+
 // wgLANNets are the networks of the device's other interfaces that are up;
 // tests replace it.
 var wgLANNets = func() map[string][]netip.Prefix {
 	out := map[string][]netip.Prefix{}
 	ifs, _ := net.Interfaces()
 	for _, ifc := range ifs {
-		if ifc.Name == wgIface || ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
+		if ifc.Name == wgIface || ifc.Name == wgHubIface || ifc.Flags&net.FlagUp == 0 || ifc.Flags&net.FlagLoopback != 0 {
 			continue
 		}
 		as, _ := ifc.Addrs()
@@ -822,10 +868,12 @@ func (a *Agent) tunnelStatus() *DesktopTunnel {
 }
 
 // wgHandshakeWait is how long a bootstrap slot gets for its first
-// handshake: one round trip, the first packet starts it at once. A used
-// slot never answers, so every slot of a large, nearly used bundle costs
-// this much.
-var wgHandshakeWait = 2 * time.Second
+// handshake on one endpoint address: the first packet starts it at once,
+// WireGuard sends a lost initiation again after 5 s, so one lost packet
+// does not cost the slot. A used slot never answers, so every slot of a
+// large, nearly used bundle costs this much (on the endpoint address that
+// answered before, see EnrollBundle).
+var wgHandshakeWait = 6 * time.Second
 
 // wgHandshake waits for the first handshake on limdm0. A revoked or used
 // slot gets none: the hub answers no unknown key. One UDP packet to the
@@ -845,17 +893,18 @@ var wgHandshake = func(t api.WGTunnel) bool {
 	}
 }
 
-// removeOnSignal takes the bootstrap limdm0 of t down when enrollment is
-// interrupted (Ctrl-C, systemctl stop, a closed terminal), so the bundle's
-// peer does not stay configured. The returned func ends the watch; it is
-// called once enrolled, when limdm0 is the device's real tunnel.
-func removeOnSignal(t api.WGTunnel) func() {
+// removeOnSignal runs down (the bootstrap limdm0 and the outbound rules
+// opened for it go) when enrollment is interrupted (Ctrl-C, systemctl stop,
+// a closed terminal), so the bundle's peer does not stay configured. The
+// returned func ends the watch; it is called once enrolled, when limdm0 is
+// the device's real tunnel.
+func removeOnSignal(down func()) func() {
 	sig, done := make(chan os.Signal, 1), make(chan struct{})
 	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	go func() {
 		select {
 		case <-sig:
-			tunnelDown(t)
+			down()
 			os.Exit(1)
 		case <-done:
 		}
@@ -868,12 +917,15 @@ func removeOnSignal(t api.WGTunnel) func() {
 // (path, or "-" for in): limdm0 comes up with the key of a slot, the device
 // sends its own WireGuard key with the enrollment and the tunnel is set up
 // again with it. The slots are tried in random order, each gets
-// wgHandshakeWait for its first handshake; a slot without one, refused by
+// wgHandshakeWait for its first handshake on every address of the endpoint
+// (once one answered, only on that one); a slot without one, refused by
 // the server's slot check (X-Limdm-Slot: refused) or lost on the network
 // gives way to the next, with the same device key, CSR and WireGuard key,
 // so the server can repeat an answer that got lost; a request lost on the
 // network is first sent once more through the same slot (a one use token
-// has no other). A failed enrollment takes limdm0 down. The bundle file
+// has no other). Outbound deny lets the bootstrap tunnel and the hub
+// through meanwhile (openEnrollEgress). A failed enrollment takes limdm0
+// down. The bundle file
 // holds the token and the bootstrap keys: it must be root's like
 // enroll.conf and is deleted after success unless keep. An enrolled device
 // needs the release or force (checkBundleReenroll).
@@ -914,7 +966,8 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 		return err
 	}
 	defer unlock()
-	stop := removeOnSignal(bundle.Bootstrap)
+	closeEgress := openEnrollEgress(bundle.Server, bundle.Bootstrap.Endpoint)
+	stop := removeOnSignal(func() { tunnelDown(bundle.Bootstrap); closeEgress() })
 	defer stop()
 	tunnelDirect.Store(true)
 	defer tunnelDirect.Store(false)
@@ -924,6 +977,9 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 	}
 	defer clear(dev[:])
 	order := mrand.Perm(len(bundle.Slots)) //nolint:gosec // spreads installers over slots, not a secret
+	// every address of an endpoint name (a broken IPv6 path beside a working
+	// IPv4 one) until one answered; later slots use that one only
+	eps, good := wgEPCount(bundle.Bootstrap.Endpoint), -1
 	for n, i := range order {
 		t := bundle.Bootstrap
 		t.Address = bundle.Slots[i].Address
@@ -932,13 +988,29 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 			err = fmt.Errorf("enrollment bundle: bootstrap key: %w", kerr)
 			break
 		}
-		err = tunnelUp(t, boot)
+		tries := []int{good}
+		if good < 0 {
+			tries = tries[:0]
+			for k := range eps {
+				tries = append(tries, k)
+			}
+		}
+		up := false
+		for _, k := range tries {
+			wgEPTry = k
+			if err = tunnelUp(t, boot); err != nil {
+				break
+			}
+			if up = wgHandshake(t); up {
+				good = k
+				break
+			}
+		}
 		clear(boot[:])
 		if err != nil {
 			break // a bad tunnel or no kernel module: no other slot helps
 		}
-		if !wgHandshake(t) {
-			wgEPTry++ // an endpoint name: the next slot tries its next address
+		if !up {
 			err = fmt.Errorf("no bootstrap slot of the bundle answered (%d tried): the bundle is used up, expired or revoked, or UDP to %s is blocked", n+1, t.Endpoint)
 			if n+1 == 10 && len(order) > 10 {
 				fmt.Fprintf(os.Stderr, "no answer from 10 bootstrap slots yet (used, or UDP to %s blocked): trying the other %d, %v each\n",
@@ -946,8 +1018,10 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 			}
 			continue
 		}
+		touchPending() // the 10 minutes a lost answer is repeated start now
 		err = enroll(bundle.Server, bundle.Token, bundle.Fingerprint, allowScripts, allowShell, &dev, ik)
 		if netLost(err) { // the same slot once more: the server repeats a lost answer
+			touchPending()
 			err = enroll(bundle.Server, bundle.Token, bundle.Fingerprint, allowScripts, allowShell, &dev, ik)
 		}
 		if !slotRefused(err) {
@@ -956,9 +1030,13 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 	}
 	if err != nil {
 		tunnelDown(bundle.Bootstrap)
+		closeEgress()
 		return err
 	}
-	stop() // limdm0 is the device's own tunnel now: a signal must not take it down
+	// limdm0 is the device's own tunnel now: a signal must not take it down;
+	// the outbound rules stay until the service's next firewall sync
+	// carries the tunnel (clearEnrollEgress)
+	stop()
 	_ = os.Remove(pendingKeyFile())
 	if !keep && path != "-" {
 		if err := os.Remove(path); err != nil {
@@ -1040,6 +1118,32 @@ func bundleKeys(log *slog.Logger) (wgtypes.Key, *enrollKeys, error) {
 	}
 	_, err = writeIfChanged(wgKeyFile+".new", k.String()+"\n", 0o600)
 	return k, ik, err
+}
+
+// touchPending dates the pending keys to now: the server repeats its answer
+// for 10 minutes after the request that got it, so their age counts from
+// the last request, not from their creation (a long walk over used slots).
+func touchPending() {
+	now := time.Now()
+	for _, p := range []string{wgKeyFile + ".new", pendingKeyFile()} {
+		_ = os.Chtimes(p, now, now)
+	}
+}
+
+// wgEPCount is the number of addresses wgEndpoint picks from (1 for a
+// literal address or a name that does not resolve now).
+func wgEPCount(ep string) int {
+	host, _, err := net.SplitHostPort(ep)
+	if err != nil {
+		return 1
+	}
+	if _, err := netip.ParseAddr(host); err == nil {
+		return 1
+	}
+	if addrs, err := wgResolve(host); err == nil && len(addrs) > 0 {
+		return len(addrs)
+	}
+	return 1
 }
 
 // pendingKeys reads the keys of the last try (bundleKeys). A wg.key.new of

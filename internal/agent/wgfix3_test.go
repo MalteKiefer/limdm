@@ -276,6 +276,7 @@ func TestTunnelFallback(t *testing.T) {
 	moved := tn
 	moved.Endpoint = "198.51.100.7:51820"
 	a.setTunnel(&moved)
+	a.syncTunnelEgress() // Z7: the main loop's turn; until then no fallback
 	if c := stored(); c.WG == nil || c.WG.Endpoint != moved.Endpoint || c.WGPrev == nil || c.WGPrev.Endpoint != tn.Endpoint {
 		t.Fatalf("not stored with its fallback: %+v", c)
 	}
@@ -292,6 +293,7 @@ func TestTunnelFallback(t *testing.T) {
 		t.Fatal("refused tunnel taken again at once")
 	}
 
+	a.syncTunnelEgress()
 	dead()
 	a.ensureTunnel()
 	if c := stored(); a.tunnel().Endpoint != moved.Endpoint || c.WGPrev == nil || dev.Peers[0].Endpoint.String() != moved.Endpoint {

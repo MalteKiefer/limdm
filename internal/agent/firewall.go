@@ -2,12 +2,18 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -266,7 +272,12 @@ func firewalldPrepare(want, applied []fwRule, deny bool) ([]fwRule, bool, error)
 // added before that are no longer declared. Rules added by hand or by
 // agents before this version are never deleted. Outbound deny is switched
 // on after its allow rules and off before they go.
-func (a *Agent) syncFirewallRules() error {
+func (a *Agent) syncFirewallRules() (err error) {
+	defer func() {
+		if err == nil {
+			a.clearEnrollEgress() // the rules now carry the tunnel itself
+		}
+	}()
 	if a.pol.Firewall.Template {
 		return errUnrendered
 	}
@@ -440,4 +451,178 @@ func ruleText(r fwRule) string {
 		s += " on " + r.Iface
 	}
 	return s + " " + firstNonEmpty(r.From, "from anywhere")
+}
+
+// Outbound deny during a bundle enrollment: the firewall lets out only the
+// server of the device's current enrollment, so the bootstrap tunnel (UDP to
+// the bundle's endpoint) and the hub behind it (TCP through limdm0) would be
+// dropped, and a device enrolled before the hub could never move to it.
+// "enroll --bundle" opens both in the firewall that drops (LiMDM's nft
+// table, its firewalld policy or ufw's outgoing default; an accept in a
+// table of its own would not help, every table's drop is final) and records
+// them in enrollEgressFile. A failed enrollment closes them again; after a
+// successful one they stay until the service's next firewall sync carries
+// the tunnel (clearEnrollEgress).
+
+// enrollEgressComment marks the nft rules, deleted by it (handles change
+// when the service reloads the table).
+const enrollEgressComment = "limdm-enroll"
+
+func enrollEgressFile() string { return filepath.Join(filepath.Dir(wgKeyFile), "enroll-egress.json") }
+
+// enrollEgress is what openEnrollEgress opened: the backend and, for ufw and
+// firewalld, the rules (nft finds its own by enrollEgressComment).
+type enrollEgress struct {
+	Backend string   `json:"backend"`
+	Rules   []fwRule `json:"rules,omitempty"`
+}
+
+// egressBackend names the firewall whose LiMDM outbound deny is live: nft
+// (LiMDM's table on Alpine and Void), firewalld, ufw, "" for none. Tests
+// replace it.
+var egressBackend = func() string {
+	if out, err := sh("nft", "list", "chain", "inet", "limdm", "output"); err == nil && strings.Contains(out, "policy drop") {
+		return "nft"
+	}
+	if hasCmd("firewall-cmd") && unitActive("firewalld") {
+		if out, err := sh("firewall-cmd", "--info-policy="+egressPolicy); err == nil && strings.Contains(out, "target: REJECT") {
+			return "firewalld"
+		}
+	}
+	if hasCmd("ufw") {
+		out, _ := sh("ufw", "status", "verbose")
+		if strings.Contains(out, "Status: active") && (strings.Contains(out, "deny (outgoing)") || strings.Contains(out, "reject (outgoing)")) {
+			return "ufw"
+		}
+	}
+	return ""
+}
+
+// enrollEgressRules: TCP to the hub (the bundle's server URL, an address in
+// the tunnel) and UDP to every address of the bundle's endpoint.
+func enrollEgressRules(server, endpoint string) ([]fwRule, error) {
+	u, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[bool]string{true: "443", false: "80"}[u.Scheme == "https"]
+	}
+	out := []fwRule{{Out: true, To: u.Hostname(), Port: port + "/tcp"}}
+	host, wport, err := net.SplitHostPort(endpoint)
+	if err != nil {
+		return nil, err
+	}
+	var addrs []netip.Addr
+	if a, perr := netip.ParseAddr(host); perr == nil {
+		addrs = []netip.Addr{a}
+	} else if addrs, err = wgResolve(host); err != nil {
+		return nil, err
+	}
+	for _, a := range addrs {
+		out = append(out, fwRule{Out: true, To: a.Unmap().String(), Port: wport + "/udp"})
+	}
+	return out, nil
+}
+
+// openEnrollEgress opens the way to the hub of a bundle for an enrollment
+// (see above) and returns the func that closes it again. Failures are
+// warnings: the enrollment then fails on its own with its own message.
+func openEnrollEgress(server, endpoint string) func() {
+	backend := egressBackend()
+	if backend == "" {
+		return func() {}
+	}
+	rules, err := enrollEgressRules(server, endpoint)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "outbound deny: the way to the hub stays closed:", err)
+		return func() {}
+	}
+	if backend == "ufw" { // only what ufw lacks: closing must not take a rule of the policy along
+		if added, _ := sh("ufw", "show", "added"); strings.TrimSpace(added) != "" {
+			rules = slices.DeleteFunc(rules, func(r fwRule) bool { p, _ := fwRuleLive(r, true, added); return p })
+		}
+	}
+	e := enrollEgress{Backend: backend, Rules: rules}
+	b, _ := json.Marshal(e)
+	// recorded first: should this process die, the service closes them
+	if _, err := writeIfChanged(enrollEgressFile(), string(b)+"\n", 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "outbound deny:", err)
+	}
+	var errs []error
+	for _, r := range rules {
+		switch backend {
+		case "nft":
+			err = wgNft("insert rule inet limdm output " + nftAddr("daddr", r.To) + nftPort(r.Port) + `accept comment "` + enrollEgressComment + "\"\n")
+		case "firewalld": // runtime only: a reload or reboot drops it
+			_, err = sh("firewall-cmd", firewalldArgs(r, false)...)
+		default:
+			_, err = sh("ufw", ufwArgs(r, false)...)
+		}
+		errs = append(errs, err)
+	}
+	if err := errors.Join(errs...); err != nil {
+		fmt.Fprintln(os.Stderr, "outbound deny: opening the way to the hub:", err)
+	}
+	return func() { closeEnrollEgress(e, nil) }
+}
+
+// closeEnrollEgress closes what openEnrollEgress opened, except rules in
+// keep (the service's own, ufw holds each rule once) and firewalld rules
+// its permanent policy holds too.
+func closeEnrollEgress(e enrollEgress, keep []fwRule) {
+	switch e.Backend {
+	case "nft":
+		out, _ := sh("nft", "-a", "list", "chain", "inet", "limdm", "output")
+		var script strings.Builder
+		for _, l := range strings.Split(out, "\n") {
+			if _, h, ok := strings.Cut(l, "# handle "); ok && strings.Contains(l, `comment "`+enrollEgressComment+`"`) {
+				fmt.Fprintf(&script, "delete rule inet limdm output handle %s\n", strings.TrimSpace(h))
+			}
+		}
+		if script.Len() > 0 {
+			_ = wgNft(script.String())
+		}
+	case "firewalld":
+		for _, r := range e.Rules {
+			q := firewalldArgs(r, false)
+			q[len(q)-1] = "--query-" + strings.TrimPrefix(q[len(q)-1], "--add-")
+			if _, err := sh("firewall-cmd", append([]string{"--permanent"}, q...)...); err == nil {
+				continue
+			}
+			_, _ = sh("firewall-cmd", firewalldArgs(r, true)...)
+		}
+	case "ufw":
+		for _, r := range e.Rules {
+			if !slices.Contains(keep, r) {
+				_, _ = sh("ufw", ufwArgs(r, true)...)
+			}
+		}
+	}
+	_ = os.Remove(enrollEgressFile())
+}
+
+// clearEnrollEgress closes the rules a bundle enrollment left open after
+// the service's firewall sync: its own rules carry the tunnel now. Not
+// while an enrollment runs (wg.lock), and without a tunnel only after an
+// hour (an enrollment that died, or the old service before the restart).
+func (a *Agent) clearEnrollEgress() {
+	p := enrollEgressFile()
+	st, err := os.Stat(p)
+	if err != nil || a.tunnel() == nil && time.Since(st.ModTime()) < time.Hour {
+		return
+	}
+	unlock, err := wgLock(syscall.LOCK_EX | syscall.LOCK_NB)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	var e enrollEgress
+	if b, err := os.ReadFile(p); err == nil && json.Unmarshal(b, &e) == nil {
+		closeEnrollEgress(e, a.state.FirewallRules)
+		a.log.Info("outbound rules of the bundle enrollment closed", "backend", e.Backend)
+		return
+	}
+	_ = os.Remove(p)
 }

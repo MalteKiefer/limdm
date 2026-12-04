@@ -201,6 +201,7 @@ func TestRefusedTunnelStored(t *testing.T) {
 	moved := tn
 	moved.Endpoint = "198.51.100.7:51820"
 	a.setTunnel(&moved)
+	a.syncTunnelEgress() // Z7: the main loop's turn; until then no fallback
 	wgUpAt = time.Now().Add(-wgStale - time.Second)
 	wgSeen = wgUpAt.Add(-time.Minute)
 	dev.Peers[0].LastHandshakeTime = time.Time{}

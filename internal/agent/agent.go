@@ -166,9 +166,11 @@ type Agent struct {
 	wgPrev, wgRefused *api.WGTunnel
 	wgRefusedAt       time.Time
 	// egressDirty: the tunnel endpoints changed, outbound deny needs them
-	// (syncTunnelEgress); wgNftTried: when installing nftables for the
-	// tunnel filter was tried last (main loop only)
+	// (syncTunnelEgress); egressWait (under wgMu): until then no tunnel is
+	// given up for a missing handshake; wgNftTried: when installing nftables
+	// for the tunnel filter was tried last (main loop only)
 	egressDirty atomic.Bool
+	egressWait  bool
 	wgNftTried  time.Time
 
 	pol        api.Policy
@@ -1832,21 +1834,9 @@ func EnrollFromConfig(path string, force bool) error {
 	if err := secureEnrollFile(path, enrollOwner); err != nil {
 		return err
 	}
-	b, err := readEnrollConfig(path)
+	kv, err := enrollConfigValues(path)
 	if err != nil {
 		return err
-	}
-	kv := map[string]string{}
-	for _, line := range strings.Split(string(b), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		k, v, ok := strings.Cut(line, "=")
-		if !ok {
-			return fmt.Errorf("%s: invalid line %q", path, line)
-		}
-		kv[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
 	}
 	scripts, shell := kv["allow_scripts"] == "true", kv["allow_remote_shell"] == "true"
 	// bundle=FILE: enroll through its WireGuard bootstrap tunnel; the bundle
@@ -1872,6 +1862,40 @@ func EnrollFromConfig(path string, force bool) error {
 		return err
 	}
 	return os.Remove(path)
+}
+
+// enrollConfigValues reads the key = value lines of an enrollment file.
+func enrollConfigValues(path string) (map[string]string, error) {
+	b, err := readEnrollConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	kv := map[string]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		k, v, ok := strings.Cut(line, "=")
+		if !ok {
+			return nil, fmt.Errorf("%s: invalid line %q", path, line)
+		}
+		kv[strings.TrimSpace(k)] = strings.Trim(strings.TrimSpace(v), `"'`)
+	}
+	return kv, nil
+}
+
+// RemoveEnrollConfig removes enroll.conf (path) after "run" took up the
+// identity of an enrollment from it (TakeUpIdentity): its token is used. The
+// bundle it names goes too, it holds the token and the bootstrap keys; only
+// when enroll.conf is root's, so no one else can name a file to delete.
+func RemoveEnrollConfig(path string) {
+	if secureEnrollFile(path, enrollOwner) == nil {
+		if kv, err := enrollConfigValues(path); err == nil && kv["bundle"] != "" && kv["bundle"] != "-" {
+			_ = os.Remove(kv["bundle"])
+		}
+	}
+	_ = os.Remove(path)
 }
 
 // enrollOwner owns the enrollment file: root (tests use their own user).

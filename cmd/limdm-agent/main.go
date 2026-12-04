@@ -176,9 +176,10 @@ func main() {
 			os.Exit(0)
 		}()
 		// a first enrollment from enroll.conf that stopped right before
-		// device.pem was renamed is complete: its token is used
+		// device.pem was renamed is complete: its token is used, enroll.conf
+		// and its bundle go
 		if agent.TakeUpIdentity() {
-			_ = os.Remove(agent.EnrollConfig)
+			agent.RemoveEnrollConfig(agent.EnrollConfig)
 		}
 		if !agent.Enrolled() {
 			if _, serr := os.Stat(agent.EnrollConfig); serr == nil {
