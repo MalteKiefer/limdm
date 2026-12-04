@@ -82,3 +82,16 @@ describe('map editor', () => {
     expect(last.labels).toEqual({ a: 'x', ac: 'y' })
   })
 })
+
+describe('layout of long content', () => {
+  it('breaks long timeline titles and wraps card header actions', async () => {
+    const { Timeline } = await import('./timeline')
+    const { Card } = await import('./ui')
+    const long = 'management tunnel limdm0: policy rule 42 (from all fwmark 0x1092 lookup 4242) removed'
+    render(<Timeline label="events" items={[{ id: 1, at: 0, title: long }]} />)
+    expect(screen.getByText(long).className).toContain('[overflow-wrap:anywhere]')
+    expect(screen.getByText(long).className).toContain('min-w-0')
+    render(<Card title="Peers" id="c" action={<button type="button">Create admin peer</button>}>x</Card>)
+    expect(screen.getByRole('heading', { name: 'Peers' }).closest('header')?.className).toContain('flex-wrap')
+  })
+})

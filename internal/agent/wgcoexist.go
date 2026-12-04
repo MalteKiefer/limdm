@@ -2,11 +2,11 @@ package agent
 
 import (
 	"errors"
-	"fmt"
 	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -34,6 +34,14 @@ import (
 // before another VPN's table. Both rules come before the rules of other
 // VPNs. A VPN that drops traffic outside its tunnel (a kill switch in
 // nftables or iptables) still drops the UDP: that needs an exception there.
+//
+// The rules and the route carry protocol kernel: systemd-networkd removes
+// foreign rules and routes of other protocols at its start
+// (ManageForeignRoutingPolicyRules), iproute2 prints no protocol for rules
+// with it. Preferences 42 and 43 and table 4242 are LiMDM's; still only
+// rules matching exactly (rule 43 only for hub addresses the agent used,
+// wgBy.hubs) count as the agent's. "wg_bypass": false in agent.json turns
+// the bypass off (wgNoBypass), the hub rule and the drop in stay.
 
 const (
 	// wgMark is 4242: outside the bits of Kubernetes (0xc000), Cilium
@@ -50,6 +58,35 @@ const (
 // uplink (wgBypassFallback) is tried again after this long.
 const wgBypassRetry = 24 * time.Hour
 
+// wgNoBypass: agent.json sets "wg_bypass": false, the endpoint's UDP
+// always takes normal routing (another VPN's route); rule 42 and table
+// wgTable go. Set from agent.json at start (wgFromConfig), under wgMu.
+var wgNoBypass bool
+
+// wgFromConfig takes the settings of agent.json c for the coexistence:
+// wg_bypass and the hub addresses of its tunnels (rule 43 of those is the
+// agent's, also of an earlier tunnel).
+func wgFromConfig(c *Config) {
+	wgNoBypass = c.WGBypass != nil && !*c.WGBypass
+	for _, t := range []*api.WGTunnel{c.WG, c.WGPrev, c.WGRefused} {
+		if t != nil {
+			wgKnowHub(t.ServerAddress)
+		}
+	}
+}
+
+// wgKnowHub notes hub addresses whose rule 43 is the agent's.
+func wgKnowHub(addrs ...string) {
+	for _, s := range addrs {
+		if a, err := netip.ParseAddr(s); err == nil {
+			if wgBy.hubs == nil {
+				wgBy.hubs = map[string]bool{}
+			}
+			wgBy.hubs[a.Unmap().String()] = true
+		}
+	}
+}
+
 // wgBy is the state of the coexistence between checks, under wgMu (or
 // wg.lock in "enroll --bundle"). on: the last wgBypass sent the
 // endpoint's UDP past a tunnel, along the route key (endpoint and uplink);
@@ -57,17 +94,106 @@ const wgBypassRetry = 24 * time.Hour
 // (wgRule.key), mark and NetworkManager drop in the agent saw in place,
 // restored: those it had to add again since ensureCoexist told the last
 // ones; err, skip: the last failure and skipped bypass told; nmAt, nmTold:
-// the check of NetworkManager's view of limdm0.
+// the check of NetworkManager's view of limdm0. onAt: when rule 42 last
+// came (the wait for a handshake starts again, wgStaleFrom); relearn: the
+// path changed at the last check, WireGuard learns its source address once
+// more at the next (a late packet through the VPN may have set it); hubs:
+// the hub addresses whose rule 43 is the agent's (wgKnowHub), kept by
+// wgCoexistDown.
 var wgBy wgCoexistState
 
 type wgCoexistState struct {
-	on                bool
+	on, relearn       bool
 	key, off          string
-	offAt, nmAt       time.Time
-	have              map[string]bool
+	offAt, nmAt, onAt time.Time
+	have, hubs        map[string]bool
 	restored          []string
 	mark, nm          bool
 	err, skip, nmTold string
+}
+
+// wgFams are the address families of the host: with ipv6.disable=1 every
+// "ip -6" fails (EAFNOSUPPORT), there is nothing to set up there.
+func wgFams() []string {
+	if exists(filepath.Join(procSys, "net/ipv6")) {
+		return []string{"-4", "-6"}
+	}
+	return []string{"-4"}
+}
+
+// wgNoTable: ip(8) failed because wgTable does not exist. Linux 4.20 and
+// later answer a dump of a table nothing was added to since boot with
+// "Error: ipv4: FIB table does not exist." (ipv6 alike): an empty table.
+func wgNoTable(out string, err error) bool {
+	return err != nil && strings.Contains(out, "FIB table does not exist")
+}
+
+// wgShowTable is the routes of wgTable of fam, "" for none.
+func wgShowTable(fam string) (string, error) {
+	out, err := wgIPRun(fam, "route", "show", "table", wgTable)
+	if wgNoTable(out, err) {
+		return "", nil
+	}
+	return strings.TrimSpace(out), err
+}
+
+// wgFlushTable empties wgTable of fam; a missing table is empty already.
+func wgFlushTable(fam string) error {
+	out, err := wgIPRun(fam, "route", "flush", "table", wgTable)
+	if wgNoTable(out, err) {
+		return nil
+	}
+	return err
+}
+
+// wgRTTables are iproute2's table name files, each with its .d directory
+// of *.conf; a variable for tests.
+var wgRTTables = []string{"/etc/iproute2/rt_tables", "/usr/share/iproute2/rt_tables", "/usr/lib/iproute2/rt_tables"}
+
+// wgTableID is the number of a table as ip rule show prints it: a name of
+// rt_tables (an admin may name 4242) or main, local, default.
+func wgTableID(name string) string {
+	switch name {
+	case "main":
+		return "254"
+	case "local":
+		return "255"
+	case "default":
+		return "253"
+	}
+	if _, err := strconv.Atoi(name); err == nil {
+		return name
+	}
+	for _, p := range wgRTTables {
+		more, _ := filepath.Glob(p + ".d/*.conf")
+		for _, f := range append([]string{p}, more...) {
+			for l := range strings.SplitSeq(readFile(f), "\n") {
+				if fs := strings.Fields(l); len(fs) >= 2 && fs[1] == name && !strings.HasPrefix(fs[0], "#") {
+					return fs[0]
+				}
+			}
+		}
+	}
+	return name
+}
+
+// wgNumericOff: ip(8) knows no -N (numeric tables); rule output then
+// carries names, which wgTableID resolves.
+var wgNumericOff bool
+
+// wgRuleShow is "ip <fam> rule show", with table numbers where iproute2
+// prints them (-N).
+func wgRuleShow(fam string) (string, error) {
+	if !wgNumericOff {
+		if out, err := wgIPRun("-N", fam, "rule", "show"); err == nil {
+			return out, nil
+		}
+	}
+	out, err := wgIPRun(fam, "rule", "show")
+	if err == nil {
+		wgNumericOff = true
+	}
+	return out, err
 }
 
 // wgIPRun runs ip(8) and returns its output, for the rules and the uplink
@@ -136,10 +262,10 @@ func fieldAfter(f []string, key string) string {
 
 // wgCatchAll: the route the kernel matches for ep (ip route get fibmatch,
 // Linux 4.13 and later) is a catch all of a full tunnel: default,
-// OpenVPN's def1 halves 0.0.0.0/1 and 128.0.0.0/1, IPv6 up to /4 (::/3,
-// 2000::/4). A more specific route is the VPN's choice for the endpoint
-// (a hub that accepts only the VPN's addresses): no bypass, nor on an
-// older kernel.
+// OpenVPN's def1 halves 0.0.0.0/1 and 128.0.0.0/1, the wider pieces of a
+// full tunnel minus the LAN; IPv4 shorter than /8, IPv6 than /16. A more
+// specific route is the VPN's choice for the endpoint (a hub that accepts
+// only the VPN's addresses): no bypass, nor on an older kernel.
 func wgCatchAll(fam string, ep netip.Addr) bool {
 	out, err := wgIPRun(fam, "route", "get", "fibmatch", ep.String())
 	f := strings.Fields(out)
@@ -150,18 +276,19 @@ func wgCatchAll(fam string, ep netip.Addr) bool {
 		return true
 	}
 	p, err := netip.ParsePrefix(f[0])
-	bits := 4
+	bits := 16
 	if ep.Is4() {
-		bits = 1
+		bits = 8
 	}
-	return err == nil && p.Bits() <= bits
+	return err == nil && p.Bits() < bits
 }
 
 // wgUplink is the route of the endpoint ep through the physical uplink
 // while a catch all route of a tunnel captures it, as the arguments of
 // "ip route replace": the default route of main through an uplink with
-// the lowest metric, else a host route through one via a gateway (the
-// route a VPN keeps to its own server). nil: no bypass, normal routing
+// the lowest metric, else a host route through one (the route a VPN keeps
+// to its own server), via a gateway or straight on a link without one (an
+// LTE modem in raw-ip mode). nil: no bypass, normal routing
 // (no tunnel in the way, the endpoint is local or private, the VPN routes
 // the endpoint itself). known false: nothing found (a PPPoE uplink under a
 // full tunnel, no network now), see wgKeep.
@@ -195,12 +322,16 @@ func wgUplink(fam string, ep netip.Addr) (route []string, known bool) {
 			host = true
 		}
 		// "via inet6 fe80::1" (an IPv4 route through an IPv6 gateway) is no candidate
-		if _, err := netip.ParseAddr(via); dev == "" || err != nil || (!def && !host) || !wgUplinkDev(dev) {
+		if _, err := netip.ParseAddr(via); dev == "" || (via != "" && err != nil) || (!def && !host) || !wgUplinkDev(dev) {
 			continue
 		}
 		metric := atoiOr(fieldAfter(f, "metric"), 0)
 		if best == nil || (def && !bestDef) || (def == bestDef && metric < bestMetric) {
-			best, bestDef, bestMetric = []string{ep.String(), "via", via, "dev", dev}, def, metric
+			best, bestDef, bestMetric = []string{ep.String()}, def, metric
+			if via != "" {
+				best = append(best, "via", via)
+			}
+			best = append(best, "dev", dev)
 			if slices.Contains(f, "onlink") { // a gateway outside the uplink's prefix (a /32 server address)
 				best = append(best, "onlink")
 			}
@@ -235,15 +366,30 @@ func wgKeep(ep netip.Addr, cur string) []string {
 	return r
 }
 
-// wgRule is a policy rule of the agent: "ip <fam> rule add <sel> table
-// <table> pref <pref>".
+// wgRule is a policy rule of the agent: "ip <fam> rule add <sel> protocol
+// kernel table <table> pref <pref>"; deleted without the protocol, which
+// matches any.
 type wgRule struct {
 	fam, pref, table string
 	sel              []string
 }
 
-func (r wgRule) args(op string) []string {
-	return append(append([]string{r.fam, "rule", op}, r.sel...), "table", r.table, "pref", r.pref)
+func (r wgRule) args(op string, proto bool) []string {
+	a := append([]string{r.fam, "rule", op}, r.sel...)
+	if proto {
+		a = append(a, "protocol", "kernel")
+	}
+	return append(a, "table", r.table, "pref", r.pref)
+}
+
+// add adds r, without the protocol where the kernel or iproute2 know none
+// (before Linux 4.17).
+func (r wgRule) add() error {
+	if _, err := wgIPRun(r.args("add", true)...); err == nil {
+		return nil
+	}
+	_, err := wgIPRun(r.args("add", false)...)
+	return err
 }
 
 func (r wgRule) key() string {
@@ -257,8 +403,9 @@ func (r wgRule) String() string {
 
 // wgOwnRules are the agent's rules in ip rule show output, matched
 // exactly: "42:	from all fwmark 0x1092 lookup 4242" and "43:	from all
-// to <address> lookup main". Another rule at those preferences is not
-// the agent's.
+// to <hub> lookup main" for a hub address the agent used (wgBy.hubs);
+// tables by name or number (-N, rt_tables). Another rule at those
+// preferences is not the agent's.
 func wgOwnRules(fam, out string) []wgRule {
 	var rs []wgRule
 	for l := range strings.SplitSeq(out, "\n") {
@@ -267,15 +414,23 @@ func wgOwnRules(fam, out string) []wgRule {
 			continue
 		}
 		switch pref := strings.TrimSuffix(f[0], ":"); {
-		case pref == wgPrefMark && f[3] == "fwmark" && f[4] == wgMarkHex && f[6] == wgTable:
+		case pref == wgPrefMark && f[3] == "fwmark" && f[4] == wgMarkHex && wgTableID(f[6]) == wgTable:
 			rs = append(rs, wgRule{fam, pref, wgTable, []string{"fwmark", wgMarkHex}})
-		case pref == wgPrefHub && f[3] == "to" && f[6] == "main":
-			if _, err := netip.ParseAddr(f[4]); err == nil {
-				rs = append(rs, wgRule{fam, pref, "main", []string{"to", f[4]}})
-			}
+		case pref == wgPrefHub && f[3] == "to" && wgBy.hubs[f[4]] && wgTableID(f[6]) == "254":
+			rs = append(rs, wgRule{fam, pref, "main", []string{"to", f[4]}})
 		}
 	}
 	return rs
+}
+
+// wgHasRules: rules of the agent are in place.
+func wgHasRules() bool {
+	for _, fam := range wgFams() {
+		if out, err := wgRuleShow(fam); err == nil && wgOwnRules(fam, out) != nil {
+			return true
+		}
+	}
+	return false
 }
 
 // wgRules brings the agent's rules of fam to want: every other own rule
@@ -283,7 +438,7 @@ func wgOwnRules(fam, out string) []wgRule {
 // is added; one the agent had in place before (wgBy.have) is noted as
 // restored. changed: the mark rule (pref 42) was added or deleted.
 func wgRules(fam string, want []wgRule) (changed bool, err error) {
-	out, err := wgIPRun(fam, "rule", "show")
+	out, err := wgRuleShow(fam)
 	if err != nil {
 		return false, err
 	}
@@ -303,14 +458,14 @@ func wgRules(fam string, want []wgRule) (changed bool, err error) {
 			in[k] = true
 			continue
 		}
-		_, err := wgIPRun(r.args("del")...)
+		_, err := wgIPRun(r.args("del", false)...)
 		errs = append(errs, err)
 		changed = changed || r.pref == wgPrefMark
 	}
 	for _, w := range want {
 		k := w.key()
 		if !in[k] {
-			_, err := wgIPRun(w.args("add")...)
+			err := w.add()
 			errs = append(errs, err)
 			changed, in[k] = changed || w.pref == wgPrefMark, err == nil
 			if err == nil && wgBy.have[k] {
@@ -323,8 +478,8 @@ func wgRules(fam string, want []wgRule) (changed bool, err error) {
 }
 
 // wgBypassed is what wgBypass did: changed rule 42 or wgTable (WireGuard
-// must learn its source address again, wgRelearn); skip: why the bypass
-// stays off.
+// must learn its source address again, wgRelearn); skip: the uplink whose
+// strict reverse path filter keeps the bypass off.
 type wgBypassed struct {
 	changed bool
 	skip    string
@@ -336,12 +491,16 @@ func wgBypass(server string, ep netip.Addr) (wgBypassed, error) {
 	var st wgBypassed
 	ep = ep.Unmap()
 	fam := ipFam(ep)
-	want, known := wgUplink(fam, ep)
-	out, err := wgIPRun(fam, "route", "show", "table", wgTable)
+	wgKnowHub(server)
+	var want []string
+	known := true
+	if !wgNoBypass {
+		want, known = wgUplink(fam, ep)
+	}
+	cur, err := wgShowTable(fam)
 	if err != nil {
 		return st, err
 	}
-	cur := strings.TrimSpace(out)
 	if !known {
 		want = wgKeep(ep, cur)
 	}
@@ -355,9 +514,7 @@ func wgBypass(server string, ep netip.Addr) (wgBypassed, error) {
 		case wgBy.off == key:
 			want = nil
 		case ep.Is4() && wgRPStrict(dev) && !wgNftHas():
-			st.skip = fmt.Sprintf("management tunnel %s: its UDP to %s goes through the other VPN, not past it on %s: the reverse path filter "+
-				"of %s is strict (rp_filter=1) and the table %s, which marks the hub's answers, is not loaded (nftables missing?)",
-				wgIface, ep, dev, dev, wgFilterTable)
+			st.skip = dev
 			want = nil
 		}
 		wgBy.key = key
@@ -365,7 +522,7 @@ func wgBypass(server string, ep netip.Addr) (wgBypassed, error) {
 	wgBy.on = want != nil
 	var errs []error
 	hub, herr := netip.ParseAddr(server)
-	for _, f := range []string{"-4", "-6"} {
+	for _, f := range wgFams() {
 		var rs []wgRule
 		if want != nil && f == fam {
 			rs = append(rs, wgRule{f, wgPrefMark, wgTable, []string{"fwmark", wgMarkHex}})
@@ -376,13 +533,26 @@ func wgBypass(server string, ep netip.Addr) (wgBypassed, error) {
 		changed, err := wgRules(f, rs)
 		errs = append(errs, err)
 		st.changed = st.changed || changed
+		if changed && want != nil && f == fam {
+			wgBy.onAt = time.Now() // rule 42 came: the wait for a handshake starts again
+		}
 	}
 	if want != nil && ep.Is4() {
 		errs = append(errs, wgSrcValidMark())
 	}
 	changed, err := wgUplinkRoute(fam, want, cur)
 	st.changed = st.changed || changed
-	return st, errors.Join(append(errs, err)...)
+	errs = append(errs, err)
+	for _, f := range wgFams() { // the endpoint moved to the other family
+		if f == fam {
+			continue
+		}
+		if c, err := wgShowTable(f); err == nil && c != "" {
+			_, err = wgUplinkRoute(f, nil, c)
+			errs = append(errs, err)
+		}
+	}
+	return st, errors.Join(errs...)
 }
 
 // wgRPStrict: the IPv4 reverse path filter of dev is strict, the higher of
@@ -416,14 +586,14 @@ func wgUplinkRoute(fam string, want []string, cur string) (bool, error) {
 		}
 	}
 	if cur != "" {
-		if _, err := wgIPRun(fam, "route", "flush", "table", wgTable); err != nil {
+		if err := wgFlushTable(fam); err != nil {
 			return false, err
 		}
 	}
 	if want == nil {
 		return cur != "", nil
 	}
-	_, err := wgIPRun(append(append([]string{fam, "route", "replace"}, want...), "table", wgTable)...)
+	_, err := wgIPRun(append(append([]string{fam, "route", "replace"}, want...), "proto", "kernel", "table", wgTable)...)
 	return true, err
 }
 
@@ -443,12 +613,14 @@ func wgBypassFallback() (key string, ok bool) {
 	return "", false
 }
 
-// wgBypassDown removes the agent's rules (exactly those, every copy) and
-// the table of both families.
-func wgBypassDown() {
-	for _, fam := range []string{"-4", "-6"} {
+// wgBypassDown removes the agent's rules (exactly those, every copy) and,
+// with flush (limdm0 was the agent's), the table of both families.
+func wgBypassDown(flush bool) {
+	for _, fam := range wgFams() {
 		_, _ = wgRules(fam, nil)
-		_, _ = wgIPRun(fam, "route", "flush", "table", wgTable)
+		if flush {
+			_ = wgFlushTable(fam)
+		}
 	}
 }
 
@@ -512,13 +684,14 @@ func wgNM(on bool) (bool, error) {
 	return changed, err
 }
 
-// wgNMManaged is the event when NetworkManager still manages limdm0 with
-// the drop in in place: a configuration file after it sets
-// "unmanaged-devices=" (not "+=") and replaces the list; "" otherwise.
-func wgNMManaged() string {
+// wgNMManaged: NetworkManager still manages limdm0 with the drop in in
+// place (state, and by: what overrides it, a configuration file after it
+// that sets "unmanaged-devices=", not "+=", and replaces the list); ""
+// otherwise.
+func wgNMManaged() (state, by string) {
 	out, err := wgNMDevices()
 	if err != nil {
-		return ""
+		return "", ""
 	}
 	for l := range strings.SplitSeq(out, "\n") {
 		dev, state, _ := strings.Cut(strings.TrimSpace(l), ":")
@@ -544,17 +717,24 @@ func wgNMManaged() string {
 		if by != nil {
 			what = strings.Join(by, ", ") + ` (unmanaged-devices= replaces the list, unmanaged-devices+= adds to it)`
 		}
-		return fmt.Sprintf("management tunnel %s: NetworkManager still manages it (state %s) although %s marks it unmanaged: "+
-			"overridden by %s", wgIface, state, wgNMConf, what)
+		return state, what
 	}
-	return ""
+	return "", ""
 }
 
-// wgCoexistDown undoes wgNM and wgBypass (the tunnel goes).
-func wgCoexistDown() {
+// wgCoexistDown undoes wgNM and wgBypass (the tunnel goes); flush: see
+// wgBypassDown.
+func wgCoexistDown(flush bool) {
 	_, _ = wgNM(false)
-	wgBypassDown()
-	wgBy.on, wgBy.key, wgBy.off, wgBy.have, wgBy.restored, wgBy.mark, wgBy.nm = false, "", "", nil, nil, false, false
+	wgBypassDown(flush)
+	wgBy.on, wgBy.key, wgBy.off, wgBy.relearn, wgBy.onAt = false, "", "", false, time.Time{}
+	wgForget()
+}
+
+// wgForget forgets what was in place: the next check restores without
+// telling (limdm0 built anew after it went, enroll --bundle meanwhile).
+func wgForget() {
+	wgBy.have, wgBy.restored, wgBy.mark, wgBy.nm = nil, nil, false, false
 }
 
 // ensureCoexist keeps the drop in, the mark and the bypass of a running
@@ -562,13 +742,13 @@ func wgCoexistDown() {
 // Failures are events (each once until it changes), the tunnel stays;
 // so is a rule, the mark or the drop in that was in place at the last
 // check and is restored now (removed by another program or a network
-// manager). The route of wgTable is not counted: the kernel drops it with
-// the uplink's address (sleep, roaming).
+// manager), one event each. The route of wgTable is not counted: the
+// kernel drops it with the uplink's address (sleep, roaming).
 func (a *Agent) ensureCoexist(t api.WGTunnel) {
 	var restored []string
 	changed, err := wgNM(true)
 	if err != nil {
-		a.event("%s", fmt.Sprintf("management tunnel %s: NetworkManager drop in: %v", wgIface, err))
+		a.event("management tunnel %s: NetworkManager drop in: %v", wgIface, err)
 	} else if changed && wgBy.nm {
 		restored = append(restored, "the NetworkManager drop in "+wgNMConf)
 	}
@@ -578,9 +758,11 @@ func (a *Agent) ensureCoexist(t api.WGTunnel) {
 	wgBy.nm = err == nil && exists(wgNMConf)
 	if had && wgBy.nm && !changed && time.Since(wgBy.nmAt) >= time.Hour {
 		wgBy.nmAt = time.Now()
-		if msg := wgNMManaged(); msg != wgBy.nmTold {
-			if wgBy.nmTold = msg; msg != "" {
-				a.event("%s", msg)
+		state, by := wgNMManaged()
+		if told := state + " " + by; told != wgBy.nmTold {
+			if wgBy.nmTold = told; state != "" {
+				a.event("management tunnel %s: NetworkManager still manages it (state %s) although %s marks it unmanaged: overridden by %s",
+					wgIface, state, wgNMConf, by)
 			}
 		}
 	}
@@ -588,11 +770,12 @@ func (a *Agent) ensureCoexist(t api.WGTunnel) {
 	if err != nil || len(dev.Peers) != 1 || dev.Peers[0].Endpoint == nil {
 		return
 	}
-	relearn := false
+	relearn := wgBy.relearn
+	wgBy.relearn = false
 	if dev.FirewallMark != wgMark {
 		m := wgMark
 		if err := wgConfigure(wgIface, wgtypes.Config{FirewallMark: &m}); err != nil {
-			a.event("%s", fmt.Sprintf("management tunnel %s: firewall mark not set: %v", wgIface, err))
+			a.event("management tunnel %s: firewall mark not set: %v", wgIface, err)
 		} else {
 			if wgBy.mark {
 				restored = append(restored, "the firewall mark "+wgMarkHex)
@@ -603,27 +786,35 @@ func (a *Agent) ensureCoexist(t api.WGTunnel) {
 		wgBy.mark = true
 	}
 	ep, _ := netip.AddrFromSlice(dev.Peers[0].Endpoint.IP)
+	ep = ep.Unmap()
 	st, err := wgBypass(t.ServerAddress, ep)
 	msg := ""
 	if err != nil {
-		msg = fmt.Sprintf("management tunnel %s: routing past other VPNs not set up, another VPN may carry or block its UDP to %s: %v",
-			wgIface, ep.Unmap(), err)
+		msg = ep.String() + " " + err.Error()
 	}
 	if msg != wgBy.err {
 		if wgBy.err = msg; msg != "" {
-			a.event("%s", msg)
+			a.event("management tunnel %s: routing past other VPNs not set up, another VPN may carry or block its UDP to %s: %v", wgIface, ep, err)
 		}
 	}
-	if st.skip != wgBy.skip {
-		if wgBy.skip = st.skip; st.skip != "" {
-			a.event("%s", st.skip)
+	skip := ""
+	if st.skip != "" {
+		skip = ep.String() + " " + st.skip
+	}
+	if skip != wgBy.skip {
+		if wgBy.skip = skip; skip != "" {
+			a.event("management tunnel %s: its UDP to %s goes through the other VPN, not past it on %s: the reverse path filter of %s is strict (rp_filter=1) and the table %s, which marks the hub's answers, is not loaded (nftables missing?)",
+				wgIface, ep, st.skip, st.skip, wgFilterTable)
 		}
 	}
-	if restored, wgBy.restored = append(restored, wgBy.restored...), nil; restored != nil {
-		a.event("%s", fmt.Sprintf("management tunnel %s: %s removed since the last check (another program or the network configuration), restored",
-			wgIface, strings.Join(restored, ", ")))
+	restored, wgBy.restored = append(restored, wgBy.restored...), nil
+	for _, r := range restored {
+		a.event("management tunnel %s: %s removed since the last check (another program or the network configuration), restored", wgIface, r)
 	}
 	if relearn || st.changed {
+		// once more at the next check: a packet still on the old path may
+		// set the source address again
+		wgBy.relearn = st.changed
 		if err := wgRelearn(dev.Peers[0]); err != nil {
 			a.log.Warn("management tunnel: endpoint not set again", "err", err)
 		}

@@ -24,11 +24,12 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	var calls []string
 	var cfgs []wgtypes.Config
 	oldIP, oldConf, oldDev, oldLink, oldKey, oldHS := wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake
-	oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry := wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry
+	oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry, oldTable := wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry, wgNftTable
 	t.Cleanup(func() {
 		wgIP, wgConfigure, wgDevice, wgLinkOK, wgKeyFile, wgHandshake = oldIP, oldConf, oldDev, oldLink, oldKey, oldHS
-		wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry = oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry
+		wgNft, wgNftHas, configFile, wgUpAt, wgSeen, wgEPTry, wgNftTable = oldNft, oldNftHas, oldCfg, oldUp, oldSeen, oldTry, oldTable
 	})
+	wgNftTable = func() bool { return wgNftHas() } // no older table
 	wgHandshake = func(api.WGTunnel) bool { return true }
 	dir := t.TempDir()
 	wgKeyFile, configFile = filepath.Join(dir, "wg.key"), filepath.Join(dir, "agent.json")

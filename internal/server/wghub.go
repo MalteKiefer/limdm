@@ -1283,7 +1283,7 @@ func (c WGConfig) addPeers(ctx context.Context, tx pgx.Tx, actor string, ps []wg
 			return nil, nil, err
 		}
 		if n+len(ps) > wgMaxAdminPeers {
-			return nil, nil, &userError{http.StatusConflict, "an account holds at most 5 console access peers: revoke one first"}
+			return nil, nil, &userError{http.StatusConflict, "an account holds at most 5 admin peers: revoke one first"}
 		}
 	}
 	// live and quarantined addresses count against the share, except those
@@ -1297,7 +1297,7 @@ func (c WGConfig) addPeers(ctx context.Context, tx pgx.Tx, actor string, ps []wg
 			return nil, nil, err
 		}
 		if quota := c.quota(tenants); quota > 0 && n+len(ps) > quota {
-			return nil, nil, &userError{http.StatusConflict, "the tenant's share of the WireGuard pool (LIMDM_WG_TENANT_QUOTA) is used up: revoke unused enrollment tokens or console access peers"}
+			return nil, nil, &userError{http.StatusConflict, "the tenant's share of the WireGuard pool (LIMDM_WG_TENANT_QUOTA) is used up: revoke unused enrollment tokens or admin peers"}
 		}
 	}
 	rows, err := tx.Query(ctx, `SELECT address FROM wg_peers WHERE revoked_at IS NULL OR revoked_at > now() - interval '`+wgQuarantine+`'`)
@@ -1770,7 +1770,7 @@ func (c WGConfig) adminPeer(ctx context.Context, tx pgx.Tx, hubKey wgtypes.Key, 
 			UNION ALL SELECT tenant_id, session_gen FROM local_admins WHERE $2 || name = $1 AND NOT disabled) a
 		WHERE NOT EXISTS (SELECT 1 FROM tenants t WHERE t.id = a.tenant_id AND t.disabled) LIMIT 1`, login, localPrefix).Scan(&tenant, &gen)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, "", &userError{http.StatusForbidden, "console access needs an enabled console account in an enabled tenant: its email, or local:NAME for a local admin"}
+		return 0, "", &userError{http.StatusForbidden, "an admin peer needs an enabled console account in an enabled tenant: its email, or local:NAME for a local admin"}
 	}
 	if err != nil {
 		return 0, "", err

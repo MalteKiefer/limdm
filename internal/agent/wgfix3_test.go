@@ -344,13 +344,13 @@ func TestTunnelAddr(t *testing.T) {
 			t.Errorf("%s: %v", addr, err)
 		}
 	}
-	v6 := api.WGTunnel{Address: "fd00::5/128", ServerAddress: "fd00::1"}
-	if _, err := tunnelAddr(v6); err != nil {
-		t.Fatal(err)
-	}
-	v6.Address = "fd01::5/128"
-	if _, err := tunnelAddr(v6); err == nil {
-		t.Fatal("other /48 accepted")
+	// AG12: the server address is a private IPv4 address, else rule 43
+	// would pin a public address ahead of every VPN
+	for _, x := range []api.WGTunnel{{Address: "fd00::5/128", ServerAddress: "fd00::1"}, {Address: "10.0.0.5/32", ServerAddress: "8.8.8.8"},
+		{Address: "100.64.0.5/32", ServerAddress: "100.64.0.1"}} {
+		if _, err := tunnelAddr(x); err == nil {
+			t.Errorf("server %s accepted", x.ServerAddress)
+		}
 	}
 }
 

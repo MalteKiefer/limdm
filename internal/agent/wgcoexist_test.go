@@ -16,16 +16,19 @@ import (
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
-// coexistFake is ip(8) for wgIPRun: out answers by the joined arguments,
-// err fails them; rules and table hold what "rule add/del" and "route
-// replace" left.
+// coexistFake is ip(8) for wgIPRun: out answers by the joined arguments
+// (without -N), err fails them; rules and table hold what "rule add/del"
+// and "route replace" left. Table 4242 of a family does not exist, as
+// after a boot, until a route is added to it, an IPv6 rule names it, or
+// the test fills it (made).
 type coexistFake struct {
 	calls   []string
 	out     map[string]string
 	err     map[string]error
 	rules   map[string]string // family: ip rule show output
 	table   map[string]string // family: ip route show table 4242 output
-	nm      string            // nmcli -t -f DEVICE,STATE device
+	made    map[string]bool
+	nm      string // nmcli -t -f DEVICE,STATE device
 	reloads int
 }
 
@@ -45,9 +48,14 @@ func (f *coexistFake) iface(t *testing.T, dev string, typ int, files ...string) 
 	}
 }
 
-// ruleLine is the ip rule show line of "ip <fam> rule add|del <sel> table <t> pref <p>".
+// ruleLine is the ip rule show line of "ip <fam> rule add|del <sel>
+// [protocol kernel] table <t> pref <p>" (iproute2 prints no protocol kernel).
 func ruleLine(args []string) string {
-	return args[len(args)-1] + ":\tfrom all " + strings.Join(args[3:len(args)-4], " ") + " lookup " + args[len(args)-3] + "\n"
+	sel := args[3 : len(args)-4]
+	if i := slices.Index(sel, "protocol"); i >= 0 {
+		sel = slices.Delete(slices.Clone(sel), i, i+2)
+	}
+	return args[len(args)-1] + ":\tfrom all " + strings.Join(sel, " ") + " lookup " + args[len(args)-3] + "\n"
 }
 
 // fakeCoexist replaces ip(8), /sys/class/net, the NetworkManager drop in
@@ -55,12 +63,14 @@ func ruleLine(args []string) string {
 // tunnel's coexistence; fakeWG calls it too.
 func fakeCoexist(t *testing.T, dir string) *coexistFake {
 	t.Helper()
-	f := &coexistFake{out: map[string]string{}, err: map[string]error{}, rules: map[string]string{}, table: map[string]string{}}
+	f := &coexistFake{out: map[string]string{}, err: map[string]error{}, rules: map[string]string{}, table: map[string]string{}, made: map[string]bool{}}
 	oldRun, oldSys, oldConf, oldDirs, oldReload, oldNMDev, oldProc, oldBy := wgIPRun, wgSysNet, wgNMConf, wgNMConfDirs, wgNMReload, wgNMDevices, procSys, wgBy
+	oldNo, oldNum, oldRT := wgNoBypass, wgNumericOff, wgRTTables
 	t.Cleanup(func() {
 		wgIPRun, wgSysNet, wgNMConf, wgNMConfDirs, wgNMReload, wgNMDevices, procSys, wgBy = oldRun, oldSys, oldConf, oldDirs, oldReload, oldNMDev, oldProc, oldBy
+		wgNoBypass, wgNumericOff, wgRTTables = oldNo, oldNum, oldRT
 	})
-	wgBy = wgCoexistState{}
+	wgBy, wgNoBypass, wgNumericOff, wgRTTables = wgCoexistState{}, false, false, []string{filepath.Join(dir, "rt_tables")}
 	wgNMConf = filepath.Join(dir, "NetworkManager", "conf.d", "90-limdm-tunnel.conf")
 	wgNMConfDirs = nil
 	wgNMReload = func() { f.reloads++ }
@@ -71,8 +81,14 @@ func fakeCoexist(t *testing.T, dir string) *coexistFake {
 		return f.nm, nil
 	}
 	procSys = filepath.Join(dir, "proc")
+	if err := os.MkdirAll(filepath.Join(procSys, "net/ipv6"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	wgSysNet = filepath.Join(dir, "sys")
 	wgIPRun = func(args ...string) (string, error) {
+		if args[0] == "-N" { // numeric tables: the fake prints numbers where the test wrote them
+			args = args[1:]
+		}
 		c := strings.Join(args, " ")
 		f.calls = append(f.calls, c)
 		if err := f.err[c]; err != nil {
@@ -84,14 +100,21 @@ func fakeCoexist(t *testing.T, dir string) *coexistFake {
 			return f.rules[fam], nil
 		case strings.Contains(c, " rule add "):
 			f.rules[fam] += ruleLine(args)
+			f.made[fam] = f.made[fam] || (fam == "-6" && slices.Contains(args, wgTable)) // fib6_new_table
 		case strings.Contains(c, " rule del "):
 			f.rules[fam] = strings.Replace(f.rules[fam], ruleLine(args), "", 1)
-		case strings.HasSuffix(c, "route show table "+wgTable):
+		case strings.HasSuffix(c, "route show table "+wgTable), strings.HasSuffix(c, "route flush table "+wgTable):
+			if !f.made[fam] && f.table[fam] == "" {
+				return "Error: ipv" + fam[1:] + ": FIB table does not exist.\nDump terminated\n", errors.New("exit status 2")
+			}
+			f.made[fam] = true
+			if strings.Contains(c, "flush") {
+				f.table[fam] = ""
+			}
 			return f.table[fam], nil
-		case strings.HasSuffix(c, "route flush table "+wgTable):
-			f.table[fam] = ""
 		case strings.Contains(c, " route replace ") && strings.HasSuffix(c, "table "+wgTable):
 			f.table[fam] += strings.Join(args[3:len(args)-2], " ") + "\n"
+			f.made[fam] = true
 		}
 		return f.out[c], nil
 	}
@@ -190,21 +213,23 @@ func TestWGBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.table["-4"] = "198.51.100.9 via 192.168.7.1 dev eth9\n" // an old endpoint
-	// an old hub address of an earlier enrollment, twice, and a foreign rule at 43
+	// an old hub address of an earlier enrollment (agent.json's wg_prev), twice,
+	// and foreign rules at 43: another selector, another address
+	wgKnowHub("10.77.0.1")
 	f.rules["-4"] = "0:\tfrom all lookup local\n43:\tfrom all to 10.77.0.1 lookup main\n43:\tfrom all to 10.77.0.1 lookup main\n" +
-		"43:\tfrom all iif eth0 lookup main\n"
+		"43:\tfrom all iif eth0 lookup main\n43:\tfrom all to 192.0.2.77 lookup main\n"
 	st, err := wgBypass("10.88.0.1", ep)
 	if err != nil || !st.changed || !wgBy.on {
 		t.Fatal(err, st)
 	}
-	want := []string{"-4 rule add fwmark 0x1092 table 4242 pref 42", "-4 rule add to 10.88.0.1 table main pref 43",
-		"-4 rule del to 10.77.0.1 table main pref 43", "-4 route flush table 4242", "-4 route replace 192.0.2.1 via 192.168.2.1 dev eth0 table 4242"}
+	want := []string{"-4 rule add fwmark 0x1092 protocol kernel table 4242 pref 42", "-4 rule add to 10.88.0.1 protocol kernel table main pref 43",
+		"-4 rule del to 10.77.0.1 table main pref 43", "-4 route flush table 4242", "-4 route replace 192.0.2.1 via 192.168.2.1 dev eth0 proto kernel table 4242"}
 	for _, w := range want {
 		if !slices.Contains(f.calls, w) {
 			t.Fatalf("missing %q in %q", w, f.calls)
 		}
 	}
-	if strings.Contains(f.rules["-4"], "10.77.0.1") || !strings.Contains(f.rules["-4"], "43:\tfrom all iif eth0 lookup main") {
+	if strings.Contains(f.rules["-4"], "10.77.0.1") || !strings.Contains(f.rules["-4"], "43:\tfrom all iif eth0 lookup main\n43:\tfrom all to 192.0.2.77 lookup main\n") {
 		t.Fatalf("rules %q", f.rules["-4"])
 	}
 	if b, _ := os.ReadFile(svm); string(b) != "1\n" {
@@ -234,16 +259,19 @@ func TestWGBypass(t *testing.T) {
 	}
 	// gone with the tunnel, both families, every copy, nothing foreign
 	f.rules["-4"] += "42:\tfrom all fwmark 0x1092 lookup 4242\n42:\tfrom all fwmark 0x1092 lookup 4242\n42:\tfrom all fwmark 0x1092/0xffff lookup 4242\n"
+	wgKnowHub("fd00::1")
 	f.rules["-6"] = "43:\tfrom all to fd00::1 lookup main\n"
 	f.calls = nil
-	wgBypassDown()
-	if f.rules["-4"] != "0:\tfrom all lookup local\n43:\tfrom all iif eth0 lookup main\n42:\tfrom all fwmark 0x1092/0xffff lookup 4242\n" || f.rules["-6"] != "" ||
-		!slices.Contains(f.calls, "-6 route flush table 4242") {
+	wgBypassDown(true)
+	if f.rules["-4"] != "0:\tfrom all lookup local\n43:\tfrom all iif eth0 lookup main\n43:\tfrom all to 192.0.2.77 lookup main\n"+
+		"42:\tfrom all fwmark 0x1092/0xffff lookup 4242\n" || f.rules["-6"] != "" || !slices.Contains(f.calls, "-6 route flush table 4242") {
 		t.Fatalf("rules %q, calls %q", f.rules, f.calls)
 	}
 }
 
 func TestWGOwnRules(t *testing.T) {
+	fakeCoexist(t, t.TempDir())
+	wgKnowHub("10.88.0.1")
 	rs := wgOwnRules("-4", "0:\tfrom all lookup local\n42:\tfrom all fwmark 0x1092 lookup 4242\n43:\tfrom all to 10.88.0.1 lookup main\n32766:\tfrom all lookup main\n")
 	if len(rs) != 2 || rs[0].key() != "-4 42 fwmark 0x1092 4242" || rs[1].key() != "-4 43 to 10.88.0.1 main" {
 		t.Fatalf("rules %v", rs)
@@ -328,7 +356,7 @@ func TestTunnelBypassFallback(t *testing.T) {
 		t.Fatalf("no bypass: %q", f.calls)
 	}
 	wgUpAt = time.Now().Add(-wgStale - time.Second)
-	wgSeen = wgUpAt.Add(-time.Minute)
+	wgSeen, wgBy.onAt = wgUpAt.Add(-time.Minute), wgUpAt
 	a.ensureTunnel()
 	ev := strings.Join(a.pendingEvents(), "\n")
 	if wgBy.on || f.table["-4"] != "" || wgEPTry != 0 || !strings.Contains(ev, "trying again through the other VPN") {
@@ -348,7 +376,7 @@ func TestWGBypassStrictRPFilter(t *testing.T) {
 		_ = os.WriteFile(filepath.Join(procSys, "net/ipv4/conf", p), []byte(v+"\n"), 0o644)
 	}
 	st, err := wgBypass("", netip.MustParseAddr("192.0.2.1"))
-	if err != nil || wgBy.on || f.rules["-4"] != "" || !strings.Contains(st.skip, "strict (rp_filter=1)") {
+	if err != nil || wgBy.on || f.rules["-4"] != "" || st.skip != "eth0" {
 		t.Fatal(err, st, f.rules)
 	}
 	// loose (2) on all wins
@@ -410,7 +438,7 @@ func TestWGNetworkManager(t *testing.T) {
 	if c := (*dev).FirewallMark; c != wgMark {
 		t.Fatalf("firewall mark %#x", c)
 	}
-	tunnelDown(tn)
+	tunnelDown(tn, true)
 	if exists(wgNMConf) || f.reloads != 2 {
 		t.Fatalf("drop in left, reloads %d", f.reloads)
 	}

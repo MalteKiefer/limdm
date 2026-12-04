@@ -166,7 +166,7 @@ func (s *Server) apiWGAdminPeerCreate(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	if c.Sess == nil { // the peer ends with its console account; a token has none
-		problem(w, http.StatusForbidden, "console access is personal: sign in to the console to create it")
+		problem(w, http.StatusForbidden, "an admin peer is personal: sign in to the console to create it")
 		return
 	}
 	login := c.Sess.Email

@@ -234,6 +234,33 @@ func TestProblemLanguage(t *testing.T) {
 	}
 }
 
+// The tunnel events of the agent (wgtunnel.go, wgcoexist.go) are found by
+// their key, not by a shorter format with the same start, and come in German.
+func TestTunnelEventText(t *testing.T) {
+	for want, text := range map[string]string{
+		"management_tunnel_not_up":            "management tunnel limdm0 not up: no key",
+		"management_tunnel_filter_not_loaded": "management tunnel limdm0: inbound filter not loaded: nft: exit 1",
+		"management_tunnel_nm_dropin":         "management tunnel limdm0: NetworkManager drop in: read only file system",
+		"management_tunnel_mark_not_set":      "management tunnel limdm0: firewall mark not set: operation not permitted",
+		"management_tunnel_bypass_not_set":    "management tunnel limdm0: routing past other VPNs not set up, another VPN may carry or block its UDP to 203.0.113.7: exit status 2",
+		"management_tunnel_restored":          "management tunnel limdm0: policy rule 42 (from all fwmark 0x1092 lookup 4242), the firewall mark 0x1092 removed since the last check (another program or the network configuration), restored",
+		"management_tunnel_nm_managed":        "management tunnel limdm0: NetworkManager still manages it (state connected) although /etc/NetworkManager/conf.d/90-limdm.conf marks it unmanaged: overridden by /etc/NetworkManager/conf.d/99-x.conf (unmanaged-devices= replaces the list, unmanaged-devices+= adds to it)",
+		"management_tunnel_rpfilter_skip":     "management tunnel limdm0: its UDP to 203.0.113.7 goes through the other VPN, not past it on wlan0: the reverse path filter of wlan0 is strict (rp_filter=1) and the table inet limdm_tunnel, which marks the hub's answers, is not loaded (nftables missing?)",
+		"management_tunnel_bypass_fallback":   "management tunnel limdm0 got no handshake within 3m0s with its UDP routed past the other VPN (203.0.113.7 via 192.168.1.1 dev wlan0): trying again through the other VPN; kept while it works, until the endpoint or uplink changes, for at most 24h0m0s",
+		"management_tunnel_retry_refused":     "management tunnel limdm0 got no handshake within 3m0s: trying the tunnel the server sent last (endpoint hub.example.com:51820)",
+		"management_tunnel_back_to_last":      "management tunnel from the server (endpoint hub.example.com:51820) got no handshake within 3m0s: back to the last working tunnel (endpoint old.example.com:51820)",
+		"management_tunnel_refused":           "management tunnel from the server refused: bad key",
+		"management_tunnel_not_stored":        "management tunnel not stored in agent.json: disk full",
+		"management_tunnel_lan_server":        "management tunnel: the server address 10.0.0.1 lies in the network 10.0.0.0/24: that address of the local network is reached through limdm0 instead (a gateway or DNS server there stops working); IT should choose a WireGuard pool no device network uses",
+		"management_tunnel_lan_device":        "management tunnel: the device's tunnel address 10.0.0.5 lies in the network 10.0.0.0/24: hosts there may reach the device at that address; IT should choose a WireGuard pool no device network uses",
+	} {
+		k, p, out := eventText("de", text)
+		if k != want || out != api.FormatEvent(deCatalog[api.EventFormats[want]], p) || !strings.HasPrefix(out, "Verwaltungstunnel") {
+			t.Errorf("%s: %q %q %q", want, k, p, out)
+		}
+	}
+}
+
 // Agent events and notifications come in the reader's language.
 func TestEventAndNoticeText(t *testing.T) {
 	k, p, out := eventText("de", "declarations updated (token 7)")

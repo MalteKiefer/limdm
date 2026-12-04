@@ -676,7 +676,7 @@ export default {
   'devices.enroll.days': 'Validità in giorni',
   'devices.enroll.create': 'Crea token',
   'devices.enroll.bundle': 'Scarica il pacchetto di registrazione',
-  'devices.enroll.bundleSecret': 'Il pacchetto contiene il token e la chiave privata del suo tunnel di registrazione. Si può scaricare solo ora: trattalo come una password ed eliminalo dopo la registrazione.',
+  'devices.enroll.bundleSecret': 'Il pacchetto contiene il token e le chiavi private dei suoi slot di registrazione. Si può scaricare solo ora: trattalo come una password ed eliminalo dopo la registrazione.',
   'devices.enroll.bundleSub': 'Gli agenti raggiungono questo server solo tramite WireGuard. Copia il pacchetto sul dispositivo ed esegui questo comando nella stessa cartella: l’installer si registra tramite il tunnel del pacchetto e poi elimina il file. Senza accesso alla console: install-agent.sh <pacchetto> --bundle FILE con il pacchetto limdm-agent da github.com/{repo}.',
   'devices.net.tunnel': 'Tunnel di gestione',
   'devices.net.tunnelSub': 'Tunnel WireGuard dell’agente verso il server',
