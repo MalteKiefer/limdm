@@ -4,7 +4,7 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## 0.41.1 (unreleased)
+## 0.41.1 (2026-12-04)
 
 ### Security
 - Open event streams check the permissions of their session or API token before every poll (every 3 seconds) and end as soon as the role, tenant, device scope or token changes, is revoked or expires; the browser reconnects with the new permissions. Before, a stream checked a session only every 30 seconds and a token not at all.
