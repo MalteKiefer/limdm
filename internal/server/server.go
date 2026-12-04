@@ -89,6 +89,7 @@ type Config struct {
 	AuditAPIReads   string // off, sensitive or all: API reads written to the audit log (LIMDM_AUDIT_API_READS)
 	// load balancers that send a PROXY v2 header to the agent listener (LIMDM_AGENT_PROXY_PROTOCOL)
 	AgentProxyFrom []netip.Prefix
+	WG             WGConfig // WireGuard hub, off without LIMDM_WG_ENDPOINT (wghub.go)
 }
 
 // envInt reads a number setting within [lo, hi]; def when unset.
@@ -164,6 +165,24 @@ func ConfigFromEnv() (Config, error) {
 		return c, errors.New("LIMDM_DRAIN_SECONDS must be 0 to 300")
 	}
 	c.DrainDelay = time.Duration(drain) * time.Second
+	if c.WG, err = wgConfigFromEnv(); err != nil {
+		return c, err
+	}
+	if c.WG.on() {
+		if c.AgentListen, err = wgListenCheck(c.WG, c.AgentListen, os.Getenv("LIMDM_AGENT_LISTEN") != ""); err != nil {
+			return c, err
+		}
+		// a proxy whose X-Forwarded-For or PROXY header could name a pool
+		// address: the WireGuard checks read the socket, this is refused anyway
+		for _, p := range slices.Concat(c.TrustedProxies, c.AgentProxyFrom) {
+			if p.Overlaps(c.WG.Pool) {
+				return c, fmt.Errorf("LIMDM_TRUSTED_PROXIES or LIMDM_AGENT_PROXY_PROTOCOL (%s) overlaps LIMDM_WG_POOL (%s): proxies are never inside the WireGuard pool", p, c.WG.Pool)
+			}
+		}
+		if err := wgConsoleCheck(c.WG, c.Listen, c.TrustedProxies); err != nil {
+			return c, err
+		}
+	}
 	if c.DBMaxConns, err = envInt("LIMDM_DB_MAX_CONNS", 32, 4, 1000); err != nil {
 		return c, err
 	}
@@ -292,6 +311,9 @@ type Server struct {
 	checkins, bigCheckins *slots
 	rolloutC              atomic.Pointer[rolloutCache] // agentupdates.go
 	auditFull             singleflight.Group           // full audit chain verification (web.go)
+	wg                    *wgHub                       // nil: no WireGuard hub (wghub.go)
+	wgStray               atomic.Bool                  // without the hub while the installation runs it: no agent API (wgStrayCheck)
+	wgStrayConsole        atomic.Bool                  // ... and the installation's console only through the tunnel: no console either
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {
@@ -379,6 +401,24 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.loadSettings(ctx); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
+	old, err := s.checkWGState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
+	if cfg.WG.on() {
+		err = s.startWG(ctx) // a failed start takes down what it set up
+	} else {
+		err = s.wgOff(old)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
+	if err := s.recordWGState(ctx); err != nil { // only after the start succeeded
+		if s.wg != nil {
+			s.stopWG()
+		}
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
 	if err := s.startCluster(); err != nil {
 		return nil, err
 	}
@@ -442,6 +482,9 @@ func OpenKeys(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error
 // Close stops heartbeat and listener, deregisters the instance and closes
 // the database pool.
 func (s *Server) Close() {
+	if s.wg != nil {
+		s.stopWG()
+	}
 	if s.ha.cancel != nil {
 		s.ha.cancel()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -460,6 +503,9 @@ func (s *Server) Background(ctx context.Context) {
 	}
 	// every instance serves agent packages from its own release directory
 	go s.background(ctx, "releases", s.releaseLoop, false)
+	if s.wg != nil {
+		go s.background(ctx, "wireguard", s.wgLoop, false) // every instance runs its own interface
+	}
 	go s.rediscoverLoop(ctx)
 }
 
@@ -560,7 +606,7 @@ func (s *Server) AdminHandler() http.Handler {
 	s.webRoutes(mux)
 	s.apiRoutes(mux)
 	s.webappRoutes(mux) // console app under /app/ (webapp.go)
-	return s.countRequests("console", securityHeaders(s.consoleFilter(mux)))
+	return s.countRequests("console", securityHeaders(s.wgConsoleFilter(s.consoleFilter(mux), mux)))
 }
 
 // AgentHandler serves the agent API. Everything except fetching the CA,
@@ -587,10 +633,12 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(notWiped(s.deviceLimit(300, s.flathubIcon)), false))
 	s.shellAgentRoutes(mux)
 	// TLS ends here, so no HTTP proxy can have set X-Forwarded-For: rate
-	// limits and logs use the connection address (after a PROXY header)
+	// limits, logs and the WireGuard source check use the connection
+	// address (after a PROXY header)
+	filtered := s.wgAgentFilter(mux)
 	noXFF := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("X-Forwarded-For")
-		mux.ServeHTTP(w, r)
+		filtered.ServeHTTP(w, r)
 	})
 	return s.countRequests("agent", securityHeaders(noXFF))
 }
@@ -602,6 +650,9 @@ func (s *Server) AgentHandler() http.Handler {
 func (s *Server) AgentTLSConfig() (*tls.Config, error) {
 	u, _ := url.Parse(s.cfg.AgentURL)
 	names := append([]string{u.Hostname()}, s.cfg.AgentHosts...)
+	if s.cfg.WG.on() { // agents inside the tunnel connect to the hub address
+		names = append(names, s.cfg.WG.Hub.String())
+	}
 	cert, err := s.tlsCA().serverCert(names)
 	if err != nil {
 		return nil, err
@@ -767,6 +818,7 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 			if p := s.retiredProof(id); p != "" {
 				w.Header().Set(api.RetiredHeader, p)
 			}
+			s.wgRetireDelivered(r.Context(), id) // the tunnel stayed for this answer
 			problem(w, http.StatusGone, "certificate revoked")
 			return
 		case err == nil && serial == current:
@@ -816,7 +868,15 @@ func (s *Server) enrollGate(w http.ResponseWriter, r *http.Request, token, what 
 		s.limit.allow(tokKey, 20, 5*time.Minute) // counts the failure
 		s.limit.allow(src, 200, 5*time.Minute)
 		s.log.Warn(what+" rejected", "remote", clientIP(r))
-		problem(w, http.StatusForbidden, "invalid or expired token")
+		// through a bootstrap slot 401: an installer tries its next slot
+		// only on 403 or 409 (a used or busy slot), a bad token fails them all
+		status := http.StatusForbidden
+		if s.wg != nil {
+			if p, ok := s.wg.peer(s.wg.from(r)); ok && p.kind == "bootstrap" {
+				status = http.StatusUnauthorized
+			}
+		}
+		problem(w, status, "invalid or expired token")
 	}, true
 }
 
@@ -835,12 +895,26 @@ func (s *Server) enrollCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.wgSlotEnding(r) {
+		// a used slot with its own token: enroll answers the enrollment
+		// made through it again (same keys), the token may be spent by it
+		if s.wgSlotMismatch(r, th) {
+			slotRefused(w)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
 		s.failAPI(w, err)
 		return
 	}
 	if !ok {
 		reject()
+		return
+	}
+	if s.wgSlotMismatch(r, th) {
+		slotRefused(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -852,11 +926,28 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	wgKey, err := s.wgDeviceKey(req)
+	if err != nil {
+		problem(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	th, reject, ok := s.enrollGate(w, r, req.Token, "enroll")
 	if !ok {
 		return
 	}
 	ctx := r.Context()
+	if again, err := s.wgEnrolledAgain(ctx, req, wgKey, th); err != nil {
+		s.failAPI(w, err)
+		return
+	} else if again != nil {
+		s.log.Info("enrollment answered again (same WireGuard and certificate key)", "device", again.DeviceID)
+		writeJSON(w, *again)
+		return
+	}
+	if s.wgSlotEnding(r) { // a used slot serves only the enrollment it made
+		slotRefused(w)
+		return
+	}
 	// a TPM bound key: evidence checked, then two rounds (tpmattest.go)
 	var tpmBound bool
 	if ev := req.TPM; ev != nil {
@@ -877,6 +968,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 			}
 			if !ok {
 				reject()
+				return
+			}
+			if s.wgSlotMismatch(r, th) {
+				slotRefused(w)
 				return
 			}
 			ch, err := s.tpmChallenge(th, req.CSR, ev, akName, time.Now())
@@ -915,6 +1010,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
+	if s.wgSlotMismatch(r, th) { // the use above rolls back
+		slotRefused(w)
+		return
+	}
 	if (requireTPM || s.settings().Enroll.RequireTPM) && !tpmBound {
 		s.log.Warn("enroll rejected: no TPM bound key", "remote", clientIP(r))
 		problem(w, http.StatusForbidden, "this enrollment needs a TPM bound key")
@@ -941,6 +1040,33 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		truncate(req.Hostname, 255), serial, hex.EncodeToString(th)[:12], note, usesLeft, tpmBound, ekSum)); err != nil {
 		s.failAPI(w, err)
 		return
+	}
+	var tunnel *api.WGTunnel
+	if s.wg != nil {
+		// a slot here is one of this token (wgSlotMismatch above)
+		p, viaSlot := s.wg.peer(s.wg.from(r))
+		viaSlot = viaSlot && p.kind == "bootstrap"
+		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, "device:"+id, []wgNewPeer{{kind: "device", key: wgKey, device: id, tokenHash: th, tenant: tenantID, cert: cert, viaSlot: viaSlot}})
+		if err == nil {
+			err = s.wgSlotUsed(ctx, tx, r, th)
+		}
+		var ue *userError
+		switch {
+		case errors.Is(err, errWGKeyInUse):
+			problem(w, http.StatusConflict, err.Error())
+			return
+		case errors.Is(err, errSlotUsed):
+			slotRefused(w)
+			return
+		case errors.As(err, &ue): // the pool or the tenant's share is full
+			problem(w, ue.Status, ue.Msg)
+			return
+		case err != nil:
+			s.failAPI(w, err)
+			return
+		}
+		t := s.wg.cfg.tunnel(s.wg.key, addrs[0])
+		tunnel = &t
 	}
 	// the same machine ID enrolled again (reinstall): reported, not acted on.
 	// The ID is readable by every user and cannot prove anything, so retiring
@@ -969,7 +1095,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyDevice(id, []notice{{Type: "device.enrolled", Severity: "info", Title: "Device enrolled: " + truncate(req.Hostname, 80),
 		Text: "A new device joined the fleet.", Hostname: truncate(req.Hostname, 255)}})
-	writeJSON(w, api.EnrollResponse{DeviceID: id, Cert: cert, TPMBound: tpmBound})
+	writeJSON(w, api.EnrollResponse{DeviceID: id, Cert: cert, TPMBound: tpmBound, WG: tunnel})
 }
 
 func (s *Server) renew(w http.ResponseWriter, r *http.Request) {
@@ -1079,7 +1205,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 		pending = clearTarget || (rel != nil && !installing)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(api.PollResponse{Pending: pending})
+	_ = json.NewEncoder(w).Encode(api.PollResponse{Pending: pending, WG: s.wgTunnelOf(id)})
 }
 
 // checkinSlot bounds the check ins decoded and processed at once, and among
@@ -1309,7 +1435,8 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := api.CheckinResponse{ServerTime: time.Now().UTC(),
-		NeedStatus: statusHash != req.StatusHash, NeedPackages: pkgHash != req.PackagesHash, NeedFirewall: needFirewall, FallbackDNS: s.settings().FallbackDNS}
+		NeedStatus: statusHash != req.StatusHash, NeedPackages: pkgHash != req.PackagesHash, NeedFirewall: needFirewall, FallbackDNS: s.settings().FallbackDNS,
+		WG: s.wgTunnelOf(id)}
 	if err := s.keyCheckin(ctx, tx, id, r, req, &resp); err != nil {
 		s.failAPI(w, err)
 		return
@@ -1713,8 +1840,7 @@ func jsonb(v any) string {
 // reachable.
 func (s *Server) consoleFilter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if p == "/healthz" || p == "/readyz" || p == "/install.sh" || strings.HasPrefix(p, "/scim/") {
+		if consoleOpenPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1729,6 +1855,12 @@ func (s *Server) consoleFilter(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// consoleOpenPath: health checks, SCIM and the install script, which the
+// network lists of the console never block.
+func consoleOpenPath(p string) bool {
+	return p == "/healthz" || p == "/readyz" || p == "/install.sh" || strings.HasPrefix(p, "/scim/")
 }
 
 // storeEvents saves the device's event lines; tamper reports also go to the

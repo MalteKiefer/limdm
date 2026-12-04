@@ -551,29 +551,40 @@ func retireTx(ctx context.Context, tx pgx.Tx, id string) (ok bool, err error) {
 // createEnrollToken creates an enrollment token within the limits of
 // Settings, Enrollment (0 uses or days: the default there), optionally
 // binding new devices to a blueprint (0: default), and returns it; it is
-// shown only once.
-func (s *Server) createEnrollToken(ctx context.Context, sess session, note string, blueprintID int64, uses, days int) (string, error) {
+// shown only once. With the WireGuard hub the token gets a bootstrap peer,
+// whose private key exists only in the returned bundle.
+func (s *Server) createEnrollToken(ctx context.Context, sess session, note string, blueprintID int64, uses, days int) (string, *api.EnrollBundle, error) {
 	uses, days, err := s.settings().Enroll.tokenLimits(uses, days)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	// with the hub every token takes pool addresses (slots, 10 minutes of
+	// quarantine after a revocation): churn must not drain the pool
+	if s.wg != nil && !s.limit.allow("wg-token:"+sess.Email, 30, 5*time.Minute) {
+		return "", nil, &userError{http.StatusTooManyRequests, "too many attempts, try again later"}
 	}
 	var bpID *int64
 	if blueprintID > 0 {
 		// the token's tenant decides, not the caller's (a super admin sees all)
 		if !s.tenantOwns(ctx, session{Tenant: ownerTenant(ctx)}, "blueprints", blueprintID, true) {
-			return "", &userError{http.StatusBadRequest, "unknown blueprint"}
+			return "", nil, &userError{http.StatusBadRequest, "unknown blueprint"}
 		}
 		bpID = &blueprintID
 	}
 	token := "lmt_" + randToken(24)
 	note = truncate(note, 200)
+	var bundle *api.EnrollBundle
 	// a global request files the entry under the token's tenant
-	err = s.auditAction(withAuditTenant(ctx, ownerTenant(ctx)), sess.Email, "token.create", note, fmt.Sprintf("uses=%d days=%d blueprint=%d", uses, days, blueprintID), func(tx pgx.Tx) error {
+	actx := withAuditTenant(ctx, ownerTenant(ctx))
+	err = s.auditAction(actx, sess.Email, "token.create", note, fmt.Sprintf("uses=%d days=%d blueprint=%d", uses, days, blueprintID), func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, note, blueprint_id, uses_left, expires_at, created_by, tenant_id)
 			VALUES ($1,$2,$3,$4, now() + make_interval(days => $5), $6, $7)`, sha(token), note, bpID, uses, days, sess.Email, ownerTenant(ctx))
+		if err == nil && s.wg != nil {
+			bundle, err = s.wgBootstrap(actx, tx, sess.Email, token, uses, ownerTenant(ctx))
+		}
 		return err
 	})
-	return token, err
+	return token, bundle, err
 }
 
 // revokeEnrollToken deletes an enrollment token of the caller's tenant;
@@ -586,6 +597,9 @@ func (s *Server) revokeEnrollToken(ctx context.Context, sess session, hash []byt
 		err := tx.QueryRow(ctx, `DELETE FROM enroll_tokens WHERE token_hash=$1 AND `+tcond+` RETURNING note, tenant_id`, append([]any{hash}, targs...)...).Scan(&note, &tenant)
 		if err == nil { // audited here under the token's tenant (a global request has none)
 			err = audit(withAuditTenant(ctx, tenant), tx, sess.Email, "token.revoke", hex.EncodeToString(hash)[:12], note)
+		}
+		if err == nil { // its bootstrap slots end with it, under the same tenant
+			err = wgRevoke(ctx, tx, sess.Email, "enrollment token revoked", `kind = 'bootstrap' AND token_hash = $1`, hash)
 		}
 		return "", "", "", "", err
 	})

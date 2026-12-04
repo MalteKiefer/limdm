@@ -101,8 +101,9 @@ func (a *Agent) release(keepLocks bool) error {
 		}
 	}
 	errs = append(errs, a.applyNetwork(nil), os.RemoveAll(netDir), a.applyProxy(nil), a.applyDNS(nil), applyNTP(nil), a.applyPrinters(nil))
-	// LiMDM's own nftables table (Alpine, Void) and its boot service
-	errs = append(errs, releaseNftables())
+	// LiMDM's own nftables table (Alpine, Void) and its boot service, and
+	// the management tunnel with its key
+	errs = append(errs, releaseNftables(), removeTunnel())
 	a.removeUndeclared(nil) // the managed files still as LiMDM wrote them
 	if filters, _ := filepath.Glob("/etc/flatpak/limdm-*.filter"); len(filters) > 0 && hasCmd("flatpak") {
 		accts, _ := nssAccounts()
@@ -161,6 +162,11 @@ func (a *Agent) retiredWait(ctx context.Context) bool {
 	case <-ctx.Done():
 		return false
 	case <-time.After(retiredProbe):
+	}
+	if a.tunnel() != nil {
+		// retire removed the tunnel and its key: the server is out of
+		// reach, the device comes back only with a new bundle enrollment
+		return true
 	}
 	var resp api.PollResponse
 	pctx, cancel := context.WithTimeout(ctx, 20*time.Second)

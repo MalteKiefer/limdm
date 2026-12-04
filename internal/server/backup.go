@@ -729,11 +729,12 @@ func orderTables(all []backupTable, deps map[string][]string) ([]backupTable, er
 	return out, nil
 }
 
-// keysHash identifies the key generations: keys.json and the audit key
-// files. A change (rotation) triggers a backup.
+// keysHash identifies the key generations: keys.json, the audit key files
+// and the WireGuard hub key. A change (rotation, a new hub key) triggers a
+// backup.
 func (s *Server) keysHash() (string, error) {
 	h := sha256.New()
-	for _, f := range []string{keysFile, auditKeysFile, auditKeyedFile} {
+	for _, f := range []string{keysFile, auditKeysFile, auditKeyedFile, wgKeyFile} {
 		b, err := os.ReadFile(filepath.Join(s.cfg.CADir, f))
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return "", err

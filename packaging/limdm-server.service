@@ -28,6 +28,8 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+# The WireGuard hub (LIMDM_WG_ENDPOINT) needs AF_NETLINK and CAP_NET_ADMIN:
+# only with the drop in /usr/share/limdm/limdm-server-wireguard.conf
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

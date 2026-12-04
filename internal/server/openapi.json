@@ -74,7 +74,7 @@
     },
     {
       "name": "Access",
-      "description": "API tokens, console users and the directory (SCIM, Google Workspace)."
+      "description": "API tokens, console users, WireGuard console access and the directory (SCIM, Google Workspace)."
     },
     {
       "name": "Tenants",
@@ -5685,6 +5685,40 @@
                     },
                     "token": {
                       "type": "string"
+                    },
+                    "bundle": {
+                      "type": "object",
+                      "description": "Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added one bootstrap peer (slot) per use that reaches only the enrollment routes of the agent API; a slot ends 10 minutes after an enrollment through it (it answers only that enrollment again meanwhile), all end with the token (revoked, expired or used up). A tenant holds at most 1000 slots, revoked ones counting 10 minutes (409 beyond), and its share of the pool (409): LIMDM_WG_TENANT_QUOTA, or 1000 addresses when it is 0 and more than one tenant exists; slots of revoked tokens count during their 10 minutes, slots used for an enrollment do not; a full pool answers 503, more than 30 tokens within 5 minutes per account 429. The bootstrap private keys are in this answer only; the server keeps just the public keys. Audited as wg.peer.add.",
+                      "properties": {
+                        "server": { "type": "string", "description": "Agent URL inside the tunnel, e.g. https://10.88.0.1:8444." },
+                        "fingerprint": { "type": "string", "description": "SHA256 fingerprint of the device CA to pin." },
+                        "token": { "type": "string" },
+                        "bootstrap": {
+                          "type": "object",
+                          "properties": {
+                            "address": { "type": "string", "description": "Empty: each slot brings its own address." },
+                            "server_public_key": { "type": "string", "description": "The hub's WireGuard public key, base64." },
+                            "endpoint": { "type": "string", "description": "Public host:port of the hub (LIMDM_WG_ENDPOINT)." },
+                            "server_address": { "type": "string", "description": "The hub address the agent and console listen on, e.g. 10.88.0.1." },
+                            "allowed_ips": { "type": "array", "items": { "type": "string" }, "description": "Routed through the tunnel: the hub address /32." },
+                            "keepalive": { "type": "integer", "description": "Persistent keepalive in seconds." }
+                          },
+                          "required": ["address", "server_public_key", "endpoint", "server_address", "allowed_ips", "keepalive"]
+                        },
+                        "slots": {
+                          "type": "array",
+                          "description": "One bootstrap peer per use of the token: an installer picks a random slot and tries the next when the server refuses the slot (403 with the header X-Limdm-Slot: refused: used, unknown, revoked or bound to another token) or after a second network error on it. The same WireGuard key, certificate key and token within 10 minutes get the same enrollment answer again without a second use, also through the slot that made the enrollment: a used slot still reaches /ca, /enroll/check and /enroll for 10 minutes, and /enroll answers there only that repeat.",
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "address": { "type": "string", "description": "CIDR /32 of the slot, e.g. 10.88.0.5/32." },
+                              "private_key": { "type": "string", "description": "Base64 WireGuard private key of the slot." }
+                            },
+                            "required": ["address", "private_key"]
+                          }
+                        }
+                      },
+                      "required": ["server", "fingerprint", "token", "bootstrap", "slots"]
                     }
                   },
                   "required": [
@@ -5761,6 +5795,203 @@
         },
         "tags": [
           "Enrollment"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wireguard": {
+      "get": {
+        "operationId": "wireguardState",
+        "summary": "State of the WireGuard hub",
+        "description": "Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, whether the console takes only admin peers (LIMDM_WG_CONSOLE_ONLY), the live peers by kind and the devices without a tunnel (both null unless the caller sees the whole fleet: global, no device scope, not helpdesk). Every role.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "enabled": { "type": "boolean" },
+                    "endpoint": { "type": "string", "description": "Public host:port written into configs (LIMDM_WG_ENDPOINT)." },
+                    "hub_address": { "type": "string", "description": "The server's tunnel address, where the console and agent listeners belong." },
+                    "hub_public_key": { "type": "string" },
+                    "pool": { "type": "string", "description": "LIMDM_WG_POOL" },
+                    "interface": { "type": "string" },
+                    "interface_up": { "type": "boolean" },
+                    "required": { "type": "boolean", "description": "Agents reach the agent API only through the tunnel: always true with the hub." },
+                    "console_only": { "type": "boolean", "description": "LIMDM_WG_CONSOLE_ONLY: the console takes only admin peers and the host itself; off, it stays public." },
+                    "peers": {
+                      "type": ["object", "null"],
+                      "description": "Live peers by kind; null unless the caller sees the whole fleet.",
+                      "properties": {
+                        "device": { "type": "integer" },
+                        "bootstrap": { "type": "integer" },
+                        "admin": { "type": "integer" }
+                      }
+                    },
+                    "devices_without_tunnel": {
+                      "type": ["integer", "null"],
+                      "description": "Devices not retired without a live tunnel, not counting records replaced by a newer enrollment of the same machine ID (retire those): they cannot reach the server while the hub runs and enroll again with a bundle. Null as peers."
+                    }
+                  },
+                  "required": ["enabled", "endpoint", "hub_address", "hub_public_key", "pool", "interface", "interface_up", "required", "console_only", "peers", "devices_without_tunnel"]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wireguard/admin-peers": {
+      "get": {
+        "operationId": "wireguardAdminPeers",
+        "summary": "List console access peers",
+        "description": "The live WireGuard peers that reach the console: the caller's own, every one for a global admin with the admin scope (all is then true). last_handshake comes from the hub interface of the instance that answers, read at its last sync (once a minute); with several instances a handshake on another one is unknown here.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "all": { "type": "boolean", "description": "The list holds every account's peers." },
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": { "type": "integer" },
+                          "login": { "type": "string" },
+                          "note": { "type": "string" },
+                          "address": { "type": "string" },
+                          "created_at": { "type": "string", "format": "date-time" },
+                          "last_handshake": { "type": ["string", "null"], "format": "date-time" },
+                          "mine": { "type": "boolean" }
+                        },
+                        "required": ["id", "login", "note", "address", "created_at", "last_handshake", "mine"]
+                      }
+                    }
+                  },
+                  "required": ["all", "items"]
+                }
+              }
+            }
+          },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createWireguardAdminPeer",
+        "summary": "Create console access for the caller",
+        "description": "Adds a WireGuard peer with its own /32 for the signed in console account (never for someone else, and not for API tokens) and answers with its wg-quick configuration. The server generates the key pair; the private key is in this answer only and is stored nowhere. The peer ends with the account (disabled, deleted, without role, moved to another tenant) and with its sessions (sign out everywhere, credential change, account edit). Audited as wg.peer.add under the account's tenant. Every role; at most 5 per account (409), 10 within 5 minutes (429); 409 while the hub is off, 503 when the pool is full.",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "note": { "type": "string", "maxLength": 200, "description": "A name for the peer, e.g. the laptop it goes on." }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created; shown only once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "integer" },
+                    "login": { "type": "string" },
+                    "config": { "type": "string", "description": "wg-quick configuration with the private key." }
+                  },
+                  "required": ["id", "login", "config"]
+                }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/Problem" },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" },
+          "409": { "$ref": "#/components/responses/Problem" },
+          "429": { "$ref": "#/components/responses/Problem" },
+          "503": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/wireguard/admin-peers/{id}": {
+      "delete": {
+        "operationId": "revokeWireguardAdminPeer",
+        "summary": "Revoke console access",
+        "description": "Warning: revokes the peer; the API cannot undo it. The caller's own peer, or any with the admin scope of a global admin. Audited as wg.peer.revoke.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "401": { "$ref": "#/components/responses/Problem" },
+          "403": { "$ref": "#/components/responses/Problem" },
+          "404": { "$ref": "#/components/responses/Problem" }
+        },
+        "tags": [
+          "Access"
         ],
         "security": [
           {
@@ -17115,6 +17346,15 @@
               "tpm_ek_sha256": {
                 "type": "string",
                 "description": "SHA-256 of the TPM endorsement key's public area, when bound"
+              },
+              "tunnel": {
+                "type": ["object", "null"],
+                "description": "The device's live WireGuard tunnel to the hub, null without one. last_handshake comes from the hub interface and is null when the hub is off or the interface cannot be read.",
+                "properties": {
+                  "address": { "type": "string", "description": "Tunnel address of the device, e.g. 10.88.0.5." },
+                  "last_handshake": { "type": ["string", "null"], "format": "date-time" }
+                },
+                "required": ["address", "last_handshake"]
               }
             },
             "required": [
@@ -17159,7 +17399,8 @@
               "four_eyes_recovery",
               "diagnostics",
               "tpm_bound",
-              "tpm_ek_sha256"
+              "tpm_ek_sha256",
+              "tunnel"
             ]
           }
         ]

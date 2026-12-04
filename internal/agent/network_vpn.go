@@ -47,6 +47,9 @@ func nmVPNs(active []nmConn, details func(uuid string) (iface, service string)) 
 			continue
 		}
 		iface, service := details(c.UUID)
+		if iface == wgIface { // NetworkManager lists LiMDM's management tunnel as external
+			continue
+		}
 		name := "WireGuard"
 		if c.Type == "vpn" {
 			name = vpnPluginName(service)

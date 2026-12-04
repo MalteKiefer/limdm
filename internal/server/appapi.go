@@ -39,6 +39,7 @@ func (s *Server) appAPIRoutes(m *http.ServeMux) {
 
 	s.appWorkloadsRoutes(m)
 	s.appFirewallRoutes(m) // app_firewall.go
+	s.wgConsoleRoutes(m)   // wgconsole.go
 }
 
 // csrfHeader carries the session's CSRF token on every state changing

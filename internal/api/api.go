@@ -732,6 +732,9 @@ type EnrollRequest struct {
 	MachineID string `json:"machine_id"`
 	// TPM is set when the key of the CSR lives in the device's TPM 2.0.
 	TPM *TPMEvidence `json:"tpm,omitempty"`
+	// WGPublicKey is the device's WireGuard public key (base64), generated
+	// on the device; set when the server runs the WireGuard hub.
+	WGPublicKey string `json:"wg_public_key,omitempty"`
 }
 
 // TPMEvidence shows that a key is held by a TPM 2.0 and cannot leave it.
@@ -765,6 +768,41 @@ type EnrollResponse struct {
 	// activated credential.
 	TPMChallenge *TPMChallenge `json:"tpm_challenge,omitempty"`
 	TPMBound     bool          `json:"tpm_bound,omitempty"` // the server accepted the key as TPM bound
+	// WG is the device's tunnel to the server when the server runs the
+	// WireGuard hub; from then on the agent talks only through it.
+	WG *WGTunnel `json:"wg,omitempty"`
+}
+
+// WGTunnel is one WireGuard tunnel from a device (or an enrolling
+// installer) to the server's hub. The private key is not part of it: the
+// device generates its own; only a bootstrap bundle carries one.
+type WGTunnel struct {
+	Address         string   `json:"address"`           // this side, CIDR, e.g. 10.88.0.5/32
+	ServerPublicKey string   `json:"server_public_key"` // base64
+	Endpoint        string   `json:"endpoint"`          // public host:port of the hub
+	ServerAddress   string   `json:"server_address"`    // the hub address the agent and console listen on, e.g. 10.88.0.1
+	AllowedIPs      []string `json:"allowed_ips"`       // routed through the tunnel, at least ServerAddress/32
+	Keepalive       int      `json:"keepalive"`         // persistent keepalive in seconds
+}
+
+// EnrollBundle is the enrollment file an admin downloads and carries to a
+// device when the agent port is reachable only through WireGuard: the token,
+// the CA pin and a bootstrap tunnel that reaches only the enrollment routes.
+type EnrollBundle struct {
+	Server      string   `json:"server"`      // agent URL inside the tunnel, e.g. https://10.88.0.1:8444
+	Fingerprint string   `json:"fingerprint"` // SHA256 of the device CA
+	Token       string   `json:"token"`
+	Bootstrap   WGTunnel `json:"bootstrap"` // Address empty: each slot brings its own
+	// Slots: one bootstrap peer per use of the token, so installers running
+	// at the same time never share a key (WireGuard keeps one endpoint per
+	// peer). An installer picks a random slot and tries the next on refusal.
+	Slots []BootstrapSlot `json:"slots"`
+}
+
+// BootstrapSlot is one bootstrap peer of an enrollment bundle.
+type BootstrapSlot struct {
+	Address    string `json:"address"`     // CIDR /32 (or /128)
+	PrivateKey string `json:"private_key"` // base64
 }
 
 // UbuntuPro is the output of pro status: attached to a subscription and
@@ -1090,6 +1128,9 @@ var CommandTypes = []string{"sync", "update", "reboot", "shutdown", "lock", "unl
 // PollResponse answers the agent's frequent poll (POST /api/v1/poll).
 type PollResponse struct {
 	Pending bool `json:"pending"`
+	// WG is the current tunnel of the device when the server runs the hub;
+	// the agent stores and applies a changed one (endpoint, hub key).
+	WG *WGTunnel `json:"wg,omitempty"`
 }
 
 // Message is the payload of the "message" command: shown on the device's desktop.
@@ -1278,6 +1319,9 @@ type Metrics struct {
 }
 
 type CheckinResponse struct {
+	// WG is the current tunnel of the device when the server runs the hub
+	// (as in PollResponse).
+	WG *WGTunnel `json:"wg,omitempty"`
 	// CommandKey is the public key commands are signed with (hex); the agent
 	// pins it on first sight and runs only commands signed with it.
 	CommandKey        string        `json:"command_key,omitempty"`

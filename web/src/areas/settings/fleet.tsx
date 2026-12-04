@@ -1,8 +1,9 @@
 // Fleet sections: directory (Google Workspace, SCIM, groups to
 // blueprints), network certificates (network CA, CRL token) and agent
-// updates (releases, spread in the fleet, outdated devices).
-import { Download, FolderTree, RefreshCw, Search, Wifi } from 'lucide-react'
-import { useDeferredValue, useState } from 'react'
+// updates (releases, spread in the fleet, outdated devices), console
+// access through the WireGuard hub (own peers, configs shown once).
+import { Cable, Download, FolderTree, Plus, RefreshCw, Search, ShieldOff, Wifi } from 'lucide-react'
+import { useDeferredValue, useState, type ReactNode } from 'react'
 import { z } from '../../lib/zod'
 import { api, unwrap, type Schemas } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
@@ -13,7 +14,7 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/states'
 import { Badge } from '../../components/ui'
 import { ago, dateTime, fmt } from '../../i18n/format'
 import { useT, type MessageKey } from '../../i18n'
-import { useAction, useAgents, useBlueprintNames, useDirectory, useDirectoryUsers, useNetwork, useSaveSection, useSettings } from './api'
+import { useAction, useAgents, useBlueprintNames, useDirectory, useDirectoryUsers, useNetwork, useSaveSection, useSettings, useWGPeers, useWireGuard } from './api'
 import { Confirm, Facts, ListField, OnceSecret, SectionHead, SelectField, SettingsForm, TextField, Toggle } from '../../components/settingsform'
 import { holdMinutes, holdParts, maxHold, type HoldUnit } from './logic'
 
@@ -418,6 +419,114 @@ export function Agents() {
         </div>
         <DataGrid label={t('settings.agents.releases')} data={rels} columns={columns} getRowId={(r) => r.version} maxHeight="520px" empty={<EmptyState title={t('settings.agents.none')}>{t('settings.agents.noneBody')}</EmptyState>} card={(r) => <span className="font-mono">{r.version}</span>} />
       </section>
+    </>
+  )
+}
+
+// ---- console access (WireGuard) ----
+
+/** The file name of a console access config: wg-quick names the interface after the file, which allows at most 15 letters, digits, _ = + . and - (never the login). */
+export const confName = () => 'limdm.conf'
+
+export function ConsoleAccess() {
+  const t = useT()
+  const me = useMe()
+  const hub = useWireGuard()
+  const peers = useWGPeers()
+  const [note, setNote] = useState('')
+  const [conf, setConf] = useState<{ login: string; config: string }>()
+  const [revoke, setRevoke] = useState<Peer | null>(null)
+  const key = ['settings', 'wireguard']
+  const add = useAction(key, (n: string) => unwrap(api.POST('/api/v1/wireguard/admin-peers', { body: { note: n } })))
+  const del = useAction(key, (id: number) => unwrap(api.DELETE('/api/v1/wireguard/admin-peers/{id}', { params: { path: { id } } })), t('settings.wg.revoked'))
+  if (hub.isPending || peers.isPending) return <LoadingState rows={6} />
+  if (hub.isError) return <ErrorState error={hub.error} onRetry={() => void hub.refetch()} />
+  if (peers.isError) return <ErrorState error={peers.error} onRetry={() => void peers.refetch()} />
+  const h = hub.data
+  const p = peers.data
+  type Peer = (typeof p.items)[number]
+  const yesNo = (v: boolean) => <Badge tone={v ? 'ok' : 'off'}>{t(v ? 'settings.wg.yes' : 'settings.wg.no')}</Badge>
+  const columns: GridColumn<Peer>[] = [
+    ...(p.all ? [{ id: 'login', header: t('settings.wg.login'), cell: (c: { row: { original: Peer } }) => c.row.original.login } as GridColumn<Peer>] : []),
+    { id: 'note', header: t('settings.wg.note'), cell: (c) => c.row.original.note || <span className="text-muted">–</span> },
+    { id: 'address', header: t('settings.wg.address'), cell: (c) => <code className="font-mono text-meta">{c.row.original.address}</code> },
+    { id: 'created', header: t('settings.wg.created'), cell: (c) => dateTime(c.row.original.created_at) },
+    { id: 'handshake', header: t('settings.wg.handshake'), cell: (c) => (c.row.original.last_handshake ? ago(c.row.original.last_handshake) : t('settings.never')) },
+    {
+      id: 'act',
+      header: '',
+      cell: (c) => (
+        <button type="button" className="btn btn-ghost" onClick={() => setRevoke(c.row.original)} aria-label={`${t('settings.wg.revoke')} ${c.row.original.address}`}>
+          <ShieldOff size={14} aria-hidden /> {t('settings.wg.revoke')}
+        </button>
+      ),
+    },
+  ]
+  return (
+    <>
+      <SectionHead title={t('settings.nav.wireguard')} sub={t('settings.wg.sub')} />
+      <FormSection title={t('settings.wg.hub')} description={h.enabled ? t('settings.wg.hubHelp') : t('settings.wg.off')}>
+        <Facts
+          rows={
+            h.enabled
+              ? [
+                  [t('settings.wg.endpoint'), <code className="font-mono text-meta">{h.endpoint}</code>],
+                  [t('settings.wg.hubAddress'), <code className="font-mono text-meta">{h.hub_address}</code>],
+                  [t('settings.wg.pool'), <code className="font-mono text-meta">{h.pool}</code>],
+                  [t('settings.wg.interface'), <span className="flex flex-wrap items-center gap-2"><code className="font-mono text-meta">{h.interface}</code><Badge tone={h.interface_up ? 'ok' : 'bad'}>{t(h.interface_up ? 'settings.wg.up' : 'settings.wg.down')}</Badge></span>],
+                  [t('settings.wg.consoleOnly'), yesNo(h.console_only)],
+                  [t('settings.wg.publicKey'), <code className="font-mono text-meta break-all">{h.hub_public_key}</code>],
+                  ...(h.peers ? [[t('settings.wg.peers'), t('settings.wg.peerCounts', { devices: fmt(h.peers.device ?? 0), bootstrap: fmt(h.peers.bootstrap ?? 0), admins: fmt(h.peers.admin ?? 0) })] as [string, string]] : []),
+                  ...(h.devices_without_tunnel != null
+                    ? [[t('settings.wg.untunneled'), h.devices_without_tunnel > 0 ? <Badge tone="bad">{t('settings.wg.untunneledHelp', { count: fmt(h.devices_without_tunnel) })}</Badge> : fmt(0)] as [string, ReactNode]]
+                    : []),
+                ]
+              : [[t('settings.wg.state'), <Badge tone="off">{t('settings.wg.disabled')}</Badge>]]
+          }
+        />
+      </FormSection>
+      {h.enabled && (
+        <FormSection title={t('settings.wg.create')} description={t('settings.wg.createHelp', { login: me.login })}>
+          <form
+            className="flex flex-wrap items-end gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              void add.mutateAsync(note.trim()).then((r) => (setConf({ login: r.login, config: r.config }), setNote('')))
+            }}
+          >
+            <label className="flex min-w-60 flex-1 flex-col gap-1 text-body font-medium">
+              {t('settings.wg.note')}
+              <input className="field font-normal" value={note} maxLength={200} onChange={(e) => setNote(e.target.value)} placeholder={t('settings.wg.notePlaceholder')} />
+            </label>
+            <button type="submit" className="btn btn-primary" disabled={add.isPending}>
+              <Plus size={14} aria-hidden /> {t('settings.wg.create')}
+            </button>
+          </form>
+        </FormSection>
+      )}
+      <section className="py-6">
+        <h3 className="mb-3 font-semibold">{p.all ? t('settings.wg.allPeers') : t('settings.wg.ownPeers')}</h3>
+        <DataGrid
+          label={t('settings.wg.ownPeers')}
+          data={p.items}
+          columns={columns}
+          getRowId={(x) => String(x.id)}
+          maxHeight="520px"
+          empty={<EmptyState icon={Cable} title={t('settings.wg.none')}>{t('settings.wg.noneBody')}</EmptyState>}
+          card={(x) => <span className="font-mono">{x.address} · {x.note || x.login}</span>}
+        />
+      </section>
+      <Confirm
+        open={!!revoke}
+        onClose={() => setRevoke(null)}
+        title={t('settings.wg.revoke')}
+        body={t('settings.wg.revokeBody', { address: revoke?.address ?? '' })}
+        confirm={t('settings.wg.revoke')}
+        danger
+        busy={del.isPending}
+        onConfirm={() => revoke && void del.mutateAsync(revoke.id).then(() => setRevoke(null))}
+      />
+      {conf && <OnceSecret title={t('settings.wg.config')} note={t('settings.wg.configNote')} value={conf.config} file={confName()} onClose={() => setConf(undefined)} />}
     </>
   )
 }

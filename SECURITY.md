@@ -14,8 +14,8 @@ impact and steps to reproduce it. You will get an answer within five working day
 
 | Version | Security fixes |
 |---|---|
-| 0.43.x | yes |
-| older than 0.43 | no |
+| 0.44.x | yes |
+| older than 0.44 | no |
 
 Only the latest release line receives security fixes.
 
@@ -45,3 +45,61 @@ signed commands, certificate rotation and revocation, OIDC with optional MFA for
 administrators, four eyes approval, the keyed hash chained audit log, key rotation and HSM
 support, and data minimisation. Key handling and the compromise procedure are in
 [Keys](https://docs.limdm.com/installation/keys/).
+
+## WireGuard hub
+
+Optional (`LIMDM_WG_ENDPOINT`), on host installs (deb, rpm, tarball) with the drop in
+/usr/share/limdm/limdm-server-wireguard.conf (`CAP_NET_ADMIN`, `AF_NETLINK`); the distroless
+container has neither `ip`, `nft` nor the capability.
+
+- What it protects: with the hub on, the agent API takes requests only through the tunnel
+  interface (default `limdmhub0`); the only public LiMDM port of the agents is the UDP port of
+  the hub. A peer address counts only for a connection that arrived at the hub address,
+  read from the socket: `X-Forwarded-For` and PROXY headers never name a peer or the host. A
+  device address works only with that device's client certificate (mTLS stays inside the
+  tunnel), a bootstrap slot reaches only the enrollment routes and only with its own token,
+  an admin peer only the console. The console stays public unless `LIMDM_WG_CONSOLE_ONLY=true`;
+  it knows no host exemption (a request from the hub address, e.g. a proxy upstream there,
+  is outside the tunnel). Admin peers, recognised by the socket alone, skip the console's
+  allowed and blocked networks whatever their role only with the opt in; without it the lists
+  apply to them too (an allow list names the pool to let them in). The opt in needs the console listener
+  reached directly through the tunnel: on the hub address or all addresses, no reverse proxy
+  (`LIMDM_TRUSTED_PROXIES` is refused with it). The agent listener still lets the host reach
+  it through the hub address (a server that manages itself; mTLS applies, TLS ends there), but
+  never the enrollment routes, and logs the first such request: never point a proxy at the hub
+  address. With the hub the agent listener reads no PROXY header, and PROXY sources or trusted
+  proxies overlapping the pool are refused (start and Settings). The pool must lie in one RFC 1918 range and overlap
+  no network of another host interface (refused at start).
+- nftables: the hub keeps its own table `inet limdm_wg` and touches no other. Input from the
+  hub interface reaches only the agent port of the hub address (admin peers also the console
+  ports); nothing is forwarded to or from it; the host opens no connection into the tunnel
+  (output only established); no other interface may send pool addresses or reach the agent
+  port. Every sync (once a minute and at each change) reloads the table atomically and checks
+  interface, address, key and peers in the kernel; every 10 seconds a missing table is loaded
+  again. Revocations never fail open: a revoked peer stops counting at once and leaves the
+  interface even when the link or filter step fails. The interface is never left open
+  without a filter: when the table is gone and cannot be loaded, every peer is taken off the
+  interface (the link stays) until a load succeeds. firewalld and ufw keep their own rules:
+  open only the UDP port publicly and on the hub interface only the agent port (plus the
+  console ports with `LIMDM_WG_CONSOLE_ONLY`), never a trusted zone or allow all for the
+  interface, so the host firewall stays a second layer.
+- Break glass: on the host (over SSH), `limdm-server wg-admin add LOGIN` prints console access
+  shown once, for an enabled account in an enabled tenant.
+- Keys: devices and admin peers make or get their private key once (devices keep theirs, the
+  server stores only public keys). The hub's private key is wg-hub.key in the CA directory:
+  back it up with the CA (a change triggers a backup), give every instance the same file. It
+  cannot be rotated by push: a lost or changed hub key means every device enrolls again.
+- Rollout: turning the hub on cuts off every device without a tunnel at once, and so does
+  turning it off or moving its pool or port (the server refuses to start then unless
+  `LIMDM_WG_FORCE=true`, which is refused where nothing needs it). Switch the offline lock off
+  for the change, enable the hub, then run the bundle installer on the enrolled devices: the
+  agent takes a bundle without a console release only when its CA fingerprint is the pinned
+  /etc/limdm/ca.crt and the device has no tunnel yet; retire the old records afterwards. A
+  used enrollment slot answers only the enrollment it made (same WireGuard and certificate
+  public key) for 10 minutes. Slots of revoked tokens count toward the tenant quota during
+  their quarantine; with several tenants and no `LIMDM_WG_TENANT_QUOTA` each holds at most
+  1000 addresses. Under outbound deny the agent opens UDP to the bundle endpoint and TCP to the
+  hub agent port only for the enrollment (/etc/limdm/enroll-egress.json), closed by its next
+  firewall sync, at the latest after one hour. In a cluster an instance with the hub refuses to start next to
+  a live one without it, and one without the hub stops its agent API (503), with
+  `console_only` also its console (403), once the hub is on; instances refuse settings that differ from the running ones.

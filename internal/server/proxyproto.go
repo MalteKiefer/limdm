@@ -32,10 +32,12 @@ type proxyListener struct {
 
 // AgentListener listens for the agent API, with PROXY protocol v2 for the
 // load balancers named in Settings, Operations (LIMDM_AGENT_PROXY_PROTOCOL
-// is the initial value).
+// is the initial value). Not with the WireGuard hub: the agent port is
+// closed on every other interface, no balancer reaches it, and a range
+// covering the pool would wrap the tunnel's connections.
 func (s *Server) AgentListener(addr string) (net.Listener, error) {
 	ln, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", addr)
-	if err != nil {
+	if err != nil || s.wg != nil {
 		return ln, err
 	}
 	return proxyListener{ln, s.proxySources}, nil

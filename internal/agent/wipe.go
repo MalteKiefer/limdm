@@ -747,6 +747,9 @@ func (a *Agent) wipeErase(info api.WipeInfo, plan []diskErase) {
 				a.log.Warn("wipe", "cmd", strings.Join(args, " "), "err", err)
 			}
 		}
+		if err := removeTunnel(); err != nil { // the WireGuard key with the device key
+			a.log.Warn("wipe", "cmd", "remove "+wgIface, "err", err)
+		}
 	}
 	a.wipePowerOff()
 }

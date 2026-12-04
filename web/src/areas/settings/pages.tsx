@@ -28,6 +28,7 @@ const views: Record<SectionId, ComponentType> = {
   shell: mod(server, 'RemoteShell'),
   enroll: mod(server, 'Enrollment'),
   keys: mod(ops, 'Keys'),
+  wireguard: mod(fleet, 'ConsoleAccess'),
   users: mod(people, 'Users'),
   tenants: mod(people, 'Tenants'),
   tokens: mod(people, 'Tokens'),

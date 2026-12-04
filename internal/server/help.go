@@ -170,6 +170,8 @@ var auditActions = map[string]string{ //nolint:gosec // action labels such as "E
 	"tenant.update":               "Tenant changed",
 	"view.delete":                 "Saved view deleted",
 	"view.save":                   "Saved view saved",
+	"wg.peer.add":                 "WireGuard peer added",
+	"wg.peer.revoke":              "WireGuard peer revoked",
 }
 
 // commandLabels name the command types (api.CommandTypes and the remote shell).

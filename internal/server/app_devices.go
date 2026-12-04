@@ -178,6 +178,7 @@ type apiDeviceDetailDoc struct {
 	FourEyesCommands  []string                `json:"four_eyes_commands"`
 	FourEyesRecovery  bool                    `json:"four_eyes_recovery"`
 	Diagnostics       []apiDiagnostics        `json:"diagnostics"`
+	Tunnel            *apiDeviceTunnel        `json:"tunnel"` // WireGuard tunnel to the hub, null without one (wgconsole.go)
 	DeclarationStatus []api.DeclarationStatus `json:"-"`
 }
 
@@ -316,6 +317,10 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 	}
 	if len(d.AgentVersions) > 0 && api.NewerVersion(d.AgentVersions[0], d.AgentVersion) && d.WipedAt == nil {
 		d.AgentUpdate = d.AgentVersions[0]
+	}
+	if d.Tunnel, err = s.deviceTunnel(ctx, id); err != nil {
+		s.apiFail(w, err)
+		return
 	}
 	certs, err := s.networkCerts(ctx, id)
 	if err != nil {
@@ -1050,9 +1055,12 @@ func (s *Server) apiEnrollTokenCreate(w http.ResponseWriter, r *http.Request, c 
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	token, err := s.createEnrollToken(r.Context(), c.sess(), body.Note, body.BlueprintID, body.Uses, body.Days)
+	token, bundle, err := s.createEnrollToken(r.Context(), c.sess(), body.Note, body.BlueprintID, body.Uses, body.Days)
 	var ue *userError
-	if errors.As(err, &ue) {
+	if errors.As(err, &ue) && ue.Status != http.StatusBadRequest {
+		problem(w, ue.Status, ue.Msg) // WireGuard: slots or pool full (409, 503), too many tokens (429)
+		return
+	} else if errors.As(err, &ue) {
 		field := "uses"
 		if strings.Contains(ue.Msg, "blueprint") {
 			field = "blueprint_id"
@@ -1064,7 +1072,11 @@ func (s *Server) apiEnrollTokenCreate(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSONStatus(w, http.StatusCreated, map[string]string{"id": hex.EncodeToString(sha(token)), "token": token})
+	out := map[string]any{"id": hex.EncodeToString(sha(token)), "token": token}
+	if bundle != nil {
+		out["bundle"] = bundle // with the WireGuard hub: the bootstrap tunnel, its key only here
+	}
+	writeJSONStatus(w, http.StatusCreated, out)
 }
 
 func (s *Server) apiEnrollTokenRevoke(w http.ResponseWriter, r *http.Request, c apiCaller) {

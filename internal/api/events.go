@@ -106,6 +106,7 @@ var EventFormats = map[string]string{
 	"log_lines_dropped_by_the_rate_limit":              "log lines dropped by the rate limit or daily volume: %s",
 	"lost_mode_activated":                              "lost mode activated",
 	"lost_mode_ended":                                  "lost mode ended",
+	"management_tunnel_not_up":                         "management tunnel %s not up: %v",
 	"network_certificate_issued_valid_until":           "network certificate issued, valid until %s",
 	"network_certificate_request_failed":               "network certificate request failed: %v",
 	"network_certificate_unusable":                     "network certificate unusable: %v",
