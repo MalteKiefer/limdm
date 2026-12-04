@@ -4,6 +4,12 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.41.1 (2026-12-04)
+
+### Security
+- Open event streams check the permissions of their session or API token before every poll (every 3 seconds) and end as soon as the role, tenant, device scope or token changes, is revoked or expires; the browser reconnects with the new permissions. Before, a stream checked a session only every 30 seconds and a token not at all.
+- **Breaking**: A scheduled report file goes only to someone who still sees everything it was made from. Each run records the tenant and, for accounts with a device scope, the devices it covered; the export is capped at that device list. A scoped owner downloads a run only while it still sees every one of those devices. Runs from before this release, whose scope is unknown, are available only to global accounts without a device scope.
+
 ## 0.41.0 (2026-12-03)
 
 A review of sign in, accounts, permissions, four eyes approval and two factor authentication in the console and the API. Every finding was confirmed by an independent check.
@@ -26,6 +32,7 @@ A review of sign in, accounts, permissions, four eyes approval and two factor au
 - Multi factor sign in through OIDC needs two different factors in amr (RFC 8176); mca, or two possession methods, no longer count.
 - The OIDC flow and sign in form cookies carry the __Host- prefix, sign in starts and callbacks are rate limited, and refused OIDC sign ins are audited within the failure budget.
 - Role mappings sent without tags no longer keep the tags of the mapping that held their position before.
+
 ## 0.40.0 (2026-12-03)
 
 Backups and restores follow the relevant standards more closely: WebDAV uploads are atomic (RFC 4918), retention only counts archives the server recorded, archives hold keys and data of one moment, and age recipients may be post quantum.
@@ -42,7 +49,6 @@ Backups and restores follow the relevant standards more closely: WebDAV uploads 
 
 ### Added
 - Backup recipients may be hybrid post quantum age keys (ML-KEM-768 with X25519, age1pq1..., created with age-keygen -pq), recommended for archives kept for years (BSI TR-02102-1). age cannot mix them with classic X25519 keys; the server and the console refuse a mixed list. Restores read both kinds of identity files.
-||||||| parent of f0f08f0e (Sign in, accounts and permissions: fix the findings of the auth review)
 
 ## 0.39.0 (2026-12-02)
 

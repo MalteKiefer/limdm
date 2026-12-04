@@ -374,3 +374,58 @@ func TestAppAPI(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+// Exercise the live authorization check directly, without opening a stream or
+// relying on the poll interval.
+func TestEventCallerCurrent(t *testing.T) {
+	s, db, _ := dashServer(t)
+	ctx := context.Background()
+	t.Run("bearer", func(t *testing.T) {
+		for _, tc := range []struct {
+			name   string
+			update string
+		}{
+			{"revoked", "UPDATE api_tokens SET revoked_at=now() WHERE id=$1"},
+			{"expired", "UPDATE api_tokens SET expires_at=now() - interval '1 minute' WHERE id=$1"},
+			{"tags changed", "UPDATE api_tokens SET scope_tags=ARRAY['prod'] WHERE id=$1"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				token, id, err := s.createAPIToken(ctx, dashAdmin, tokenSpec{Name: tc.name, Role: "auditor", Days: 1, Scopes: []string{"read"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequest(http.MethodGet, "/api/v1/events/stream", nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				c, ok := s.bearer(httptest.NewRecorder(), req)
+				if !ok || !s.eventCallerCurrent(ctx, req, c) {
+					t.Fatal("current credentials should retain stream access")
+				}
+				if _, err := db.Exec(ctx, tc.update, id); err != nil {
+					t.Fatal(err)
+				}
+				if s.eventCallerCurrent(ctx, req, c) {
+					t.Fatal("changed credentials should end stream access")
+				}
+			})
+		}
+	})
+	t.Run("cookie scope", func(t *testing.T) {
+		original := dashAuditor
+		now := time.Now()
+		original.IAT, original.Last = now, now
+		if !s.refreshSession(ctx, &original, now) {
+			t.Fatal("could not load test session")
+		}
+		req := httptest.NewRequest(http.MethodGet, "/api/v1/events/stream", nil)
+		c := apiCaller{Sess: &original}
+		if !s.eventCallerCurrent(ctx, req, c) {
+			t.Fatal("current session should retain stream access")
+		}
+		if _, err := db.Exec(ctx, `UPDATE console_users SET scope_tags=ARRAY['prod'] WHERE email=$1`, original.Email); err != nil {
+			t.Fatal(err)
+		}
+		if s.eventCallerCurrent(ctx, req, c) {
+			t.Fatal("new device scope should end the old stream")
+		}
+	})
+}

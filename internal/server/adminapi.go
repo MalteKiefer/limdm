@@ -151,6 +151,37 @@ func (s *Server) tokenOwnerRefusal(ctx context.Context, createdBy, role string) 
 	return "unknown token creator"
 }
 
+// apiTokenCaller checks current token permissions without consuming a request
+// quota or updating token activity. An empty refusal means the token is valid.
+func (s *Server) apiTokenCaller(ctx context.Context, hash []byte) (apiCaller, string, error) {
+	var c apiCaller
+	var expires time.Time
+	var revoked *time.Time
+	var tenantOff bool
+	var createdBy string
+	err := s.db.QueryRow(ctx, `SELECT k.id, k.name, k.role, k.read_only, k.scope_tags, coalesce(k.tenant_id, 0), coalesce(t.disabled, false), k.expires_at, k.revoked_at, k.scopes, k.created_by
+		FROM api_tokens k LEFT JOIN tenants t ON t.id=k.tenant_id WHERE k.token_hash=$1`, hash).
+		Scan(&c.ID, &c.Name, &c.Role, &c.ReadOnly, &c.Tags, &c.Tenant, &tenantOff, &expires, &revoked, &c.Scopes, &createdBy)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return c, "unknown token", nil
+	case err != nil:
+		return c, "", err
+	case revoked != nil:
+		return c, "revoked token", nil
+	case !time.Now().Before(expires):
+		return c, "expired token", nil
+	case tenantOff:
+		return c, "tenant disabled", nil
+	}
+	return c, s.tokenOwnerRefusal(ctx, createdBy, c.Role), nil
+}
+
+func requestBearerToken(r *http.Request) (string, bool) {
+	scheme, token, ok := strings.Cut(r.Header.Get("Authorization"), " ")
+	return token, ok && strings.EqualFold(scheme, "Bearer") // RFC 9110 11.1: case-insensitive scheme
+}
+
 // bearer checks the request's API token. Failed checks are limited per
 // client and token (20 in five minutes, as for SCIM) and per client (200),
 // so one script with a wrong token does not lock out valid tokens behind
@@ -159,8 +190,7 @@ func (s *Server) tokenOwnerRefusal(ctx context.Context, createdBy, role string) 
 // minute.
 func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (apiCaller, bool) {
 	ctx := r.Context()
-	scheme, tok, ok := strings.Cut(r.Header.Get("Authorization"), " ")
-	ok = ok && strings.EqualFold(scheme, "Bearer") // RFC 9110 11.1: the scheme is case insensitive
+	tok, ok := requestBearerToken(r)
 	th := sha(tok)
 	src := "apifail:" + rateKey(r)
 	key := src + ":" + hex.EncodeToString(th[:8])
@@ -172,27 +202,11 @@ func (s *Server) bearer(w http.ResponseWriter, r *http.Request) (apiCaller, bool
 	}
 	reason := "bearer token required"
 	if ok && tok != "" {
-		var expires time.Time
-		var revoked *time.Time
-		var tenantOff bool
-		var createdBy string
-		err := s.db.QueryRow(ctx, `SELECT k.id, k.name, k.role, k.read_only, k.scope_tags, coalesce(k.tenant_id, 0), coalesce(t.disabled, false), k.expires_at, k.revoked_at, k.scopes, k.created_by
-			FROM api_tokens k LEFT JOIN tenants t ON t.id=k.tenant_id WHERE k.token_hash=$1`, th).
-			Scan(&c.ID, &c.Name, &c.Role, &c.ReadOnly, &c.Tags, &c.Tenant, &tenantOff, &expires, &revoked, &c.Scopes, &createdBy)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			reason = "unknown token"
-		case err != nil:
+		var err error
+		c, reason, err = s.apiTokenCaller(ctx, th)
+		if err != nil {
 			s.apiFail(w, err)
 			return c, false
-		case revoked != nil:
-			reason = "revoked token"
-		case time.Now().After(expires):
-			reason = "expired token"
-		case tenantOff:
-			reason = "tenant disabled"
-		default:
-			reason = s.tokenOwnerRefusal(ctx, createdBy, c.Role)
 		}
 		if reason != "" {
 			s.log.Warn("api token refused", "reason", reason, "remote", auditIP(r), "request_id", requestID(w))

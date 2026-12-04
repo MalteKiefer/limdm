@@ -265,8 +265,14 @@ func scopeCond(sess session, n int) (string, []any) {
 	if groups == nil {
 		groups = []string{}
 	}
-	return tcond + fmt.Sprintf(` AND (d.tags && $%d::text[] OR d.primary_user_id IN (SELECT m.user_id FROM dir_members m
-		JOIN dir_groups g ON g.id=m.group_id WHERE g.name = ANY($%d::text[])))`, n+1, n+2), append(targs, tags, groups)
+	cond := tcond + fmt.Sprintf(` AND (d.tags && $%d::text[] OR d.primary_user_id IN (SELECT m.user_id FROM dir_members m
+		JOIN dir_groups g ON g.id=m.group_id WHERE g.name = ANY($%d::text[])))`, n+1, n+2)
+	args := append(targs, tags, groups)
+	if sess.reportDeviceIDs != nil {
+		cond += fmt.Sprintf(` AND d.id = ANY($%d::text[])`, n+3)
+		args = append(args, sess.reportDeviceIDs)
+	}
+	return cond, args
 }
 
 // auditScope limits audit entries to the tenant of sess and, for scoped
