@@ -1786,14 +1786,16 @@ func secureEnrollFile(path string, uid uint32) error {
 // refused (someone else chose the server), one others may read is limited
 // to its owner before use.
 func readEnrollConfig(path string) ([]byte, error) {
-	return readRootFile(path, uint32(os.Geteuid()), 64<<10)
+	return readRootFile(path, uint32(os.Geteuid()), 64<<10) //nolint:gosec // a uid fits in uint32
 }
 
 // readRootFile reads a file root must own and only root may write, checked
 // on the open descriptor that is then read: a check by path followed by a
 // read by path lets a user swap the file in between (a directory they own).
 func readRootFile(path string, owner uint32, limit int64) ([]byte, error) {
-	f, err := os.Open(path)
+	// no symlinks: a link to another root file would get that file's mode
+	// tightened below and its content parsed
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
 	if err != nil {
 		return nil, err
 	}

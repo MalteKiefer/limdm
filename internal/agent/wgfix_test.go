@@ -332,3 +332,24 @@ func TestTunnelDirect(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+// A symlink in place of the bundle is refused, whoever owns its target.
+func TestEnrollBundleSymlink(t *testing.T) {
+	old := enrollOwner
+	t.Cleanup(func() { enrollOwner = old })
+	enrollOwner = uint32(os.Getuid())
+	dir := t.TempDir()
+	target := filepath.Join(dir, "target")
+	_ = os.WriteFile(target, []byte("{}"), 0o644)
+	_ = os.Chmod(target, 0o644) // past the umask
+	link := filepath.Join(dir, "bundle.json")
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnrollBundle(link, nil, false, false, false); err == nil {
+		t.Fatal("symlinked bundle accepted")
+	}
+	if st, _ := os.Stat(target); st.Mode().Perm() != 0o644 {
+		t.Fatalf("link target changed: %v", st.Mode())
+	}
+}
