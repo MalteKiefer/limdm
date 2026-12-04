@@ -734,7 +734,7 @@ function Network({ d }: { d: DeviceDetail }) {
           id="dv-tun"
           action={
             <a className="btn btn-ghost" href="https://docs.limdm.com/wireguard/troubleshooting/#status" target="_blank" rel="noopener noreferrer">
-              <BookOpen size={14} aria-hidden /> {t('settings.help.docs')} <ExternalLink size={12} aria-hidden />
+              <BookOpen size={14} aria-hidden /> {t('settings.help.docs')}<span className="sr-only"> {t('settings.help.newTab')}</span> <ExternalLink size={12} aria-hidden />
             </a>
           }
         >

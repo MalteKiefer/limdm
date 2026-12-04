@@ -86,11 +86,24 @@ container has neither `ip`, `nft` nor the capability. Setup: [WireGuard server](
   ([firewalld and ufw](https://docs.limdm.com/wireguard/troubleshooting/#firewalld-and-ufw)).
 - Agent side: the tunnel `limdm0` is set up by the agent through the kernel module and marked
   unmanaged for NetworkManager (conf.d drop in), so neither NetworkManager nor the desktop
-  changes it. The encrypted UDP to the hub endpoint carries a WireGuard firewall mark and a
-  policy routing rule sends it through the main routing table, so a full tunnel corporate VPN
-  (FortiClient, OpenVPN `redirect-gateway`, NetworkManager VPNs) does not capture it; only the
-  hub /32 is routed into `limdm0`, other traffic of the device keeps its routes. A VPN kill
-  switch that drops everything outside its tunnel needs an exception for the hub endpoint
+  changes it; when another NetworkManager configuration manages `limdm0` anyway, the agent
+  reports a device event. The encrypted UDP to the hub endpoint carries a WireGuard firewall
+  mark and a policy routing rule sends it through its own table 4242 (one route to the
+  endpoint via the physical uplink), so the catch all route of a full tunnel VPN (OpenVPN
+  `redirect-gateway` or `def1`, FortiClient, openfortivpn, openconnect and AnyConnect full
+  tunnel, route based NetworkManager VPNs including NetworkManager WireGuard) does not capture
+  it; only the hub /32 is routed into `limdm0` (looked up in the main table), other traffic of
+  the device keeps its routes. A VPN route that targets the endpoint specifically is
+  respected, and when the bypass gets no handshake the agent falls back to normal routing
+  (device event). Policy based IPsec (strongSwan, libreswan xfrm policies) is not bypassed; it
+  needs a passthrough policy for UDP to the endpoint. Trade off: with the bypass the local
+  network sees the hub endpoint and the timing of the tunnel, the content stays encrypted. A
+  VPN kill switch that drops everything outside its tunnel needs an exception for UDP to the
+  address and port of `LIMDM_WG_ENDPOINT`; consumer VPN kill switches (Mullvad, ProtonVPN)
+  cannot except it. A removed rule, route, mark or drop in is restored at the next check and
+  reported as a device event (systemd-networkd removes foreign rules unless
+  `ManageForeignRoutingPolicyRules=no`). The agent leaves `net.ipv4.conf.all.src_valid_mark=1`
+  set after the tunnel is removed
   ([other VPNs](https://docs.limdm.com/wireguard/troubleshooting/#other-vpns)).
 - Break glass: on the host (over SSH), `limdm-server wg-admin add LOGIN` prints console access
   shown once, for an enabled account in an enabled tenant.

@@ -469,7 +469,7 @@ export function ConsoleAccess() {
         sub={t('settings.wg.sub')}
         actions={
           <a className="btn btn-ghost" href={h.enabled ? 'https://docs.limdm.com/wireguard/console-access/' : 'https://docs.limdm.com/wireguard/server/'} target="_blank" rel="noopener noreferrer">
-            <BookOpen size={14} aria-hidden /> {t('settings.help.docs')} <ExternalLink size={12} aria-hidden />
+            <BookOpen size={14} aria-hidden /> {t('settings.help.docs')}<span className="sr-only"> {t('settings.help.newTab')}</span> <ExternalLink size={12} aria-hidden />
           </a>
         }
       />

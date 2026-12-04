@@ -51,8 +51,10 @@ func fakeWG(t *testing.T, dev **wgtypes.Device, linkOK bool, ipErr map[string]er
 	}
 	wgConfigure = func(name string, c wgtypes.Config) error {
 		cfgs = append(cfgs, c)
-		if *dev != nil && c.PrivateKey == nil { // the mark alone (ensureCoexist)
-			(*dev).FirewallMark = *c.FirewallMark
+		if *dev != nil && c.PrivateKey == nil { // the mark or the endpoint alone (ensureCoexist)
+			if c.FirewallMark != nil {
+				(*dev).FirewallMark = *c.FirewallMark
+			}
 			return nil
 		}
 		if *dev != nil { // the link as the kernel shows it, without a handshake yet

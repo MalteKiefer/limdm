@@ -71,6 +71,7 @@ var statusHelp = map[string]string{
 
 // glossary lists the terms the console uses, with a documentation page.
 var glossary = []struct{ Term, Text, Doc string }{
+	{"Admin peer", "Personal WireGuard configuration that reaches the console through the hub, shown once in Settings, WireGuard. Needed when LIMDM_WG_CONSOLE_ONLY limits the console to the tunnel; it ends with the account and its sessions.", "wireguard/console-access/"},
 	{"Agent", "The service on each device. It enforces the configuration, runs the checks and reports back.", "installation/agent/"},
 	{"Agent update", "New agent versions install automatically: every device gets the newest release within 6 hours after the server fetched it. Update agent on a device installs it at once. A version that fails on several devices is blocked.", "operations/releases/"},
 	{"API token", "Bearer token for the admin REST API and the metrics endpoint, with a role, an expiry and optional device scope tags.", "api/authentication/#tokens"},
@@ -83,11 +84,10 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"CIDR", "Network notation of address and prefix length, for example 10.0.0.0/8 for every address starting with 10.", ""},
 	{"Compliance history", "State of every check per device at any past day, kept 365 days; also as CSV report.", "compliance/evidence/#evidence"},
 	{"Configuration", "The effective set of declarations of a device: its blueprint chain resolved and merged.", "concepts/blueprints/#merging"},
-	{"Console access", "Personal WireGuard configuration (admin peer) that reaches the console through the hub, shown once in Settings, WireGuard. Needed when LIMDM_WG_CONSOLE_ONLY limits the console to the tunnel; it ends with the account and its sessions.", "wireguard/console-access/"},
 	{"Custom check", "A compliance check IT defines itself in a library item: a read only osquery query or a file, sysctl, package or service condition.", "compliance/custom-checks/"},
 	{"Declaration", "One desired state the agent enforces, for example installed packages or a screen lock. A library item becomes a declaration on the device.", "concepts/declarations-and-library/#declarations"},
 	{"Device scope", "Device tags or directory groups that limit a helpdesk or auditor account or API token to some devices; empty means every device.", "console/roles/#console-users-and-roles"},
-	{"Enrollment bundle", "File that comes with an enrollment token while the hub runs: the token, the CA fingerprint and one bootstrap slot per use. Keep it like a password; the installer deletes it after enrolling.", "wireguard/enrollment/"},
+	{"Enrollment bundle", "File that comes with an enrollment token while the hub runs: the token, the CA fingerprint and one bootstrap slot per use. Keep it like a password; the installer deletes it after enrolling unless --keep-bundle or LIMDM_KEEP_BUNDLE=true is set.", "wireguard/enrollment/"},
 	{"Enrollment token", "One time secret that lets a new device join and receive its client certificate. It can set the blueprint of the device.", "installation/after-first-sign-in/"},
 	{"Exception", "A check excluded on purpose (exclude in the compliance item); shown as excepted, never as passed.", "compliance/policy/#policy-comlimdmcompliance"},
 	{"Four eyes approval", "A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, and optionally recovery key views and remote shells before they run.", "concepts/four-eyes/"},

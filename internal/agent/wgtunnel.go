@@ -408,7 +408,7 @@ func tunnelUp(t api.WGTunnel, key wgtypes.Key) error {
 	if err := wgIP(append([]string{"route", "replace"}, wgUnreachable(t.ServerAddress)...)...); err != nil {
 		return err
 	}
-	_ = wgNM(true) // before the link appears; ensureCoexist reports a failure
+	_, _ = wgNM(true) // before the link appears; ensureCoexist reports a failure
 	if err := wgDropLink(t.ServerPublicKey); err != nil {
 		return err
 	}
@@ -429,10 +429,15 @@ func tunnelUp(t api.WGTunnel, key wgtypes.Key) error {
 			return err
 		}
 	}
-	// before the first handshake (a bootstrap behind another VPN);
-	// ensureCoexist reports a failure
+	// before the first handshake; the hub's answers past another VPN need
+	// the mark the filter table restores when the reverse path filter is
+	// strict: the service (ensureFilter) and EnrollBundle load it first,
+	// without it wgBypass leaves the UDP to the VPN. ensureCoexist reports
+	// a failure.
 	ep, _ := netip.AddrFromSlice(cfg.Peers[0].Endpoint.IP)
-	_ = wgBypass(t.ServerAddress, ep)
+	if st, _ := wgBypass(t.ServerAddress, ep); st.changed {
+		_ = wgRelearn(wgtypes.Peer{PublicKey: cfg.Peers[0].PublicKey, Endpoint: cfg.Peers[0].Endpoint})
+	}
 	wgUpAt = time.Now()
 	return nil
 }
@@ -630,8 +635,16 @@ func (a *Agent) ensureTunnelLocked() {
 	}
 	// built, never answered, and outbound deny let it through all along
 	if !wgUpAt.IsZero() && !a.egressWait && time.Since(since) >= wgStale && wgSeen.Before(wgUpAt) {
-		wgEPTry++ // an endpoint name: its next address
+		key, fallback := wgBypassFallback()
+		if fallback {
+			a.event("%s", fmt.Sprintf("management tunnel %s got no handshake within %v with its UDP routed past the other VPN (%s): "+
+				"trying again through the other VPN; kept while it works, until the endpoint or uplink changes, for at most %v",
+				wgIface, wgStale, key, wgBypassRetry))
+		} else {
+			wgEPTry++ // an endpoint name: its next address
+		}
 		switch {
+		case fallback: // the same tunnel and address without the bypass
 		case a.wgPrev != nil:
 			a.event("%s", fmt.Sprintf("management tunnel from the server (endpoint %s) got no handshake within %v: back to the last working tunnel (endpoint %s)",
 				t.Endpoint, wgStale, a.wgPrev.Endpoint))
@@ -985,7 +998,16 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 	}
 	defer unlock()
 	closeEgress := openEnrollEgress(bundle.Server, bundle.Bootstrap.Endpoint)
-	stop := removeOnSignal(func() { tunnelDown(bundle.Bootstrap); closeEgress() })
+	// the filter table restores the mark on the hub's answers, which a
+	// strict reverse path filter needs past another VPN (wgBypass); it goes
+	// again with a failed enrollment when this loaded it
+	filterAdded := !wgNftHas() && wgFilter(true) == nil
+	dropFilter := func() {
+		if filterAdded {
+			_ = wgFilter(false)
+		}
+	}
+	stop := removeOnSignal(func() { tunnelDown(bundle.Bootstrap); closeEgress(); dropFilter() })
 	defer stop()
 	tunnelDirect.Store(true)
 	defer tunnelDirect.Store(false)
@@ -1049,6 +1071,7 @@ func EnrollBundle(path string, in io.Reader, allowScripts, allowShell, keep, for
 	if err != nil {
 		tunnelDown(bundle.Bootstrap)
 		closeEgress()
+		dropFilter()
 		return err
 	}
 	// limdm0 is the device's own tunnel now: a signal must not take it down;

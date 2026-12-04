@@ -94,13 +94,21 @@ export function EnrollPage() {
       )}
       <div className="grid grid-cols-1 gap-[var(--gap)] xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-[var(--gap)]">
-          <Card title={t('devices.enroll.single')} sub={t('devices.enroll.singleSub', { repo: i.release_repo })} id="en-single">
+          <Card
+            title={t('devices.enroll.single')}
+            sub={t('devices.enroll.singleSub', { repo: i.release_repo })}
+            id="en-single"
+            action={
+              created?.bundle ? (
+                <a className="btn btn-ghost" href="https://docs.limdm.com/wireguard/enrollment/" target="_blank" rel="noopener noreferrer">
+                  <BookOpen size={14} aria-hidden /> {t('settings.help.docs')}<span className="sr-only"> {t('settings.help.newTab')}</span> <ExternalLink size={12} aria-hidden />
+                </a>
+              ) : undefined
+            }
+          >
             {created?.bundle ? (
               <div className="flex flex-col gap-2">
                 <p className="text-meta text-muted">{t('devices.enroll.bundleSub', { repo: i.release_repo })}</p>
-                <a className="inline-flex w-fit items-center gap-1 text-meta text-accent underline-offset-2 hover:underline" href="https://docs.limdm.com/wireguard/enrollment/" target="_blank" rel="noopener noreferrer">
-                  <BookOpen size={12} aria-hidden /> {t('settings.help.docs')} <ExternalLink size={12} aria-hidden />
-                </a>
                 <CopyBlock id="tok-install" text={bundleCommand(i.public_url, created.id)} label={t('devices.enroll.single')} />
               </div>
             ) : (
