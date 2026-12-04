@@ -4,7 +4,9 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## Unreleased
+## 0.45.0 (2026-12-04)
+
+The agent's WireGuard tunnel coexists with desktops and other VPNs: NetworkManager leaves `limdm0` alone and the tunnel UDP is routed past a full tunnel VPN, with an automatic fallback through the VPN and a per device switch.
 
 ### Added
 - Agent: `limdm0` is hidden from NetworkManager. The agent marks the interface unmanaged with a NetworkManager conf.d drop in, so GNOME does not show the management tunnel and NetworkManager leaves it alone by default. When NetworkManager manages `limdm0` anyway (a later conf.d file that sets `unmanaged-devices=` without `+=`, a runtime `nmcli` override), the agent reports a device event ([NetworkManager](https://docs.limdm.com/wireguard/troubleshooting/#networkmanager)).
