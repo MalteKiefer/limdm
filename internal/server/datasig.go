@@ -87,6 +87,29 @@ func (s *Server) signCatalogApp(ctx context.Context, tx pgx.Tx, slug string) err
 	return nil
 }
 
+// SignCatalogApps signs apps and their entries as a save in the console
+// does (signCatalogApp), for the end to end seed (scripts/e2eseed), which
+// writes them into the test database.
+func (s *Server) SignCatalogApps(ctx context.Context, slugs ...string) error {
+	apps := map[string]bool{}
+	for _, a := range slugs {
+		apps[a] = true
+	}
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// a slug that is not in the database would sign nothing
+		for a := range apps {
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_apps WHERE slug=$1)`, a).Scan(&ok); err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("catalog app %q not found", a)
+			}
+		}
+		return s.signApps(ctx, tx, apps)
+	})
+}
+
 type appEntry struct {
 	catalog   int64
 	mode, sig string

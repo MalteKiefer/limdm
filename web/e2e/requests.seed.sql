@@ -1,4 +1,5 @@
 -- A pending app request for the "approve and install" test (e2e/config.spec.ts); idempotent.
+-- e2eseed signs the app and its entries afterwards (argument e2e-notes).
 BEGIN;
 SET LOCAL limdm.retention = 'on'; -- device_events are append only outside the retention
 DELETE FROM devices WHERE id = 'e2e-req1';
