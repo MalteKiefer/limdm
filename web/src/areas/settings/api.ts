@@ -18,12 +18,8 @@ export function useSaveSection(section: Section | 'agents') {
   return useMutation({
     mutationFn: async (body: SettingsInput) => {
       const r = await unwrap(api.PATCH('/api/v1/settings/{section}', { params: { path: { section } }, body }))
-      if ('approval_id' in r) {
-        // four eyes: the change weakens dual control and waits in the inbox
-        toast(t('settings.pending'))
-        return NOT_APPLIED
-      }
-      return r
+      // four eyes: the change weakens dual control and waits in the inbox
+      return queued(r) ? NOT_APPLIED : r
     },
     onSuccess: (data) => {
       if (data === NOT_APPLIED) return
@@ -31,6 +27,13 @@ export function useSaveSection(section: Section | 'agents') {
       void qc.invalidateQueries({ queryKey: ['me'] })
     },
   })
+}
+
+/** Whether a change answered 202 and waits for a second admin (inbox); says so in a toast. */
+export function queued(r: unknown) {
+  if (typeof r !== 'object' || r === null || !('approval_id' in r)) return false
+  toast(t('settings.pending'))
+  return true
 }
 
 /** A mutation that refreshes the given query key and toasts the result. */
@@ -53,7 +56,9 @@ export const useTenantList = () => useQuery({ queryKey: ['settings', 'tenants'],
 export const useTenant = (id: number) => useQuery({ queryKey: ['settings', 'tenants', id], queryFn: () => unwrap(api.GET('/api/v1/tenants/{id}', { params: { path: { id } } })) })
 export const useShared = (on: boolean) => useQuery({ queryKey: ['settings', 'shared'], enabled: on, queryFn: () => unwrap(api.GET('/api/v1/tenants/shared')) })
 export const useKeys = () => useQuery({ queryKey: ['settings', 'keys'], queryFn: () => unwrap(api.GET('/api/v1/keys')) })
-export const useBackup = () => useQuery({ queryKey: ['settings', 'backup'], queryFn: () => unwrap(api.GET('/api/v1/backup')) })
+// refreshed every 5 s while a run is in progress, so the history shows its end
+export const useBackup = () =>
+  useQuery({ queryKey: ['settings', 'backup'], queryFn: () => unwrap(api.GET('/api/v1/backup')), refetchInterval: (q) => (q.state.data?.history.some((r) => r.status === 'running') ? 5000 : false) })
 export const useChannels = () => useQuery({ queryKey: ['settings', 'channels'], queryFn: () => unwrap(api.GET('/api/v1/notification-channels')) })
 export const useDirectory = () => useQuery({ queryKey: ['settings', 'directory'], queryFn: () => unwrap(api.GET('/api/v1/directory')) })
 export const useDirectoryUsers = (q: string) =>

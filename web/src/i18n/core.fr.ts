@@ -25,6 +25,11 @@ export default {
   'tenant.all': 'Tous les locataires',
   'tenant.choose': 'Choisir un locataire',
   'tenant.view': 'Vue',
+  'restored.title': 'Installation restaurée : tâches sortantes en pause',
+  'restored.body': 'Les sauvegardes vers les cibles, les envois de l’archive des journaux et les notifications ne reprennent qu’après votre confirmation. Vérifiez d’abord que ce serveur remplace la production et n’est pas une copie d’exercice.',
+  'restored.resume': 'Reprendre les tâches sortantes',
+  'restored.confirm': 'Ce serveur écrit ensuite de nouveau sur les cibles configurées et notifie les canaux. L’étape est journalisée.',
+  'restored.resumed': 'Les tâches sortantes reprennent.',
   'tenant.pick': 'Choisissez un locataire pour créer quelque chose ici.',
 
   'user.menu': 'Menu utilisateur',

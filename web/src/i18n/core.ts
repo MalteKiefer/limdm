@@ -25,6 +25,11 @@ export const de = {
   'tenant.all': 'Alle Mandanten',
   'tenant.choose': 'Mandant wählen',
   'tenant.view': 'Sicht',
+  'restored.title': 'Wiederhergestellte Installation: ausgehende Aufträge pausiert',
+  'restored.body': 'Sicherungen zu Zielen, Uploads des Protokollarchivs und Benachrichtigungen laufen erst, wenn Sie fortsetzen. Prüfen Sie vorher, dass dieser Server die Produktion ersetzt und keine Übungskopie ist.',
+  'restored.resume': 'Ausgehende Aufträge fortsetzen',
+  'restored.confirm': 'Danach schreibt dieser Server wieder auf die eingetragenen Ziele und benachrichtigt die Kanäle. Der Schritt wird protokolliert.',
+  'restored.resumed': 'Ausgehende Aufträge laufen wieder.',
   'tenant.pick': 'Wählen Sie einen Mandanten, um hier etwas anzulegen.',
 
   'user.menu': 'Benutzermenü',
@@ -216,6 +221,11 @@ export const en: Record<keyof typeof de, Msg> = {
   'tenant.all': 'All tenants',
   'tenant.choose': 'Choose tenant',
   'tenant.view': 'View',
+  'restored.title': 'Restored installation: outbound jobs paused',
+  'restored.body': 'Backups to targets, log archive uploads and notifications run only after you resume them. First make sure this server replaces production and is not a drill copy.',
+  'restored.resume': 'Resume outbound jobs',
+  'restored.confirm': 'This server then writes to the configured targets again and notifies the channels. The step is audited.',
+  'restored.resumed': 'Outbound jobs run again.',
   'tenant.pick': 'Pick a tenant to add something here.',
 
   'user.menu': 'User menu',

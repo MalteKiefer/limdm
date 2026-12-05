@@ -148,7 +148,8 @@ func (s *Server) snapshotUpdates(ctx context.Context) error {
 }
 
 // annotatedActions are the audit actions the history charts mark.
-var annotatedActions = []string{"keys.rotate", "agent_release.fetch", "blueprint.save", "blueprint.delete", "blueprint.rollback", "backup.failed"}
+var annotatedActions = []string{"keys.rotate", "agent_release.fetch", "blueprint.save", "blueprint.delete", "blueprint.rollback",
+	"backup.fail", "backup.verify_fail"} // the audit actions of backup.go, not the notice type backup.failed
 
 type statsAnnotation struct {
 	Day    string `json:"day"`

@@ -185,13 +185,9 @@ func loadWGKey(dir string, create bool) (wgtypes.Key, error) {
 		if kerr != nil {
 			return k, kerr
 		}
-		f, ferr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		ferr := writeFileSync(path, []byte(k.String()+"\n"), 0o600, true)
 		if ferr == nil {
-			_, ferr = f.WriteString(k.String() + "\n")
-			if cerr := f.Close(); ferr == nil {
-				ferr = cerr
-			}
-			return k, ferr
+			return k, nil
 		}
 		if !errors.Is(ferr, os.ErrExist) {
 			return k, ferr
@@ -646,6 +642,12 @@ func (s *Server) checkWGState(ctx context.Context) (wgState, error) {
 		}); err != nil {
 			return old, err
 		}
+	}
+	// agents take a new endpoint over the running tunnel; a host restored
+	// elsewhere is reached only through the old one (an IP literal: never)
+	if old.On && cur.On && devices > 0 && cur.Endpoint != old.Endpoint {
+		s.log.Warn("WireGuard: LIMDM_WG_ENDPOINT changed while devices have a tunnel: they move to the new endpoint only while the old one still reaches this server; otherwise keep the old endpoint (repoint its DNS name) or enroll them again",
+			"devices", devices, "was", old.Endpoint, "now", cur.Endpoint)
 	}
 	if strands {
 		s.log.Warn("WireGuard: LIMDM_WG_FORCE: the hub settings changed although devices have a tunnel; they enroll again", "devices", devices, "was", old.String(), "now", cur.String())

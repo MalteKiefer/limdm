@@ -9749,8 +9749,18 @@
       "put": {
         "operationId": "saveBackup",
         "summary": "Save recipients, time zone and retention",
-        "description": "Audited as backup.settings.",
+        "description": "Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). 409 while LIMDM_BACKUP_RECIPIENTS pins the recipients and the request changes them.",
         "responses": {
+          "202": {
+            "description": "Four eyes: waits for another administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalPending"
+                }
+              }
+            }
+          },
           "204": {
             "description": "Done"
           },
@@ -9806,10 +9816,25 @@
       "post": {
         "operationId": "runBackup",
         "summary": "Back up now",
-        "description": "Starts a backup to every target; the history shows the result.",
+        "description": "Starts a backup to every target and answers 202 with the id of its history row. 409 while another backup runs or outbound jobs are paused after a restore; 422 without recipients or targets.",
         "responses": {
           "202": {
-            "description": "Started"
+            "description": "Started: the run is in the history with status running",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupStarted"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "/api/v1/backup, whose history shows the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/Problem"
@@ -9849,14 +9874,106 @@
         ]
       }
     },
+    "/api/v1/backup/state": {
+      "get": {
+        "operationId": "backupState",
+        "summary": "Outbound jobs after a restore",
+        "description": "Whether backups to targets, log archive uploads, notifications and webhooks are paused after a restore. Global administrators only.",
+        "responses": {
+          "200": {
+            "description": "Pause state",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupState"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Settings"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/backup/resume-outbound": {
+      "post": {
+        "operationId": "resumeOutbound",
+        "summary": "Resume outbound jobs",
+        "description": "Ends the pause after a restore: backups to targets, log archive uploads, notifications and webhooks run again. Audited as backup.resume_outbound; 204 also when nothing was paused. Global administrators only.",
+        "responses": {
+          "204": {
+            "description": "Done"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Settings"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/backup/{id}/verify": {
       "post": {
         "operationId": "verifyBackup",
         "summary": "Verify an archive",
-        "description": "Checks the checksum of a stored archive on its targets.",
+        "description": "Downloads the stored archive from its targets in the background and compares its SHA-256 with the recorded one; answers 202 with status verifying. 404 for an unknown id, 409 while it is already being verified. A mismatch is recorded as verify_error and notified.",
         "responses": {
-          "204": {
-            "description": "Done"
+          "202": {
+            "description": "Started: the history shows the result (verified_at or verify_error)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupStarted"
+                }
+              }
+            },
+            "headers": {
+              "Location": {
+                "description": "/api/v1/backup, whose history shows the result",
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "$ref": "#/components/responses/Problem"
@@ -9911,8 +10028,18 @@
       "put": {
         "operationId": "saveBackupTarget",
         "summary": "Add or replace a target",
-        "description": "S3, B2, SFTP, WebDAV or a local directory. Audited as backup.settings.",
+        "description": "S3, B2, SFTP, WebDAV or a local directory. Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). A local directory inside the CA, release or package directory, the temporary directory or a limdm-* directory in it is refused.",
         "responses": {
+          "202": {
+            "description": "Four eyes: waits for another administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApprovalPending"
+                }
+              }
+            }
+          },
           "204": {
             "description": "Done"
           },
@@ -9957,9 +10084,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
             },
-            "description": "Lower case letters, digits, underscore"
+            "description": "Lower case letters, digits, - and _, up to 32 characters (upper case is folded)"
           }
         ],
         "tags": [
@@ -10013,9 +10141,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
             },
-            "description": "Lower case letters, digits, underscore"
+            "description": "Lower case letters, digits, - and _, up to 32 characters (upper case is folded)"
           }
         ],
         "tags": [
@@ -10086,9 +10215,10 @@
             "in": "path",
             "required": true,
             "schema": {
-              "type": "string"
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$"
             },
-            "description": "Lower case letters, digits, underscore"
+            "description": "Lower case letters, digits, - and _, up to 32 characters (upper case is folded)"
           }
         ],
         "tags": [
@@ -20529,7 +20659,8 @@
             }
           },
           "status": {
-            "type": "string"
+            "type": "string",
+            "description": "running, ok or failed"
           },
           "error": {
             "type": "string"
@@ -20560,6 +20691,18 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "End of the run; null while it is running"
+          },
+          "command_key": {
+            "type": "string",
+            "description": "Command key (hex) that signed the archive; restore pins it with -command-key"
           }
         },
         "required": [
@@ -20577,7 +20720,9 @@
           "verify_error",
           "restore_tested_at",
           "restore_test_error",
-          "deleted_at"
+          "deleted_at",
+          "finished_at",
+          "command_key"
         ]
       },
       "Backup": {
@@ -20624,6 +20769,14 @@
           },
           "rule_321": {
             "type": "boolean"
+          },
+          "recipients_pinned": {
+            "type": "boolean",
+            "description": "LIMDM_BACKUP_RECIPIENTS in server.env sets the recipients; the console and API cannot change them"
+          },
+          "command_key": {
+            "type": "string",
+            "description": "Active command key (hex) that signs new archives"
           }
         },
         "required": [
@@ -20636,7 +20789,53 @@
           "history",
           "offsite",
           "locked",
-          "rule_321"
+          "rule_321",
+          "recipients_pinned",
+          "command_key"
+        ]
+      },
+      "BackupStarted": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer",
+            "description": "History row of the run"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "running",
+              "verifying"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ]
+      },
+      "BackupState": {
+        "type": "object",
+        "properties": {
+          "outbound_paused": {
+            "type": "boolean"
+          },
+          "paused_reason": {
+            "type": "string",
+            "description": "restore, or empty"
+          },
+          "paused_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "outbound_paused",
+          "paused_reason",
+          "paused_at"
         ]
       },
       "BackupInput": {

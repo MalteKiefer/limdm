@@ -134,3 +134,26 @@ export function holdParts(minutes: number): { value: string; unit: HoldUnit } {
 export function holdMinutes(value: string, unit: HoldUnit): number {
   return /^\d+$/.test(value.trim()) ? Number(value) * holdUnit[unit] : NaN
 }
+
+/** The fields that name the server a stored target secret was entered for. */
+type TargetIdentity = { kind: string; endpoint?: string; region?: string; host?: string; port?: number; user?: string; host_key?: string }
+
+/**
+ * Whether saving next drops the stored secret of prev: the server keeps a
+ * secret only while the target points at the same server, so a changed
+ * identity needs the secret again.
+ */
+export function secretDropped(prev: (TargetIdentity & { has_secret: boolean; has_key: boolean }) | null, next: TargetIdentity) {
+  if (!prev || (!prev.has_secret && !prev.has_key)) return false
+  const s = (v: unknown) => String(v ?? '').trim()
+  return (['kind', 'endpoint', 'region', 'host', 'user', 'host_key'] as const).some((k) => s(prev[k]).replace(/\/+$/, '') !== s(next[k]).replace(/\/+$/, '')) || (prev.port || 0) !== (next.port || 0)
+}
+
+/** An absolute, clean directory path as the server wants it for local and SFTP targets. */
+export function absDir(p: string) {
+  const d = p.trim()
+  return d === '/' || (d.startsWith('/') && d.slice(1).split('/').every((x) => x !== '' && x !== '.' && x !== '..'))
+}
+
+/** The largest offset in minutes the server takes for an interval of every hours. */
+export const maxOffset = (every: number) => Math.min(every * 60, 24 * 60) - 1

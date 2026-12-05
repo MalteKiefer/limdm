@@ -2318,7 +2318,7 @@ export interface paths {
         get: operations["getBackup"];
         /**
          * Save recipients, time zone and retention
-         * @description Audited as backup.settings.
+         * @description Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). 409 while LIMDM_BACKUP_RECIPIENTS pins the recipients and the request changes them.
          */
         put: operations["saveBackup"];
         post?: never;
@@ -2339,9 +2339,49 @@ export interface paths {
         put?: never;
         /**
          * Back up now
-         * @description Starts a backup to every target; the history shows the result.
+         * @description Starts a backup to every target and answers 202 with the id of its history row. 409 while another backup runs or outbound jobs are paused after a restore; 422 without recipients or targets.
          */
         post: operations["runBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backup/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Outbound jobs after a restore
+         * @description Whether backups to targets, log archive uploads, notifications and webhooks are paused after a restore. Global administrators only.
+         */
+        get: operations["backupState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backup/resume-outbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume outbound jobs
+         * @description Ends the pause after a restore: backups to targets, log archive uploads, notifications and webhooks run again. Audited as backup.resume_outbound; 204 also when nothing was paused. Global administrators only.
+         */
+        post: operations["resumeOutbound"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2359,7 +2399,7 @@ export interface paths {
         put?: never;
         /**
          * Verify an archive
-         * @description Checks the checksum of a stored archive on its targets.
+         * @description Downloads the stored archive from its targets in the background and compares its SHA-256 with the recorded one; answers 202 with status verifying. 404 for an unknown id, 409 while it is already being verified. A mismatch is recorded as verify_error and notified.
          */
         post: operations["verifyBackup"];
         delete?: never;
@@ -2378,7 +2418,7 @@ export interface paths {
         get?: never;
         /**
          * Add or replace a target
-         * @description S3, B2, SFTP, WebDAV or a local directory. Audited as backup.settings.
+         * @description S3, B2, SFTP, WebDAV or a local directory. Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). A local directory inside the CA, release or package directory, the temporary directory or a limdm-* directory in it is refused.
          */
         put: operations["saveBackupTarget"];
         post?: never;
@@ -5206,6 +5246,7 @@ export interface components {
             size: number;
             sha256: string;
             targets: string[];
+            /** @description running, ok or failed */
             status: string;
             error: string;
             /** Format: date-time */
@@ -5216,6 +5257,13 @@ export interface components {
             restore_test_error: string;
             /** Format: date-time */
             deleted_at: string | null;
+            /**
+             * Format: date-time
+             * @description End of the run; null while it is running
+             */
+            finished_at: string | null;
+            /** @description Command key (hex) that signed the archive; restore pins it with -command-key */
+            command_key: string;
         };
         Backup: {
             recipients: string[];
@@ -5228,6 +5276,23 @@ export interface components {
             offsite: boolean;
             locked: boolean;
             rule_321: boolean;
+            /** @description LIMDM_BACKUP_RECIPIENTS in server.env sets the recipients; the console and API cannot change them */
+            recipients_pinned: boolean;
+            /** @description Active command key (hex) that signs new archives */
+            command_key: string;
+        };
+        BackupStarted: {
+            /** @description History row of the run */
+            id: number;
+            /** @enum {string} */
+            status: "running" | "verifying";
+        };
+        BackupState: {
+            outbound_paused: boolean;
+            /** @description restore, or empty */
+            paused_reason: string;
+            /** Format: date-time */
+            paused_at: string | null;
         };
         BackupInput: {
             /** @description age public keys: all X25519 (age1...) or all hybrid post quantum ML-KEM-768 + X25519 (age1pq1..., age-keygen -pq); the two kinds cannot be mixed */
@@ -10723,6 +10788,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Four eyes: waits for another administrator */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalPending"];
+                };
+            };
             /** @description Done */
             204: {
                 headers: {
@@ -10749,12 +10823,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Started */
+            /** @description Started: the run is in the history with status running */
             202: {
                 headers: {
+                    /** @description /api/v1/backup, whose history shows the result */
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["BackupStarted"];
+                };
             };
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
@@ -10762,6 +10840,52 @@ export interface operations {
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    backupState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pause state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupState"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    resumeOutbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -10777,12 +10901,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Done */
-            204: {
+            /** @description Started: the history shows the result (verified_at or verify_error) */
+            202: {
                 headers: {
+                    /** @description /api/v1/backup, whose history shows the result */
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["BackupStarted"];
+                };
             };
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
@@ -10799,7 +10927,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Lower case letters, digits, underscore */
+                /** @description Lower case letters, digits, - and _, up to 32 characters (upper case is folded) */
                 name: string;
             };
             cookie?: never;
@@ -10810,6 +10938,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Four eyes: waits for another administrator */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalPending"];
+                };
+            };
             /** @description Done */
             204: {
                 headers: {
@@ -10832,7 +10969,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Lower case letters, digits, underscore */
+                /** @description Lower case letters, digits, - and _, up to 32 characters (upper case is folded) */
                 name: string;
             };
             cookie?: never;
@@ -10861,7 +10998,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Lower case letters, digits, underscore */
+                /** @description Lower case letters, digits, - and _, up to 32 characters (upper case is folded) */
                 name: string;
             };
             cookie?: never;

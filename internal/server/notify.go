@@ -52,6 +52,7 @@ var notifyEvents = []struct{ Type, Label string }{
 	{"network.crl_token", "Network CRL token rotated"},
 	{"keys.rotate", "Key rotation started or finished"},
 	{"backup.failed", "Backup failed or stored backup damaged"},
+	{"backup.config", "Backup recipients or targets changed"},
 }
 
 // notifyCommand announces privileged commands once they are queued.
@@ -622,6 +623,10 @@ func (s *Server) notify(n notice) {
 	}
 	go func() {
 		ctx := context.Background()
+		if s.outboundPaused(ctx) { // a restored copy must not alert the production channels
+			s.log.Info("notification held back: outbound jobs are paused after a restore", "event", n.Type)
+			return
+		}
 		chans, err := s.loadChannels(ctx, true)
 		if err != nil {
 			s.log.Error("notifications", "err", err)

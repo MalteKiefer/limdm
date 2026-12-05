@@ -72,10 +72,12 @@ var statusHelp = map[string]string{
 // glossary lists the terms the console uses, with a documentation page.
 var glossary = []struct{ Term, Text, Doc string }{
 	{"Admin peer", "Personal WireGuard configuration that reaches the console through the hub, shown once in Settings, WireGuard. Needed when LIMDM_WG_CONSOLE_ONLY limits the console to the tunnel; it ends with the account and its sessions.", "wireguard/console-access/"},
+	{"age recipient", "Public key (age1... or age1pq1...) the archives are encrypted to. Its private key stays offline and is needed for every restore.", "operations/backup/#setup"},
 	{"Agent", "The service on each device. It enforces the configuration, runs the checks and reports back.", "installation/agent/"},
 	{"Agent update", "New agent versions install automatically: every device gets the newest release within 6 hours after the server fetched it. Update agent on a device installs it at once. A version that fails on several devices is blocked.", "operations/releases/"},
 	{"API token", "Bearer token for the admin REST API and the metrics endpoint, with a role, an expiry and optional device scope tags.", "api/authentication/#tokens"},
 	{"Audit log", "Append only record of every change and every sensitive view, protected by a hash chain.", "concepts/audit-log/"},
+	{"Backup archive", "Encrypted, signed file with the database, the CA directory and the locally stored packages of one moment, written to the backup targets. It covers the whole installation with every tenant.", "operations/backup/"},
 	{"Blueprint", "Rule tree that decides which library items a device gets. Every device has exactly one blueprint; a blueprint can inherit from a parent.", "concepts/blueprints/"},
 	{"Blueprint source", "Where the blueprint of a device comes from: set on the device (manually or by its enrollment token), else the directory group of its primary user with the lowest priority number, else default.", "concepts/blueprints/#which-blueprint-a-device-gets"},
 	{"Bootstrap slot", "A WireGuard peer with its own key inside an enrollment bundle, one per token use. A new device enrolls through it and then uses its own tunnel; a slot works only with its own token and ends with it.", "wireguard/enrollment/"},
@@ -104,10 +106,12 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"Network certificate", "EAP-TLS device certificate for WLAN and wired 802.1X from the separate network CA, revoked on retire and wipe.", "security/network/#device-certificates-for-eap-tls"},
 	{"NSS", "Name Service Switch: how Linux finds users and groups, in local files or in directory services such as sssd, LDAP or winbind.", ""},
 	{"OIDC", "OpenID Connect: sign in through an identity provider such as Google, Entra ID or Keycloak.", "security/sso/"},
+	{"Outbound pause", "After a restore the server sends no backups to targets, no log archive uploads and no notifications until a global admin resumes them in the console banner.", "operations/backup/restore/#outbound-jobs-after-a-restore"},
 	{"Recovery key", "LUKS key that opens an encrypted disk without the user's passphrase. Every view is recorded in the audit log.", "security/disk-encryption/"},
 	{"Remediation", "The agent fixes a failing check automatically when the compliance item has remediate on.", "compliance/checks/"},
 	{"Remote", "A Flatpak repository, for example Flathub, that apps are installed from.", "console/software/policy/#flatpak-remotes"},
 	{"Remote shell", "Audited interactive terminal from the console to a device, off by default and allowed per device at enrollment.", "security/remote-shell/"},
+	{"Restore test", "Restores an archive into a scratch database on the command line, opens its keys and checks the audit chain; the result appears in the backup history.", "operations/backup/restore/#restore-test"},
 	{"Retire", "Ends management: the client certificate is revoked and the device can no longer check in. Data on the device and its history in the console stay. Not reversible; the device must enroll again.", "concepts/commands/"},
 	{"SCIM", "Standard to sync users and groups from an identity provider into the directory.", "concepts/directory/"},
 	{"Version history", "Every saved version of a library item or blueprint, with diff, roll back and restore after deletion.", "concepts/blueprints/#versions-and-preview"},
@@ -116,7 +120,9 @@ var glossary = []struct{ Term, Text, Doc string }{
 
 // auditActions names audit log actions; command.<type> uses the command name.
 var auditActions = map[string]string{ //nolint:gosec // action labels such as "Enrollment token created", no credentials
-	"agent.tamper": "Tamper attempt", "agent.update": "Agent updated", "agent.update_failed": "Agent update failed",
+	"backup.verify_unpinned": "Backup verified with unpinned signer",
+	"tenant.restored":        "Tenant restored from a backup",
+	"agent.tamper":           "Tamper attempt", "agent.update": "Agent updated", "agent.update_failed": "Agent update failed",
 	"agent_release.block": "Agent version blocked", "agent_release.fetch": "Agent version available", "agent_update.request": "Agent update requested", "agent_updates.policy": "Agent update policy changed",
 	"blueprint.delete": "Blueprint deleted", "blueprint.save": "Blueprint saved",
 	"catalog.delete": "Catalog app deleted", "catalog.import": "App added to the catalog", "catalog.save": "Catalog app saved", "catalog.settings": "Software settings changed",

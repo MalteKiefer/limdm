@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ageRecipients, badNet, badTime, cleanSchedule, colorCheck, commaList, holdMinutes, holdParts, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
+import { absDir, ageRecipients, badNet, badTime, cleanSchedule, colorCheck, commaList, holdMinutes, holdParts, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText, maxOffset, secretDropped } from './logic'
 
 describe('settings logic', () => {
   it('converts the release hold', () => {
@@ -54,5 +54,22 @@ describe('settings logic', () => {
     const s = cleanSchedule({ name: 'n', kind: 'monthly', day: 1, times: ['02:00'], days: [1], every: 4, targets: ['disk'], keep: { monthly: 12 } })
     expect(s).toEqual({ name: 'n', paused: undefined, kind: 'monthly', day: 1, times: ['02:00'], targets: ['disk'], keep: { monthly: 12 } })
     expect(keepEmpty({ daily: 0 })).toBe(true)
+  })
+  it('notices when a target edit drops the stored secret', () => {
+    const prev = { kind: 's3', endpoint: 'https://s3.example.com', region: 'eu', has_secret: true, has_key: false }
+    expect(secretDropped(prev, { kind: 's3', endpoint: 'https://s3.example.com/', region: 'eu' })).toBe(false)
+    expect(secretDropped(prev, { kind: 's3', endpoint: 'https://other.example.com', region: 'eu' })).toBe(true)
+    expect(secretDropped({ ...prev, has_secret: false }, { kind: 's3', endpoint: 'https://other.example.com' })).toBe(false)
+    expect(secretDropped(null, { kind: 's3' })).toBe(false)
+    const sftp = { kind: 'sftp', host: 'h', port: 22, user: 'u', host_key: 'SHA256:a', has_secret: false, has_key: true }
+    expect(secretDropped(sftp, { kind: 'sftp', host: 'h', port: 22, user: 'u', host_key: 'SHA256:b' })).toBe(true)
+    expect(secretDropped(sftp, { kind: 'sftp', host: 'h', port: 22, user: 'v', host_key: 'SHA256:a' })).toBe(true)
+  })
+  it('checks target directories and schedule offsets like the server', () => {
+    expect(absDir('/srv/backup')).toBe(true)
+    expect(absDir('/')).toBe(true)
+    for (const bad of ['srv', '/srv/', '/srv/../etc', '/srv//x', '/./x']) expect(absDir(bad)).toBe(false)
+    expect(maxOffset(6)).toBe(359)
+    expect(maxOffset(48)).toBe(1439)
   })
 })

@@ -423,8 +423,45 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 		}
 		n++
 	}
+	// releases recorded but missing here (a restore onto a new host, an
+	// instance added later) and older than the five listed: fetched by
+	// tag, a few per run to stay within the GitHub request limit
+	listed := map[string]bool{}
+	for _, rel := range rels {
+		listed[strings.TrimPrefix(rel.Tag, "v")] = true
+	}
+	rows, err := s.db.Query(ctx, `SELECT version FROM agent_releases ORDER BY published_at DESC`)
+	if err != nil {
+		return n, errors.Join(append(errs, err)...)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return n, errors.Join(append(errs, err)...)
+	}
+	tries := 0
+	for _, version := range versions {
+		if _, err := os.Stat(filepath.Join(s.cfg.ReleaseDir, version, releaseComplete)); listed[version] || err == nil {
+			continue
+		}
+		if tries++; tries > missingReleasesPerRun {
+			break
+		}
+		var rel ghRelease
+		if err := getJSON(ctx, "https://api.github.com/repos/"+s.cfg.ReleaseRepo+"/releases/tags/v"+version, &rel); err != nil {
+			s.log.Warn("recorded agent release not fetched again", "version", version, "err", err)
+			continue
+		}
+		if err := s.fetchRelease(ctx, version, rel); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", version, err))
+		}
+	}
 	return n, errors.Join(errs...)
 }
+
+// missingReleasesPerRun bounds the extra GitHub requests of one run.
+// ponytail: newest first, so releases gone from GitHub keep using the
+// tries; skip versions that failed before if that ever matters.
+const missingReleasesPerRun = 3
 
 // addReleaseSignature stores the SHA256SUMS signature of a release that was
 // imported without one.

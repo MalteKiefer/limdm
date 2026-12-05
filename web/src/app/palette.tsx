@@ -82,7 +82,7 @@ export function Palette({ open, setOpen }: { open: boolean; setOpen: (v: boolean
                 ))}
               </Command.Group>
               <Command.Group heading={t('palette.actions')} className={group}>
-                {areas.flatMap((a) => a.commands?.() ?? []).filter((c) => !c.permission || me.permissions.includes(c.permission)).map((c) => (
+                {areas.flatMap((a) => a.commands?.() ?? []).filter((c) => (!c.permission || me.permissions.includes(c.permission)) && (!c.when || c.when(me))).map((c) => (
                   <Item key={c.id} icon={c.icon} value={`${c.label} ${c.keywords ?? ''}`} onSelect={close(() => c.run(go))}>
                     {c.label}
                   </Item>

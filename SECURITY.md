@@ -46,6 +46,36 @@ administrators, four eyes approval, the keyed hash chained audit log, key rotati
 support, and data minimisation. Key handling and the compromise procedure are in
 [Keys](https://docs.limdm.com/installation/keys/).
 
+## Backups
+
+- Content: one archive holds the whole installation: the database of every tenant (sealed
+  recovery keys, users, audit log), the device and network CA, the command, audit, log
+  archive and WireGuard hub private keys, and locally stored packages. Whoever can decrypt an
+  archive and holds `LIMDM_SESSION_KEY` holds everything. Keep the age private key and the
+  session key (and every retired session key, as long as archives made with it exist) with
+  different custodians, offline and apart from the server.
+- Encryption and authenticity: archives are encrypted with age (X25519 or hybrid ML-KEM-768)
+  to the configured recipients and the manifest is signed with the command key. A restore
+  and a restore test refuse a signer other than `-command-key`; `verify` of a local file
+  needs `-command-key` and exits non zero for an unpinned signer. A restore refuses an archive
+  whose signed name differs from its file name (an older archive copied over a newer name).
+  Keep at least one target with Object Lock against deletion and rollback.
+- Who changes it: only global admins see, configure, run and verify backups. Adding a
+  recipient or a target, or changing where a target writes or its credentials, waits for a
+  second global admin with four eyes on, is audited with recipient fingerprints and target
+  endpoints, and sends a critical notification. `LIMDM_BACKUP_RECIPIENTS` in `server.env`
+  pins the recipients so the console and the API cannot change them.
+- After a restore: backups to targets, log archive uploads and notifications stay paused
+  until a global admin resumes them (audited), so a drill or restored copy does not write to
+  production targets. `-force` allows only a database or CA directory that is not empty; a
+  wrong session key needs `-ignore-session-key`.
+- Staging: decrypted files of a backup or restore test are staged in `TMPDIR`; the packaged
+  unit uses `/var/lib/limdm-server/tmp` (0700, swept at start).
+- Tenants: there is no per tenant backup, restore, export or deletion. Data of a removed
+  tenant stays in the archives until they expire by retention or Object Lock.
+- [Backup](https://docs.limdm.com/operations/backup/), [Restore](https://docs.limdm.com/operations/backup/restore/),
+  [Disaster recovery](https://docs.limdm.com/operations/backup/disaster-recovery/).
+
 ## Software catalogs
 
 Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/software/catalogs/)).
@@ -186,7 +216,8 @@ container has neither `ip`, `nft` nor the capability. Setup: [WireGuard server](
   shown once, for an enabled account in an enabled tenant.
 - Keys: devices and admin peers make or get their private key once (devices keep theirs, the
   server stores only public keys). The hub's private key is wg-hub.key in the CA directory:
-  back it up with the CA (a change triggers a backup), give every instance the same file. It
+  back it up with the CA (with backups configured, a change triggers a backup), give every
+  instance the same file. It
   cannot be rotated by push: a lost or changed hub key means every device enrolls again.
 - Rollout: turning the hub on cuts off every device without a tunnel at once, and so does
   turning it off or moving its pool or port (the server refuses to start then unless

@@ -29,7 +29,9 @@ var problemArg = map[string]int{"problem": 2, "problemField": 3, "retryLater": 2
 
 // literalProblems are the problem details the server writes as literals:
 // problem, problemField, retryLater, deny and the userError and fieldError
-// messages, which apiFail turns into problems.
+// messages, which apiFail turns into problems, and the errors.New texts of
+// validate methods and localTargetProblem, which invalid() turns into 422
+// answers.
 func literalProblems(t *testing.T) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -50,6 +52,22 @@ func literalProblems(t *testing.T) map[string]string {
 		af, err := parser.ParseFile(fset, f, nil, 0)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for _, d := range af.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && (fd.Name.Name == "validate" || fd.Name.Name == "localTargetProblem") && fd.Body != nil {
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					if c, ok := n.(*ast.CallExpr); ok && len(c.Args) == 1 {
+						if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "New" {
+							if x, ok := sel.X.(*ast.Ident); ok && x.Name == "errors" {
+								if s, ok := lit(c.Args[0]); ok {
+									out[s] = fset.Position(c.Pos()).String()
+								}
+							}
+						}
+					}
+					return true
+				})
+			}
 		}
 		ast.Inspect(af, func(n ast.Node) bool {
 			switch n := n.(type) {

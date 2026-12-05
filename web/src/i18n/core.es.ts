@@ -25,6 +25,11 @@ export default {
   'tenant.all': 'Todos los inquilinos',
   'tenant.choose': 'Elegir inquilino',
   'tenant.view': 'Vista',
+  'restored.title': 'Instalación restaurada: tareas salientes en pausa',
+  'restored.body': 'Las copias de seguridad a destinos, las subidas del archivo de registros y las notificaciones solo se ejecutan cuando usted las reanuda. Compruebe antes que este servidor sustituye a producción y no es una copia de prueba.',
+  'restored.resume': 'Reanudar tareas salientes',
+  'restored.confirm': 'Después, este servidor vuelve a escribir en los destinos configurados y a notificar a los canales. El paso queda auditado.',
+  'restored.resumed': 'Las tareas salientes vuelven a ejecutarse.',
   'tenant.pick': 'Elige un inquilino para crear algo aquí.',
 
   'user.menu': 'Menú de usuario',

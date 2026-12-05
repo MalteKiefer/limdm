@@ -37,6 +37,7 @@ export default {
   'inbox.action.library.save': 'Élément de bibliothèque',
   'inbox.action.catalog.save': 'Application du catalogue',
   'inbox.action.settings.save': 'Modification des paramètres (affaiblit les quatre yeux)',
+  'inbox.action.backup.config': 'Paramètres de sauvegarde (destinataires ou cibles)',
   'inbox.action.token.add': 'Jeton d’API admin',
   'inbox.action.artifact.upload': 'Paquet téléversé',
   'inbox.action.device.retire': 'Retirer l’appareil',

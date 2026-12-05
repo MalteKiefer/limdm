@@ -35,28 +35,41 @@ func (d *davStore) url(name string) string {
 	return d.base + "/" + strings.Join(parts, "/")
 }
 
-func (d *davStore) do(ctx context.Context, method, u string, body io.Reader, size int64, hdr http.Header) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, u, body)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
+// do sends a request (storeSend: retries, stall watch); body opens the
+// body anew for every attempt (nil: none). A non 2xx answer returns the
+// closed response with the error; 404 wraps os.ErrNotExist.
+func (d *davStore) do(ctx context.Context, method, u string, body func() io.Reader, size int64, hdr http.Header) (*http.Response, error) {
+	resp, err := storeSend(ctx, d.client, func(ctx context.Context) (*http.Request, error) {
+		var r io.Reader
+		if body != nil && size > 0 {
+			r = body()
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, r)
+		if err != nil {
+			return nil, err
+		}
 		req.ContentLength = size
-	}
-	for k, v := range hdr {
-		req.Header[k] = v
-	}
-	if d.user != "" {
-		req.SetBasicAuth(d.user, d.secret)
-	} else if d.secret != "" {
-		req.Header.Set("Authorization", "Bearer "+d.secret)
-	}
-	resp, err := d.client.Do(req)
+		for k, v := range hdr {
+			req.Header[k] = v
+		}
+		if r != nil && method == http.MethodPut {
+			req.Header.Set("Expect", "100-continue") // a refusal (auth, quota) comes before the body
+		}
+		if d.user != "" {
+			req.SetBasicAuth(d.user, d.secret)
+		} else if d.secret != "" {
+			req.Header.Set("Authorization", "Bearer "+d.secret)
+		}
+		return req, nil
+	})
 	if err != nil {
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
 		resp.Body.Close()
+		if resp.StatusCode == http.StatusNotFound {
+			return resp, objectMissing("WebDAV " + method + ": " + resp.Status)
+		}
 		return resp, fmt.Errorf("WebDAV %s: %s", method, resp.Status)
 	}
 	return resp, nil
@@ -106,7 +119,7 @@ func (d *davStore) Put(ctx context.Context, name, file string) error {
 	}
 	tmp := path.Join(path.Dir(name), ".put-"+path.Base(name))
 	hdr := http.Header{"Content-Type": {"application/octet-stream"}}
-	resp, err := d.do(ctx, http.MethodPut, d.url(tmp), f, st.Size(), hdr)
+	resp, err := d.do(ctx, http.MethodPut, d.url(tmp), func() io.Reader { return io.NewSectionReader(f, 0, st.Size()) }, st.Size(), hdr)
 	if err == nil {
 		resp.Body.Close()
 		// Destination is an absolute URI (RFC 4918 10.3)
@@ -131,9 +144,6 @@ func (d *davStore) Get(ctx context.Context, name string) (io.ReadCloser, error) 
 
 func (d *davStore) Delete(ctx context.Context, name string) error {
 	resp, err := d.do(ctx, http.MethodDelete, d.url(name), nil, 0, nil)
-	if resp != nil && resp.StatusCode == http.StatusNotFound {
-		return os.ErrNotExist
-	}
 	if err != nil {
 		return err
 	}
@@ -168,7 +178,7 @@ func (d *davStore) List(ctx context.Context, prefix string) ([]blobInfo, error) 
 		dir = ""
 	}
 	hdr := http.Header{"Depth": {"1"}, "Content-Type": {"application/xml"}}
-	resp, err := d.do(ctx, "PROPFIND", d.url(dir)+"/", strings.NewReader(propfindBody), int64(len(propfindBody)), hdr)
+	resp, err := d.do(ctx, "PROPFIND", d.url(dir)+"/", func() io.Reader { return strings.NewReader(propfindBody) }, int64(len(propfindBody)), hdr)
 	if resp != nil && resp.StatusCode == http.StatusNotFound {
 		return nil, nil
 	}

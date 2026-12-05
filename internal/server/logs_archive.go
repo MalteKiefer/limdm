@@ -45,8 +45,12 @@ import (
 //
 // Object layout under the target's prefix:
 //
-//	logs/t<tenant>/<device>/<YYYY-MM-DD>.ndjson.gz.enc
-//	logs/t<tenant>/manifests/<YYYY-MM-DD>.json
+//	logs/[<copy>/]t<tenant>/<device>/<YYYY-MM-DD>.ndjson.gz.enc
+//	logs/[<copy>/]t<tenant>/manifests/<YYYY-MM-DD>.json
+//
+// <copy> (logCopy) is empty on an installation never restored and differs
+// for every restore, so a restored copy never overwrites the objects of
+// the installation it came from.
 
 // infoLogKeys sealed data keys with the session key in earlier builds; such
 // rows (empty kek_id) are rewrapped at start (rewrapLogKeys).
@@ -487,15 +491,46 @@ type logObject struct {
 
 var safeObjectRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,128}$`)
 
-func logObjectName(tenant int64, device string, day time.Time) string {
+func logObjectName(copyID string, tenant int64, device string, day time.Time) string {
 	if !safeObjectRe.MatchString(device) || strings.HasPrefix(device, ".") {
 		device = "x" + hex.EncodeToString([]byte(device))
 	}
-	return fmt.Sprintf("logs/t%d/%s/%s.ndjson.gz.enc", tenant, device, day.Format(time.DateOnly))
+	return fmt.Sprintf("%st%d/%s/%s.ndjson.gz.enc", logPrefix(copyID), tenant, device, day.Format(time.DateOnly))
 }
 
-func logManifestName(tenant int64, day time.Time) string {
-	return fmt.Sprintf("logs/t%d/manifests/%s.json", tenant, day.Format(time.DateOnly))
+func logManifestName(copyID string, tenant int64, day time.Time) string {
+	return fmt.Sprintf("%st%d/manifests/%s.json", logPrefix(copyID), tenant, day.Format(time.DateOnly))
+}
+
+func logPrefix(copyID string) string {
+	if copyID == "" {
+		return "logs/"
+	}
+	return "logs/" + copyID + "/"
+}
+
+// logTenantObjectRe matches the objects of one tenant in any copy.
+var logTenantObjectRe = regexp.MustCompile(`^logs/(r[0-9a-f]{12}/)?t([0-9]+)/[^/]+/[^/]+$`)
+
+// logTenantObject reports whether a manifest entry names an object of tenant.
+func logTenantObject(name string, tenant int64) bool {
+	m := logTenantObjectRe.FindStringSubmatch(name)
+	return m != nil && m[2] == strconv.FormatInt(tenant, 10) && !strings.Contains(name, "..")
+}
+
+// logCopy names this copy of the installation in log object names: empty
+// before any restore, after one derived from its restore time (the same
+// on every instance, new with every restore).
+func (s *Server) logCopy(ctx context.Context) (string, error) {
+	var at time.Time
+	err := s.db.QueryRow(ctx, `SELECT restored_at FROM restore_state`).Scan(&at)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	} else if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(at.UTC().Format(time.RFC3339Nano)))
+	return "r" + hex.EncodeToString(sum[:6]), nil
 }
 
 // logTargetHook replaces the storage targets in tests (a fake S3).
@@ -553,6 +588,9 @@ var errArchiveRunning = errors.New("another log archive run is in progress")
 // covers the partition. Restored days are left alone: their partition holds
 // at most what the archive holds. One run at a time across all instances.
 func (s *Server) archiveLogs(ctx context.Context, set LogSettings, today time.Time) error {
+	if s.outboundPaused(ctx) { // a restored copy would write to production targets
+		return errOutboundPaused
+	}
 	unlock, err := clusterLock(ctx, s.db, lockLogArchive, 0)
 	if errors.Is(err, errLockBusy) {
 		return errArchiveRunning
@@ -563,6 +601,10 @@ func (s *Server) archiveLogs(ctx context.Context, set LogSettings, today time.Ti
 	st, err := s.logTarget(ctx, set.ArchiveTarget)
 	if err != nil {
 		return s.archiveFailed(err)
+	}
+	copyID, err := s.logCopy(ctx)
+	if err != nil {
+		return err
 	}
 	days, err := logDays(ctx, s.db)
 	if err != nil {
@@ -584,7 +626,7 @@ func (s *Server) archiveLogs(ctx context.Context, set LogSettings, today time.Ti
 			return err
 		}
 		for _, t := range todo {
-			if err := s.archiveDay(ctx, st, set.ArchiveTarget, t, d); err != nil {
+			if err := s.archiveDay(ctx, st, set.ArchiveTarget, copyID, t, d); err != nil {
 				return s.archiveFailed(fmt.Errorf("%s tenant %d: %w", d.Format(time.DateOnly), t, err))
 			}
 		}
@@ -645,7 +687,7 @@ func (s *Server) dayArchived(ctx context.Context, day time.Time) (bool, error) {
 
 // archiveDay writes, uploads and verifies the objects and the manifest of
 // one tenant and day.
-func (s *Server) archiveDay(ctx context.Context, st blobStore, target string, tenant int64, day time.Time) error {
+func (s *Server) archiveDay(ctx context.Context, st blobStore, target, copyID string, tenant int64, day time.Time) error {
 	keyID, key, err := s.logDataKey(ctx, tenant)
 	if err != nil {
 		return err
@@ -671,7 +713,7 @@ func (s *Server) archiveDay(ctx context.Context, st blobStore, target string, te
 	var total, size int64
 	for i, dev := range devices {
 		file := filepath.Join(dir, strconv.Itoa(i))
-		name := logObjectName(tenant, dev, day)
+		name := logObjectName(copyID, tenant, dev, day)
 		obj, err := s.writeLogObject(ctx, file, part, name, tenant, dev, keyID, key)
 		if err != nil {
 			return err
@@ -692,14 +734,14 @@ func (s *Server) archiveDay(ctx context.Context, st blobStore, target string, te
 	}
 	sum := sha256.Sum256(b)
 	msum := hex.EncodeToString(sum[:])
-	if err := putVerified(ctx, st, logManifestName(tenant, day), mf, msum); err != nil {
+	if err := putVerified(ctx, st, logManifestName(copyID, tenant, day), mf, msum); err != nil {
 		return err
 	}
 	_, err = s.db.Exec(ctx, `INSERT INTO log_archives(tenant_id, day, target, manifest, sha256, objects, lines, bytes, key_id, verified_at)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, now()) ON CONFLICT (tenant_id, day) DO UPDATE SET target = EXCLUDED.target,
 		manifest = EXCLUDED.manifest, sha256 = EXCLUDED.sha256, objects = EXCLUDED.objects, lines = EXCLUDED.lines, bytes = EXCLUDED.bytes,
 		key_id = EXCLUDED.key_id, verified_at = now(), created_at = now()`,
-		tenant, day, target, logManifestName(tenant, day), msum, len(man.Objects), total, size, keyID)
+		tenant, day, target, logManifestName(copyID, tenant, day), msum, len(man.Objects), total, size, keyID)
 	return err
 }
 
@@ -772,8 +814,12 @@ func (s *Server) writeLogObject(ctx context.Context, file, part, name string, te
 // Days that still have a partition keep their archive (it is what lets the
 // partition be dropped). Manifest and row go only after every object is
 // gone, so a failed delete is retried; a target with object lock refuses
-// early deletes and those days stay listed.
+// early deletes and those days stay listed. Objects already gone count as
+// deleted, so a prune cut off half way finishes on the next pass.
 func (s *Server) pruneLogArchives(ctx context.Context, cutoff time.Time) error {
+	if s.outboundPaused(ctx) {
+		return nil // deletes on the target: not before a resume after a restore
+	}
 	rows, err := s.db.Query(ctx, `SELECT tenant_id, day, target, manifest, sha256 FROM log_archives
 		WHERE day < $1 AND to_regclass('device_logs_' || to_char(day, 'YYYYMMDD')) IS NULL`, cutoff)
 	if err != nil {
@@ -799,13 +845,13 @@ func (s *Server) pruneLogArchives(ctx context.Context, cutoff time.Time) error {
 			continue
 		}
 		man, err := readManifest(ctx, st, a.manifest, a.sum)
-		if err != nil {
+		if err != nil && !errors.Is(err, os.ErrNotExist) { // gone: an earlier pass deleted it, only the row is left
 			errs = append(errs, err)
 			continue
 		}
-		prefix, failed := fmt.Sprintf("logs/t%d/", a.tenant), false
+		failed := false
 		for _, o := range man.Objects {
-			if !strings.HasPrefix(o.Name, prefix) || strings.Contains(o.Name, "..") {
+			if !logTenantObject(o.Name, a.tenant) {
 				errs, failed = append(errs, fmt.Errorf("%s: object %q outside the archive", a.manifest, o.Name)), true
 				continue
 			}
@@ -816,7 +862,7 @@ func (s *Server) pruneLogArchives(ctx context.Context, cutoff time.Time) error {
 		if failed {
 			continue
 		}
-		if err := st.Delete(ctx, a.manifest); err != nil {
+		if err := st.Delete(ctx, a.manifest); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 			continue
 		}

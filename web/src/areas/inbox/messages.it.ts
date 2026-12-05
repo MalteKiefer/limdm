@@ -37,6 +37,7 @@ export default {
   'inbox.action.library.save': 'Elemento della libreria',
   'inbox.action.catalog.save': 'App del catalogo',
   'inbox.action.settings.save': 'Modifica delle impostazioni (indebolisce i quattro occhi)',
+  'inbox.action.backup.config': 'Impostazioni di backup (destinatari o destinazioni)',
   'inbox.action.token.add': 'Token API di amministrazione',
   'inbox.action.artifact.upload': 'Pacchetto caricato',
   'inbox.action.device.retire': 'Dismetti dispositivo',

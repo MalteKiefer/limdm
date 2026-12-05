@@ -78,8 +78,14 @@ https://docs.limdm.com/library/system/services/
 https://docs.limdm.com/library/system/sysctl-kernelmodules/
 https://docs.limdm.com/operations/
 https://docs.limdm.com/operations/backup/
+https://docs.limdm.com/operations/backup/#setup
+https://docs.limdm.com/operations/backup/disaster-recovery/
+https://docs.limdm.com/operations/backup/restore/
+https://docs.limdm.com/operations/backup/restore/#outbound-jobs-after-a-restore
+https://docs.limdm.com/operations/backup/restore/#restore-test
 https://docs.limdm.com/operations/backup/schedules/#schedules
 https://docs.limdm.com/operations/environment/
+https://docs.limdm.com/operations/key-rotation/
 https://docs.limdm.com/operations/logs/
 https://docs.limdm.com/operations/logs/archive/#archive
 https://docs.limdm.com/operations/logs/archive/#restore

@@ -113,15 +113,7 @@ func fileSigner(path string, gen func() (crypto.Signer, error)) (crypto.Signer, 
 		if err != nil {
 			return nil, err
 		}
-		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err != nil {
-			return nil, err
-		}
-		if _, err := f.Write(pem.EncodeToMemory(blk)); err != nil {
-			f.Close()
-			return nil, err
-		}
-		return key, f.Close()
+		return key, writeFileSync(path, pem.EncodeToMemory(blk), 0o600, true)
 	}
 	if err != nil {
 		return nil, err
@@ -213,7 +205,49 @@ func writeKeyStates(dir string, st map[string]keyState) error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, filepath.Join(dir, keysFile))
+	return renameSync(tmp, filepath.Join(dir, keysFile))
+}
+
+// writeFileSync writes a key file so that a power loss leaves either the
+// old file or the complete new one: a synced temporary file is renamed
+// over path (excl: linked, failing with os.ErrExist when path exists), then
+// the directory is synced.
+func writeFileSync(path string, data []byte, perm os.FileMode, excl bool) error {
+	f, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*.tmp") // *.tmp: backups skip it
+	if err != nil {
+		return err
+	}
+	tmp := f.Name()
+	defer os.Remove(tmp) // gone after the rename; after a link the extra name
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Chmod(perm)
+	}
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return err
+	}
+	if excl {
+		if err := os.Link(tmp, path); err != nil {
+			return err
+		}
+		return syncDir(filepath.Dir(path))
+	}
+	return renameSync(tmp, path)
+}
+
+// renameSync renames and syncs the directory, so the new name survives a
+// power loss.
+func renameSync(from, to string) error {
+	if err := os.Rename(from, to); err != nil {
+		return err
+	}
+	return syncDir(filepath.Dir(to))
 }
 
 // stageKeyStates writes st next to keys.json and returns the file's path;
@@ -224,7 +258,7 @@ func stageKeyStates(dir string, st map[string]keyState) (string, error) {
 		return "", err
 	}
 	tmp := filepath.Join(dir, keysFile+".tmp")
-	return tmp, os.WriteFile(tmp, append(b, '\n'), 0o600)
+	return tmp, writeFileSync(tmp, append(b, '\n'), 0o600, false)
 }
 
 // saveKeyStates applies a rotation step: the new keys.json is staged, the
@@ -246,7 +280,7 @@ func (s *Server) saveKeyStates(ctx context.Context, actor, action, kind, detail 
 	}
 	// ponytail: a rename failing after the commit (same directory, so only on
 	// a broken file system) is reported, not rolled back
-	if err := os.Rename(tmp, filepath.Join(dir, keysFile)); err != nil {
+	if err := renameSync(tmp, filepath.Join(dir, keysFile)); err != nil {
 		return fmt.Errorf("the database records the new keys, but %s was not replaced: move %s over it by hand: %w", keysFile, tmp, err)
 	}
 	return nil
@@ -670,18 +704,31 @@ func (s *Server) finishSession(ctx context.Context, actor string) (string, error
 	if left > 0 {
 		return "", fmt.Errorf("%d values are still sealed with an old session key: the server seals them again in the background after its restart", left)
 	}
+	// every archive made so far holds values sealed with an old key
+	var archives int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM backups WHERE status = 'ok' AND deleted_at IS NULL`).Scan(&archives); err != nil {
+		return "", err
+	}
 	if err := s.auditAction(ctx, actor, "keys.finish", kindSession, "every sealed value uses the first session key", nil); err != nil {
 		return "", err
 	}
 	s.keyNotice(notice{Type: "keys.rotate", Severity: "warning", Title: "Key rotation finished: session",
 		Text: actor + " confirmed that no value depends on an old session key any more."})
-	return "Keep only the first key in LIMDM_SESSION_KEY, then " + strings.ToLower(restartNote[:1]) + restartNote[1:], nil
+	msg := "Keep only the first key in LIMDM_SESSION_KEY, then " + strings.ToLower(restartNote[:1]) + restartNote[1:] +
+		" Then run limdm-server backup create -reason \"key rotation\", so an archive with the new key exists."
+	if archives > 0 {
+		msg += fmt.Sprintf(" %d retained backup archives need an old session key: keep every old key offline until the last of them expires; restore them with LIMDM_SESSION_KEY=NEW,OLD (https://docs.limdm.com/operations/key-rotation/).", archives)
+	}
+	return msg, nil
 }
 
 // keyNotice notifies; the CLI delivers before it exits.
 func (s *Server) keyNotice(n notice) {
 	if !s.kr.cli {
 		s.notify(n)
+		return
+	}
+	if s.outboundPaused(context.Background()) { // a restored copy notifies no real channel
 		return
 	}
 	n.At = time.Now().UTC()

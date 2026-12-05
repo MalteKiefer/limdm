@@ -9,6 +9,7 @@ import (
 	"crypto/md5"
 	"crypto/rand"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/net/webdav"
 )
@@ -94,6 +96,7 @@ func TestWebDAVStore(t *testing.T) {
 // An upload that does not complete leaves nothing under the archive name,
 // and no staged file either.
 func TestWebDAVPutAtomic(t *testing.T) {
+	fastStore(t) // the 502 is retried
 	srv, fs := davServer(t, "tok", map[string]bool{"MOVE": true})
 	st := &davStore{base: srv.URL + "/dav", secret: "tok", client: srv.Client()}
 	f := filepath.Join(t.TempDir(), "in")
@@ -312,7 +315,7 @@ func TestSFTPHostKeyAlgorithms(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		st := &sftpStore{addr: ln.Addr().String(), algos: algos, cfg: &ssh.ClientConfig{User: "u", Auth: []ssh.AuthMethod{ssh.Password("p")}, HostKeyCallback: cb, Timeout: 5 * time.Second}}
+		st := &sftpStore{addr: ln.Addr().String(), algos: algos, cfg: &ssh.ClientConfig{User: "u", Auth: []ssh.AuthMethod{ssh.Password("p")}, HostKeyCallback: cb, Timeout: 5 * time.Second}, dialer: (&net.Dialer{}).DialContext}
 		cl, stop, err := st.dial(context.Background())
 		if err != nil {
 			t.Fatalf("%s: %v", pin, err)
@@ -324,8 +327,283 @@ func TestSFTPHostKeyAlgorithms(t *testing.T) {
 	silent, _ := net.Listen("tcp", "127.0.0.1:0")
 	defer silent.Close()
 	cb, _, _ := hostKeyCallback(line)
-	st := &sftpStore{addr: silent.Addr().String(), cfg: &ssh.ClientConfig{User: "u", HostKeyCallback: cb, Timeout: 200 * time.Millisecond}}
+	st := &sftpStore{addr: silent.Addr().String(), cfg: &ssh.ClientConfig{User: "u", HostKeyCallback: cb, Timeout: 200 * time.Millisecond}, dialer: (&net.Dialer{}).DialContext}
 	if _, _, err := st.dial(context.Background()); err == nil {
 		t.Fatal("handshake with a silent server succeeded")
+	}
+}
+
+// fastStore shortens the stall and retry timings for a test.
+func fastStore(t *testing.T) {
+	idle, wait, ka := storeIdle, storeRetryWait, sftpKeepalive
+	storeIdle, storeRetryWait, sftpKeepalive = 300*time.Millisecond, time.Millisecond, 50*time.Millisecond
+	t.Cleanup(func() { storeIdle, storeRetryWait, sftpKeepalive = idle, wait, ka })
+}
+
+// A transient 503 is retried with a fresh body; a target that stops
+// reading an upload or sending a download ends the request instead of
+// holding the backup lock forever.
+func TestStoreRetryAndStall(t *testing.T) {
+	fastStore(t)
+	var mu sync.Mutex
+	calls, got := 0, ""
+	block := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/dav/flaky":
+			b, _ := io.ReadAll(r.Body)
+			mu.Lock()
+			calls++
+			n := calls
+			got = string(b)
+			mu.Unlock()
+			if n < 3 {
+				w.Header().Set("Retry-After", "0")
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			w.WriteHeader(http.StatusCreated)
+		case "/dav/stall":
+			<-block
+		case "/dav/slow":
+			w.Write([]byte("partial"))
+			w.(http.Flusher).Flush()
+			<-block
+		}
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(block) })
+	st := &davStore{base: srv.URL + "/dav", client: srv.Client()}
+	ctx := context.Background()
+	body := func() io.Reader { return strings.NewReader("archive") }
+	resp, err := st.do(ctx, http.MethodPut, srv.URL+"/dav/flaky", body, 7, nil)
+	mu.Lock()
+	if err != nil || calls != 3 || got != "archive" {
+		t.Fatalf("retry: %v, %d calls, body %q", err, calls, got)
+	}
+	mu.Unlock()
+	resp.Body.Close()
+	start := time.Now()
+	if r, err := st.do(ctx, http.MethodPut, srv.URL+"/dav/stall", body, 7, nil); err == nil || !strings.Contains(err.Error(), "moved no data") {
+		if r != nil {
+			r.Body.Close()
+		}
+		t.Fatalf("stalled upload: %v", err)
+	}
+	resp, err = st.do(ctx, http.MethodGet, srv.URL+"/dav/slow", nil, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadAll(resp.Body); err == nil || !strings.Contains(err.Error(), "moved no data") {
+		t.Fatalf("stalled download: %v", err)
+	}
+	resp.Body.Close()
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("stalls took %v", d)
+	}
+}
+
+// A missing S3 object is os.ErrNotExist, so a prune cut off half way
+// finishes on the next pass.
+func TestS3Missing(t *testing.T) {
+	srv, _ := fakeS3()
+	defer srv.Close()
+	c := &s3Store{endpoint: srv.URL, region: "eu", bucket: "bucket", key: "keyid", secret: "s", pathStyle: true, client: srv.Client(), now: time.Now}
+	if err := c.Delete(context.Background(), "gone.lbk"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := c.Get(context.Background(), "gone.lbk"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("get: %v", err)
+	}
+	// a bucket without Object Lock answers 404 too
+	lock := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+		fmt.Fprint(w, `<Error><Code>ObjectLockConfigurationNotFoundError</Code></Error>`)
+	}))
+	defer lock.Close()
+	c.endpoint, c.client = lock.URL, lock.Client()
+	if on, err := c.objectLock(context.Background()); on || err != nil {
+		t.Fatalf("object lock: %v %v", on, err)
+	}
+}
+
+// Multipart uploads of killed runs below the prefix are aborted after a
+// day; current ones and those outside the prefix stay.
+func TestS3AbortStale(t *testing.T) {
+	var mu sync.Mutex
+	var aborted []string
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		switch {
+		case r.Method == http.MethodGet && q.Has("uploads"):
+			if q.Get("prefix") != "pre/" {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			fmt.Fprint(w, `<ListMultipartUploadsResult>
+<Upload><Key>pre/limdm-old.lbk</Key><UploadId>u-old</UploadId><Initiated>2026-12-03T12:00:00.000Z</Initiated></Upload>
+<Upload><Key>pre/limdm-new.lbk</Key><UploadId>u-new</UploadId><Initiated>2026-12-05T11:00:00.000Z</Initiated></Upload>
+<Upload><Key>other/limdm-x.lbk</Key><UploadId>u-other</UploadId><Initiated>2026-11-01T00:00:00.000Z</Initiated></Upload>
+<Upload><Key>pre/app.bin</Key><UploadId>u-app</UploadId><Initiated>2026-11-01T00:00:00.000Z</Initiated></Upload>
+</ListMultipartUploadsResult>`)
+		case r.Method == http.MethodDelete:
+			mu.Lock()
+			aborted = append(aborted, r.URL.Path+"?"+q.Get("uploadId"))
+			mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer srv.Close()
+	c := &s3Store{endpoint: srv.URL, region: "eu", bucket: "bucket", prefix: "pre", key: "keyid", secret: "s", pathStyle: true, client: srv.Client(), now: func() time.Time { return now }}
+	c.abortStale(context.Background())
+	if len(aborted) != 1 || aborted[0] != "/bucket/pre/limdm-old.lbk?u-old" {
+		t.Fatalf("aborted %v", aborted)
+	}
+}
+
+func TestStoreTargetRules(t *testing.T) {
+	s3 := StoreTarget{Name: "s3", Kind: "s3", Endpoint: "https://s3.test", Region: "eu", AccessKey: "k"}
+	for bucket, ok := range map[string]bool{"backups": true, "Backups": false, "a_b": false, "ab": false, "my.backups": false} {
+		s3.Bucket = bucket
+		if err := s3.validate(); (err == nil) != ok {
+			t.Errorf("bucket %q: %v", bucket, err)
+		}
+	}
+	s3.Bucket, s3.PathStyle = "my.backups", true
+	if err := s3.validate(); err != nil {
+		t.Errorf("dotted bucket with path style: %v", err)
+	}
+	if err := (StoreTarget{Name: "b2", Kind: "b2", Region: "eu-central-003", Bucket: "b/x", AccessKey: "k"}).validate(); err == nil {
+		t.Error("invalid B2 bucket accepted")
+	}
+	// a local target inside the CA directory would end up in the next archive
+	ca := t.TempDir()
+	s := &Server{cfg: Config{SessionKey: bytes.Repeat([]byte{7}, 32), CADir: ca}}
+	if _, err := s.openStore(StoreTarget{Name: "l", Kind: "local", Dir: filepath.Join(ca, "backups")}); err == nil {
+		t.Error("local target inside the CA directory accepted")
+	}
+	if _, err := s.openStore(StoreTarget{Name: "l", Kind: "local", Dir: t.TempDir()}); err != nil {
+		t.Error(err)
+	}
+}
+
+// Staged files of killed runs go after a day; a current one stays.
+func TestLocalSweepStaged(t *testing.T) {
+	dir := t.TempDir()
+	stale, fresh := filepath.Join(dir, ".put-1"), filepath.Join(dir, ".put-2")
+	os.WriteFile(stale, nil, 0o600)
+	os.WriteFile(fresh, nil, 0o600)
+	old := time.Now().Add(-48 * time.Hour)
+	os.Chtimes(stale, old, old)
+	roundTrip(t, localStore{dir: dir}, "a.lbk", []byte("archive"))
+	if _, err := os.Stat(stale); !os.IsNotExist(err) {
+		t.Fatal("stale staged file kept")
+	}
+	if _, err := os.Stat(fresh); err != nil {
+		t.Fatal("current staged file removed")
+	}
+}
+
+// sftpServer serves the SFTP subsystem of pkg/sftp over an in process SSH
+// server; with stall it completes the handshake and then answers nothing.
+func sftpServer(t *testing.T, stall bool) (string, ssh.PublicKey) {
+	t.Helper()
+	_, priv, _ := ed25519.GenerateKey(rand.Reader)
+	signer, _ := ssh.NewSignerFromKey(priv)
+	cfg := &ssh.ServerConfig{PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil }}
+	cfg.AddHostKey(signer)
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan struct{})
+	t.Cleanup(func() { close(done); ln.Close() })
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				_, chans, reqs, err := ssh.NewServerConn(c, cfg)
+				if err != nil {
+					return
+				}
+				if stall {
+					<-done
+					return
+				}
+				go ssh.DiscardRequests(reqs)
+				for nc := range chans {
+					ch, creqs, err := nc.Accept()
+					if err != nil {
+						return
+					}
+					go func() {
+						for req := range creqs {
+							ok := req.Type == "subsystem" && len(req.Payload) > 4 && string(req.Payload[4:]) == "sftp"
+							req.Reply(ok, nil)
+							if ok {
+								go func() {
+									if srv, err := sftp.NewServer(ch); err == nil {
+										srv.Serve()
+										srv.Close()
+									}
+								}()
+							}
+						}
+					}()
+				}
+			}()
+		}
+	}()
+	return ln.Addr().String(), signer.PublicKey()
+}
+
+// SFTP stores and reads back with concurrent writes; the default dialer
+// refuses loopback like the other targets; a server that stops answering
+// is cut off by the keepalive.
+func TestSFTPStore(t *testing.T) {
+	fastStore(t)
+	addr, key := sftpServer(t, false)
+	cfg := &ssh.ClientConfig{User: "u", Auth: []ssh.AuthMethod{ssh.Password("p")}, HostKeyCallback: ssh.FixedHostKey(key), Timeout: 5 * time.Second}
+	direct := (&net.Dialer{}).DialContext
+	st := &sftpStore{addr: addr, dir: t.TempDir(), cfg: cfg, dialer: direct}
+	roundTrip(t, st, "limdm-mdm.test-20261126T020000Z.lbk", bytes.Repeat([]byte("0123456789"), 70000))
+	if _, _, err := (&sftpStore{addr: addr, cfg: cfg}).dial(context.Background()); err == nil || !strings.Contains(err.Error(), "not allowed") {
+		t.Fatalf("loopback SFTP target reached: %v", err)
+	}
+	silent, _ := sftpServer(t, true)
+	start := time.Now()
+	if _, _, err := (&sftpStore{addr: silent, dir: "/x", cfg: cfg, dialer: direct}).open(context.Background()); err == nil {
+		t.Fatal("open on a stalled server succeeded")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Fatalf("stalled server cut off after %v", d)
+	}
+}
+
+// A local target may not lie where the backup reads from or where the
+// start sweep of the temporary directory removes it.
+func TestLocalTargetProblem(t *testing.T) {
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	s := &Server{cfg: Config{CADir: "/var/lib/limdm-server/ca", ReleaseDir: "/var/lib/limdm-server/releases"}}
+	for dir, bad := range map[string]bool{
+		"/var/lib/limdm-server/ca":           true,
+		"/var/lib/limdm-server/ca/x":         true,
+		"/var/lib/limdm-server/artifacts/a":  true,
+		tmp:                                  true,
+		filepath.Join(tmp, "limdm-backups"):  true,
+		filepath.Join(tmp, "limdm-b", "sub"): true,
+		filepath.Join(tmp, "backups"):        false,
+		"/var/lib/limdm-server/cabinet":      false,
+		"/srv/backup":                        false,
+	} {
+		if got := s.localTargetProblem(dir) != nil; got != bad {
+			t.Errorf("%s: refused %v, want %v", dir, got, bad)
+		}
 	}
 }

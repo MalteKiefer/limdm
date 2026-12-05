@@ -178,7 +178,7 @@ func TestBackupRestore(t *testing.T) {
 	if err := s.saveBackupConfig(ctx, "admin", bc, "test"); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.pruneBackups(ctx, "admin"); err != nil {
+	if err := s.pruneBackups(ctx, "admin", nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, n := range []string{res.Name, partial} {
@@ -190,7 +190,7 @@ func TestBackupRestore(t *testing.T) {
 	var verr string
 	var goneID int64
 	s.db.QueryRow(ctx, `INSERT INTO backups(name, sha256, targets, status) VALUES ($1, $2, '{gone}', 'ok') RETURNING id`, res.Name+".gone", res.SHA256).Scan(&goneID)
-	if err := s.verifyStored(ctx, goneID, "admin"); err != nil || s.db.QueryRow(ctx, `SELECT verify_error FROM backups WHERE id=$1`, goneID).Scan(&verr) != nil || verr == "" {
+	if err := s.verifyStored(ctx, goneID, "admin"); err == nil || s.db.QueryRow(ctx, `SELECT verify_error FROM backups WHERE id=$1`, goneID).Scan(&verr) != nil || verr == "" {
 		t.Fatalf("verified an archive on no configured target: %q %v", verr, err)
 	}
 	// after the backup: d2 is retired (in the audit log only, as after a loss)
@@ -322,7 +322,8 @@ func TestTargetSecretStaysWithHost(t *testing.T) {
 	if tg, err := s.target(form("https://dav.example.com"), prev); err != nil || tg.SecretEnc != "sealed" {
 		t.Fatalf("secret lost on an unchanged target: %v", err)
 	}
-	if tg, err := s.target(form("https://evil.example.net"), prev); err != nil || tg.SecretEnc != "" {
+	// another host: the stored secret is dropped, saving without a new one is refused
+	if tg, err := s.target(form("https://evil.example.net"), prev); err == nil || tg.SecretEnc != "" {
 		t.Fatalf("stored secret kept for another host: %v", err)
 	}
 }
