@@ -232,6 +232,32 @@ var migrations = []struct {
 			  AND NOT EXISTS (SELECT 1 FROM catalog_apps a WHERE a.slug = q.app AND a.mode = 'request')`)
 		return err
 	}},
+	{14, baselineCatalogMeta},
+	{15, migrateCatalogs}, // mode and scope of apps into catalogs (catalogs.go)
+	// apps created from now on carry scope {0}, a blueprint that does not
+	// exist, written by each INSERT: a server rolled back to 0.45 delivers
+	// them to no device. The column default stays '{}', so apps a rolled
+	// back 0.45 creates still reach devices; this resets the default that
+	// development builds set here.
+	{16, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `ALTER TABLE catalog_apps ALTER COLUMN scope SET DEFAULT '{}'`)
+		return err
+	}},
+}
+
+// baselineCatalogMeta (migration 14) marks texts nobody changed as
+// replaceable by a Flathub refresh: those of seeded apps that still have
+// their seeded summary and category. Requests for Flatpaks of other remotes
+// are not looked up on Flathub; those for Flathub are looked up by iconLoop.
+func baselineCatalogMeta(ctx context.Context, tx pgx.Tx) error {
+	for _, a := range append(append([]api.CatalogApp{}, defaultCatalog...), moreCatalog...) {
+		if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET meta_summary = CASE WHEN summary = $2 THEN summary ELSE meta_summary END,
+			meta_category = CASE WHEN category = $3 THEN category ELSE meta_category END WHERE slug = $1`, a.ID, a.Summary, a.Category); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `UPDATE catalog_requests SET meta_state = 'unchecked' WHERE flatpak <> '' AND remote NOT IN ('', 'flathub')`)
+	return err
 }
 
 func columnExists(ctx context.Context, tx pgx.Tx, table, column string) (bool, error) {

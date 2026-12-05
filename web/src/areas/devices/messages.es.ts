@@ -760,4 +760,9 @@ export default {
   'devices.fw.riskBody.ssh': 'Esta regla permite la entrada de SSH. Sin ella, el acceso remoto por SSH puede cortarse.',
   'devices.fw.riskBody.server': 'Esta regla permite que el agente llegue al servidor. Sin ella, el dispositivo puede perder la conexión con LiMDM.',
   'devices.fw.riskAck': 'Entiendo el riesgo y quiero eliminar la regla de todos modos.',
+  'devices.sw.userApps': 'Apps por usuario',
+  'devices.sw.userAppsSub': 'De catálogos de usuarios y grupos, instaladas en el directorio del usuario.',
+  'devices.sw.mode': 'Modo',
+  'devices.sw.userCatalogsOld': 'Los catálogos de usuario necesitan el agente {version} o posterior. Este dispositivo los recibe tras una actualización.',
+  'devices.sw.decidedPending': 'Enviado para aprobación',
 } satisfies Record<keyof typeof de, Msg>

@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -309,11 +310,15 @@ type Server struct {
 	// check ins running, and those with a body over 1 MiB (inventory, package
 	// list) among them (checkinSlot); sizes from Settings, Operations (applyOps)
 	checkins, bigCheckins *slots
-	rolloutC              atomic.Pointer[rolloutCache] // agentupdates.go
-	auditFull             singleflight.Group           // full audit chain verification (web.go)
-	wg                    *wgHub                       // nil: no WireGuard hub (wghub.go)
-	wgStray               atomic.Bool                  // without the hub while the installation runs it: no agent API (wgStrayCheck)
-	wgStrayConsole        atomic.Bool                  // ... and the installation's console only through the tunnel: no console either
+	rolloutC              atomic.Pointer[rolloutCache]    // agentupdates.go
+	auditFull             singleflight.Group              // full audit chain verification (web.go)
+	wg                    *wgHub                          // nil: no WireGuard hub (wghub.go)
+	wgStray               atomic.Bool                     // without the hub while the installation runs it: no agent API (wgStrayCheck)
+	wgStrayConsole        atomic.Bool                     // ... and the installation's console only through the tunnel: no console either
+	metaRefresh           sync.Mutex                      // one refresh of the Flathub metadata at a time (refreshCatalogMeta)
+	metaLookup            sync.Mutex                      // one lookup of requested Flatpaks at a time (lookupRequestMeta)
+	metaKick              atomic.Bool                     // a lookup waits for new requests (kickRequestMeta)
+	life                  atomic.Pointer[context.Context] // the context Background runs with (lifeCtx)
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {
@@ -496,6 +501,7 @@ func (s *Server) Close() {
 
 // Background runs periodic jobs until ctx ends.
 func (s *Server) Background(ctx context.Context) {
+	s.life.Store(&ctx)
 	for name, loop := range map[string]func(context.Context){"google sync": s.googleSyncLoop, "history": s.historyLoop,
 		"catalog icons": s.iconLoop, "syslog": s.syslogLoop, "reseal": s.resealLoop, "backup": s.backupLoop,
 		"reports": s.reportLoop, "update rings": s.ringLoop, "cve feeds": s.cveLoop, "logs": s.logsLoop} {
@@ -627,9 +633,9 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/logs", s.deviceAuth(s.agentLogs, false)) // logs.go
 	mux.HandleFunc("POST /api/v1/network-cert", s.deviceAuth(notWiped(s.deviceLimit(5, s.networkCert)), false))
 	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(notWiped(s.agentPackage), false))
-	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(notWiped(s.catalogIcon), false))
+	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(notWiped(s.deviceLimitAs("catalog-icons", 300, s.deviceCatalogIcon)), false))
 	mux.HandleFunc("GET /api/v1/artifacts/{sha}", s.deviceAuth(notWiped(s.deviceLimit(10, s.agentArtifact)), false)) // packages.go
-	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(notWiped(s.deviceLimit(30, s.flathubSearchJSON)), false))
+	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(notWiped(s.deviceLimit(30, func(w http.ResponseWriter, r *http.Request) { s.flathubSearchJSON(w, r, -1) })), false))
 	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(notWiped(s.deviceLimit(300, s.flathubIcon)), false))
 	s.shellAgentRoutes(mux)
 	// TLS ends here, so no HTTP proxy can have set X-Forwarded-For: rate
@@ -719,9 +725,19 @@ const (
 // one device cannot exhaust it (Flathub calls, check in slots). The agent
 // waits for Retry-After before it talks to the server again.
 func (s *Server) deviceLimit(n int, next http.HandlerFunc) http.HandlerFunc {
+	return s.deviceLimitAs("", n, next)
+}
+
+// deviceLimitAs is deviceLimit with one budget for every path of the route
+// (name), so a burst over many IDs counts too; "" keys by path.
+func (s *Server) deviceLimitAs(name string, n int, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, _ := r.Context().Value(deviceKey).(string)
-		if !s.limit.allow("dev:"+r.URL.Path+":"+id, n, 10*time.Minute) {
+		key := name
+		if key == "" {
+			key = r.URL.Path
+		}
+		if !s.limit.allow("dev:"+key+":"+id, n, 10*time.Minute) {
 			slog.Warn("device over its request limit", "device", logSafe(id), "path", logSafe(r.URL.Path))
 			w.Header().Set("Retry-After", "60")
 			problem(w, http.StatusTooManyRequests, "too many requests")
@@ -1468,6 +1484,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	forAgent(catalog, req.AgentVersion) // user sections only for agents that handle them (catalogs.go)
 	if catalog.Hash != req.CatalogHash {
 		resp.Catalog = catalog
 	}
@@ -1592,6 +1609,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	if relocate {
 		go s.locate(id, ip) //nolint:gosec // G118: the lookup outlives the request on purpose
 	}
+	if slices.ContainsFunc(newRequests, func(ar api.AppRequest) bool { return ar.App == "" && ar.Flatpak != "" }) {
+		s.kickRequestMeta() // Flathub's data for requests outside the catalog, never inside the transaction
+	}
 	s.sendWebhook(event)
 	s.sendWebhook(tamperEvent)
 	for _, ev := range []*webhookEvent{event, tamperEvent} {
@@ -1600,7 +1620,48 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.notifyDevice(id, notices)
-	writeJSON(w, resp)
+	writeJSONGzip(w, r, resp)
+}
+
+// gzipMin is the smallest check in answer worth compressing.
+const gzipMin = 8 << 10
+
+// writeJSONGzip writes v like writeJSON, gzip compressed when the client
+// accepts it and the answer is big (a catalog with user sections). Agents
+// send Accept-Encoding: gzip through Go's transport and decompress
+// transparently, older ones included.
+func writeJSONGzip(w http.ResponseWriter, r *http.Request, v any) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false) // as writeJSON: declaration payloads travel byte for byte
+	if err := enc.Encode(v); err != nil {
+		slog.Error("encoding a JSON response failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Add("Vary", "Accept-Encoding")
+	if b.Len() < gzipMin || !acceptsGzip(r) {
+		_, _ = w.Write(b.Bytes())
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	zw := gzip.NewWriter(w)
+	_, _ = zw.Write(b.Bytes())
+	if err := zw.Close(); err != nil {
+		slog.Warn("writing a JSON response failed", "err", err) // the client went away
+	}
+}
+
+// acceptsGzip reports whether the request's Accept-Encoding allows gzip.
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			return strings.ReplaceAll(strings.TrimSpace(params), " ", "") != "q=0"
+		}
+	}
+	return false
 }
 
 // ---- audit ----

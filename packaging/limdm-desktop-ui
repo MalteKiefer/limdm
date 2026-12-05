@@ -777,6 +777,8 @@ class Window(Adw.ApplicationWindow):
         summary = Gtk.Label(label=app.get("summary", ""), css_classes=["dim-label", "caption"], wrap=True, lines=2,
                             ellipsize=Pango.EllipsizeMode.END, justify=Gtk.Justification.CENTER, max_width_chars=24)
         inner.append(summary)
+        if app.get("scope") == "user":
+            inner.append(Gtk.Label(label=_("Only for you"), css_classes=["accent", "caption"]))
         inner.append(self._app_action(app))
         if app.get("error"):
             inner.append(Gtk.Label(label=tr_data(app["error"]), css_classes=["error", "caption"], wrap=True, max_width_chars=24))

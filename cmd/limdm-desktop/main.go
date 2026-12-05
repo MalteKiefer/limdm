@@ -447,6 +447,9 @@ func main() {
 	handleSignals()
 	logToRuntimeDir()
 	go exitWithSessionBus()
+	// the agent installs the apps IT assigned to this user now; without the
+	// tray it does so in its next cycle. Errors do not matter here.
+	go func() { _, _ = call(agent.DesktopRequest{Op: "session-start"}) }()
 	if *noTray {
 		reminders()
 		return

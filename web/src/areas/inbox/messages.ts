@@ -89,6 +89,8 @@ export const de = {
   'inbox.shellBody': 'Nach der Freigabe kann die anfragende Person innerhalb einer Stunde eine Shell öffnen; jede Sitzung wird aufgezeichnet.',
   'inbox.recoveryBody': 'Nach der Freigabe kann die anfragende Person den Schlüssel eine Stunde lang ansehen.',
   'inbox.diff': 'Änderung am Bibliothekselement',
+  'inbox.catSources': 'Quellen der Apps im Modus Pflicht oder mit Paketquelle des Herstellers',
+  'inbox.catSourcesNote': 'Stand jetzt. Ändert sich eine dieser Definitionen vor der Entscheidung, lehnt der Server die Freigabe ab.',
   'inbox.device': 'Gerät',
   'inbox.cmdType': 'Befehl',
   'inbox.failedAt': 'Fehlgeschlagen',
@@ -97,6 +99,7 @@ export const de = {
   'inbox.deviceActivity': 'Aktivität des Geräts',
   'inbox.palette.approvals': 'Offene Freigaben',
   'inbox.palette.failed': 'Fehlgeschlagene Befehle',
+  'inbox.action.catalog.assign': 'Katalogzuordnung',
 } satisfies Catalog
 
 export const en: Record<keyof typeof de, Msg> = {
@@ -187,6 +190,8 @@ export const en: Record<keyof typeof de, Msg> = {
   'inbox.shellBody': 'Once approved, the requester can open a shell within one hour; every session is recorded.',
   'inbox.recoveryBody': 'Once approved, the requester can view the key for one hour.',
   'inbox.diff': 'Change to the library item',
+  'inbox.catSources': 'Sources of required apps and apps with a vendor repository',
+  'inbox.catSourcesNote': 'As stored now. If one of these definitions changes before the decision, the server refuses the approval.',
   'inbox.device': 'Device',
   'inbox.cmdType': 'Command',
   'inbox.failedAt': 'Failed',
@@ -195,4 +200,5 @@ export const en: Record<keyof typeof de, Msg> = {
   'inbox.deviceActivity': 'Activity of the device',
   'inbox.palette.approvals': 'Pending approvals',
   'inbox.palette.failed': 'Failed commands',
+  'inbox.action.catalog.assign': 'Catalog assignment',
 }

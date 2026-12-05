@@ -331,6 +331,11 @@ func (a *Agent) notifyUsers(urgency, title, body string, args ...any) bool {
 // title and body are English catalog keys (internal/locale), translated to
 // the language of each session; body is formatted with args.
 func notifyAs(company, urgency, title, body string, args ...any) bool {
+	return notifyOnly(company, "", urgency, title, body, args...)
+}
+
+// notifyOnly is notifyAs for the sessions of one user ("" for everyone).
+func notifyOnly(company, username, urgency, title, body string, args ...any) bool {
 	sent := false
 	icon := ""
 	if _, err := os.Stat(brandingLogo); err == nil {
@@ -338,6 +343,9 @@ func notifyAs(company, urgency, title, body string, args ...any) bool {
 	}
 	haveNotifySend := hasCmd("notify-send")
 	for _, s := range graphicalSessions() {
+		if username != "" && s.user != username {
+			continue
+		}
 		lang := locale.FromEnv(s.env)
 		// run sets LC_ALL=C, which garbles non ASCII text; the texts are
 		// translated already, notify-send only needs a UTF-8 locale

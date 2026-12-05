@@ -221,7 +221,8 @@ func (s *Server) pollEvents(ctx context.Context, w http.ResponseWriter, c apiCal
 	}
 	var reqs int
 	if canReadRequests(c) {
-		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM catalog_requests WHERE status='pending'`).Scan(&reqs); err != nil {
+		rcond, rargs := tenantCond(c.sess(), "d.tenant_id", 0)
+		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM catalog_requests q JOIN devices d ON d.id = q.device_id WHERE q.status='pending' AND `+rcond, rargs...).Scan(&reqs); err != nil {
 			return err
 		}
 	}
@@ -232,8 +233,9 @@ func (s *Server) pollEvents(ctx context.Context, w http.ResponseWriter, c apiCal
 	return nil
 }
 
-// canReadRequests: software requests are fleet wide, readable by global,
-// unscoped callers with audit rights (GET /api/v1/software/requests).
+// canReadRequests: software requests are readable by unscoped callers with
+// audit rights, those of a tenant account in its tenant
+// (GET /api/v1/software/requests).
 func canReadRequests(c apiCaller) bool {
-	return c.can("audit") && !deviceScoped(c.sess()) && !c.sess().TenantOnly()
+	return c.can("audit") && !deviceScoped(c.sess()) // tenant accounts count their tenant's
 }

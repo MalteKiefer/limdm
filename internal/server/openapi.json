@@ -6830,14 +6830,14 @@
       "get": {
         "operationId": "softwareCatalog",
         "summary": "Software catalog",
-        "description": "Catalog apps with their installs, Flatpaks installed in the fleet that no app covers yet, and the number of pending requests. Global accounts only.",
+        "description": "Apps of the caller's tenant and shared apps with their catalogs and installs, Flatpaks installed in the fleet that no app covers yet (global accounts), and the number of pending requests.",
         "responses": {
           "200": {
             "description": "OK",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Catalog"
+                  "$ref": "#/components/schemas/CatalogAppList"
                 }
               }
             }
@@ -6872,7 +6872,7 @@
       "post": {
         "operationId": "softwareAppCreate",
         "summary": "Add a catalog app",
-        "description": "Required apps wait for four eyes approval (202).",
+        "description": "With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.",
         "responses": {
           "200": {
             "description": "OK",
@@ -6885,14 +6885,28 @@
             }
           },
           "202": {
-            "description": "Four eyes: waits for another administrator",
+            "description": "Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
           },
           "401": {
             "$ref": "#/components/responses/Problem"
@@ -6940,7 +6954,7 @@
       "put": {
         "operationId": "softwareAppSave",
         "summary": "Change a catalog app",
-        "description": "Required apps wait for four eyes approval (202).",
+        "description": "With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.",
         "responses": {
           "200": {
             "description": "OK",
@@ -6953,14 +6967,28 @@
             }
           },
           "202": {
-            "description": "Four eyes: waits for another administrator",
+            "description": "Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
           },
           "401": {
             "$ref": "#/components/responses/Problem"
@@ -6969,6 +6997,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
             "$ref": "#/components/responses/Problem"
           },
           "422": {
@@ -7057,7 +7088,7 @@
       "post": {
         "operationId": "softwareImport",
         "summary": "Take over installed Flatpaks",
-        "description": "Adds Flatpaks installed in the fleet to the catalog, mode available.",
+        "description": "Adds Flatpaks installed in the fleet to a catalog (default Standard), mode available, as apps of the catalog's tenant, shared when the catalog is. Global accounts only: 403 for accounts bound to a tenant.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7105,6 +7136,9 @@
                     "items": {
                       "type": "string"
                     }
+                  },
+                  "catalog": {
+                    "type": "integer"
                   }
                 },
                 "required": [
@@ -7189,7 +7223,7 @@
       "post": {
         "operationId": "flathubAdd",
         "summary": "Add a Flathub app",
-        "description": "Name, summary, category and icon come from Flathub.",
+        "description": "Name, summary, category and icon come from Flathub. The app joins the catalog (required) in the catalog's tenant; a required entry waits for four eyes approval (202).",
         "responses": {
           "201": {
             "description": "Created",
@@ -7202,11 +7236,27 @@
             }
           },
           "202": {
-            "description": "Four eyes: waits for another administrator",
+            "description": "Four eyes: the app is created, its catalog entry waits for another administrator (catalog.assign). Until then the app is in no catalog; do not add it again.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Slug of the new app."
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ]
                 }
               }
             }
@@ -7231,6 +7281,12 @@
           },
           "503": {
             "$ref": "#/components/responses/Problem"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
           }
         },
         "requestBody": {
@@ -7250,13 +7306,86 @@
                       "request",
                       "required"
                     ]
+                  },
+                  "catalog": {
+                    "type": "integer"
                   }
                 },
                 "required": [
-                  "id"
+                  "id",
+                  "catalog"
                 ]
               }
             }
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/software/refresh": {
+      "post": {
+        "operationId": "softwareRefresh",
+        "summary": "Refresh metadata and icons from Flathub",
+        "description": "Fetches summary, category and icon of every catalog app with a Flatpak on Flathub again, and Flathub's data of the open requests for Flatpaks outside the catalog. A field changes only while it is empty or still the value last fetched: texts and icons an admin changed stay, the name is never changed. Flathub errors are counted, not fatal. One refresh at a time (409). Audited as catalog.refresh.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "checked": {
+                      "type": "integer",
+                      "description": "Catalog apps with a Flatpak on Flathub."
+                    },
+                    "updated": {
+                      "type": "integer",
+                      "description": "Of them changed."
+                    },
+                    "failed": {
+                      "type": "integer",
+                      "description": "Flathub did not answer or does not know the app."
+                    },
+                    "requests": {
+                      "type": "integer",
+                      "description": "Flatpaks of open requests looked up again."
+                    }
+                  },
+                  "required": [
+                    "checked",
+                    "updated",
+                    "failed",
+                    "requests"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
           }
         },
         "tags": [
@@ -7329,7 +7458,7 @@
       "post": {
         "operationId": "appRequestDecide",
         "summary": "Decide an app request",
-        "description": "approve, approve-all (an app from outside the catalog becomes available for everyone) or deny. An optional body {\"install\": true} on approve and approve-all has the agent install the app at once; without it the user may install it. The device learns the decision within its next poll (about ten seconds while a request is open).",
+        "description": "approve, approve-all or deny a request of a device of the caller's tenant (404 otherwise). approve-all needs {\"catalog\": id} and sets the app's entry there to available. A Flatpak outside the catalog needs a catalog too: the app is created in the catalog's tenant and joins it, on request (approve) or available (approve-all). {\"install\": true} has the agent install the app at once. A catalog change that needs four eyes answers 202 and leaves the request pending.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7355,6 +7484,43 @@
           },
           "503": {
             "$ref": "#/components/responses/Problem"
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "202": {
+            "description": "Four eyes: waits for another administrator (catalog.assign)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "integer",
+                      "description": "The request, still pending."
+                    },
+                    "approval": {
+                      "type": "integer",
+                      "description": "ID of the approval request (catalog.assign)."
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "approval",
+                    "status"
+                  ]
+                }
+              }
+            }
           }
         },
         "parameters": [
@@ -7403,6 +7569,10 @@
                   "install": {
                     "type": "boolean",
                     "description": "Approve and install on the requesting device."
+                  },
+                  "catalog": {
+                    "type": "integer",
+                    "description": "Catalog the app joins; one the caller may edit that reaches the device."
                   }
                 }
               }
@@ -7411,7 +7581,454 @@
         }
       }
     },
-    "/api/v1/software/remotes": {
+"/api/v1/software/catalogs": {
+      "get": {
+        "operationId": "listCatalogs",
+        "summary": "Software catalogs",
+        "description": "The caller's tenant's catalogs and the shared ones of tenant 1 (targets redacted for other tenants).",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/Catalog"
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      },
+      "post": {
+        "operationId": "createCatalog",
+        "summary": "Create a software catalog",
+        "description": "Adding a required entry or an app with a vendor repository waits for four eyes approval (202).",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            }
+          },
+          "202": {
+            "description": "Four eyes: waits for another administrator (catalog.assign)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "approval": {
+                      "type": "integer",
+                      "description": "ID of the approval request (catalog.assign)."
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "approval",
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/software/catalogs/{id}": {
+      "get": {
+        "operationId": "getCatalog",
+        "summary": "Software catalog",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "ID"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The catalog's version (updated_at in Unix microseconds, quoted). Send it as If-Match with a PUT or DELETE."
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "updateCatalog",
+        "summary": "Change a software catalog",
+        "description": "Raising an entry to required, adding an app with a vendor repository, or changing the targets of a catalog holding either waits for four eyes approval (202). Tenant accounts cannot change tenant 1 catalogs (403).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "ID"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ETag of the version the change is based on (GET). Another version answers 412 (problem detail \"catalog changed, reload\"). Without it the change applies to the current version."
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CatalogInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Catalog"
+                }
+              }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The saved version, for the next If-Match."
+              }
+            }
+          },
+          "202": {
+            "description": "Four eyes: waits for another administrator (catalog.assign)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "approval": {
+                      "type": "integer",
+                      "description": "ID of the approval request (catalog.assign)."
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "approval",
+                    "status"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "deleteCatalog",
+        "summary": "Delete a software catalog",
+        "description": "Installed apps stay. No four eyes.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            },
+            "description": "ID"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ETag of the version the change is based on (GET). Another version answers 412 (problem detail \"catalog changed, reload\"). Without it the change applies to the current version."
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "412": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/software/groups": {
+      "get": {
+        "operationId": "listCatalogGroups",
+        "summary": "Directory groups for catalog targets",
+        "description": "Every group for global accounts; for a tenant account the groups with an active member bound to a device user of its tenant.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "integer"
+                          },
+                          "name": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+        "/api/v1/software/remotes": {
       "get": {
         "operationId": "softwareRemotes",
         "summary": "Flatpak remotes",
@@ -17204,6 +17821,47 @@
                     "install_error": {
                       "type": "string",
                       "description": "Why the install failed (install_failed)."
+                    },
+                    "flatpak": {
+                      "type": "string"
+                    },
+                    "remote": {
+                      "type": "string"
+                    },
+                    "meta_state": {
+                      "type": "string",
+                      "enum": [
+                        "",
+                        "found",
+                        "not_found",
+                        "error",
+                        "unchecked"
+                      ],
+                      "description": "Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes."
+                    },
+                    "meta_name": {
+                      "type": "string",
+                      "description": "Name on Flathub (found). The name the device sent is untrusted."
+                    },
+                    "meta_summary": {
+                      "type": "string",
+                      "description": "Summary on Flathub (found)."
+                    },
+                    "meta_developer": {
+                      "type": "string",
+                      "description": "Developer on Flathub (found)."
+                    },
+                    "meta_icon": {
+                      "type": "boolean",
+                      "description": "Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session)."
+                    },
+                    "reaching_catalogs": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "description": "Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests."
                     }
                   },
                   "required": [
@@ -17218,7 +17876,14 @@
                     "created_at",
                     "install",
                     "install_state",
-                    "install_error"
+                    "install_error",
+                    "flatpak",
+                    "remote",
+                    "meta_state",
+                    "meta_name",
+                    "meta_summary",
+                    "meta_developer",
+                    "meta_icon"
                   ]
                 }
               },
@@ -17348,13 +18013,89 @@
                 "description": "SHA-256 of the TPM endorsement key's public area, when bound"
               },
               "tunnel": {
-                "type": ["object", "null"],
+                "type": [
+                  "object",
+                  "null"
+                ],
                 "description": "The device's live WireGuard tunnel to the hub, null without one. last_handshake comes from the hub interface and is null when the hub is off or the interface cannot be read.",
                 "properties": {
-                  "address": { "type": "string", "description": "Tunnel address of the device, e.g. 10.88.0.5." },
-                  "last_handshake": { "type": ["string", "null"], "format": "date-time" }
+                  "address": {
+                    "type": "string",
+                    "description": "Tunnel address of the device, e.g. 10.88.0.5."
+                  },
+                  "last_handshake": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "format": "date-time"
+                  }
                 },
-                "required": ["address", "last_handshake"]
+                "required": [
+                  "address",
+                  "last_handshake"
+                ]
+              },
+              "catalog_via": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "description": "App ID to the catalog of its winning entry (device level)."
+              },
+              "catalog_users": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "username": {
+                      "type": "string"
+                    },
+                    "apps": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "id": {
+                            "type": "string"
+                          },
+                          "name": {
+                            "type": "string"
+                          },
+                          "mode": {
+                            "type": "string"
+                          },
+                          "catalog": {
+                            "type": "string"
+                          },
+                          "installed": {
+                            "type": "boolean"
+                          },
+                          "error": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "id",
+                          "name",
+                          "mode",
+                          "catalog",
+                          "installed",
+                          "error"
+                        ]
+                      }
+                    }
+                  },
+                  "required": [
+                    "username",
+                    "apps"
+                  ]
+                },
+                "description": "Per user catalog sections (flatpak --user)."
+              },
+              "catalog_users_unsupported": {
+                "type": "boolean",
+                "description": "User sections exist, but the agent is older than 0.46.0 and does not get them."
               }
             },
             "required": [
@@ -17400,7 +18141,10 @@
               "diagnostics",
               "tpm_bound",
               "tpm_ek_sha256",
-              "tunnel"
+              "tunnel",
+              "catalog_via",
+              "catalog_users",
+              "catalog_users_unsupported"
             ]
           }
         ]
@@ -17498,6 +18242,14 @@
               "pilot_of": {
                 "type": "integer",
                 "description": "this blueprint is the pilot copy of that one"
+              },
+              "tenant_id": {
+                "type": "integer",
+                "description": "Tenant of the blueprint (1 is the default tenant)"
+              },
+              "shared": {
+                "type": "boolean",
+                "description": "A default tenant blueprint every tenant may use"
               }
             },
             "required": [
@@ -17846,7 +18598,152 @@
           "kind"
         ]
       },
-      "CatalogApp": {
+"CatalogTargets": {
+        "type": "object",
+        "description": "Who gets the catalog. A tenant account sees the targets of another tenant's shared catalog as {\"redacted\": true} only.",
+        "properties": {
+          "all_devices": {
+            "type": "boolean"
+          },
+          "devices": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "blueprints": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            },
+            "description": "Directory group IDs (GET /api/v1/software/groups)."
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Lower case emails of device user entries."
+          },
+          "redacted": {
+            "type": "boolean",
+            "description": "Response only."
+          }
+        }
+      },
+      "CatalogEntry": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string",
+            "description": "Response only."
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "available",
+              "request",
+              "required"
+            ]
+          }
+        },
+        "required": [
+          "app",
+          "mode"
+        ]
+      },
+      "Catalog": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "tenant_id": {
+            "type": "integer"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntry"
+            }
+          },
+          "targets": {
+            "$ref": "#/components/schemas/CatalogTargets"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "id",
+          "tenant_id",
+          "name",
+          "description",
+          "shared",
+          "entries",
+          "targets",
+          "updated_at"
+        ]
+      },
+      "CatalogInput": {
+        "type": "object",
+        "properties": {
+          "tenant_id": {
+            "type": "integer",
+            "description": "On create, global accounts only. Must equal the stored one on update."
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Tenant 1 catalogs, global accounts only. Shared catalogs allow all_devices, shared blueprints and tags only."
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CatalogEntry"
+            }
+          },
+          "targets": {
+            "$ref": "#/components/schemas/CatalogTargets"
+          }
+        },
+        "required": [
+          "name",
+          "entries",
+          "targets"
+        ]
+      },
+            "CatalogApp": {
         "type": "object",
         "properties": {
           "id": {
@@ -17860,14 +18757,6 @@
           },
           "category": {
             "type": "string"
-          },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "available",
-              "request",
-              "required"
-            ]
           },
           "sources": {
             "type": "array",
@@ -17887,12 +18776,6 @@
           "enabled": {
             "type": "boolean"
           },
-          "scope": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            }
-          },
           "has_icon": {
             "type": "boolean"
           },
@@ -17902,18 +18785,54 @@
           },
           "installs": {
             "type": "integer"
+          },
+          "tenant_id": {
+            "type": "integer"
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Tenant 1 app usable by every tenant."
+          },
+          "catalogs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "integer"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "mode": {
+                  "type": "string",
+                  "enum": [
+                    "available",
+                    "request",
+                    "required"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "name",
+                "mode"
+              ]
+            },
+            "description": "Catalogs visible to the caller that hold the app, with the entry's mode."
           }
         },
         "required": [
           "id",
           "name",
-          "mode",
           "sources",
           "enabled",
-          "scope",
           "has_icon",
           "updated_at",
-          "installs"
+          "installs",
+          "tenant_id",
+          "shared",
+          "catalogs"
         ]
       },
       "CatalogAppInput": {
@@ -17931,14 +18850,6 @@
           "category": {
             "type": "string"
           },
-          "mode": {
-            "type": "string",
-            "enum": [
-              "available",
-              "request",
-              "required"
-            ]
-          },
           "sources": {
             "type": "array",
             "items": {
@@ -17954,12 +18865,6 @@
           "enabled": {
             "type": "boolean"
           },
-          "scope": {
-            "type": "array",
-            "items": {
-              "type": "integer"
-            }
-          },
           "icon": {
             "type": "string",
             "contentEncoding": "base64",
@@ -17967,15 +18872,23 @@
           },
           "remove_icon": {
             "type": "boolean"
+          },
+          "tenant_id": {
+            "type": "integer",
+            "description": "On create, global accounts only; default the caller's tenant or tenant 1. Cannot change."
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "Tenant 1 apps, global accounts only."
           }
         },
         "required": [
           "name",
-          "mode",
           "sources"
-        ]
+        ],
+        "description": "Mode and scope moved to catalogs: a body with mode or a non empty scope is refused (400)."
       },
-      "Catalog": {
+      "CatalogAppList": {
         "type": "object",
         "properties": {
           "items": {
@@ -18122,6 +19035,60 @@
           "install_error": {
             "type": "string",
             "description": "Why the install failed (install_failed)."
+          },
+          "meta_state": {
+            "type": "string",
+            "enum": [
+              "",
+              "found",
+              "not_found",
+              "error",
+              "unchecked"
+            ],
+            "description": "Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes."
+          },
+          "meta_name": {
+            "type": "string",
+            "description": "Name on Flathub (found). The name the device sent is untrusted."
+          },
+          "meta_summary": {
+            "type": "string",
+            "description": "Summary on Flathub (found)."
+          },
+          "meta_developer": {
+            "type": "string",
+            "description": "Developer on Flathub (found)."
+          },
+          "meta_icon": {
+            "type": "boolean",
+            "description": "Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session)."
+          },
+          "catalog_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "description": "Catalog that made the app requestable, or the one it was approved into."
+          },
+          "catalog": {
+            "type": "string"
+          },
+          "per_user": {
+            "type": "boolean",
+            "description": "Pending request of an app that reaches only the requesting user."
+          },
+          "tenant_id": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Tenant of the requesting device: a decision may use only its catalogs and shared ones of the default tenant."
+          },
+          "reaching_catalogs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests."
           }
         },
         "required": [
@@ -18138,7 +19105,17 @@
           "remote",
           "install",
           "install_state",
-          "install_error"
+          "install_error",
+          "meta_state",
+          "meta_name",
+          "meta_summary",
+          "meta_developer",
+          "meta_icon",
+          "catalog_id",
+          "catalog",
+          "per_user",
+          "tenant_id",
+          "reaching_catalogs"
         ]
       },
       "Remote": {

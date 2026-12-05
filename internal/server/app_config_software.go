@@ -1,8 +1,11 @@
 package server
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -12,21 +15,24 @@ import (
 )
 
 // API of the software catalog and the package repository for the console
-// app (/app/config?tab=software, ?tab=packages). Every change runs through
-// the functions of the classic pages (software.go, packages.go) with their
-// role, four eyes and audit rules. The catalog serves every tenant and is
-// managed globally, like its console pages; packages belong to a tenant.
+// app (/app/config?tab=software, ?tab=packages). Apps, catalogs and
+// requests belong to tenants (catalogAPI, catalogs.go); remotes, settings,
+// the import of fleet Flatpaks and the Flathub refresh serve the whole
+// installation and are managed globally (softwareAPI); packages belong to
+// a tenant.
 
 func (s *Server) appConfigSoftwareRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/software/catalog", s.need("audit", s.softwareAPI(s.apiCatalog)))
-	m.HandleFunc("POST /api/v1/software/apps", s.need("admin", s.softwareAPI(s.apiCatalogAppSave)))
-	m.HandleFunc("PUT /api/v1/software/apps/{id}", s.need("admin", s.softwareAPI(s.apiCatalogAppSave)))
-	m.HandleFunc("DELETE /api/v1/software/apps/{id}", s.need("admin", s.softwareAPI(s.apiCatalogAppDelete)))
+	s.appConfigCatalogRoutes(m)
+	m.HandleFunc("GET /api/v1/software/catalog", s.need("audit", s.catalogAPI(s.apiCatalog)))
+	m.HandleFunc("POST /api/v1/software/apps", s.need("admin", s.catalogAPI(s.apiCatalogAppSave)))
+	m.HandleFunc("PUT /api/v1/software/apps/{id}", s.need("admin", s.catalogAPI(s.apiCatalogAppSave)))
+	m.HandleFunc("DELETE /api/v1/software/apps/{id}", s.need("admin", s.catalogAPI(s.apiCatalogAppDelete)))
 	m.HandleFunc("POST /api/v1/software/import", s.need("admin", s.softwareAPI(s.apiCatalogImport)))
-	m.HandleFunc("GET /api/v1/software/flathub/search", s.need("audit", s.softwareAPI(func(w http.ResponseWriter, r *http.Request, _ apiCaller) { s.flathubSearchJSON(w, r) })))
-	m.HandleFunc("POST /api/v1/software/flathub", s.need("admin", s.softwareAPI(s.apiFlathubAdd)))
-	m.HandleFunc("GET /api/v1/software/requests", s.need("audit", s.softwareAPI(s.apiAppRequests)))
-	m.HandleFunc("POST /api/v1/software/requests/{id}/{op}", s.need("admin", s.softwareAPI(s.apiAppRequestDecide)))
+	m.HandleFunc("POST /api/v1/software/refresh", s.need("admin", s.softwareAPI(s.apiCatalogRefresh)))
+	m.HandleFunc("GET /api/v1/software/flathub/search", s.need("audit", s.catalogAPI(func(w http.ResponseWriter, r *http.Request, c apiCaller) { s.flathubSearchJSON(w, r, c.sess().Tenant) })))
+	m.HandleFunc("POST /api/v1/software/flathub", s.need("admin", s.catalogAPI(s.apiFlathubAdd)))
+	m.HandleFunc("GET /api/v1/software/requests", s.need("audit", s.catalogAPI(s.apiAppRequests)))
+	m.HandleFunc("POST /api/v1/software/requests/{id}/{op}", s.need("admin", s.catalogAPI(s.apiAppRequestDecide)))
 	m.HandleFunc("GET /api/v1/software/remotes", s.need("audit", s.softwareAPI(s.apiRemotes)))
 	m.HandleFunc("PUT /api/v1/software/remotes/{name}", s.need("admin", s.softwareAPI(s.apiRemoteSave)))
 	m.HandleFunc("POST /api/v1/software/remotes/{name}/{op}", s.need("admin", s.softwareAPI(s.apiRemoteOp)))
@@ -89,13 +95,23 @@ func (s *Server) apiBodyLimit(w http.ResponseWriter, r *http.Request) int64 {
 
 // ---- catalog ----
 
+// apiCatalogRef is a catalog holding an app, with the entry's mode.
+type apiCatalogRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Mode string `json:"mode"`
+}
+
 type apiCatalogApp struct {
 	api.CatalogApp
-	Enabled  bool      `json:"enabled"`
-	Scope    []int64   `json:"scope"`
-	HasIcon  bool      `json:"has_icon"`
-	Updated  time.Time `json:"updated_at"`
-	Installs int       `json:"installs"`
+	Mode     string          `json:"-"` // per catalog entry: Catalogs
+	Enabled  bool            `json:"enabled"`
+	Tenant   int64           `json:"tenant_id"`
+	Shared   bool            `json:"shared"`
+	Catalogs []apiCatalogRef `json:"catalogs"`
+	HasIcon  bool            `json:"has_icon"`
+	Updated  time.Time       `json:"updated_at"`
+	Installs int             `json:"installs"`
 }
 
 type apiFleetFlatpak struct {
@@ -106,15 +122,36 @@ type apiFleetFlatpak struct {
 }
 
 func (s *Server) apiCatalog(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	ctx := r.Context()
-	apps, err := s.catalogApps(ctx, s.db, "")
+	ctx, sess := r.Context(), c.sess()
+	acond, aargs := appVisibleCond(sess, 0)
+	apps, err := s.catalogApps(ctx, s.db, `a WHERE `+acond, aargs...)
 	if err != nil {
 		s.apiFail(w, err)
 		return
 	}
+	refs := map[string][]apiCatalogRef{}
+	ccond, cargs := sharedCond(sess, "c", 0)
+	rows, err := s.db.Query(ctx, `SELECT e.app, c.id, c.name, e.mode FROM catalog_entries e JOIN catalogs c ON c.id = e.catalog_id
+		WHERE `+ccond+` ORDER BY lower(c.name), c.id`, cargs...)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	for rows.Next() {
+		var app string
+		var ref apiCatalogRef
+		if err := rows.Scan(&app, &ref.ID, &ref.Name, &ref.Mode); err != nil {
+			rows.Close()
+			s.apiFail(w, err)
+			return
+		}
+		refs[app] = append(refs[app], ref)
+	}
+	rows.Close()
 	counts := map[string]int{}
-	rows, err := s.db.Query(ctx, `SELECT a->>'id', count(*)::int FROM devices d, jsonb_array_elements(coalesce(d.inventory->'apps', '[]'::jsonb)) a
-		WHERE NOT d.retired AND (a->>'installed')::boolean GROUP BY 1`)
+	dcond, dargs := tenantCond(sess, "d.tenant_id", 0)
+	rows, err = s.db.Query(ctx, `SELECT a->>'id', count(*)::int FROM devices d, jsonb_array_elements(coalesce(d.inventory->'apps', '[]'::jsonb)) a
+		WHERE NOT d.retired AND (a->>'installed')::boolean AND `+dcond+` GROUP BY 1`, dargs...)
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -136,19 +173,22 @@ func (s *Server) apiCatalog(w http.ResponseWriter, r *http.Request, c apiCaller)
 		if a.Sources == nil {
 			a.Sources = []api.AppSource{}
 		}
-		out = append(out, apiCatalogApp{a.CatalogApp, a.Enabled, nonNilIDs(a.Scope), a.HasIcon, a.Updated, counts[a.ID]})
-	}
-	fleet, err := s.fleetFlatpaks(ctx)
-	if err != nil {
-		s.apiFail(w, err)
-		return
+		out = append(out, apiCatalogApp{CatalogApp: a.CatalogApp, Enabled: a.Enabled, Tenant: a.Tenant, Shared: a.Shared,
+			Catalogs: nonNilSlice(refs[a.ID]), HasIcon: a.HasIcon, Updated: a.Updated, Installs: counts[a.ID]})
 	}
 	found := []apiFleetFlatpak{}
-	for _, f := range fleet {
-		found = append(found, apiFleetFlatpak(f))
+	if !sess.TenantOnly() { // fleet wide: the import is global
+		fleet, err := s.fleetFlatpaks(ctx)
+		if err != nil {
+			s.apiFail(w, err)
+			return
+		}
+		for _, f := range fleet {
+			found = append(found, apiFleetFlatpak(f))
+		}
 	}
 	var pending int
-	_ = s.db.QueryRow(ctx, `SELECT count(*) FROM catalog_requests WHERE status='pending'`).Scan(&pending)
+	_ = s.db.QueryRow(ctx, `SELECT count(*) FROM catalog_requests q JOIN devices d ON d.id = q.device_id WHERE q.status='pending' AND `+dcond, dargs...).Scan(&pending)
 	writeJSON(w, map[string]any{"items": out, "fleet": found, "pending_requests": pending})
 }
 
@@ -159,7 +199,8 @@ func nonNilIDs(v []int64) []int64 {
 	return v
 }
 
-// apiCatalogAppInput is a catalog app as the console form edits it.
+// apiCatalogAppInput is a catalog app as the console form edits it. Mode
+// and scope moved to catalog entries; a body still sending them is refused.
 type apiCatalogAppInput struct {
 	ID         string          `json:"id"`
 	Name       string          `json:"name"`
@@ -170,6 +211,8 @@ type apiCatalogAppInput struct {
 	Detect     []string        `json:"detect"`
 	Enabled    bool            `json:"enabled"`
 	Scope      []int64         `json:"scope"`
+	Tenant     int64           `json:"tenant_id"`      // on create, global sessions; else the session's
+	Shared     bool            `json:"shared"`         // tenant 1 apps, global sessions
 	Icon       []byte          `json:"icon,omitempty"` // PNG, base64
 	RemoveIcon bool            `json:"remove_icon"`
 }
@@ -177,6 +220,10 @@ type apiCatalogAppInput struct {
 func (s *Server) apiCatalogAppSave(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	var in apiCatalogAppInput
 	if !decodeJSON(w, r, &in) {
+		return
+	}
+	if in.Mode != "" || len(in.Scope) > 0 {
+		problem(w, http.StatusBadRequest, "mode and scope moved to catalogs")
 		return
 	}
 	isNew := r.Method == http.MethodPost
@@ -194,7 +241,7 @@ func (s *Server) apiCatalogAppSave(w http.ResponseWriter, r *http.Request, c api
 		}
 	}
 	app := catalogRow{CatalogApp: api.CatalogApp{ID: strings.TrimSpace(in.ID), Name: strings.TrimSpace(in.Name), Summary: strings.TrimSpace(in.Summary),
-		Category: strings.TrimSpace(in.Category), Mode: in.Mode, Sources: in.Sources, Detect: in.Detect}, Enabled: in.Enabled, Scope: in.Scope}
+		Category: strings.TrimSpace(in.Category), Sources: in.Sources, Detect: in.Detect}, Enabled: in.Enabled, Tenant: in.Tenant, Shared: in.Shared}
 	for i, src := range app.Sources { // as the console form: a vendor key ends with a newline
 		for j, rp := range src.Repos {
 			if k := strings.TrimSpace(rp.Key); k != "" {
@@ -218,7 +265,7 @@ func (s *Server) apiCatalogAppSave(w http.ResponseWriter, r *http.Request, c api
 }
 
 func (s *Server) apiCatalogAppDelete(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	if err := s.deleteCatalogApp(r.Context(), c.actor(), r.PathValue("id")); err != nil {
+	if err := s.deleteCatalogApp(r.Context(), c.sess(), r.PathValue("id")); err != nil {
 		s.apiFail(w, err)
 		return
 	}
@@ -228,11 +275,12 @@ func (s *Server) apiCatalogAppDelete(w http.ResponseWriter, r *http.Request, c a
 func (s *Server) apiCatalogImport(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	var in struct {
 		Flatpaks []string `json:"flatpaks"`
+		Catalog  int64    `json:"catalog"` // default: Standard
 	}
 	if !decodeJSON(w, r, &in) {
 		return
 	}
-	added, err := s.importFleetFlatpaks(r.Context(), c.actor(), in.Flatpaks)
+	added, err := s.importFleetFlatpaks(r.Context(), c.sess(), in.Flatpaks, in.Catalog)
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -240,10 +288,22 @@ func (s *Server) apiCatalogImport(w http.ResponseWriter, r *http.Request, c apiC
 	writeJSON(w, map[string]any{"added": nonNil(added)})
 }
 
+// apiCatalogRefresh fetches the Flathub metadata of the catalog and the
+// open requests again (refreshCatalogMeta).
+func (s *Server) apiCatalogRefresh(w http.ResponseWriter, r *http.Request, c apiCaller) {
+	res, err := s.refreshCatalogMeta(r.Context(), c.actor())
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	writeJSON(w, res)
+}
+
 func (s *Server) apiFlathubAdd(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	var in struct {
-		ID   string `json:"id"`
-		Mode string `json:"mode"`
+		ID      string `json:"id"`
+		Mode    string `json:"mode"`
+		Catalog int64  `json:"catalog"`
 	}
 	if !decodeJSON(w, r, &in) {
 		return
@@ -253,7 +313,7 @@ func (s *Server) apiFlathubAdd(w http.ResponseWriter, r *http.Request, c apiCall
 		s.apiFail(w, invalid("id", errors.New("not a Flatpak application ID")))
 		return
 	}
-	slug, pending, err := s.addFlathubApp(r.Context(), c.sess(), in.ID, in.Mode)
+	slug, pending, err := s.addFlathubApp(r.Context(), c.sess(), in.ID, in.Mode, in.Catalog)
 	switch {
 	case errors.Is(err, errAppExists):
 		problem(w, http.StatusConflict, "The catalog has this app already.")
@@ -285,13 +345,37 @@ type apiAppRequest struct {
 	Install   bool       `json:"install"`       // approved with install by the agent
 	State     string     `json:"install_state"` // installed | install_failed, or empty
 	Error     string     `json:"install_error"`
+	CatalogID *int64     `json:"catalog_id"` // the catalog that made the app requestable, or the one it was approved into
+	Catalog   string     `json:"catalog"`
+	apiRequestMeta
+	PerUser  bool  `json:"per_user"`  // the app reaches only the requesting user, not the device
+	TenantID int64 `json:"tenant_id"` // the device's: which catalogs a decision may use
+	// pending requests: catalogs the session may edit that reach the device
+	// or the requesting user, the ones a decision may use (requestReach)
+	ReachingCatalogs []int64 `json:"reaching_catalogs"`
 }
 
+// apiRequestMeta is what Flathub says about a requested Flatpak
+// (lookupRequestMeta); the icon is at /devices/{device}/requests/{id}/icon.
+type apiRequestMeta struct {
+	MetaState     string `json:"meta_state"` // "" pending, found, not_found, error, unchecked (other remote)
+	MetaName      string `json:"meta_name"`
+	MetaSummary   string `json:"meta_summary"`
+	MetaDeveloper string `json:"meta_developer"`
+	MetaIcon      bool   `json:"meta_icon"`
+}
+
+// requestMetaCols are the columns of apiRequestMeta.
+const requestMetaCols = `q.meta_state, q.meta_name, q.meta_summary, q.meta_developer, q.meta_icon IS NOT NULL`
+
 func (s *Server) apiAppRequests(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	rows, err := s.db.Query(r.Context(), `SELECT q.id, q.device_id, d.hostname, coalesce(q.app, ''), coalesce(a.name, q.app_name), q.username, q.note, q.status,
-		q.decided_by, q.created_at, q.decided_at, q.flatpak, q.remote, q.install AND q.status='approved', q.install_state, q.install_error
-		FROM catalog_requests q JOIN devices d ON d.id=q.device_id LEFT JOIN catalog_apps a ON a.slug=q.app
-		ORDER BY (q.status='pending') DESC, q.created_at DESC LIMIT 300`)
+	ctx := r.Context()
+	cond, args := tenantCond(c.sess(), "d.tenant_id", 0)
+	rows, err := s.db.Query(ctx, `SELECT q.id, q.device_id, d.hostname, coalesce(q.app, ''), coalesce(a.name, q.app_name), q.username, q.note, q.status,
+		q.decided_by, q.created_at, q.decided_at, q.flatpak, q.remote, q.install AND q.status='approved', q.install_state, q.install_error,
+		q.catalog_id, coalesce(k.name, ''), `+requestMetaCols+`, false, d.tenant_id, '{}'::bigint[]
+		FROM catalog_requests q JOIN devices d ON d.id=q.device_id LEFT JOIN catalog_apps a ON a.slug=q.app LEFT JOIN catalogs k ON k.id=q.catalog_id
+		WHERE `+cond+` ORDER BY (q.status='pending') DESC, q.created_at DESC LIMIT 300`, args...)
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -301,10 +385,193 @@ func (s *Server) apiAppRequests(w http.ResponseWriter, r *http.Request, c apiCal
 		s.apiFail(w, err)
 		return
 	}
-	if list == nil {
-		list = []apiAppRequest{}
+	var qs []reachQuery
+	var at []int
+	for i, q := range list {
+		list[i].ReachingCatalogs = []int64{}
+		if q.Status == "pending" {
+			qs, at = append(qs, reachQuery{Device: q.DeviceID, User: q.User, App: q.App}), append(at, i)
+			if q.Flatpak != "" {
+				qs[len(qs)-1].App = "" // not in a catalog yet: nothing to be per user
+			}
+		}
 	}
-	writeJSON(w, listPage{Items: list})
+	reach, err := s.requestReach(ctx, c.sess(), qs)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	for j, i := range at {
+		list[i].PerUser, list[i].ReachingCatalogs = reach[j].PerUser, reach[j].Catalogs
+	}
+	writeJSON(w, listPage{Items: nonNilSlice(list)})
+}
+
+// reachQuery is a pending request to decide: its device, the requesting
+// local user and the catalog app ("" for a Flatpak outside the catalog).
+type reachQuery struct{ Device, User, App string }
+
+// reachAnswer: whether the app reaches only the requesting user (a user
+// section, as resolveCatalogs finds it) and the catalogs sess may edit
+// that reach the device or the user (reachingCatalogs).
+type reachAnswer struct {
+	PerUser  bool
+	Catalogs []int64
+}
+
+// reachDevice is where a device stands for catalog targets.
+type reachDevice struct {
+	id     string
+	tenant int64
+	tags   []string
+	chain  []int64            // blueprint chain with the originals of pilot copies
+	emails map[string]string  // local username -> lower email, active users only
+	groups map[string][]int64 // lower email -> directory groups of the bound person
+}
+
+func (d *reachDevice) userMatch(c catalogRule, user string) bool {
+	e, ok := d.emails[user]
+	return ok && (slices.Contains(c.Users, e) || slices.ContainsFunc(c.Groups, func(g int64) bool { return slices.Contains(d.groups[e], g) }))
+}
+
+// reaching lists the IDs of cats that reach the device or its user.
+func (d *reachDevice) reaching(cats []catalogRule, user string) []int64 {
+	out := []int64{}
+	for _, c := range cats {
+		if c.deviceMatch(d.id, d.tags, d.chain) || user != "" && d.userMatch(c, user) {
+			out = append(out, c.ID)
+		}
+	}
+	return out
+}
+
+// requestReach answers qs: the reaching catalogs as decideCatalog checks
+// them (reachingCatalogs) and per_user, from one device load per device
+// and the catalog rules read once per tenant, instead of a full catalog
+// resolution per request.
+// ponytail: still a few queries per device with pending requests (chain,
+// pilots, users, groups); batch them or cache chains per blueprint if
+// lists get big.
+func (s *Server) requestReach(ctx context.Context, sess session, qs []reachQuery) ([]reachAnswer, error) {
+	out := make([]reachAnswer, len(qs))
+	if len(qs) == 0 {
+		return out, nil
+	}
+	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rules := map[int64][]catalogRule{} // device tenant -> eligibleCatalogs
+		edit := map[int64][]catalogRule{}  // device tenant -> editableCatalogs
+		devs := map[string]*reachDevice{}
+		for i, q := range qs {
+			out[i].Catalogs = []int64{}
+			d, ok := devs[q.Device]
+			if !ok {
+				var err error
+				if d, err = loadReachDevice(ctx, tx, q.Device); errors.Is(err, pgx.ErrNoRows) {
+					d = nil // gone meanwhile
+				} else if err != nil {
+					return err
+				}
+				devs[q.Device] = d
+			}
+			if d == nil {
+				continue
+			}
+			cats, ok := edit[d.tenant]
+			if !ok {
+				var err error
+				if cats, err = editableCatalogs(ctx, tx, sess, d.tenant); err != nil {
+					return err
+				}
+				edit[d.tenant] = cats
+			}
+			out[i].Catalogs = d.reaching(cats, q.User)
+			if q.App == "" || q.User == "" {
+				continue
+			}
+			rs, ok := rules[d.tenant]
+			if !ok {
+				var err error
+				if rs, err = eligibleCatalogs(ctx, tx, d.tenant, ""); err != nil {
+					return err
+				}
+				rules[d.tenant] = rs
+			}
+			// as resolveCatalogs: a user section holds an app stronger
+			// there than on the device
+			dev, usr := 0, 0
+			for _, r := range rs {
+				devMatch := r.deviceMatch(d.id, d.tags, d.chain)
+				if !devMatch && !d.userMatch(r, q.User) {
+					continue
+				}
+				for j, app := range r.Apps {
+					if app != q.App {
+						continue
+					}
+					if rank := modeRank[r.Entries[j].Mode]; devMatch {
+						dev = max(dev, rank)
+					} else {
+						usr = max(usr, rank)
+					}
+				}
+			}
+			out[i].PerUser = usr > dev
+		}
+		return nil
+	})
+	return out, err
+}
+
+// loadReachDevice reads tags, tenant, blueprint chain and active users of
+// a device the way resolveCatalogs does.
+func loadReachDevice(ctx context.Context, tx pgx.Tx, id string) (*reachDevice, error) {
+	d := &reachDevice{id: id, emails: map[string]string{}, groups: map[string][]int64{}}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT tenant_id, tags, coalesce(users, '[]') FROM devices WHERE id=$1`, id).Scan(&d.tenant, &d.tags, &raw); err != nil {
+		return nil, err
+	}
+	chain, err := deviceChain(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if d.chain, err = chainIDs(ctx, tx, chain); err != nil {
+		return nil, err
+	}
+	var users []api.User
+	if err := json.Unmarshal(raw, &users); err != nil {
+		return nil, err
+	}
+	if users, err = activeUsers(ctx, tx, id, users); err != nil {
+		return nil, err
+	}
+	var emails []string
+	for _, u := range users {
+		if u.Username != "" {
+			e := api.LowerEmail(u.Email)
+			d.emails[u.Username], emails = e, append(emails, e)
+		}
+	}
+	if len(emails) == 0 {
+		return d, nil
+	}
+	// groups of the person an entry is bound to, never of whoever holds the
+	// address now (directory.go)
+	rows, err := tx.Query(ctx, `SELECT e, coalesce((SELECT array_agg(m.group_id) FROM dir_members m
+			WHERE m.user_id = CASE WHEN dir_identity_active(d.users_bind->>e) THEN split_part(d.users_bind->>e, ':', 1)::bigint END), '{}')
+		FROM unnest($2::text[]) e JOIN devices d ON d.id=$1`, id, emails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e string
+		var g []int64
+		if err := rows.Scan(&e, &g); err != nil {
+			return nil, err
+		}
+		d.groups[e] = g
+	}
+	return d, rows.Err()
 }
 
 func (s *Server) apiAppRequestDecide(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -313,21 +580,23 @@ func (s *Server) apiAppRequestDecide(w http.ResponseWriter, r *http.Request, c a
 		return
 	}
 	var in struct {
-		Install bool `json:"install"` // approve: the agent installs the app at once
+		Install bool  `json:"install"` // approve: the agent installs the app at once
+		Catalog int64 `json:"catalog"` // the catalog the app joins (approve-all, or a Flatpak outside the catalog)
 	}
 	if r.ContentLength != 0 && !decodeJSON(w, r, &in) {
 		return
 	}
-	err := s.decideAppRequest(r.Context(), c.actor(), id, r.PathValue("op"), in.Install)
-	if errors.Is(err, pgx.ErrNoRows) {
+	aid, err := s.decideAppRequest(r.Context(), c.sess(), id, r.PathValue("op"), in.Install, in.Catalog)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
 		problem(w, http.StatusNotFound, "no pending request with this ID")
-		return
-	}
-	if err != nil {
+	case err != nil:
 		s.apiFail(w, err)
-		return
+	case aid != 0:
+		writeJSONStatus(w, http.StatusAccepted, map[string]any{"id": id, "approval": aid, "status": "pending"})
+	default:
+		writeJSON(w, map[string]any{"id": id, "status": "decided"})
 	}
-	writeJSON(w, map[string]any{"id": id, "status": "decided"})
 }
 
 // ---- remotes and settings ----

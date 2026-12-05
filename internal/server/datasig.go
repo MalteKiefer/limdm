@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -53,9 +54,11 @@ func dataSigOK(msg []byte, sig string) bool {
 // restore from a backup, and at least one above the entry's last.
 const seqNow = `(extract(epoch from clock_timestamp()) * 1000000)::bigint`
 
-// signCatalogApp signs an app as it reads back from the database, inside
-// the transaction of the admin action that wrote it, with the next
-// sequence number (api.SignedSeq).
+// signCatalogApp signs the entries of an app as the app reads back from the
+// database, inside the transaction of the admin action that wrote it, with
+// the app's next sequence number (api.SignedSeq): each entry with its mode,
+// all with the same seq, so the entry that wins on a device can change
+// between catalogs without the seq going down.
 func (s *Server) signCatalogApp(ctx context.Context, tx pgx.Tx, slug string) error {
 	if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET seq=greatest(seq + 1, `+seqNow+`) WHERE slug=$1`, slug); err != nil {
 		return err
@@ -64,24 +67,166 @@ func (s *Server) signCatalogApp(ctx context.Context, tx pgx.Tx, slug string) err
 	if err != nil || len(apps) == 0 {
 		return err
 	}
-	_, err = tx.Exec(ctx, `UPDATE catalog_apps SET signature=$2 WHERE slug=$1`, slug, signData(api.CatalogAppSigned(apps[0].CatalogApp)))
-	return err
+	// the app on its own, the anchor while it has no entries (appIntact)
+	a := apps[0].CatalogApp
+	a.Mode = ""
+	if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET app_signature=$2 WHERE slug=$1`, slug, signData(api.CatalogAppSigned(a))); err != nil {
+		return err
+	}
+	entries, err := appEntries(ctx, tx, slug)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		a := apps[0].CatalogApp
+		a.Mode = e.mode
+		if _, err := tx.Exec(ctx, `UPDATE catalog_entries SET signature=$3 WHERE catalog_id=$1 AND app=$2`, e.catalog, slug, signData(api.CatalogAppSigned(a))); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SignCatalogApps signs apps and their entries as a save in the console
+// does (signCatalogApp), for the end to end seed (scripts/e2eseed), which
+// writes them into the test database.
+func (s *Server) SignCatalogApps(ctx context.Context, slugs ...string) error {
+	apps := map[string]bool{}
+	for _, a := range slugs {
+		apps[a] = true
+	}
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// a slug that is not in the database would sign nothing
+		for a := range apps {
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_apps WHERE slug=$1)`, a).Scan(&ok); err != nil {
+				return err
+			}
+			if !ok {
+				return fmt.Errorf("catalog app %q not found", a)
+			}
+		}
+		return s.signApps(ctx, tx, apps)
+	})
+}
+
+type appEntry struct {
+	catalog   int64
+	mode, sig string
+}
+
+func appEntries(ctx context.Context, q querier, slug string) ([]appEntry, error) {
+	rows, err := q.Query(ctx, `SELECT catalog_id, mode, signature FROM catalog_entries WHERE app=$1 ORDER BY catalog_id`, slug)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (appEntry, error) {
+		var e appEntry
+		return e, row.Scan(&e.catalog, &e.mode, &e.sig)
+	})
 }
 
 // errChangedOutside refuses a partial change of a row whose signature does
 // not verify: signing it would sign what someone wrote into the database.
 var errChangedOutside = &userError{http.StatusConflict, "this entry was changed outside the console; save it again in full"}
 
-// catalogAppIntact is checked before a change that keeps signed fields.
-func (s *Server) catalogAppIntact(ctx context.Context, tx pgx.Tx, slug string) error {
+// errAppChangedOutside is the first line of the 409 for an app whose
+// entries no longer verify; the second names the app and its catalogs.
+const errAppChangedOutside = "an app was changed outside the console; save the app again in full, then add it to these catalogs again. App and catalogs:"
+
+// brokenEntries finds the entries of an app that do not verify against
+// its stored row, with the app's name and the names of those catalogs of
+// tenant, the caller's (others only counted: the caller may not know
+// them; tenant 0 names all). An app without entries is broken when its
+// own signature does not verify: ids is then empty and bare is true.
+func (s *Server) brokenEntries(ctx context.Context, tx pgx.Tx, slug string, tenant int64) (name string, ids []int64, list string, bare bool, err error) {
 	apps, err := s.catalogApps(ctx, tx, `WHERE slug=$1`, slug)
-	if err != nil || len(apps) == 0 || dataSigOK(api.CatalogAppSigned(apps[0].CatalogApp), apps[0].Signature) {
-		return err
+	if err != nil || len(apps) == 0 {
+		return "", nil, "", false, err
 	}
-	return errChangedOutside
+	rows, err := tx.Query(ctx, `SELECT e.catalog_id, e.mode, e.signature, CASE WHEN $2 = 0 OR c.tenant_id = $2 THEN c.name END
+		FROM catalog_entries e JOIN catalogs c ON c.id = e.catalog_id WHERE e.app=$1 ORDER BY lower(c.name), c.id`, slug, tenant)
+	if err != nil {
+		return "", nil, "", false, err
+	}
+	defer rows.Close()
+	var names []string
+	others, seen := 0, 0
+	for rows.Next() {
+		seen++
+		var id int64
+		var mode, sig string
+		var name *string
+		if err := rows.Scan(&id, &mode, &sig, &name); err != nil {
+			return "", nil, "", false, err
+		}
+		a := apps[0].CatalogApp
+		a.Mode = mode
+		if dataSigOK(api.CatalogAppSigned(a), sig) {
+			continue
+		}
+		ids = append(ids, id)
+		if name != nil {
+			names = append(names, *name)
+		} else {
+			others++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", nil, "", false, err
+	}
+	list = strings.Join(names, ", ")
+	if others > 0 {
+		list = strings.TrimPrefix(fmt.Sprintf("%s (+%d)", list, others), " ")
+	}
+	if seen == 0 {
+		bare = !appSigOK(apps[0])
+	}
+	return apps[0].Name, ids, list, bare, nil
 }
 
-// catalogRemoteIntact is catalogAppIntact for a managed remote.
+// appSigOK checks an app's own signature (signCatalogApp), or for an app
+// no 0.46 server signed yet the one an older server wrote with its mode.
+func appSigOK(r catalogRow) bool {
+	a := r.CatalogApp
+	a.Mode = ""
+	if r.AppSig != "" || r.LegacySig == "" {
+		return dataSigOK(api.CatalogAppSigned(a), r.AppSig)
+	}
+	a.Mode = r.LegacyMode
+	return dataSigOK(api.CatalogAppSigned(a), r.LegacySig)
+}
+
+// appIntact is checked before a change that keeps an app's signed fields:
+// every entry of the app must verify, and an app without entries its own
+// signature. The 409 names the app and the catalogs of tenant (the
+// caller's) whose entries fail.
+func (s *Server) appIntact(ctx context.Context, tx pgx.Tx, slug string, tenant int64) error {
+	name, broken, cats, bare, err := s.brokenEntries(ctx, tx, slug, tenant)
+	if err != nil || len(broken) == 0 && !bare {
+		return err
+	}
+	return &userError{http.StatusConflict, errAppChangedOutside + "\n" + fmt.Sprintf("%s (%s): %s", name, slug, cats)}
+}
+
+// dropBrokenEntries removes the entries of an app that no longer verify
+// before a full save of the app signs it again: their mode or the app's
+// fields were written into the database, and signing them would launder
+// that. The removal is logged and audited; the admin adds the app to those
+// catalogs again.
+func (s *Server) dropBrokenEntries(ctx context.Context, tx pgx.Tx, slug string) error {
+	_, broken, cats, _, err := s.brokenEntries(ctx, tx, slug, 0)
+	if err != nil || len(broken) == 0 {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM catalog_entries WHERE app=$1 AND catalog_id = ANY($2)`, slug, broken); err != nil {
+		return err
+	}
+	slog.Warn("catalog entries changed outside the console removed", "app", slug, "catalogs", cats)
+	return audit(ctx, tx, "system", "catalog.save", slug, "entries changed outside the console removed from catalogs: "+cats)
+}
+
+// catalogRemoteIntact is appIntact for a managed remote.
 func (s *Server) catalogRemoteIntact(ctx context.Context, tx pgx.Tx, name string) error {
 	var r api.CatalogRemote
 	err := tx.QueryRow(ctx, `SELECT name, url, title, state, catalog_only, signature, seq FROM catalog_remotes WHERE name=$1`, name).
@@ -138,15 +283,38 @@ type storedData struct {
 	sig        string
 }
 
-// signedRows reads every catalog app, managed remote and device user list.
+// signedRows reads every catalog entry, managed remote and device user list.
 func (s *Server) signedRows(ctx context.Context, q querier) ([]storedData, error) {
 	var out []storedData
 	apps, err := s.catalogApps(ctx, q, ``)
 	if err != nil {
 		return nil, err
 	}
+	byID := map[string]api.CatalogApp{}
 	for _, a := range apps {
-		out = append(out, storedData{"catalog_apps", "slug", a.ID, api.CatalogAppSigned(a.CatalogApp), a.Signature})
+		byID[a.ID] = a.CatalogApp
+		bare := a.CatalogApp
+		bare.Mode = ""
+		out = append(out, storedData{"catalog_apps", "slug", a.ID, api.CatalogAppSigned(bare), a.AppSig})
+	}
+	rows, err := q.Query(ctx, `SELECT catalog_id, app, mode, signature FROM catalog_entries ORDER BY catalog_id, app`)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var cat int64
+		var app, mode, sig string
+		if err := rows.Scan(&cat, &app, &mode, &sig); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		a := byID[app]
+		a.Mode = mode
+		out = append(out, storedData{"catalog_entries", "catalog_id::text||'/'||app", fmt.Sprintf("%d/%s", cat, app), api.CatalogAppSigned(a), sig})
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
 	remotes, err := s.catalogRemotes(ctx, q)
 	if err != nil {
@@ -155,7 +323,7 @@ func (s *Server) signedRows(ctx context.Context, q querier) ([]storedData, error
 	for _, r := range remotes {
 		out = append(out, storedData{"catalog_remotes", "name", r.Name, api.CatalogRemoteSigned(r), r.Signature})
 	}
-	rows, err := q.Query(ctx, `SELECT id, users, users_sig, users_seq FROM devices WHERE NOT retired`)
+	rows, err = q.Query(ctx, `SELECT id, users, users_sig, users_seq FROM devices WHERE NOT retired`)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +362,7 @@ func (s *Server) resignRows(ctx context.Context, q interface {
 		if sig == "" {
 			return fmt.Errorf("signing %s %v failed", d.table, d.id)
 		}
-		col := map[string]string{"devices": "users_sig"}[d.table]
+		col := map[string]string{"devices": "users_sig", "catalog_apps": "app_signature"}[d.table]
 		if col == "" {
 			col = "signature"
 		}
@@ -241,7 +409,7 @@ func (s *Server) signExistingData(ctx context.Context) error {
 	}
 	defer tx.Rollback(ctx)
 	var fresh bool
-	if err := tx.QueryRow(ctx, `SELECT NOT (EXISTS(SELECT 1 FROM catalog_apps WHERE signature <> '')
+	if err := tx.QueryRow(ctx, `SELECT NOT (EXISTS(SELECT 1 FROM catalog_entries WHERE signature <> '')
 		OR EXISTS(SELECT 1 FROM catalog_remotes WHERE signature <> '')
 		OR EXISTS(SELECT 1 FROM devices))`).Scan(&fresh); err != nil {
 		return err

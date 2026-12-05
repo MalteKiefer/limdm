@@ -317,7 +317,7 @@ func TestAppAPI(t *testing.T) {
 	if out := poll(apiCaller{Role: "auditor", Name: "a", ID: 8, ReadOnly: true, Scopes: []string{"audit"}}); !strings.Contains(out, "secret.change") {
 		t.Fatalf("audit scoped token: %s", out)
 	}
-	// an open software request reaches the inbox of global readers only
+	// an open software request reaches the inbox of global readers and of the device's tenant
 	if _, err := db.Exec(ctx, `INSERT INTO catalog_requests(device_id, flatpak, remote, app_name, username, note) VALUES ('d1', 'org.example.App', 'flathub', 'App', 'ann', '')`); err != nil {
 		t.Fatal(err)
 	}
@@ -325,8 +325,12 @@ func TestAppAPI(t *testing.T) {
 	if out := poll(apiCaller{Role: "auditor", Sess: &globalAuditor}); !strings.Contains(out, `"requests":1`) {
 		t.Fatalf("global auditor misses the request: %s", out)
 	}
-	if out := poll(apiCaller{Role: "auditor", Tenant: 1, Sess: &tenantAuditor}); !strings.Contains(out, `"requests":0`) {
-		t.Fatalf("tenant auditor sees fleet requests: %s", out)
+	if out := poll(apiCaller{Role: "auditor", Tenant: 1, Sess: &tenantAuditor}); !strings.Contains(out, `"requests":1`) {
+		t.Fatalf("tenant auditor misses its tenant's request: %s", out)
+	}
+	otherAuditor := session{Email: "o@other", Role: "auditor", Tenant: 2}
+	if out := poll(apiCaller{Role: "auditor", Tenant: 2, Sess: &otherAuditor}); !strings.Contains(out, `"requests":0`) {
+		t.Fatalf("tenant auditor sees another tenant's request: %s", out)
 	}
 	scopedTok := apiCaller{Role: "auditor", ReadOnly: true, Scopes: []string{"read"}}
 	if scopedTok.can("audit") || !(apiCaller{Role: "auditor"}).can("audit") || (apiCaller{Role: "admin", Scopes: []string{"read"}}).can("admin") {

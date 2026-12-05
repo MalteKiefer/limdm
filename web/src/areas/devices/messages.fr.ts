@@ -760,4 +760,9 @@ export default {
   'devices.fw.riskBody.ssh': 'Cette règle laisse entrer SSH. Sans elle, l’accès à distance par SSH peut être interrompu.',
   'devices.fw.riskBody.server': 'Cette règle permet à l’agent de joindre le serveur. Sans elle, l’appareil peut perdre sa connexion à LiMDM.',
   'devices.fw.riskAck': 'Je comprends le risque et veux supprimer la règle quand même.',
+  'devices.sw.userApps': 'Applications par utilisateur',
+  'devices.sw.userAppsSub': 'Issues des catalogues utilisateurs et groupes, installées dans le dossier de l’utilisateur.',
+  'devices.sw.mode': 'Mode',
+  'devices.sw.userCatalogsOld': 'Les catalogues utilisateurs exigent l’agent {version} ou plus récent. Cet appareil les reçoit après une mise à jour.',
+  'devices.sw.decidedPending': 'Soumis pour approbation',
 } satisfies Record<keyof typeof de, Msg>

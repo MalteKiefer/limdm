@@ -35,22 +35,37 @@ func signedBy(keys []ed25519.PublicKey, msg []byte, sig string) bool {
 }
 
 // verifyCatalog drops the apps and remotes whose signature does not verify
-// or whose sequence number is below one accepted before.
+// or whose sequence number is below one accepted before, and the user
+// sections of accounts not on the device user list (a.state.Users, set
+// before): usernames are not signed.
 func (a *Agent) verifyCatalog(signed bool, c *api.Catalog) {
+	c.Users = slices.DeleteFunc(c.Users, func(u api.UserCatalog) bool {
+		if a.deviceUser(u.Username) {
+			return false
+		}
+		a.refused("software catalog of user "+u.Username, errors.New("not on the device user list"))
+		return true
+	})
 	if !signed || a.state.CommandKey == "" {
 		return
 	}
 	keys := a.commandKeys()
-	c.Apps = slices.DeleteFunc(c.Apps, func(app api.CatalogApp) bool {
-		err := errors.New("signature invalid")
-		if signedBy(keys, api.CatalogAppSigned(app), app.Signature) {
-			if err = a.seqOK("app:"+app.ID, app.Seq); err == nil {
-				return false
+	verify := func(apps []api.CatalogApp) []api.CatalogApp {
+		return slices.DeleteFunc(apps, func(app api.CatalogApp) bool {
+			err := errors.New("signature invalid")
+			if signedBy(keys, api.CatalogAppSigned(app), app.Signature) {
+				if err = a.seqOK("app:"+app.ID, app.Seq); err == nil {
+					return false
+				}
 			}
-		}
-		a.refused("catalog app "+app.ID, err)
-		return true
-	})
+			a.refused("catalog app "+app.ID, err)
+			return true
+		})
+	}
+	c.Apps = verify(c.Apps)
+	for i := range c.Users {
+		c.Users[i].Apps = verify(c.Users[i].Apps)
+	}
 	c.Remotes = slices.DeleteFunc(c.Remotes, func(r api.CatalogRemote) bool {
 		err := errors.New("signature invalid")
 		if signedBy(keys, api.CatalogRemoteSigned(r), r.Signature) {

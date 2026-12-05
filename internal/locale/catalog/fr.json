@@ -442,5 +442,11 @@
  "Answer not delivered": "Réponse non transmise",
  "the request is no longer open": "la demande n'est plus ouverte",
  "%s (%s) wants to open a terminal on this device as %s, for at most %d minutes. You can end it at any time.": "%s (%s) souhaite ouvrir un terminal sur cet appareil en tant que %s, pendant %d minutes au plus. Vous pouvez y mettre fin à tout moment.",
- "%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.": "%s (%s) souhaite ouvrir un terminal dans votre compte sur cet appareil, pendant %d minutes au plus. Pendant ce temps, il peut voir et modifier vos fichiers. Vous pouvez y mettre fin à tout moment."
+ "%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.": "%s (%s) souhaite ouvrir un terminal dans votre compte sur cet appareil, pendant %d minutes au plus. Pendant ce temps, il peut voir et modifier vos fichiers. Vous pouvez y mettre fin à tout moment.",
+ "no Flatpak source for a per user install": "aucune source Flatpak pour une installation par utilisateur",
+ "no space in the user's home": "plus d'espace dans le dossier personnel de l'utilisateur",
+ "installed outside the catalog sources; ask IT to remove it": "installé hors des sources du catalogue ; demandez au service informatique de le supprimer",
+ "flatpak is not installed": "Flatpak n’est pas installé",
+ "the account is not found on this device": "le compte est introuvable sur cet appareil",
+ "only for you": "uniquement pour vous"
 }

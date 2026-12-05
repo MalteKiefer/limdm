@@ -21,8 +21,12 @@ var keyArgs = map[string]struct {
 }{
 	"T": {pos: []int{0}}, "tr": {pos: []int{0}},
 	"N": {pos: []int{1}, plural: true}, "trn": {pos: []int{1}, plural: true},
-	"notifyUsers": {pos: []int{0, 1}}, "notifyAs": {pos: []int{0, 1}},
+	"notifyUsers": {pos: []int{0, 1}}, "notifyAs": {pos: []int{0, 1}}, "notifyOnly": {pos: []int{0, 1}},
 }
+
+// jobErrorFile holds the errors of per user installs: the console, the CLI
+// and the desktop app show them as an app's error, translated.
+const jobErrorFile = "usercatalog.go"
 
 // promptConsts are constants the PAM hook prints through the catalog.
 var promptConsts = []string{"nologinText", "offlineText"}
@@ -47,6 +51,7 @@ func sourceKeys(t *testing.T) map[string]bool {
 				t.Fatal(err)
 			}
 			checks := filepath.Base(f) == "checks.go"
+			jobErrs := filepath.Base(f) == jobErrorFile
 			ast.Inspect(file, func(n ast.Node) bool {
 				switch n := n.(type) {
 				case *ast.CallExpr:
@@ -56,6 +61,11 @@ func sourceKeys(t *testing.T) map[string]bool {
 						name = fn.Name
 					case *ast.SelectorExpr:
 						name = fn.Sel.Name
+						if x, ok := fn.X.(*ast.Ident); ok && jobErrs && x.Name == "errors" && name == "New" && len(n.Args) == 1 {
+							if s, ok := strLit(n.Args[0]); ok {
+								keys[s] = false
+							}
+						}
 					}
 					spec, ok := keyArgs[name]
 					if !ok {
@@ -68,7 +78,7 @@ func sourceKeys(t *testing.T) map[string]bool {
 						}
 					}
 					for _, p := range spec.pos {
-						if p < len(lits) {
+						if p < len(lits) && lits[p] != "" { // notifyOnly(company, "", ...)
 							keys[lits[p]] = spec.plural
 						}
 					}
@@ -228,6 +238,9 @@ func TestPoFiles(t *testing.T) {
 		for _, s := range regexp.MustCompile(`DesktopResponse\{Error:\s*`+lit).FindAllStringSubmatch(readFile(t, f), -1) {
 			want[pyUnquote(t, s[1])] = false
 		}
+	}
+	for _, s := range regexp.MustCompile(`errors\.New\(`+lit+`\)`).FindAllStringSubmatch(readFile(t, "../agent/"+jobErrorFile), -1) {
+		want[pyUnquote(t, s[1])] = false
 	}
 	for _, lang := range Languages[1:] {
 		po := parsePo(t, readFile(t, "../../packaging/locale/"+lang+".po"))

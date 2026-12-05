@@ -1666,7 +1666,7 @@ export interface paths {
         };
         /**
          * Software catalog
-         * @description Catalog apps with their installs, Flatpaks installed in the fleet that no app covers yet, and the number of pending requests. Global accounts only.
+         * @description Apps of the caller's tenant and shared apps with their catalogs and installs, Flatpaks installed in the fleet that no app covers yet (global accounts), and the number of pending requests.
          */
         get: operations["softwareCatalog"];
         put?: never;
@@ -1688,7 +1688,7 @@ export interface paths {
         put?: never;
         /**
          * Add a catalog app
-         * @description Required apps wait for four eyes approval (202).
+         * @description With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.
          */
         post: operations["softwareAppCreate"];
         delete?: never;
@@ -1707,7 +1707,7 @@ export interface paths {
         get?: never;
         /**
          * Change a catalog app
-         * @description Required apps wait for four eyes approval (202).
+         * @description With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.
          */
         put: operations["softwareAppSave"];
         post?: never;
@@ -1732,7 +1732,7 @@ export interface paths {
         put?: never;
         /**
          * Take over installed Flatpaks
-         * @description Adds Flatpaks installed in the fleet to the catalog, mode available.
+         * @description Adds Flatpaks installed in the fleet to a catalog (default Standard), mode available, as apps of the catalog's tenant, shared when the catalog is. Global accounts only: 403 for accounts bound to a tenant.
          */
         post: operations["softwareImport"];
         delete?: never;
@@ -1772,9 +1772,29 @@ export interface paths {
         put?: never;
         /**
          * Add a Flathub app
-         * @description Name, summary, category and icon come from Flathub.
+         * @description Name, summary, category and icon come from Flathub. The app joins the catalog (required) in the catalog's tenant; a required entry waits for four eyes approval (202).
          */
         post: operations["flathubAdd"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh metadata and icons from Flathub
+         * @description Fetches summary, category and icon of every catalog app with a Flatpak on Flathub again, and Flathub's data of the open requests for Flatpaks outside the catalog. A field changes only while it is empty or still the value last fetched: texts and icons an admin changed stay, the name is never changed. Flathub errors are counted, not fatal. One refresh at a time (409). Audited as catalog.refresh.
+         */
+        post: operations["softwareRefresh"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1812,9 +1832,78 @@ export interface paths {
         put?: never;
         /**
          * Decide an app request
-         * @description approve, approve-all (an app from outside the catalog becomes available for everyone) or deny. An optional body {"install": true} on approve and approve-all has the agent install the app at once; without it the user may install it. The device learns the decision within its next poll (about ten seconds while a request is open).
+         * @description approve, approve-all or deny a request of a device of the caller's tenant (404 otherwise). approve-all needs {"catalog": id} and sets the app's entry there to available. A Flatpak outside the catalog needs a catalog too: the app is created in the catalog's tenant and joins it, on request (approve) or available (approve-all). {"install": true} has the agent install the app at once. A catalog change that needs four eyes answers 202 and leaves the request pending.
          */
         post: operations["appRequestDecide"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/catalogs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Software catalogs
+         * @description The caller's tenant's catalogs and the shared ones of tenant 1 (targets redacted for other tenants).
+         */
+        get: operations["listCatalogs"];
+        put?: never;
+        /**
+         * Create a software catalog
+         * @description Adding a required entry or an app with a vendor repository waits for four eyes approval (202).
+         */
+        post: operations["createCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/catalogs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Software catalog */
+        get: operations["getCatalog"];
+        /**
+         * Change a software catalog
+         * @description Raising an entry to required, adding an app with a vendor repository, or changing the targets of a catalog holding either waits for four eyes approval (202). Tenant accounts cannot change tenant 1 catalogs (403).
+         */
+        put: operations["updateCatalog"];
+        post?: never;
+        /**
+         * Delete a software catalog
+         * @description Installed apps stay. No four eyes.
+         */
+        delete: operations["deleteCatalog"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Directory groups for catalog targets
+         * @description Every group for global accounts; for a tenant account the groups with an active member bound to a device user of its tenant.
+         */
+        get: operations["listCatalogGroups"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -4377,6 +4466,23 @@ export interface components {
                 install_state: "" | "installed" | "install_failed";
                 /** @description Why the install failed (install_failed). */
                 install_error: string;
+                flatpak: string;
+                remote: string;
+                /**
+                 * @description Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes.
+                 * @enum {string}
+                 */
+                meta_state: "" | "found" | "not_found" | "error" | "unchecked";
+                /** @description Name on Flathub (found). The name the device sent is untrusted. */
+                meta_name: string;
+                /** @description Summary on Flathub (found). */
+                meta_summary: string;
+                /** @description Developer on Flathub (found). */
+                meta_developer: string;
+                /** @description Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session). */
+                meta_icon: boolean;
+                /** @description Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests. */
+                reaching_catalogs?: number[];
             }[];
             encryption_exempt: string[];
             metrics: {
@@ -4422,6 +4528,24 @@ export interface components {
                 /** Format: date-time */
                 last_handshake: string | null;
             } | null;
+            /** @description App ID to the catalog of its winning entry (device level). */
+            catalog_via: {
+                [key: string]: string;
+            };
+            /** @description Per user catalog sections (flatpak --user). */
+            catalog_users: {
+                username: string;
+                apps: {
+                    id: string;
+                    name: string;
+                    mode: string;
+                    catalog: string;
+                    installed: boolean;
+                    error: string;
+                }[];
+            }[];
+            /** @description User sections exist, but the agent is older than 0.46.0 and does not get them. */
+            catalog_users_unsupported: boolean;
         };
         ConfigDeleted: {
             id: number;
@@ -4451,6 +4575,10 @@ export interface components {
             pilot?: components["schemas"]["ConfigPilot"];
             /** @description this blueprint is the pilot copy of that one */
             pilot_of?: number;
+            /** @description Tenant of the blueprint (1 is the default tenant) */
+            tenant_id?: number;
+            /** @description A default tenant blueprint every tenant may use */
+            shared?: boolean;
         };
         ConfigBlueprints: {
             items: components["schemas"]["ConfigBlueprint"][];
@@ -4534,39 +4662,89 @@ export interface components {
                 signed_metadata?: boolean;
             }[];
         };
+        /** @description Who gets the catalog. A tenant account sees the targets of another tenant's shared catalog as {"redacted": true} only. */
+        CatalogTargets: {
+            all_devices?: boolean;
+            devices?: string[];
+            blueprints?: number[];
+            tags?: string[];
+            /** @description Directory group IDs (GET /api/v1/software/groups). */
+            groups?: number[];
+            /** @description Lower case emails of device user entries. */
+            users?: string[];
+            /** @description Response only. */
+            redacted?: boolean;
+        };
+        CatalogEntry: {
+            app: string;
+            /** @description Response only. */
+            name?: string;
+            /** @enum {string} */
+            mode: "available" | "request" | "required";
+        };
+        Catalog: {
+            id: number;
+            tenant_id: number;
+            name: string;
+            description: string;
+            shared: boolean;
+            entries: components["schemas"]["CatalogEntry"][];
+            targets: components["schemas"]["CatalogTargets"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        CatalogInput: {
+            /** @description On create, global accounts only. Must equal the stored one on update. */
+            tenant_id?: number;
+            name: string;
+            description?: string;
+            /** @description Tenant 1 catalogs, global accounts only. Shared catalogs allow all_devices, shared blueprints and tags only. */
+            shared?: boolean;
+            entries: components["schemas"]["CatalogEntry"][];
+            targets: components["schemas"]["CatalogTargets"];
+        };
         CatalogApp: {
             id: string;
             name: string;
             summary?: string;
             category?: string;
-            /** @enum {string} */
-            mode: "available" | "request" | "required";
             sources: components["schemas"]["AppSource"][];
             detect?: string[];
             icon_hash?: string;
             enabled: boolean;
-            scope: number[];
             has_icon: boolean;
             /** Format: date-time */
             updated_at: string;
             installs: number;
+            tenant_id: number;
+            /** @description Tenant 1 app usable by every tenant. */
+            shared: boolean;
+            /** @description Catalogs visible to the caller that hold the app, with the entry's mode. */
+            catalogs: {
+                id: number;
+                name: string;
+                /** @enum {string} */
+                mode: "available" | "request" | "required";
+            }[];
         };
+        /** @description Mode and scope moved to catalogs: a body with mode or a non empty scope is refused (400). */
         CatalogAppInput: {
             id?: string;
             name: string;
             summary?: string;
             category?: string;
-            /** @enum {string} */
-            mode: "available" | "request" | "required";
             sources: components["schemas"]["AppSource"][];
             detect?: string[];
             enabled?: boolean;
-            scope?: number[];
             /** @description PNG */
             icon?: string;
             remove_icon?: boolean;
+            /** @description On create, global accounts only; default the caller's tenant or tenant 1. Cannot change. */
+            tenant_id?: number;
+            /** @description Tenant 1 apps, global accounts only. */
+            shared?: boolean;
         };
-        Catalog: {
+        CatalogAppList: {
             items: components["schemas"]["CatalogApp"][];
             fleet: {
                 id: string;
@@ -4611,6 +4789,31 @@ export interface components {
             install_state: "" | "installed" | "install_failed";
             /** @description Why the install failed (install_failed). */
             install_error: string;
+            /**
+             * @description Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes.
+             * @enum {string}
+             */
+            meta_state: "" | "found" | "not_found" | "error" | "unchecked";
+            /** @description Name on Flathub (found). The name the device sent is untrusted. */
+            meta_name: string;
+            /** @description Summary on Flathub (found). */
+            meta_summary: string;
+            /** @description Developer on Flathub (found). */
+            meta_developer: string;
+            /** @description Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session). */
+            meta_icon: boolean;
+            /** @description Catalog that made the app requestable, or the one it was approved into. */
+            catalog_id: number | null;
+            catalog: string;
+            /** @description Pending request of an app that reaches only the requesting user. */
+            per_user: boolean;
+            /**
+             * Format: int64
+             * @description Tenant of the requesting device: a decision may use only its catalogs and shared ones of the default tenant.
+             */
+            tenant_id: number;
+            /** @description Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests. */
+            reaching_catalogs: number[];
         };
         Remote: {
             name: string;
@@ -9128,7 +9331,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Catalog"];
+                    "application/json": components["schemas"]["CatalogAppList"];
                 };
             };
             401: components["responses"]["Problem"];
@@ -9159,15 +9362,19 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "pending";
+                    };
                 };
             };
+            400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
@@ -9201,18 +9408,23 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "pending";
+                    };
                 };
             };
+            400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
@@ -9252,6 +9464,7 @@ export interface operations {
             content: {
                 "application/json": {
                     flatpaks: string[];
+                    catalog?: number;
                 };
             };
         };
@@ -9313,6 +9526,7 @@ export interface operations {
                     id: string;
                     /** @enum {string} */
                     mode?: "available" | "request" | "required";
+                    catalog: number;
                 };
             };
         };
@@ -9326,21 +9540,62 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the app is created, its catalog entry waits for another administrator (catalog.assign). Until then the app is in no catalog; do not add it again. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @description Slug of the new app. */
+                        id: string;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            502: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareRefresh: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description Catalog apps with a Flatpak on Flathub. */
+                        checked: number;
+                        /** @description Of them changed. */
+                        updated: number;
+                        /** @description Flathub did not answer or does not know the app. */
+                        failed: number;
+                        /** @description Flatpaks of open requests looked up again. */
+                        requests: number;
+                    };
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
-            422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
-            502: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
@@ -9386,6 +9641,8 @@ export interface operations {
                 "application/json": {
                     /** @description Approve and install on the requesting device. */
                     install?: boolean;
+                    /** @description Catalog the app joins; one the caller may edit that reaches the device. */
+                    catalog?: number;
                 };
             };
         };
@@ -9399,9 +9656,243 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
+            /** @description Four eyes: waits for another administrator (catalog.assign) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description The request, still pending. */
+                        id: number;
+                        /** @description ID of the approval request (catalog.assign). */
+                        approval: number;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listCatalogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["Catalog"][];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    createCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            /** @description Four eyes: waits for another administrator (catalog.assign) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description ID of the approval request (catalog.assign). */
+                        approval: number;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    /** @description The catalog's version (updated_at in Unix microseconds, quoted). Send it as If-Match with a PUT or DELETE. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    updateCatalog: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description ETag of the version the change is based on (GET). Another version answers 412 (problem detail "catalog changed, reload"). Without it the change applies to the current version. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    /** @description The saved version, for the next If-Match. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            /** @description Four eyes: waits for another administrator (catalog.assign) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description ID of the approval request (catalog.assign). */
+                        approval: number;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    deleteCatalog: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description ETag of the version the change is based on (GET). Another version answers 412 (problem detail "catalog changed, reload"). Without it the change applies to the current version. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listCatalogGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: number;
+                            name: string;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };

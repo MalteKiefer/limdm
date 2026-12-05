@@ -179,7 +179,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 		})
 	}
 	// files the console app links to
-	mux.HandleFunc("GET /software/icons/{id}", s.page(func(w http.ResponseWriter, r *http.Request, _ session) { s.catalogIcon(w, r) }))
+	mux.HandleFunc("GET /software/icons/{id}", s.page(s.catalogIcon))
+	mux.HandleFunc("GET /devices/{id}/requests/{rid}/icon", s.page(s.requestIcon))
 	mux.HandleFunc("GET /software/flathub/icon", s.page(s.adminOrAuditor(func(w http.ResponseWriter, r *http.Request, _ session) { s.flathubIcon(w, r) })))
 	mux.HandleFunc("GET /tenants/{id}/logo.png", s.page(s.tenantLogo))
 }
@@ -487,7 +488,8 @@ func (s *Server) commandPayload(r *http.Request, sess session, id, typ string) (
 	case typ == "app_install" || typ == "app_remove":
 		var enabled bool
 		app := r.FormValue("app")
-		if err := s.db.QueryRow(r.Context(), `SELECT enabled FROM catalog_apps WHERE slug=$1`, app).Scan(&enabled); err != nil {
+		cond, args := appVisibleCond(sess, 1)
+		if err := s.db.QueryRow(r.Context(), `SELECT enabled FROM catalog_apps a WHERE slug=$1 AND `+cond, append([]any{app}, args...)...).Scan(&enabled); err != nil {
 			return "", http.StatusBadRequest, "unknown catalog app"
 		}
 		if !enabled { // in no device's catalog: every agent refuses it

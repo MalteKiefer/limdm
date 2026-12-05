@@ -240,8 +240,13 @@ func rootActor(ctx context.Context, q querier, actor string) (string, bool) {
 // against the account in decideApproval.
 func globalRequest(a approval) bool {
 	switch a.Action {
-	case "catalog.save", "settings.save":
+	case "settings.save":
 		return true
+	case "catalog.save", "catalog.assign": // tenant 1 apps and catalogs are global
+		var p struct {
+			Tenant int64 `json:"tenant"`
+		}
+		return json.Unmarshal(a.Payload, &p) != nil || p.Tenant <= defaultTenant
 	case "user.add":
 		var c userAddition
 		return json.Unmarshal(a.Payload, &c) != nil || c.Tenant == nil
@@ -259,6 +264,14 @@ func globalRequest(a approval) bool {
 // object in (0 global) is tenant, the one a was filed in (0 global).
 func payloadInTenant(a approval, tenant int64) bool {
 	switch a.Action {
+	case "catalog.save", "catalog.assign": // tenant 1 rows are filed globally
+		var p struct {
+			Tenant int64 `json:"tenant"`
+		}
+		if json.Unmarshal(a.Payload, &p) != nil {
+			return false
+		}
+		return p.Tenant == tenant || p.Tenant <= defaultTenant && tenant == 0
 	case "token.add", "user.add", "exception.add", "library.save", "artifact.upload":
 	default:
 		return true
@@ -475,6 +488,10 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				}
 			case "catalog.save":
 				if err := s.applyCatalogApproval(ctx, tx, a, sess.Email); err != nil {
+					return err
+				}
+			case "catalog.assign": // catalogs.go
+				if err := s.applyCatalogAssignApproval(ctx, tx, a, sess.Email); err != nil {
 					return err
 				}
 			case "settings.save": // applied under the settings locks; on a refusal the request stays pending

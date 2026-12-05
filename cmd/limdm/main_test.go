@@ -202,3 +202,19 @@ func TestCLIUsability(t *testing.T) {
 		t.Fatalf("info: %q", out)
 	}
 }
+
+// A per user app is marked in the list, and its error is translated.
+func TestListAppsUserScope(t *testing.T) {
+	t.Cleanup(func() { lang = "en" })
+	lang = "de"
+	out := stdout(t, func() error {
+		return listApps(agent.DesktopResponse{Apps: []agent.DesktopApp{
+			{ID: "gimp", Name: "GIMP", Mode: "required", Scope: "user", Error: "no space in the user's home"},
+			{ID: "firefox", Name: "Firefox", Mode: "available"},
+		}})
+	})
+	lines := strings.Split(out, "\n")
+	if !strings.Contains(lines[1], "nur für Sie") || !strings.Contains(lines[1], "kein Platz in Ihrem persönlichen Ordner") || strings.Contains(lines[2], "nur für Sie") {
+		t.Fatalf("%s", out)
+	}
+}

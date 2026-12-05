@@ -42,7 +42,8 @@ type desktopInfo struct {
 	Status   DesktopStatus
 	Profiles []DesktopProfile
 	Certs    []api.CertInfo
-	Apps     []DesktopApp // catalog snapshot of the last cycle
+	Apps     []DesktopApp            // catalog snapshot of the last cycle
+	UserApps map[string][]DesktopApp // username -> Apps with that user's own section laid over
 	Store    *StoreInfo
 	Requests []api.RequestState // requests for apps outside the catalog
 }
@@ -109,7 +110,7 @@ type DesktopSystem struct {
 
 // DesktopRequest and DesktopResponse are the socket protocol (one JSON line each).
 type DesktopRequest struct {
-	Op         string `json:"op"` // status | info | sync | escrow | escrow-unknown | catalog | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end | shell-consent | sso-status | sso-confirm | pam-auth
+	Op         string `json:"op"` // status | info | sync | escrow | escrow-unknown | catalog | session-start | app-install | app-remove | app-request | search | app-request-new | reboot-defer | shell-end | shell-consent | sso-status | sso-confirm | pam-auth
 	App        string `json:"app,omitempty"`
 	Query      string `json:"query,omitempty"`   // search
 	Flatpak    string `json:"flatpak,omitempty"` // app-request-new
@@ -329,6 +330,7 @@ func (a *Agent) publishDesktop() {
 	info.Status.Hostname, _ = os.Hostname()
 	info.Profiles = a.desktopProfiles()
 	info.Apps = a.desktopCatalog(a.lastFlatpaks)
+	info.UserApps = a.desktopUserCatalogs(info.Apps, a.lastFlatpaks) // usercatalog.go
 	if c := a.state.Catalog; c != nil {
 		info.Store = &StoreInfo{RestrictFlathub: c.RestrictFlathub, ReadOnly: c.StoresReadOnly}
 		info.Requests = slices.Clone(c.Requests)
@@ -422,7 +424,7 @@ func (a *Agent) serveDesktop(ctx context.Context) {
 // a remote session (SSH) is refused them. shell-end is among them: a remote
 // support session is ended by the person at the device, not by anyone who
 // can log in over SSH as that user.
-var desktopChangingOps = []string{"app-install", "app-remove", "app-request", "app-request-new", "escrow", "escrow-unknown", "sso-confirm", "pam-auth", "reboot-defer", "shell-end", "shell-consent"}
+var desktopChangingOps = []string{"session-start", "app-install", "app-remove", "app-request", "app-request-new", "escrow", "escrow-unknown", "sso-confirm", "pam-auth", "reboot-defer", "shell-end", "shell-consent"}
 
 // desktopSignInOps keep the strict rule for peers outside a session scope:
 // any remote or seatless session of the user makes them remote. Escrowing a
@@ -546,10 +548,21 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		}
 		return resp
 	case "catalog":
-		apps := slices.Clone(info.Apps)
+		// a user sees the device's apps and their own section, and only
+		// their own requests; root the device's
+		name := uidName(uid)
+		apps := info.Apps
+		if l, ok := info.UserApps[name]; ok && name != "" {
+			apps = l
+		}
+		apps = slices.Clone(apps)
 		for i := range apps { // installs and removals run between cycles
 			apps[i].Busy, apps[i].Error = "", ""
-			if j := d.a.store.job(apps[i].ID); j != nil {
+			key := apps[i].ID
+			if apps[i].Scope == "user" {
+				key = userKey(key, name)
+			}
+			if j := d.a.store.job(key); j != nil {
 				if j.Err == "" {
 					apps[i].Busy = j.Action
 				} else {
@@ -557,7 +570,12 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 				}
 			}
 		}
-		return DesktopResponse{Company: info.Company, OK: true, Apps: apps, Store: info.Store, Requests: d.a.withQueued(info.Requests)}
+		who := peerName(uid) // the name the store ops file requests under (root too)
+		reqs := slices.DeleteFunc(slices.Clone(info.Requests), func(r api.RequestState) bool { return r.User != "" && r.User != who })
+		return DesktopResponse{Company: info.Company, OK: true, Apps: apps, Store: info.Store, Requests: d.a.withQueued(reqs, who)}
+	case "session-start": // the tray at login: the user's own apps now, not at the next cycle
+		d.a.startUserCatalog(uidName(uid))
+		return DesktopResponse{OK: true}
 	case "search":
 		d.mu.Lock()
 		d.searches = slices.DeleteFunc(d.searches, func(t time.Time) bool { return time.Since(t) > time.Minute })
@@ -603,17 +621,9 @@ func (d *desktopServer) serve(uid uint32, req DesktopRequest) DesktopResponse {
 		}
 		return DesktopResponse{OK: true}
 	case "app-request-new":
-		name := itoa(uid)
-		if u, err := user.LookupId(name); err == nil {
-			name = u.Username
-		}
-		return d.a.requestNewApp(api.AppRequest{Flatpak: req.Flatpak, Remote: req.Remote, Name: req.Name, User: name, Note: req.Note})
+		return d.a.requestNewApp(api.AppRequest{Flatpak: req.Flatpak, Remote: req.Remote, Name: req.Name, User: peerName(uid), Note: req.Note})
 	case "app-install", "app-remove", "app-request":
-		name := itoa(uid)
-		if u, err := user.LookupId(name); err == nil {
-			name = u.Username
-		}
-		return d.a.storeAction(strings.TrimPrefix(req.Op, "app-"), req.App, name, req.Note, req.Also)
+		return d.a.storeAction(strings.TrimPrefix(req.Op, "app-"), req.App, peerName(uid), req.Note, req.Also)
 	case "shell-consent":
 		if !d.a.consent.answer(req.Token, itoa(uid), req.Allow) {
 			return DesktopResponse{Error: "the request is no longer open"}
@@ -932,6 +942,28 @@ var vtRe = regexp.MustCompile(`^/dev/tty[0-9]+$`)
 var sessionIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
 
 func itoa(u uint32) string { return strconv.FormatUint(uint64(u), 10) }
+
+// peerName is the name requests and store actions of a socket peer carry:
+// its username ("root" for uid 0), the uid when it has none. Tests replace it.
+var peerName = func(uid uint32) string {
+	if u, err := user.LookupId(itoa(uid)); err == nil {
+		return u.Username
+	}
+	return itoa(uid)
+}
+
+// uidName is the username of a socket peer, "" for root or an unknown uid.
+// Tests replace it.
+var uidName = func(uid uint32) string {
+	if uid == 0 {
+		return ""
+	}
+	u, err := user.LookupId(itoa(uid))
+	if err != nil {
+		return ""
+	}
+	return u.Username
+}
 
 type limitedReader struct {
 	c *net.UnixConn

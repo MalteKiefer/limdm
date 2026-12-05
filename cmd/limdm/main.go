@@ -709,6 +709,9 @@ func listApps(resp agent.DesktopResponse) error {
 		} else if a.Request != "" {
 			avail += ", " + a.Request
 		}
+		if a.Scope == "user" { // a per user app: installed into the user's account only
+			avail += ", " + tr("only for you")
+		}
 		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.ID, clean(a.Name), state, avail)
 	}
 	if s := resp.Store; s != nil && s.ReadOnly {

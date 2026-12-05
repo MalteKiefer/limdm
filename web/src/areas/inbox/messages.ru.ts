@@ -110,6 +110,8 @@ export default {
   'inbox.shellBody': 'После одобрения запросивший может открыть оболочку в течение часа; каждый сеанс записывается.',
   'inbox.recoveryBody': 'После одобрения запросивший может просматривать ключ в течение часа.',
   'inbox.diff': 'Изменение элемента библиотеки',
+  'inbox.catSources': 'Источники обязательных приложений и приложений с источником пакетов производителя',
+  'inbox.catSourcesNote': 'Текущее состояние. Если одно из этих определений изменится до решения, сервер отклонит одобрение.',
   'inbox.device': 'Устройство',
   'inbox.cmdType': 'Команда',
   'inbox.failedAt': 'Сбой',
@@ -118,4 +120,5 @@ export default {
   'inbox.deviceActivity': 'Активность устройства',
   'inbox.palette.approvals': 'Ожидающие одобрения',
   'inbox.palette.failed': 'Неудачные команды',
+  'inbox.action.catalog.assign': 'Назначение каталога',
 } satisfies Record<keyof typeof de, Msg>

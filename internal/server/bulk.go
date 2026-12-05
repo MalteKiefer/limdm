@@ -200,23 +200,29 @@ func (s *Server) bulkRun(ctx context.Context, r *http.Request, sess session, ids
 	if code != 0 {
 		return &userError{code, msg}
 	}
-	var scope []int64
-	if typ == "app_install" || typ == "app_remove" {
-		apps, err := s.catalogApps(ctx, s.db, `WHERE slug=$1`, payload)
-		if err != nil || len(apps) != 1 {
-			return cmp.Or(err, error(&userError{http.StatusBadRequest, "unknown catalog app"}))
+	appCmd := typ == "app_install" || typ == "app_remove"
+	var everywhere []catalogReach // catalogs for all devices that hold the app
+	if appCmd {
+		var err error
+		if everywhere, err = allDeviceCatalogs(ctx, s.db, payload); err != nil {
+			return err
 		}
-		scope = apps[0].Scope
 	}
 	approval := s.needsApproval(typ, payload)
 	if approval {
 		res.Status = "approval"
 	}
 	err := res.each(ids, func(id string) (*int, error) {
-		if len(scope) > 0 { // a scoped app reaches only the devices of its blueprints
-			in, err := s.appDelivered(ctx, id, payload)
-			if err != nil || !in {
-				return &res.SkippedCatalog, err
+		if appCmd { // the app must be in the device's catalog
+			var tenant int64
+			if err := s.db.QueryRow(ctx, `SELECT tenant_id FROM devices WHERE id=$1`, id).Scan(&tenant); err != nil {
+				return nil, err
+			}
+			if !slices.ContainsFunc(everywhere, func(c catalogReach) bool { return c.Tenant == tenant || c.Tenant == defaultTenant && c.Shared }) {
+				in, err := s.appDelivered(ctx, id, payload)
+				if err != nil || !in {
+					return &res.SkippedCatalog, err
+				}
 			}
 		}
 		if approval { // bulk scripts: one four eyes request per device
@@ -280,18 +286,38 @@ func (s *Server) bulkBlueprint(ctx context.Context, r *http.Request, sess sessio
 	})
 }
 
-// appDelivered reports whether the catalog the device gets holds the app.
+// catalogReach is a catalog for all devices: of its tenant, or shared.
+type catalogReach struct {
+	Tenant int64
+	Shared bool
+}
+
+// allDeviceCatalogs lists the catalogs for all devices that hold the app,
+// enabled and allowed in the catalog: a device they reach gets the app
+// without resolving its catalogs (bulk fast path).
+func allDeviceCatalogs(ctx context.Context, q querier, app string) ([]catalogReach, error) {
+	rows, err := q.Query(ctx, `SELECT DISTINCT c.tenant_id, c.shared FROM catalogs c JOIN catalog_entries e ON e.catalog_id = c.id AND e.app = $1
+		JOIN catalog_apps a ON a.slug = e.app AND a.enabled AND (a.tenant_id = c.tenant_id OR a.tenant_id = 1 AND a.shared)
+		WHERE c.all_devices`, app)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[catalogReach])
+}
+
+// appDelivered reports whether the catalog the device gets holds the app
+// (device level: the console installs system wide).
 func (s *Server) appDelivered(ctx context.Context, id, app string) (bool, error) {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback(ctx)
-	res, err := resolveDevice(ctx, tx, id)
+	chain, err := deviceChain(ctx, tx, id)
 	if err != nil {
 		return false, err
 	}
-	c, err := s.deviceCatalog(ctx, tx, id, res.Chain, nil)
+	c, err := s.deviceCatalog(ctx, tx, id, chain, nil)
 	if err != nil {
 		return false, err
 	}

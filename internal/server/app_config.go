@@ -98,6 +98,8 @@ type apiBlueprintRow struct {
 	Inherited []int64              `json:"inherited"`          // ancestors, root first
 	Pilot     *apiPilot            `json:"pilot,omitempty"`    // a running pilot of a change
 	PilotOf   int64                `json:"pilot_of,omitempty"` // this is the pilot copy of that blueprint
+	TenantID  int64                `json:"tenant_id"`
+	Shared    bool                 `json:"shared"` // a default tenant blueprint every tenant may use
 }
 
 type apiDeleted struct {
@@ -196,6 +198,24 @@ func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c a
 	for bp, p := range pilots {
 		pilotOf[p.ID] = bp
 	}
+	type owner struct {
+		tenant int64
+		shared bool
+	}
+	owners := map[int64]owner{}
+	rows, err := s.db.Query(ctx, `SELECT id, tenant_id, shared FROM blueprints`)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	for rows.Next() {
+		var id int64
+		var o owner
+		if rows.Scan(&id, &o.tenant, &o.shared) == nil {
+			owners[id] = o
+		}
+	}
+	rows.Close()
 	names, parents, hasChild := map[int64]string{}, map[int64]*int64{}, map[int64]bool{}
 	for _, b := range bps {
 		names[b.ID], parents[b.ID] = b.Name, b.Parent
@@ -215,6 +235,7 @@ func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c a
 			row.Pilot = &p
 		}
 		row.PilotOf = pilotOf[b.ID]
+		row.TenantID, row.Shared = owners[b.ID].tenant, owners[b.ID].shared
 		row.Deletable = row.Deletable && row.Pilot == nil && row.PilotOf == 0 && !hasChild[b.ID]
 		if b.Parent != nil {
 			row.Parent = names[*b.Parent]

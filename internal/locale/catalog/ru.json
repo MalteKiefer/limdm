@@ -455,5 +455,11 @@
  "Answer not delivered": "Ответ не доставлен",
  "the request is no longer open": "запрос больше не открыт",
  "%s (%s) wants to open a terminal on this device as %s, for at most %d minutes. You can end it at any time.": "%s (%s) хочет открыть терминал на этом устройстве от имени %s не более чем на %d мин. Вы можете завершить его в любой момент.",
- "%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.": "%s (%s) хочет открыть терминал в вашей учётной записи на этом устройстве не более чем на %d мин. Пока он открыт, он может просматривать и изменять ваши файлы. Вы можете завершить его в любой момент."
+ "%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.": "%s (%s) хочет открыть терминал в вашей учётной записи на этом устройстве не более чем на %d мин. Пока он открыт, он может просматривать и изменять ваши файлы. Вы можете завершить его в любой момент.",
+ "no Flatpak source for a per user install": "нет источника Flatpak для установки для отдельного пользователя",
+ "no space in the user's home": "нет места в домашней папке пользователя",
+ "installed outside the catalog sources; ask IT to remove it": "установлено не из источников каталога; попросите ИТ-отдел удалить его",
+ "flatpak is not installed": "Flatpak не установлен",
+ "the account is not found on this device": "учётная запись не найдена на этом устройстве",
+ "only for you": "только для вас"
 }
