@@ -4,7 +4,9 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## Unreleased
+## 0.46.0 (2026-12-05)
+
+Several software catalogs per tenant, assigned to devices, blueprints, tags, users and directory groups, with required apps installed per user; Flatpak metadata and icons refresh from Flathub, and requested apps are looked up there.
 
 ### Added
 - Software catalog: **Refresh metadata and icons** fetches summary, category and icon of every catalog app with a Flatpak on Flathub again (`POST /api/v1/software/refresh`, admins of the catalog, audited as `catalog.refresh`, one run at a time, four parallel calls to Flathub). The server keeps the values it last fetched (`meta_summary`, `meta_category`, `meta_icon_hash`) and overwrites a field only while it is empty or still that value: texts and icons an admin changed stay, the signed name is never changed. Flathub errors are counted, not fatal; the console shows apps checked, updated, failed and requests looked up. Apps added from Flathub and the daily icon completion record the fetched values too; seeded apps whose summary and category nobody changed count as fetched (migration 14).
