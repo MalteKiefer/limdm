@@ -4,6 +4,11 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## 0.46.1 (2026-12-05)
+
+### Fixed
+- Desktop app: the open page shows changes of the agent without a page switch or restart. The Software page loads the catalog again every 15 seconds, so installs and removals by IT or the agent and answers to requests appear by themselves; before, it loaded the catalog only when the page was opened or after an action in it. The pages rebuild only when their data changed, keep their scroll position, and wait while text is typed. A hidden window (and, with GTK 4.12 or later, a minimized one) asks the agent nothing and catches up when it is shown again. A search term in the Software page no longer holds back the update: the page waits only while typing and keeps the focus in the search.
+
 ## 0.46.0 (2026-12-05)
 
 Several software catalogs per tenant, assigned to devices, blueprints, tags, users and directory groups, with required apps installed per user; Flatpak metadata and icons refresh from Flathub, and requested apps are looked up there.
@@ -58,6 +63,7 @@ Found in the review of the catalogs before the release; none of it was in a rele
 - The server calls Flathub (`flathub.org`, `dl.flathub.org`, through `HTTPS_PROXY` when set) for the search, metadata, icons and the lookup of requested apps, with search terms and Flatpak IDs; there is no switch to turn it off. Behind an egress allowlist allow both hosts, else these functions fail. Per user installs get no proxy that carries credentials: give them one without.
 - Per user apps live in the user's home and need space there. Homes on NFS are not recommended. Without the tray (minimal window managers, remote sessions) a per user install starts within one check in interval after login.
 - Assignments are not signed; tags, device user lists, blueprint assignment and directory membership decide the reach of an approved catalog ([SECURITY.md](SECURITY.md#software-catalogs)).
+||||||| parent of 2a5e7196 (Desktop app: refresh the open page when the agent changes something)
 
 ## 0.45.0 (2026-12-04)
 
