@@ -10,14 +10,14 @@ import { DiffViewer } from '../../components/diff'
 import { Field } from '../../components/form'
 import { SideSheet, SplitView, TabBar } from '../../components/layout'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
-import { RequestApp } from '../../components/requestapp'
+import { RequestApp, requestTitle } from '../../components/requestapp'
 import { copyText, toast } from '../../components/toast'
 import { Badge, Modal, PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { ago, dateTime } from '../../i18n/format'
 import { cx } from '../../lib/cx'
-import { readableCatalog, toCatalogInput, useNames } from '../config/catalogs'
-import { useCatalogs, type CatalogInput } from '../config/api'
+import { assignedSources, readableCatalog, toCatalogInput, useNames } from '../config/catalogs'
+import { useCatalog, useCatalogs, type CatalogInput } from '../config/api'
 import { useApprovals, useAttention, useAuditStatus, useDecide, useFailedCommands, useLibraryItem, useOpenRequests } from './api'
 import { actionLabel, byRisk, commandType, isMuted, mute, nextAfter, risk, type Approval, type Risk } from './risk'
 
@@ -77,8 +77,7 @@ export function InboxPage() {
       })
     }
     for (const r of requests.data ?? []) {
-      // outside the catalog the device's name is untrusted: Flathub's name, else the Flatpak ID
-      const app = (r.meta_state === 'found' && r.meta_name) || (r.flatpak && !r.app ? r.flatpak : r.app_name || r.app)
+      const app = requestTitle(r)
       out.push({ id: `r${r.id}`, group: 'requests', risk: 1, at: r.created_at, icon: PackagePlus, title: t('inbox.reqTitle', { app, host: r.hostname }), meta: `${r.user} · ${ago(r.created_at)}`, request: r })
     }
     for (const c of commands.data ?? []) {
@@ -401,18 +400,35 @@ function Payload({ a }: { a: Approval }) {
   )
 }
 
-/** A catalog request: the stored catalog against the requested one, names instead of ids (a new catalog: the request only). */
+/**
+ * A catalog request: the stored catalog against the requested one, names
+ * instead of ids (a new catalog: the request only), and what the required and
+ * vendor repository apps install: the approver decides on their definitions.
+ */
 function CatalogPayload({ p }: { p: Record<string, unknown> }) {
   const t = useT()
   const cats = useCatalogs()
-  const names = useNames()
+  const apps = useCatalog()
   const after = p.catalog as CatalogInput | undefined
-  if (!after?.targets) return <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(p)}</pre>
   const id = typeof p.id === 'number' ? p.id : 0
   const cur = id ? cats.data?.find((c) => c.id === id) : undefined
+  const names = useNames(!!(after?.targets?.devices?.length || cur?.targets.devices?.length))
+  if (!after?.targets) return <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(p)}</pre>
   if (id && !cats.data && !cats.error) return <LoadingState rows={3} />
   const before = cur && !cur.targets.redacted ? pretty(readableCatalog(toCatalogInput(cur), names)) : ''
-  return <DiffViewer before={before} after={pretty(readableCatalog(after, names))} label={t('inbox.diff')} />
+  const sources = assignedSources(after, apps.data?.items ?? [])
+  return (
+    <div className="flex flex-col gap-3">
+      <DiffViewer before={before} after={pretty(readableCatalog(after, names))} label={t('inbox.diff')} />
+      {sources.length > 0 && (
+        <section aria-label={t('inbox.catSources')}>
+          <h4 className="mb-1 text-meta font-semibold text-muted">{t('inbox.catSources')}</h4>
+          <p className="mb-2 text-meta text-muted">{t('inbox.catSourcesNote')}</p>
+          <pre className="max-h-[40vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(sources)}</pre>
+        </section>
+      )}
+    </div>
+  )
 }
 
 function CommandDetail({ c }: { c: Schemas['FleetCommand'] }) {

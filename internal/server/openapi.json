@@ -6872,7 +6872,7 @@
       "post": {
         "operationId": "softwareAppCreate",
         "summary": "Add a catalog app",
-        "description": "Required apps wait for four eyes approval (202).",
+        "description": "With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.",
         "responses": {
           "200": {
             "description": "OK",
@@ -6885,11 +6885,22 @@
             }
           },
           "202": {
-            "description": "Four eyes: waits for another administrator",
+            "description": "Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
                 }
               }
             }
@@ -6943,7 +6954,7 @@
       "put": {
         "operationId": "softwareAppSave",
         "summary": "Change a catalog app",
-        "description": "Required apps wait for four eyes approval (202).",
+        "description": "With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.",
         "responses": {
           "200": {
             "description": "OK",
@@ -6956,11 +6967,22 @@
             }
           },
           "202": {
-            "description": "Four eyes: waits for another administrator",
+            "description": "Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "type": "object",
+                  "properties": {
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "status"
+                  ]
                 }
               }
             }
@@ -7066,7 +7088,7 @@
       "post": {
         "operationId": "softwareImport",
         "summary": "Take over installed Flatpaks",
-        "description": "Adds Flatpaks installed in the fleet as shared apps to a catalog (default Standard), mode available. Global accounts only.",
+        "description": "Adds Flatpaks installed in the fleet to a catalog (default Standard), mode available, as apps of the catalog's tenant, shared when the catalog is. Global accounts only: 403 for accounts bound to a tenant.",
         "responses": {
           "200": {
             "description": "OK",
@@ -7214,11 +7236,27 @@
             }
           },
           "202": {
-            "description": "Four eyes: waits for another administrator",
+            "description": "Four eyes: the app is created, its catalog entry waits for another administrator (catalog.assign). Until then the app is in no catalog; do not add it again.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ApprovalPending"
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Slug of the new app."
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "id",
+                    "status"
+                  ]
                 }
               }
             }
@@ -7460,14 +7498,23 @@
                 "schema": {
                   "type": "object",
                   "properties": {
+                    "id": {
+                      "type": "integer",
+                      "description": "The request, still pending."
+                    },
                     "approval": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "ID of the approval request (catalog.assign)."
                     },
                     "status": {
-                      "type": "string"
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
                     }
                   },
                   "required": [
+                    "id",
                     "approval",
                     "status"
                   ]
@@ -7619,10 +7666,14 @@
                   "type": "object",
                   "properties": {
                     "approval": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "ID of the approval request (catalog.assign)."
                     },
                     "status": {
-                      "type": "string"
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
                     }
                   },
                   "required": [
@@ -7692,6 +7743,14 @@
                   "$ref": "#/components/schemas/Catalog"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The catalog's version (updated_at in Unix microseconds, quoted). Send it as If-Match with a PUT or DELETE."
+              }
             }
           },
           "401": {
@@ -7735,6 +7794,15 @@
               "type": "integer"
             },
             "description": "ID"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ETag of the version the change is based on (GET). Another version answers 412 (problem detail \"catalog changed, reload\"). Without it the change applies to the current version."
           }
         ],
         "requestBody": {
@@ -7756,6 +7824,14 @@
                   "$ref": "#/components/schemas/Catalog"
                 }
               }
+            },
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                },
+                "description": "The saved version, for the next If-Match."
+              }
             }
           },
           "202": {
@@ -7766,10 +7842,14 @@
                   "type": "object",
                   "properties": {
                     "approval": {
-                      "type": "integer"
+                      "type": "integer",
+                      "description": "ID of the approval request (catalog.assign)."
                     },
                     "status": {
-                      "type": "string"
+                      "type": "string",
+                      "enum": [
+                        "pending"
+                      ]
                     }
                   },
                   "required": [
@@ -7793,6 +7873,9 @@
             "$ref": "#/components/responses/Problem"
           },
           "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "412": {
             "$ref": "#/components/responses/Problem"
           },
           "422": {
@@ -7830,6 +7913,15 @@
               "type": "integer"
             },
             "description": "ID"
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "description": "ETag of the version the change is based on (GET). Another version answers 412 (problem detail \"catalog changed, reload\"). Without it the change applies to the current version."
           }
         ],
         "responses": {
@@ -7843,6 +7935,12 @@
             "$ref": "#/components/responses/Problem"
           },
           "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "412": {
             "$ref": "#/components/responses/Problem"
           },
           "429": {
@@ -17756,6 +17854,14 @@
                     "meta_icon": {
                       "type": "boolean",
                       "description": "Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session)."
+                    },
+                    "reaching_catalogs": {
+                      "type": "array",
+                      "items": {
+                        "type": "integer",
+                        "format": "int64"
+                      },
+                      "description": "Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests."
                     }
                   },
                   "required": [
@@ -18975,6 +19081,14 @@
             "type": "integer",
             "format": "int64",
             "description": "Tenant of the requesting device: a decision may use only its catalogs and shared ones of the default tenant."
+          },
+          "reaching_catalogs": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests."
           }
         },
         "required": [
@@ -19000,7 +19114,8 @@
           "catalog_id",
           "catalog",
           "per_user",
-          "tenant_id"
+          "tenant_id",
+          "reaching_catalogs"
         ]
       },
       "Remote": {

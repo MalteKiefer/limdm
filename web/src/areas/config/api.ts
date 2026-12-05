@@ -35,13 +35,25 @@ export type Kind = 'blueprints' | 'library'
 /** Answer of a save: saved, or filed for four eyes approval (202). */
 export type SaveResult = { pending: boolean; id?: number | string; etag?: string }
 
-/** The entity tag the server derives from updated_at (base 36 of its Unix microseconds), for If-Match. */
-export function etagOf(updatedAt: string | undefined): string | undefined {
+/** The Unix microseconds of a server timestamp (Date keeps only milliseconds). */
+function micros(updatedAt: string | undefined): bigint | undefined {
   const m = updatedAt && /^(.+?)(?:\.(\d+))?(Z|[+-]\d\d:\d\d)$/.exec(updatedAt)
   if (!m) return undefined
   const ms = Date.parse(m[1] + m[3])
   if (Number.isNaN(ms)) return undefined
-  return `"${(BigInt(ms) * 1000n + BigInt(((m[2] ?? '') + '000000').slice(0, 6))).toString(36)}"`
+  return BigInt(ms) * 1000n + BigInt(((m[2] ?? '') + '000000').slice(0, 6))
+}
+
+/** The entity tag the server derives from updated_at (base 36 of its Unix microseconds), for If-Match. */
+export function etagOf(updatedAt: string | undefined): string | undefined {
+  const us = micros(updatedAt)
+  return us == null ? undefined : `"${us.toString(36)}"`
+}
+
+/** A software catalog's entity tag: updated_at in decimal Unix microseconds (GET /software/catalogs/{id}). */
+export function catalogEtagOf(updatedAt: string | undefined): string | undefined {
+  const us = micros(updatedAt)
+  return us == null ? undefined : `"${us}"`
 }
 const ifMatch = (etag?: string) => (etag ? { headers: { 'If-Match': etag } } : {})
 
@@ -77,10 +89,10 @@ export const useVersions = (kind: Kind, id: number | undefined) =>
     queryFn: () => unwrap(api.GET('/api/v1/config/{kind}/{id}/versions', { params: { path: { kind, id: id! } } })),
   })
 
-/** Invalidates the config area (and the inbox, a save may file an approval). */
+/** Invalidates the config area, the inbox (a save may file an approval) and the devices (catalogs and blueprints change what they get). */
 export function useRefresh() {
   const qc = useQueryClient()
-  return () => Promise.all([qc.invalidateQueries({ queryKey: ['config'] }), qc.invalidateQueries({ queryKey: ['approvals'] })])
+  return () => Promise.all([qc.invalidateQueries({ queryKey: ['config'] }), qc.invalidateQueries({ queryKey: ['approvals'] }), qc.invalidateQueries({ queryKey: ['devices'] })])
 }
 
 const saved = (r: { response: Response; data?: unknown }): SaveResult => ({ pending: r.response.status === 202, id: (r.data as { id?: number })?.id, etag: r.response.headers.get('ETag') ?? undefined })
@@ -159,10 +171,11 @@ export const useCatalogs = () => useQuery({ queryKey: ['config', 'software', 'ca
 /** Directory groups a catalog may target: all for global sessions, the tenant's for tenant sessions (server filters). */
 export const useCatalogGroups = () => useQuery({ queryKey: ['config', 'software', 'groups'], queryFn: () => unwrap(api.GET('/api/v1/software/groups')).then((p) => p.items) })
 export const useTags = () => useQuery({ queryKey: ['config', 'tags'], queryFn: () => unwrap(api.GET('/api/v1/tags')).then((p) => (p.items ?? []).map((x) => x.name ?? '').filter(Boolean)) })
-/** Devices for the host name picker (ids stored, host names shown), every page. */
-export const useDevicePick = () =>
+/** Devices for the host name picker (ids stored, host names shown), every page; enabled only where host names are needed. */
+export const useDevicePick = (enabled = true) =>
   useQuery({
     queryKey: ['devices', 'catalog-picker'],
+    enabled,
     queryFn: async () => {
       const out: { id: string; hostname: string; tenant_id: number }[] = []
       let cursor: string | undefined
@@ -177,18 +190,19 @@ export const useDevicePick = () =>
 export const useDirectoryUsers = (enabled: boolean) =>
   useQuery({ queryKey: ['config', 'directory-users'], enabled, queryFn: () => unwrap(api.GET('/api/v1/directory/users', { params: { query: { q: '' } } })).then((p) => p.items.map((u) => u.email).filter(Boolean)) })
 
+/** Saves a catalog; etag is the version the editor loaded, a save or delete over a newer one fails with 412. */
+export const saveCatalog = ({ id, etag, c }: { id?: number; etag?: string; c: CatalogInput }) =>
+  check(id ? api.PUT('/api/v1/software/catalogs/{id}', { params: { path: { id } }, body: c, ...ifMatch(etag) }) : api.POST('/api/v1/software/catalogs', { body: c }))
+export const deleteCatalog = ({ id, etag }: { id: number; etag?: string }) => unwrap(api.DELETE('/api/v1/software/catalogs/{id}', { params: { path: { id } }, ...ifMatch(etag) }))
+
 export function useSaveCatalog() {
   const refresh = useRefresh()
-  return useMutation({
-    mutationFn: ({ id, c }: { id?: number; c: CatalogInput }) =>
-      check(id ? api.PUT('/api/v1/software/catalogs/{id}', { params: { path: { id } }, body: c }) : api.POST('/api/v1/software/catalogs', { body: c })),
-    onSuccess: refresh,
-  })
+  return useMutation({ mutationFn: saveCatalog, onSuccess: refresh })
 }
 
 export function useDeleteCatalog() {
   const refresh = useRefresh()
-  return useMutation({ mutationFn: (id: number) => unwrap(api.DELETE('/api/v1/software/catalogs/{id}', { params: { path: { id } } })), onSuccess: refresh })
+  return useMutation({ mutationFn: deleteCatalog, onSuccess: refresh })
 }
 export const useRemotes = () => useQuery({ queryKey: ['config', 'software', 'remotes'], queryFn: () => unwrap(api.GET('/api/v1/software/remotes')).then((p) => p.items) })
 export const useStoreSettings = () => useQuery({ queryKey: ['config', 'software', 'settings'], queryFn: () => unwrap(api.GET('/api/v1/software/settings')) })
@@ -201,7 +215,7 @@ export function useSoftware() {
       isNew ? check(api.POST('/api/v1/software/apps', { body: app })) : check(api.PUT('/api/v1/software/apps/{id}', { params: { path: { id: app.id! } }, body: app })),
     ),
     deleteApp: m((id: string) => unwrap(api.DELETE('/api/v1/software/apps/{id}', { params: { path: { id } } }))),
-    importFleet: m((flatpaks: string[]) => unwrap(api.POST('/api/v1/software/import', { body: { flatpaks } }))),
+    importFleet: m(({ flatpaks, catalog }: { flatpaks: string[]; catalog?: number }) => unwrap(api.POST('/api/v1/software/import', { body: { flatpaks, catalog } }))),
     refreshMeta: m(() => unwrap(api.POST('/api/v1/software/refresh'))),
     addFlathub: m(({ id, mode, catalog }: { id: string; mode: Mode; catalog: number }) => check(api.POST('/api/v1/software/flathub', { body: { id, mode, catalog } }))),
     decide: m(({ id, op, install, catalog }: { id: number; op: 'approve' | 'approve-all' | 'deny'; install?: boolean; catalog?: number }) => decideRequest(id, op, install, catalog)),

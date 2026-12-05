@@ -51,7 +51,7 @@ var esCatalog = map[string]string{
 	"A named, reusable declaration: a type plus JSON settings. Blueprints assign library items to devices.":                              "Una declaración con nombre y reutilizable: un tipo más ajustes JSON. Los blueprints asignan elementos de biblioteca a los dispositivos.",
 	"A new device joined the fleet.":              "Un nuevo dispositivo se unió a la flota.",
 	"A one time token lets the first device join": "Un token de un solo uso permite unirse al primer dispositivo",
-	"A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, and optionally recovery key views and remote shells before they run.": "Un segundo administrador aprueba el borrado, el modo perdido, los scripts, los cambios de rol, los cambios de ajustes que debilitan los cuatro ojos, el SSO o el inicio de sesión local y, opcionalmente, la visualización de claves de recuperación y los shells remotos antes de que se ejecuten.",
+	"A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, required catalog apps and apps with a vendor repository (catalog.assign), and optionally recovery key views and remote shells before they run.": "Un segundo administrador aprueba el borrado, el modo perdido, los scripts, los cambios de rol, los cambios de ajustes que debilitan los cuatro ojos, el SSO o el inicio de sesión local, las apps obligatorias de los catálogos y las apps con un repositorio del fabricante (catalog.assign) y, opcionalmente, la visualización de claves de recuperación y los shells remotos antes de que se ejecuten.",
 	"A tenant with this name exists already.": "Ya existe un inquilino con este nombre.",
 	"API data read":              "Datos de API leídos",
 	"API request denied":         "Solicitud de API denegada",
@@ -1702,7 +1702,7 @@ var esCatalog = map[string]string{
 	"wipe resumed after an agent restart: %s": "borrado reanudado tras reiniciar el agente: %s",
 	"The catalog has this Flatpak from another remote; change the catalog app or deny the request.":                                                  "El catálogo tiene este Flatpak de otro remoto; cambie la app del catálogo o rechace la solicitud.",
 	"A vendor repository with this name but other settings exists already; agents name its files by the name. Use another name.":                     "Ya existe un repositorio del fabricante con este nombre pero otra configuración; los agentes nombran sus archivos por el nombre. Use otro nombre.",
-	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "La app del catálogo con este Flatpak está en pausa o fuera del ámbito del dispositivo; cámbiela primero en el catálogo.",
+	"The app is paused or no catalog with it reaches the device; change the app or its catalogs first.":                                              "La app está en pausa o ningún catálogo que la contiene llega al dispositivo; cambie primero la app o sus catálogos.",
 	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Esta fuente usa un metalink o una mirrorlist; las fuentes gestionadas necesitan una baseurl. Cree en su lugar un elemento de fuente de paquetes con la baseurl del repositorio.",
 	// console-retired
 	"this command is sent to one device at a time": "este comando se envía a un dispositivo cada vez",
@@ -1716,6 +1716,7 @@ var esCatalog = map[string]string{
 	// software catalogs (catalogs.go)
 	"catalog not found": "catálogo no encontrado",
 	"catalogs of the default tenant are managed by global administrators":             "los catálogos del inquilino predeterminado los gestionan los administradores globales",
+	"the fleet import spans every tenant: only global administrators import":          "la importación de la flota abarca todos los inquilinos: solo importan los administradores globales",
 	"the tenant of a catalog cannot change":                                           "el inquilino de un catálogo no puede cambiar",
 	"only global administrators share catalogs, and only those of the default tenant": "solo los administradores globales comparten catálogos, y solo los del inquilino predeterminado",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "un catálogo compartido solo se dirige a todos los dispositivos, blueprints compartidos y etiquetas",
@@ -1750,4 +1751,9 @@ var esCatalog = map[string]string{
 	"tags: up to 32 letters, digits, dot, dash, underscore":                                "etiquetas: hasta 32 letras, dígitos, punto, guion, guion bajo",
 	"Software catalog saved":                                                               "Catálogo de software guardado",
 	"Software catalog deleted":                                                             "Catálogo de software eliminado",
+	"catalog changed, reload":                                                              "el catálogo cambió, recárguelo",
+	"an app of the catalog changed since the request":                                      "una app del catálogo cambió desde la solicitud",
+	"an app was changed outside the console; save the app again in full, then add it to these catalogs again. App and catalogs:": "una app se cambió fuera de la consola; guarde la app de nuevo completa y después vuelva a añadirla a estos catálogos. App y catálogos:",
+	"Catalog": "Catálogo",
+	"A named set of apps, each with its mode (available, on request or required). The catalog reaches devices by its targets: all devices, single devices, blueprints and tags, or device users and directory groups, who get the app for themselves only. A catalog belongs to a tenant; shared catalogs of the default tenant reach every tenant.": "Conjunto con nombre de apps, cada una con su modo (disponible, bajo solicitud u obligatorio). El catálogo llega a los dispositivos por sus destinos: todos los dispositivos, dispositivos concretos, blueprints y etiquetas, o usuarios de dispositivo y grupos de directorio, que reciben la app solo para sí. Un catálogo pertenece a un inquilino; los catálogos compartidos del inquilino predeterminado llegan a todos los inquilinos.",
 }

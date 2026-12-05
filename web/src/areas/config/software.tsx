@@ -10,7 +10,7 @@ import { useMemo, useState } from 'react'
 import { ApiError } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
 import { Field } from '../../components/form'
-import { RequestApp } from '../../components/requestapp'
+import { RequestApp, requestTitle } from '../../components/requestapp'
 import { Confirm } from '../../components/settingsform'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { toast } from '../../components/toast'
@@ -69,6 +69,12 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
   const sw = useSoftware()
   const [flathub, setFlathub] = useState(false)
   const [take, setTake] = useState<string[]>([])
+  const cats = useCatalogs()
+  const canEdit = useCanEdit()
+  const into = (cats.data ?? []).filter(canEdit)
+  // take over goes into the shared Standard unless another catalog is chosen
+  const [intoSel, setIntoSel] = useState<number>()
+  const intoId = intoSel ?? into.find((c) => c.tenant_id === 1 && c.shared && c.name === 'Standard')?.id
   if (cat.error) return <ErrorState error={cat.error} onRetry={() => void cat.refetch()} />
   if (!cat.data) return <LoadingState rows={6} />
   const apps = cat.data.items.filter((a) => `${a.name} ${a.id} ${a.summary ?? ''} ${a.category ?? ''}`.toLowerCase().includes(q.toLowerCase()))
@@ -194,22 +200,32 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
             ))}
           </ul>
           {admin && (
-            <button
-              type="button"
-              className="btn"
-              disabled={!take.length || sw.importFleet.isPending}
-              onClick={() =>
-                sw.importFleet.mutate(take, {
-                  onSuccess: () => {
-                    toast(t('config.imported', { count: take.length }))
-                    setTake([])
-                  },
-                  onError: (e) => toast(errorText(e), 'error'),
-                })
-              }
-            >
-              {t('config.takeOver', { count: take.length })}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <select className="field w-auto" aria-label={t('config.swCatalog')} value={intoId ?? ''} onChange={(e) => setIntoSel(Number(e.target.value) || undefined)}>
+                {intoId == null && <option value="">{t('config.cat.pickNone')}</option>}
+                {into.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                disabled={!take.length || !intoId || sw.importFleet.isPending}
+                onClick={() =>
+                  sw.importFleet.mutate({ flatpaks: take, catalog: intoId! }, {
+                    onSuccess: () => {
+                      toast(t('config.imported', { count: take.length }))
+                      setTake([])
+                    },
+                    onError: (e) => toast(errorText(e), 'error'),
+                  })
+                }
+              >
+                {t('config.takeOver', { count: take.length })}
+              </button>
+            </div>
           )}
         </Card>
       )}
@@ -219,7 +235,7 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
 }
 
 /** Flathub search through the server; adding takes name, summary, category and icon over. */
-function FlathubSearch({ open, onClose }: { open: boolean; onClose: () => void }) {
+export function FlathubSearch({ open, onClose }: { open: boolean; onClose: () => void }) {
   const t = useT()
   const nav = useNavigate()
   const sw = useSoftware()
@@ -229,8 +245,8 @@ function FlathubSearch({ open, onClose }: { open: boolean; onClose: () => void }
   const cats = useCatalogs()
   const canEdit = useCanEdit()
   const editable = (cats.data ?? []).filter(canEdit)
-  const [catalog, setCatalog] = useState<number>()
-  const target = catalog ?? editable[0]?.id
+  // no preselection: a required app must not land in the alphabetically first catalog
+  const [target, setCatalog] = useState<number>()
   const hits = useQuery({ queryKey: ['config', 'flathub', q], enabled: q.length >= 2, queryFn: () => searchFlathub(q), staleTime: 60_000 })
   return (
     <Modal open={open} onClose={onClose} title={t('config.fromFlathub')} description={t('config.flathubSub')} wide>
@@ -249,8 +265,8 @@ function FlathubSearch({ open, onClose }: { open: boolean; onClose: () => void }
             </option>
           ))}
         </select>
-        <select className="field w-auto" aria-label={t('config.swCatalog')} value={target ?? ''} onChange={(e) => setCatalog(Number(e.target.value))}>
-          {!editable.length && <option value="">{t('config.cat.noEditable')}</option>}
+        <select className="field w-auto" aria-label={t('config.swCatalog')} value={target ?? ''} onChange={(e) => setCatalog(Number(e.target.value) || undefined)}>
+          <option value="">{t(editable.length ? 'config.cat.pickNone' : 'config.cat.noEditable')}</option>
           {editable.map((c) => (
             <option key={c.id} value={c.id}>
               {c.name}
@@ -317,7 +333,7 @@ function RequestsView() {
       {
         onSuccess: (res) => {
           setPick(undefined)
-          toast(res.pending ? t('config.pendingToast', { name: r.app_name || r.app || r.flatpak }) : t(op === 'deny' ? 'config.denied' : install ? 'config.approvedInstall' : 'config.approved'))
+          toast(res.pending ? t('config.pendingToast', { name: requestTitle(r) }) : t(op === 'deny' ? 'config.denied' : install ? 'config.approvedInstall' : 'config.approved'))
         },
         onError: (e) => toast(errorText(e), 'error'),
       },
@@ -332,6 +348,7 @@ function RequestsView() {
         title={pick?.op === 'approve-all' ? t('config.approveAll') : t('config.cat.pick')}
         initial={pick?.r.catalog_id}
         tenant={pick?.r.tenant_id}
+        reach={pick?.r.reaching_catalogs}
         busy={sw.decide.isPending}
         onClose={() => setPick(undefined)}
         onPick={(c) => pick && send(pick, c)}

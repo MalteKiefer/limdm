@@ -952,4 +952,13 @@ msgid "no Flatpak source for a per user install"
 msgstr "нет источника Flatpak для установки для отдельного пользователя"
 
 msgid "no space in the user's home"
-msgstr "нет места в домашнем каталоге пользователя"
+msgstr "нет места в домашней папке пользователя"
+
+msgid "installed outside the catalog sources; ask IT to remove it"
+msgstr "установлено не из источников каталога; попросите ИТ-отдел удалить его"
+
+msgid "flatpak is not installed"
+msgstr "Flatpak не установлен"
+
+msgid "the account is not found on this device"
+msgstr "учётная запись не найдена на этом устройстве"

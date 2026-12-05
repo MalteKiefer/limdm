@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { validate, type JSONSchema } from '../../components/schemaform'
-import { etagOf } from './api'
+import { catalogEtagOf, etagOf } from './api'
 import type { CatalogInput } from './api'
-import { catalogNeedsApproval, emptyTargets, hasUserTargets, readableCatalog, targetSummary, toCatalogInput } from './catalogs'
+import { assignedSources, catalogBody, catalogDirty, catalogNeedsApproval, emptyTargets, hasUserTargets, pickable, readableCatalog, targetSummary, toCatalogInput } from './catalogs'
 import { fromForm, toForm } from './software'
 import { isTree, move, newIf, treeItems, treeProblems } from './tree'
 
@@ -93,6 +93,35 @@ describe('software catalogs', () => {
     expect(r.entries).toEqual(['gimp: available', 'vlc: required'])
     expect(r.targets).toMatchObject({ blueprints: ['bp2'], devices: ['host-d1'], groups: ['g7'] })
   })
+  it('judges a shared catalog by the body it sends: no user targets, no change without one', () => {
+    const shared = cat({ tenant_id: 1, shared: true, entries: [{ app: 'gimp', mode: 'available' }] })
+    const draft = { ...shared, targets: { ...shared.targets, users: ['a@example.com'], devices: ['d1'] } }
+    const body = catalogBody(draft)
+    expect(hasUserTargets(body.targets)).toBe(false)
+    expect(catalogDirty(shared, body)).toBe(false)
+    expect(catalogDirty(shared, catalogBody({ ...draft, name: 'Other' }))).toBe(true)
+    expect(catalogDirty(shared, catalogBody(shared))).toBe(false)
+  })
+  it('offers only editable catalogs that reach the device', () => {
+    const c = (id: number, tenant_id: number, shared = false) => ({ id, tenant_id, shared, targets: {} })
+    const cats = [c(1, 1, true), c(2, 2), c(3, 3), c(4, 2)]
+    const all = () => true
+    expect(pickable(cats, all, 2).map((x) => x.id)).toEqual([1, 2, 4])
+    expect(pickable(cats, all, 2, [4]).map((x) => x.id)).toEqual([4])
+    expect(pickable(cats, (x) => x.id !== 4, 2, [4])).toEqual([])
+  })
+  it('shows the definitions a catalog.assign approver decides on', () => {
+    const apps = [
+      { id: 'gimp', name: 'GIMP', sources: [{ kind: 'flatpak' as const, flatpak: 'org.gimp.GIMP' }] },
+      { id: 'code', name: 'Code', sources: [{ kind: 'package' as const, debian: 'code', repos: [{ name: 'vscode' }] }] },
+      { id: 'vlc', name: 'VLC', sources: [{ kind: 'flatpak' as const, flatpak: 'org.videolan.VLC' }] },
+    ] as Parameters<typeof assignedSources>[1]
+    const c = cat({ entries: [{ app: 'gimp', mode: 'required' }, { app: 'code', mode: 'available' }, { app: 'vlc', mode: 'request' }] })
+    expect(assignedSources(c, apps).map((x) => [x.app, x.sources.length])).toEqual([
+      ['gimp', 1],
+      ['code', 1],
+    ])
+  })
   it('summarises targets like the ring list', () => {
     const t = (k: string) => k
     const n = { blueprint: (id: number) => `bp${id}`, device: (id: string) => `host-${id}`, group: (id: number) => `g${id}` }
@@ -118,5 +147,9 @@ describe('etag', () => {
     expect(etagOf('2026-03-04T05:06:07Z')).toBe('"hgc1jth58g"')
     expect(etagOf('2026-03-04T05:06:07.5Z')).toBe('"hgc1jtrv1c"')
     expect(etagOf(undefined)).toBeUndefined()
+  })
+  it('matches the catalog tag: decimal Unix microseconds (catalogETag)', () => {
+    expect(catalogEtagOf('2026-03-04T05:06:07.123456+01:00')).toBe('"1772597167123456"')
+    expect(catalogEtagOf(undefined)).toBeUndefined()
   })
 })

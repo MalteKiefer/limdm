@@ -234,6 +234,15 @@ var migrations = []struct {
 	}},
 	{14, baselineCatalogMeta},
 	{15, migrateCatalogs}, // mode and scope of apps into catalogs (catalogs.go)
+	// apps created from now on carry scope {0}, a blueprint that does not
+	// exist, written by each INSERT: a server rolled back to 0.45 delivers
+	// them to no device. The column default stays '{}', so apps a rolled
+	// back 0.45 creates still reach devices; this resets the default that
+	// development builds set here.
+	{16, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `ALTER TABLE catalog_apps ALTER COLUMN scope SET DEFAULT '{}'`)
+		return err
+	}},
 }
 
 // baselineCatalogMeta (migration 14) marks texts nobody changed as

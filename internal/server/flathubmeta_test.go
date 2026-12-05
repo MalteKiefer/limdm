@@ -33,17 +33,25 @@ func testPNG(t *testing.T, c uint8) []byte {
 	return b.Bytes()
 }
 
-// fakeFlathub answers Flathub's appstream API (flathubClient) and its icon
-// server (releaseClient, getBytes) from apps; an ID in flaky fails with 500
-// while flaky is set.
+// fakeFlathub answers Flathub's appstream API and its icon server
+// (flathubClient) from apps and icons; an ID in flaky fails with 500 while
+// flaky is set.
 func fakeFlathub(t *testing.T, apps map[string]map[string]any, icons map[string][]byte, flaky *atomic.Bool) {
 	t.Helper()
-	oldF, oldR := flathubClient, releaseClient
-	t.Cleanup(func() { flathubClient, releaseClient = oldF, oldR })
+	oldF := flathubClient
+	t.Cleanup(func() { flathubClient = oldF })
+	flathubPause.Store(0)
+	t.Cleanup(func() { flathubPause.Store(0) })
 	respond := func(code int, body []byte) *http.Response {
 		return &http.Response{StatusCode: code, Status: http.StatusText(code), Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{}}
 	}
 	flathubClient = &http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+		if b, ok := icons[r.URL.String()]; ok {
+			return respond(http.StatusOK, b), nil
+		}
+		if r.URL.Host == "dl.flathub.org" {
+			return respond(http.StatusNotFound, nil), nil
+		}
 		id, ok := strings.CutPrefix(r.URL.Path, "/api/v2/appstream/")
 		if r.URL.Host != "flathub.org" || !ok {
 			t.Errorf("unexpected request %s", r.URL)
@@ -58,12 +66,6 @@ func fakeFlathub(t *testing.T, apps map[string]map[string]any, icons map[string]
 		}
 		b, _ := json.Marshal(a)
 		return respond(http.StatusOK, b), nil
-	})}
-	releaseClient = &http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
-		if b, ok := icons[r.URL.String()]; ok {
-			return respond(http.StatusOK, b), nil
-		}
-		return respond(http.StatusNotFound, nil), nil
 	})}
 }
 

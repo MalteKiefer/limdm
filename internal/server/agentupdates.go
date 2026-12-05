@@ -543,14 +543,14 @@ func githubRequest(ctx context.Context, u string) (*http.Response, error) {
 	if !strings.HasPrefix(u, "https://") {
 		return nil, errors.New("asset URL missing or not https")
 	}
-	// callers pass GitHub release assets or dl.flathub.org icons (flathubIconURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil) //nolint:gosec // fixed hosts, see above
+	// callers pass GitHub release assets (Flathub icons go through flathubGet)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "limdm-server")
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := releaseClient.Do(req) //nolint:gosec // fixed hosts, see above
+	resp, err := releaseClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

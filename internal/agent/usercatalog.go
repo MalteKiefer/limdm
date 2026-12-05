@@ -47,19 +47,55 @@ func (a *Agent) userSection(name string) *api.UserCatalog {
 	return nil
 }
 
+// errNoAccount: the name service does not know a section user.
+var errNoAccount = errors.New("the account is not found on this device")
+
 // lookupUser resolves a section user without touching the home: root may
-// not read an NFS home (root_squash). Tests replace it.
+// not read an NFS home (root_squash). Without cgo os/user reads only
+// /etc/passwd, so directory users (SSSD, LDAP, winbind) come from getent.
+// Tests replace it.
 var lookupUser = func(name string) (api.Account, error) {
-	u, err := user.Lookup(name)
+	acct, err := passwdAccount(name)
 	if err != nil {
 		return api.Account{}, err
 	}
-	uid, _ := strconv.Atoi(u.Uid)
-	gid, _ := strconv.Atoi(u.Gid)
-	if uid < 1000 || !filepath.IsAbs(u.HomeDir) {
+	if acct.UID < 1000 || !filepath.IsAbs(acct.Home) {
 		return api.Account{}, fmt.Errorf("%s is not a regular account", name)
 	}
-	return api.Account{Name: u.Username, UID: uid, GID: gid, Home: u.HomeDir}, nil
+	return acct, nil
+}
+
+func passwdAccount(name string) (api.Account, error) {
+	if u, err := user.Lookup(name); err == nil {
+		uid, _ := strconv.Atoi(u.Uid)
+		gid, _ := strconv.Atoi(u.Gid)
+		return api.Account{Name: u.Username, UID: uid, GID: gid, Home: u.HomeDir}, nil
+	}
+	if !userRe.MatchString(name) {
+		return api.Account{}, errNoAccount
+	}
+	out, err := run(flatpakRead, "getent", "passwd", name)
+	if err != nil {
+		return api.Account{}, errNoAccount
+	}
+	return getentAccount(out, name)
+}
+
+// getentAccount reads the line of name from getent passwd output.
+func getentAccount(out, name string) (api.Account, error) {
+	for _, line := range strings.Split(out, "\n") {
+		f := strings.Split(strings.TrimSpace(line), ":")
+		if len(f) < 7 || f[0] != name {
+			continue
+		}
+		uid, e1 := strconv.Atoi(f[2])
+		gid, e2 := strconv.Atoi(f[3])
+		if e1 != nil || e2 != nil {
+			break
+		}
+		return api.Account{Name: name, UID: uid, GID: gid, Home: f[5]}, nil
+	}
+	return api.Account{}, errNoAccount
 }
 
 // sessionUsers are the accounts with a login session (logind, or a
@@ -78,22 +114,109 @@ var sessionUsers = func() map[string]bool {
 }
 
 // userFlatpaks are the Flatpaks a user has: the user installation, read as
-// the user, and the system one.
-func userFlatpaks(acct *api.Account) (map[string]string, error) {
-	out, err := flatpakCmd(acct, time.Minute, "list", "--app", "--columns=application")
+// the user, and the system one (runtimes included). missing are the
+// runtimes of the user's apps, by app ID, that the system installation
+// lacks.
+func userFlatpaks(acct *api.Account) (fl map[string]string, missing map[string]string, err error) {
+	out, err := flatpakCmd(acct, flatpakRead, "list", "--app", "--columns=application,runtime")
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	fl := map[string]string{}
-	for _, f := range parseFlatpakApps(out, acct.Name) {
-		fl[f.ID] = acct.Name
+	fl, need := map[string]string{}, map[string]string{}
+	for _, l := range strings.Split(out, "\n") {
+		f := flatpakColumns(l, 2)
+		if f[0] == "" || f[0] == "Application ID" {
+			continue
+		}
+		fl[f[0]] = acct.Name
+		if f[1] != "" {
+			need[f[0]] = f[1]
+		}
 	}
-	sys, _ := flatpakCmd(nil, time.Minute, "list", "--app", "--columns=application")
-	for _, f := range parseFlatpakApps(sys, "system") {
-		fl[f.ID] = "system"
+	sys, err := flatpakCmd(nil, flatpakRead, "list", "--columns=ref")
+	if err != nil {
+		return fl, nil, nil // runtimes unknown: none counts as missing
 	}
-	return fl, nil
+	have := map[string]bool{}
+	for _, l := range strings.Split(sys, "\n") {
+		ref := strings.TrimSpace(l)
+		if id, _, ok := strings.Cut(ref, "/"); ok {
+			fl[id], have[ref] = "system", true
+		}
+	}
+	missing = map[string]string{}
+	for id, rt := range need {
+		if !have[rt] {
+			missing[id] = rt
+		}
+	}
+	return fl, missing, nil
 }
+
+// cacheUserFlatpaks keeps what was read from a user installation for the
+// check in and the desktop (userFlatpaksOf); they never read a home
+// themselves.
+func (a *Agent) cacheUserFlatpaks(name string, fl map[string]string) {
+	own := map[string]string{}
+	for id, where := range fl {
+		if where == name {
+			own[id] = where
+		}
+	}
+	a.userFlMu.Lock()
+	defer a.userFlMu.Unlock()
+	if a.lastUserFlatpaks == nil {
+		a.lastUserFlatpaks = map[string]map[string]string{}
+	}
+	a.lastUserFlatpaks[name] = own
+}
+
+// noteUserFlatpak records an install (on) or removal in the cache.
+func (a *Agent) noteUserFlatpak(name, id string, on bool) {
+	a.userFlMu.Lock()
+	defer a.userFlMu.Unlock()
+	m := a.lastUserFlatpaks[name]
+	if on {
+		if m == nil {
+			if a.lastUserFlatpaks == nil {
+				a.lastUserFlatpaks = map[string]map[string]string{}
+			}
+			m = map[string]string{}
+			a.lastUserFlatpaks[name] = m
+		}
+		m[id] = name
+	} else {
+		delete(m, id)
+	}
+}
+
+// userFlatpaksOf are a user's Flatpaks without running flatpak: the system
+// ones from the inventory, the user's from the last read (or from the
+// inventory where root can list them).
+func (a *Agent) userFlatpaksOf(name string, inv []api.FlatpakApp) map[string]string {
+	fl := inventoryFor(name, inv)
+	a.userFlMu.Lock()
+	defer a.userFlMu.Unlock()
+	for id, where := range a.lastUserFlatpaks[name] {
+		fl[id] = where
+	}
+	return fl
+}
+
+// networkDown: flatpak failed because the network is not up yet (a Wi-Fi,
+// 802.1X or VPN that comes with the login). flatpak runs with LC_ALL=C.
+func networkDown(msg string) bool {
+	for _, m := range []string{"Could not resolve", "Couldn't resolve", "Temporary failure in name resolution",
+		"Network is unreachable", "No route to host", "Could not connect", "Couldn't connect", "Connection refused", "Timeout was reached"} {
+		if strings.Contains(msg, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// netRetry is appRetry for a network failure: the next cycle tries again.
+const netRetry = 2 * time.Minute
 
 // inventoryFor is userFlatpaks from the inventory, which lists a user
 // installation only where root can see it.
@@ -127,13 +250,22 @@ func (a *Agent) applyUserCatalog(sec api.UserCatalog, company string) {
 	acct, err := lookupUser(sec.Username)
 	if err != nil {
 		a.log.Info("user catalog", "user", sec.Username, "err", err)
+		// the console shows why the apps do not come
+		for _, app := range sec.Apps {
+			key := userKey(app.ID, sec.Username)
+			if j := a.store.job(key); (j == nil || j.Err != "") && a.autoInstallKey(app, key, false) {
+				a.store.finish(key, err)
+			}
+		}
 		return
 	}
-	fl, err := userFlatpaks(&acct)
+	fl, missing, err := userFlatpaks(&acct)
 	if err != nil {
 		a.log.Warn("user catalog: reading the Flatpaks failed", "user", acct.Name, "err", err)
 		return
 	}
+	a.cacheUserFlatpaks(acct.Name, fl)
+	a.repairRuntimes(acct.Name, missing)
 	done := false
 	for _, app := range sec.Apps {
 		key := userKey(app.ID, acct.Name)
@@ -142,7 +274,7 @@ func (a *Agent) applyUserCatalog(sec api.UserCatalog, company string) {
 			continue
 		}
 		prev := a.store.job(key)
-		if prev != nil && (prev.Err == "" || time.Since(prev.At) < appRetry) {
+		if prev != nil && (prev.Err == "" || time.Since(prev.At) < retryAfter(prev.Err)) {
 			continue
 		}
 		if !a.store.start(key, "install") {
@@ -154,8 +286,7 @@ func (a *Agent) applyUserCatalog(sec api.UserCatalog, company string) {
 		if err != nil {
 			a.event("installing %s failed: %v", app.Name+" ("+acct.Name+")", err)
 		}
-		// the user learns the result once, not at every retry
-		if app.Mode == api.AppRequired || err != nil && prev != nil && prev.Err == err.Error() {
+		if !tellUser(app, err, prev) {
 			continue
 		}
 		if err != nil {
@@ -169,36 +300,44 @@ func (a *Agent) applyUserCatalog(sec api.UserCatalog, company string) {
 	}
 }
 
+// tellUser: the user learns the result of an install they asked for once,
+// not at every retry, and nothing while the network is not up yet (the
+// next cycle tries again).
+func tellUser(app api.CatalogApp, err error, prev *appJob) bool {
+	return app.Mode != api.AppRequired && (err == nil || !networkDown(err.Error()) && (prev == nil || prev.Err != err.Error()))
+}
+
+// retryAfter is how long a failed per user install waits.
+func retryAfter(msg string) time.Duration {
+	if networkDown(msg) {
+		return netRetry
+	}
+	return appRetry
+}
+
 // installUserApp installs an app into a user's installation from its first
 // Flatpak source: the runtime system wide, then the app as the user.
+// Without flatpak it fails: a user's install never installs packages as
+// root.
 func (a *Agent) installUserApp(acct *api.Account, app api.CatalogApp) error {
 	i := slices.IndexFunc(app.Sources, func(s api.AppSource) bool { return s.Kind == "flatpak" && s.Flatpak != "" })
 	if i < 0 {
 		return errors.New("no Flatpak source for a per user install")
 	}
+	if !hasCmd("flatpak") {
+		return errors.New("flatpak is not installed")
+	}
 	src := app.Sources[i]
 	remote := src.RemoteOf()
-	if err := a.ensureRemote(remote); err != nil { // the runtime comes from the system remote
+	if err := a.installRuntimeOf(remote, src.Flatpak); err != nil {
 		return err
-	}
-	out, err := flatpakCmd(nil, time.Minute, "remote-info", "--show-runtime", remote, src.Flatpak)
-	if err != nil {
-		return fmt.Errorf("flatpak: %w", err)
-	}
-	if rt := strings.TrimSpace(out); rt != "" {
-		if _, err := flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", "--or-update", remote, rt); err != nil && !alreadyInstalled(err) {
-			// a vendor remote may ship the app without its runtime: flatpak
-			// then takes it from any system remote that has it, as a device
-			// install does
-			if _, err2 := flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", "--or-update", rt); err2 != nil && !alreadyInstalled(err2) {
-				return fmt.Errorf("flatpak runtime: %w", err2)
-			}
-		}
 	}
 	if err := a.ensureUserRemote(acct, remote); err != nil {
 		return err
 	}
-	if _, err := flatpakCmd(acct, time.Hour, "install", "-y", "--noninteractive", "--or-update", remote, src.Flatpak); err != nil && !alreadyInstalled(err) {
+	// no --or-update here nor for the runtime: updates keep to the update
+	// rules' window and ring
+	if _, err := flatpakCmd(acct, time.Hour, "install", "-y", "--noninteractive", remote, src.Flatpak); err != nil && !alreadyInstalled(err) {
 		if s := err.Error(); strings.Contains(s, "No space left") || strings.Contains(s, "Disk quota exceeded") {
 			return errors.New("no space in the user's home")
 		}
@@ -213,7 +352,79 @@ func (a *Agent) installUserApp(acct *api.Account, app api.CatalogApp) error {
 		a.state.UserInstalled[acct.Name] = append(a.state.UserInstalled[acct.Name], src.Flatpak)
 	}
 	a.evMu.Unlock()
+	a.noteUserFlatpak(acct.Name, src.Flatpak, true)
 	return nil
+}
+
+// installRuntimeOf sets up the remote and the runtime of a per user app in
+// the system installation, holding flatpakSysMu throughout.
+func (a *Agent) installRuntimeOf(remote, flatpak string) error {
+	flatpakSysMu.Lock()
+	defer flatpakSysMu.Unlock()
+	if err := a.ensureRemoteLocked(remote); err != nil { // the runtime comes from the system remote
+		return err
+	}
+	out, err := flatpakCmd(nil, time.Minute, "remote-info", "--show-runtime", remote, flatpak)
+	if err != nil {
+		return fmt.Errorf("flatpak: %w", err)
+	}
+	if rt := strings.TrimSpace(out); rt != "" {
+		return installRuntime(remote, rt)
+	}
+	return nil
+}
+
+// installRuntime installs a runtime system wide from remote, or from any
+// system remote that has it (remote "", or a vendor remote that ships the
+// app without its runtime, as a device install does). It is pinned: no
+// system app needs it, and flatpak before 1.9.1, or for a runtime that
+// came as a dependency, would remove it with "uninstall --unused".
+// The caller holds flatpakSysMu.
+func installRuntime(remote, rt string) error {
+	var err error
+	if remote != "" {
+		_, err = flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", remote, rt)
+	}
+	if remote == "" || err != nil && !alreadyInstalled(err) {
+		if _, err := flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", rt); err != nil && !alreadyInstalled(err) {
+			return fmt.Errorf("flatpak runtime: %w", err)
+		}
+	}
+	_, _ = flatpakCmd(nil, time.Minute, "pin", "runtime/"+rt) // flatpak before 1.9.1 has no pin
+	return nil
+}
+
+// repairRuntimes installs again the system runtimes that apps the agent
+// installed for a user lack (removed by hand or by "uninstall --unused"):
+// without them the app does not start and still counts as installed.
+func (a *Agent) repairRuntimes(name string, missing map[string]string) {
+	a.evMu.Lock()
+	own := slices.Clone(a.state.UserInstalled[name])
+	a.evMu.Unlock()
+	done := map[string]bool{}
+	for id, rt := range missing {
+		if !slices.Contains(own, id) || done[rt] {
+			continue
+		}
+		done[rt] = true
+		// a failed repair waits like a failed install (a.event drops the
+		// same failure text for eventRepeat)
+		key := "rt:" + rt
+		prev := a.store.job(key)
+		if prev != nil && (prev.Err == "" || time.Since(prev.At) < retryAfter(prev.Err)) || !a.store.start(key, "install") {
+			continue
+		}
+		flatpakSysMu.Lock()
+		err := installRuntime("", rt)
+		flatpakSysMu.Unlock()
+		a.store.finish(key, err)
+		// the event formats of an install (api.EventFormats)
+		if err != nil {
+			a.event("installing %s failed: %v", "the runtime of "+id+" ("+name+")", err)
+		} else {
+			a.event("installed %s (Flatpak %s)", "the missing runtime of "+id+" ("+name+")", rt)
+		}
+	}
 }
 
 func alreadyInstalled(err error) bool { return strings.Contains(err.Error(), "already installed") }
@@ -225,7 +436,7 @@ func (a *Agent) ensureUserRemote(acct *api.Account, name string) error {
 	if err != nil {
 		return err
 	}
-	out, _ := flatpakCmd(acct, time.Minute, "remotes", "--show-disabled", "--columns=name,url,title,options")
+	out, _ := flatpakCmd(acct, flatpakRead, "remotes", "--show-disabled", "--columns=name,url,title,options")
 	if err := applyRemote(acct, api.FlatpakRemote{Name: name, URL: url}, parseFlatpakRemotes(out, acct.Name)); err != nil {
 		return fmt.Errorf("flatpak remote %s for %s: %w", name, acct.Name, err)
 	}
@@ -238,7 +449,7 @@ func (a *Agent) ensureUserRemote(acct *api.Account, name string) error {
 // removeUserApp uninstalls a per user app from the user's installation,
 // as the user.
 func (a *Agent) removeUserApp(acct *api.Account, app api.CatalogApp) error {
-	fl, err := userFlatpaks(acct)
+	fl, _, err := userFlatpaks(acct)
 	if err != nil {
 		return err
 	}
@@ -256,44 +467,30 @@ func (a *Agent) removeUserApp(acct *api.Account, app api.CatalogApp) error {
 			delete(a.state.UserInstalled, acct.Name)
 		}
 		a.evMu.Unlock()
+		a.noteUserFlatpak(acct.Name, src.Flatpak, false)
 		a.event("removed %s (Flatpak %s)", app.Name+" ("+acct.Name+")", src.Flatpak)
 		return nil
 	}
 	return errors.New("installed outside the catalog sources; ask IT to remove it")
 }
 
-// userCatalogStates are the install states of the per user apps; the
-// user installations are read as the users and kept for the desktop. Only
-// users with a session are read: a home that is not mounted (locked,
-// pam_mount, autofs, server down) lists nothing, and reading it would
-// mount it. The others keep what was read last, else the inventory's.
+// userCatalogStates are the install states of the per user apps. They run
+// no flatpak as a user: a stopped flatpak or a hung NFS home would hold
+// up every check in. The user installations come from what
+// applyUserCatalog read last in the background (only for users with a
+// session: a home that is not mounted lists nothing, and reading it would
+// mount it), else from the inventory.
 func (a *Agent) userCatalogStates(inv []api.FlatpakApp) []api.AppState {
 	c := a.state.Catalog
 	if c == nil {
 		return nil
 	}
-	seen := map[string]map[string]string{}
 	var out []api.AppState
-	var active map[string]bool
 	for _, sec := range c.Users {
 		if !a.deviceUser(sec.Username) {
 			continue
 		}
-		if active == nil {
-			active = sessionUsers()
-		}
-		fl := inventoryFor(sec.Username, inv)
-		for id, where := range a.lastUserFlatpaks[sec.Username] {
-			if where == sec.Username {
-				fl[id] = where
-			}
-		}
-		if acct, err := lookupUser(sec.Username); err == nil && active[sec.Username] {
-			if m, err := userFlatpaks(&acct); err == nil {
-				fl = m
-			}
-		}
-		seen[sec.Username] = fl
+		fl := a.userFlatpaksOf(sec.Username, inv)
 		for _, app := range sec.Apps {
 			st := a.appState(app, fl)
 			st.User, st.Error = sec.Username, ""
@@ -303,7 +500,6 @@ func (a *Agent) userCatalogStates(inv []api.FlatpakApp) []api.AppState {
 			out = append(out, st)
 		}
 	}
-	a.lastUserFlatpaks = seen
 	return out
 }
 
@@ -319,10 +515,7 @@ func (a *Agent) desktopUserCatalogs(device []DesktopApp, inv []api.FlatpakApp) m
 		if !a.deviceUser(sec.Username) {
 			continue
 		}
-		fl, ok := a.lastUserFlatpaks[sec.Username]
-		if !ok {
-			fl = inventoryFor(sec.Username, inv)
-		}
+		fl := a.userFlatpaksOf(sec.Username, inv)
 		list := slices.Clone(device)
 		for _, app := range sec.Apps {
 			d := a.desktopApp(app, fl)

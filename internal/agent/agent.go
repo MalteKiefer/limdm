@@ -219,9 +219,10 @@ type Agent struct {
 	lastStatus   *api.Status      // of the last full cycle, reused by a quick check in
 	lastFullAt   time.Time        // when that full cycle ran
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
-	// lastUserFlatpaks are the per user catalog users' Flatpaks, read as
-	// them in the last cycle (userCatalogStates), for the desktop catalog
+	// lastUserFlatpaks are the per user catalog users' own Flatpaks, read
+	// as them by applyUserCatalog, for the check in and the desktop catalog
 	lastUserFlatpaks map[string]map[string]string
+	userFlMu         sync.Mutex    // guards lastUserFlatpaks: applyUserCatalog writes it from its goroutines
 	lastSystem       DesktopSystem // from the last inventory, for limdm info
 	shell            atomic.Pointer[runningShell]
 	consent          consentHub     // remote shell consent dialogs waiting for an answer

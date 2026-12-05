@@ -223,12 +223,19 @@ func (a *Agent) installApp(app api.CatalogApp) error {
 	for _, src := range sources {
 		switch src.Kind {
 		case "flatpak":
-			if err := a.ensureRemote(src.RemoteOf()); err != nil {
+			// the remote must not change under the install (applyRemotes)
+			if err := func() error {
+				flatpakSysMu.Lock()
+				defer flatpakSysMu.Unlock()
+				if err := a.ensureRemoteLocked(src.RemoteOf()); err != nil {
+					return err
+				}
+				if _, err := flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", src.RemoteOf(), src.Flatpak); err != nil {
+					return fmt.Errorf("flatpak: %w", err)
+				}
+				return nil
+			}(); err != nil {
 				errs = append(errs, err)
-				continue
-			}
-			if _, err := flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", src.RemoteOf(), src.Flatpak); err != nil {
-				errs = append(errs, fmt.Errorf("flatpak: %w", err))
 				continue
 			}
 			a.event("installed %s (Flatpak %s)", app.Name, src.Flatpak)
@@ -444,6 +451,14 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 	if !hasCmd("flatpak") {
 		return
 	}
+	// ponytail: skipped for a cycle while a background install changes the
+	// system installation (flatpakSysMu); waiting could hold up the check
+	// in for an hour. The next cycle applies it.
+	if !flatpakSysMu.TryLock() {
+		a.log.Info("Flatpak remotes: an install is changing the system installation, applied next cycle")
+		return
+	}
+	defer flatpakSysMu.Unlock()
 	managed := a.managedRemotes(c)
 	// remotes a com.limdm.flatpak declaration sets up (applyFlatpak) are
 	// managed too: OnlyManagedRemotes must not switch them off again
@@ -463,7 +478,7 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		if inst != nil {
 			scope = "user"
 		}
-		out, _ := flatpakCmd(inst, time.Minute, "remotes", "--show-disabled", "--columns=name,url,title,options")
+		out, _ := flatpakCmd(inst, flatpakRead, "remotes", "--show-disabled", "--columns=name,url,title,options")
 		present := map[string]api.FlatpakRemoteInfo{}
 		for _, r := range parseFlatpakRemotes(out, "") {
 			present[r.Name] = r
@@ -474,7 +489,7 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 			unmanaged := !ok && c.OnlyManagedRemotes && !declared[scope+"/"+name]
 			if unmanaged {
 				if origins == nil {
-					out, _ := flatpakCmd(inst, time.Minute, "list", "--columns=ref,origin")
+					out, _ := flatpakCmd(inst, flatpakRead, "list", "--columns=ref,origin")
 					origins = flatpakOrigins(out)
 				}
 				// a disabled origin freezes its apps silently (no update, no
@@ -549,12 +564,21 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		}
 		a.enforceUserApps(inst, c, managed, declared)
 	}
-	// filter files of remotes that no longer need one
+	openFilters(c, managed)
+}
+
+// allowAllFilter replaces the filter of a remote that no longer needs one.
+// The file stays: a user installation that was not reachable this cycle
+// still points to it, and a missing file would break that remote.
+const allowAllFilter = "# Managed by LiMDM: this remote is not limited.\nallow *\n"
+
+// openFilters lifts the filter files of remotes that no longer need one.
+func openFilters(c *api.Catalog, managed map[string]api.CatalogRemote) {
 	files, _ := filepath.Glob(filterDir + "/limdm-*.filter")
 	for _, f := range files {
 		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "limdm-"), ".filter")
 		if m := managed[name]; !c.RestrictFlathub || !m.CatalogOnly || m.State != "allowed" {
-			_ = os.Remove(f)
+			_, _ = writeIfChanged(f, allowAllFilter, 0o644)
 		}
 	}
 }
@@ -577,25 +601,66 @@ func (a *Agent) managedRemotes(c *api.Catalog) map[string]api.CatalogRemote {
 // filterDir holds the remote filter files; tests replace it.
 var filterDir = "/etc/flatpak"
 
+// appliedFilters remembers per installation and remote the filter the
+// agent set ("" none). It stands in for the repository config where root
+// cannot read it (NFS root_squash): remote-modify would run every cycle.
+var appliedFilters sync.Map
+
 // setRemoteFilter limits a catalog only remote to the catalog's apps while
 // RestrictFlathub is on, and lifts the filter otherwise.
 func setRemoteFilter(inst *api.Account, c *api.Catalog, name string, m api.CatalogRemote, declared []string) {
 	file := filterDir + "/limdm-" + name + ".filter"
+	want, changed := "", false
 	if c.RestrictFlathub && m.CatalogOnly && m.State == "allowed" {
 		// declared installs (com.limdm.flatpak) pass the filter too, and the
 		// per user apps of every user: one file serves the system and the
 		// user remotes, enforceUserApps limits each user to their own
 		ids := slices.Concat(c.AllFlatpaks(name), declared)
-		// remote-modify rewrites the repository config and logs a line each
-		// time: only when the filter changed or the remote does not use it
-		if changed, err := writeIfChanged(file, flathubFilterContent(ids), 0o644); err == nil &&
-			(changed || remoteFilter(flatpakRepoConfig(inst), name) != file) {
-			_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--filter="+file, name)
+		var err error
+		if changed, err = writeIfChanged(file, flathubFilterContent(ids), 0o644); err != nil {
+			return
 		}
-	} else if exists(file) {
-		_, _ = flatpakCmd(inst, time.Minute, "remote-modify", "--no-filter", name)
+		want = file
+	} else if !exists(file) {
+		return // never filtered
+	}
+	// remote-modify rewrites the repository config and logs a line each
+	// time: only when the filter changed or the remote does not use it
+	key := "system/" + name
+	if inst != nil {
+		key = "user/" + inst.Name + "/" + name
+	}
+	cur, known := "", false
+	if cfg := flatpakRepoConfig(inst); cfg != "" {
+		cur, known = remoteFilter(cfg, name), true
+	} else if v, ok := appliedFilters.Load(key); ok && time.Since(v.(appliedFilter).at) < filterRecheck {
+		cur, known = v.(appliedFilter).file, true
+	}
+	if known && cur == want && (!changed || want == "") {
+		return
+	}
+	arg := "--no-filter"
+	if want != "" {
+		arg = "--filter=" + file
+	}
+	if _, err := flatpakCmd(inst, time.Minute, "remote-modify", arg, name); err == nil {
+		appliedFilters.Store(key, appliedFilter{want, time.Now()})
 	}
 }
+
+// appliedFilter is a filter set where the config cannot be read; after
+// filterRecheck it is set again, so one the user removed comes back.
+type appliedFilter struct {
+	file string
+	at   time.Time
+}
+
+const filterRecheck = time.Hour
+
+// userReads holds the user repository configs being read: a read that
+// hangs (an NFS home) is given up after flatpakRead, and while it hangs
+// no further one starts, so blocked reads do not pile up.
+var userReads sync.Map
 
 // flatpakRepoConfig reads the repository config of the system
 // installation (inst nil) or of a user's installation; the user owns that
@@ -604,7 +669,21 @@ func flatpakRepoConfig(inst *api.Account) string {
 	if inst == nil {
 		return readFile("/var/lib/flatpak/repo/config")
 	}
-	return readUserFile(inst.Home, ".local/share/flatpak/repo/config", inst.UID)
+	path := inst.Home + "/.local/share/flatpak/repo/config"
+	if _, busy := userReads.LoadOrStore(path, true); busy {
+		return "" // unknown: the last read still hangs
+	}
+	ch := make(chan string, 1)
+	go func() {
+		defer userReads.Delete(path)
+		ch <- readUserFile(inst.Home, ".local/share/flatpak/repo/config", inst.UID)
+	}()
+	select {
+	case cfg := <-ch:
+		return cfg
+	case <-time.After(flatpakRead):
+		return ""
+	}
 }
 
 // remoteFilter is the xa.filter of remote name in an OSTree repository
@@ -651,8 +730,15 @@ func flatpakOrigins(out string) map[string][]string {
 	return m
 }
 
-// ensureRemote makes the remote of a Flatpak source available system wide.
-func (a *Agent) ensureRemote(name string) error {
+// flatpakSysMu serialises changes to the system installation's remotes
+// and runtimes: the cycle (applyRemotes) and background installs would
+// otherwise race (remote-delete --force under a running install, OSTree
+// lock contention).
+var flatpakSysMu sync.Mutex
+
+// ensureRemoteLocked makes the remote of a Flatpak source available system
+// wide; the caller holds flatpakSysMu.
+func (a *Agent) ensureRemoteLocked(name string) error {
 	if !hasCmd("flatpak") {
 		if err := a.host.install("flatpak"); err != nil {
 			return err
@@ -662,7 +748,7 @@ func (a *Agent) ensureRemote(name string) error {
 	if err != nil {
 		return err
 	}
-	out, _ := flatpakCmd(nil, time.Minute, "remotes", "--show-disabled", "--columns=name,url,title,options")
+	out, _ := flatpakCmd(nil, flatpakRead, "remotes", "--show-disabled", "--columns=name,url,title,options")
 	if err := applyRemote(nil, api.FlatpakRemote{Name: name, URL: url}, parseFlatpakRemotes(out, "system")); err != nil {
 		return err
 	}

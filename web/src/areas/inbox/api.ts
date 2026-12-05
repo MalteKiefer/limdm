@@ -46,6 +46,9 @@ export function useDecide() {
     onSettled: () => {
       void qc.invalidateQueries({ queryKey: ['approvals'] })
       void qc.invalidateQueries({ queryKey: ['stats', 'attention'] })
+      // an approved catalog.assign or software change alters catalogs and what devices get
+      void qc.invalidateQueries({ queryKey: ['config', 'software'] })
+      void qc.invalidateQueries({ queryKey: ['devices'] })
     },
   })
 }

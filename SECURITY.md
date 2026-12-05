@@ -60,11 +60,21 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
   (old sequence number and old entry signatures): agents refuse it only for apps they
   accepted at a higher number already, a device that never had the app takes it. They cannot
   create a required entry that was never signed or change what an app installs.
+- The server never signs a row a database writer changed: a catalog save and a catalog
+  deletion first check every stored entry of the apps they sign again and refuse with 409,
+  naming the app and its catalogs, when one does not verify. An app save removes such entries
+  (logged and audited as `catalog.save`) instead of signing them again; the admin adds the
+  app to those catalogs again. An app is also signed on its own, so an app in no catalog
+  that was changed in the database is refused the same way. The 409 names only catalogs of
+  the caller's tenant.
 - Per user sections are bound on the agent to the signed device user list: a section for an
   account not on that list is dropped and reported. Group targets follow the directory
   identity a user entry is bound to (active identities only), never the email address.
 - Four eyes (`catalog.assign`) covers required apps, apps with a vendor repository and
-  target changes of catalogs that hold them. The reach of an approved catalog also depends
+  target changes of catalogs that hold them. An approval is bound to the definition of the
+  apps it adds or raises to required and of apps with a vendor repository: a change of such an
+  app after the request makes the approval fail, and while the request waits, saving such an
+  app needs approval too. The inbox shows the sources of these apps. The reach of an approved catalog also depends
   on data outside four eyes: device tags, device user lists (also editable by admins with a
   device scope), blueprint assignment, pilots and blueprint groups, and directory membership
   from Google Workspace or SCIM. Whoever edits a device's user list decides which user and
@@ -79,10 +89,23 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
 - The Flatpak filter file of a remote (`/etc/flatpak/limdm-<remote>.filter`) lists the apps
   of the device and of every per user section on it, and every local account can read it.
 - The agent passes its proxy to `flatpak --user` only when no proxy URL carries credentials;
-  a user could read them from the process.
+  a user could read them from the process. A per user install never installs the `flatpak`
+  package as root.
+- Outbound to Flathub: the server calls the API at `flathub.org` for the app
+  search, app metadata and the lookup of requested apps, and `dl.flathub.org` for icons, through
+  `HTTPS_PROXY` when set. Flathub gets search terms, the Flatpak IDs of catalog apps and of
+  requested apps, and the server's address; there is no switch to turn these calls off, only
+  the firewall. Redirects are followed only to these hosts over HTTPS, icons must be valid PNG,
+  answers are size limited. Without access to Flathub the search, adding from Flathub, icons
+  and the request lookup fail; apps with their own sources keep working.
 - Tenants: targets of a shared catalog are hidden from tenant admins, and shared catalogs
   cannot target devices, users or groups. App IDs are unique across the installation, so a
-  refused ID (409) shows that the ID exists elsewhere.
+  refused ID (409) shows that the ID exists elsewhere. The upgrade to 0.46 never makes an app
+  of several tenants visible to every tenant: an app scoped to several tenants without a
+  shared blueprint stays an unshared app of the Default tenant until a global admin decides.
+  Taking over Flatpaks into a tenant catalog creates apps of that tenant; taking them over
+  from the fleet is for global admins only, since it reads every tenant's devices. A tenant admin's
+  group target outside the tenant answers 403 also for unknown group IDs.
 - Directory groups for tenant admins: the group list and the group targets of a tenant admin
   cover the groups with an active member bound to a user entry of a device of the tenant.
   Tenant admins edit those user lists themselves, and the binding takes any address of the

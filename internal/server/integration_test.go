@@ -1734,7 +1734,8 @@ func TestAgentUpdates(t *testing.T) {
 	rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), fmt.Sprintf(`{"catalog":%d}`, standard), admin)
 	var mode, linked string
 	db.QueryRow(ctx, `SELECT e.mode, q.app FROM catalog_requests q JOIN catalog_entries e ON e.app=q.app AND e.catalog_id=q.catalog_id WHERE q.id=$1`, reqID).Scan(&mode, &linked)
-	if rc.Code != http.StatusOK || mode != "available" || linked != "notes" {
+	// named after the Flatpak ID: the name the device sent ("Notes") is not trusted
+	if rc.Code != http.StatusOK || mode != "available" || linked != "org-example-notes" {
 		t.Fatalf("approve for everyone: %d mode=%q app=%q", rc.Code, mode, linked)
 	}
 	// the approval stays after 90 days (only the Requests list ages out)
@@ -1742,7 +1743,7 @@ func TestAgentUpdates(t *testing.T) {
 	txOld, _ := db.Begin(ctx)
 	cat, _ = s.deviceCatalog(ctx, txOld, "d3", nil, nil)
 	txOld.Rollback(ctx)
-	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "notes" && a.Request == "approved" }) {
+	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "org-example-notes" && a.Request == "approved" }) {
 		t.Fatal("approval from a Flatpak request lost after 90 days")
 	}
 	// a paused catalog app with the Flatpak: no approval the device cannot use
@@ -1761,14 +1762,14 @@ func TestAgentUpdates(t *testing.T) {
 	db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('eng.pilot', 1) RETURNING id`).Scan(&pilot)
 	db.Exec(ctx, `INSERT INTO blueprint_pilots(pilot_id, blueprint_id, device_id, created_by) VALUES ($1, $2, 'd3', 'a')`, pilot, orig)
 	db.Exec(ctx, `WITH c AS (INSERT INTO catalogs(name, blueprints) VALUES ('Eng', ARRAY[$1::bigint]) RETURNING id)
-		UPDATE catalog_entries SET catalog_id=(SELECT id FROM c) WHERE app='notes'`, orig)
+		UPDATE catalog_entries SET catalog_id=(SELECT id FROM c) WHERE app='org-example-notes'`, orig)
 	txPilot, _ := db.Begin(ctx)
 	cat, _ = s.deviceCatalog(ctx, txPilot, "d3", []blueprintRec{{ID: pilot}}, nil)
 	txPilot.Rollback(ctx)
-	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "notes" }) {
+	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "org-example-notes" }) {
 		t.Fatal("app scoped to the original blueprint missing on a pilot device")
 	}
-	db.Exec(ctx, `UPDATE catalog_entries SET catalog_id=$1 WHERE app='notes'`, standard)
+	db.Exec(ctx, `UPDATE catalog_entries SET catalog_id=$1 WHERE app='org-example-notes'`, standard)
 
 	// approve and install: the poll reports the decision at once, the
 	// device's catalog asks for the install, the agent's result lands on the request

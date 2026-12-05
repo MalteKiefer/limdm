@@ -24,6 +24,7 @@ import (
 type fakeFlatpak struct {
 	mu    sync.Mutex
 	calls []string
+	slow  []string // queries (list, remotes) allowed more than flatpakRead
 }
 
 func (f *fakeFlatpak) list() []string {
@@ -38,13 +39,16 @@ func useFakeFlatpak(t *testing.T, reply func(who string, args []string) (string,
 	t.Helper()
 	f := &fakeFlatpak{}
 	oldCmd, oldLookup := flatpakCmd, lookupUser
-	flatpakCmd = func(u *api.Account, _ time.Duration, args ...string) (string, error) {
+	flatpakCmd = func(u *api.Account, timeout time.Duration, args ...string) (string, error) {
 		who := "system"
 		if u != nil {
 			who = u.Name + ":" + strconv.Itoa(u.UID)
 		}
 		f.mu.Lock()
 		f.calls = append(f.calls, who+" "+strings.Join(args, " "))
+		if (args[0] == "list" || args[0] == "remotes") && timeout > flatpakRead {
+			f.slow = append(f.slow, who+" "+strings.Join(args, " "))
+		}
 		f.mu.Unlock()
 		if reply != nil {
 			return reply(who, args)
@@ -60,7 +64,7 @@ func useFakeFlatpak(t *testing.T, reply func(who string, args []string) (string,
 		return api.Account{Name: name, UID: uid, GID: uid, Home: "/nonexistent/" + name}, nil
 	}
 	t.Cleanup(func() { flatpakCmd, lookupUser = oldCmd, oldLookup })
-	dir := t.TempDir() // hasCmd("flatpak") in ensureRemote
+	dir := t.TempDir() // hasCmd("flatpak") in ensureRemoteLocked
 	if err := os.WriteFile(filepath.Join(dir, "flatpak"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -142,11 +146,18 @@ func TestUserCatalogInstall(t *testing.T) {
 	a := userCatalogAgent(t)
 	a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
 	calls := f.list()
-	runtime := slices.Index(calls, "system install -y --noninteractive --or-update flathub org.gnome.Platform/x86_64/46")
-	app := slices.Index(calls, "alice:1001 install -y --noninteractive --or-update flathub org.gimp.GIMP")
-	if !f.has("alice:1001 list --app --columns=application") || !f.has("system remote-info --show-runtime flathub org.gimp.GIMP") ||
-		runtime < 0 || app < runtime || !f.has("alice:1001 remote-add --if-not-exists flathub "+flathubURL) {
+	runtime := slices.Index(calls, "system install -y --noninteractive flathub org.gnome.Platform/x86_64/46")
+	app := slices.Index(calls, "alice:1001 install -y --noninteractive flathub org.gimp.GIMP")
+	if !f.has("alice:1001 list --app --columns=application,runtime") || !f.has("system remote-info --show-runtime flathub org.gimp.GIMP") ||
+		runtime < 0 || app < runtime || !f.has("alice:1001 remote-add --if-not-exists flathub "+flathubURL) ||
+		!f.has("system pin runtime/org.gnome.Platform/x86_64/46") {
 		t.Fatalf("calls:\n%s", strings.Join(calls, "\n"))
+	}
+	if slices.ContainsFunc(calls, func(c string) bool { return strings.Contains(c, "--or-update") }) {
+		t.Fatal("--or-update updates shared runtimes outside the update window")
+	}
+	if len(f.slow) > 0 {
+		t.Fatalf("queries without the short timeout: %v", f.slow)
 	}
 	if slices.ContainsFunc(calls, func(c string) bool {
 		return strings.Contains(c, "org.example.Notes") || strings.Contains(c, "com.slack.Slack")
@@ -177,12 +188,26 @@ func TestUserCatalogInstall(t *testing.T) {
 	}
 	t.Setenv("https_proxy", "http://proxy.example:3128")
 	t.Setenv("no_proxy", "localhost")
-	if env := userProxyEnv(); !slices.Equal(env, []string{"https_proxy=http://proxy.example:3128", "no_proxy=localhost"}) {
+	if env, dropped := userProxyEnv(); dropped || !slices.Equal(env, []string{"https_proxy=http://proxy.example:3128", "no_proxy=localhost"}) {
 		t.Fatalf("proxy without credentials: %v", env)
 	}
+	env, dropped := userFlatpakEnv(&acct)
+	if dropped || !slices.Contains(env, "FLATPAK_USER_DIR=/nonexistent/alice/.local/share/flatpak") || !slices.Contains(env, "no_proxy=localhost") {
+		t.Fatalf("user env %v", env)
+	}
 	t.Setenv("http_proxy", "http://user:secret@proxy.example:3128")
-	if env := userProxyEnv(); env != nil {
+	if env, dropped := userProxyEnv(); env != nil || !dropped {
 		t.Fatalf("proxy credentials passed to a user's run: %v", env)
+	}
+	if env, dropped := userFlatpakEnv(&acct); !dropped || slices.ContainsFunc(env, func(e string) bool { return strings.Contains(e, "proxy") }) {
+		t.Fatalf("user env with a dropped proxy: %v", env)
+	}
+	base := errors.New("Could not resolve proxy")
+	if err := proxyDropped(base, true); !errors.Is(err, base) || !strings.Contains(err.Error(), "proxy without credentials") {
+		t.Fatalf("dropped proxy not named: %v", err)
+	}
+	if proxyDropped(base, false) != base || proxyDropped(nil, true) != nil { //nolint:errorlint // the error must come back unchanged, not wrapped
+		t.Fatal("error changed without a dropped proxy")
 	}
 }
 
@@ -344,7 +369,7 @@ func TestStoreActionUserApp(t *testing.T) {
 		t.Fatal(r.Error)
 	}
 	wait(userKey("notes", "alice"))
-	if !f.has("alice:1001 install -y --noninteractive --or-update flathub org.example.Notes") || !slices.Contains(a.state.UserInstalled["alice"], "org.example.Notes") {
+	if !f.has("alice:1001 install -y --noninteractive flathub org.example.Notes") || !slices.Contains(a.state.UserInstalled["alice"], "org.example.Notes") {
 		t.Fatalf("calls %v, UserInstalled %v", f.list(), a.state.UserInstalled)
 	}
 	if r := a.storeAction("remove", "notes", "alice", "", nil); !r.OK {
@@ -440,8 +465,8 @@ func TestUserCatalogRuntimeOtherRemote(t *testing.T) {
 	if err := a.installUserApp(&acct, app); err != nil {
 		t.Fatalf("%v\n%s", err, strings.Join(f.list(), "\n"))
 	}
-	if !f.has("system install -y --noninteractive --or-update org.gnome.Platform/x86_64/46") ||
-		!f.has("alice:1001 install -y --noninteractive --or-update vendor com.vendor.Tool") {
+	if !f.has("system install -y --noninteractive org.gnome.Platform/x86_64/46") ||
+		!f.has("alice:1001 install -y --noninteractive vendor com.vendor.Tool") {
 		t.Fatalf("calls:\n%s", strings.Join(f.list(), "\n"))
 	}
 }
@@ -459,8 +484,8 @@ func withSessions(t *testing.T, users ...string) {
 	t.Cleanup(func() { sessionUsers = old })
 }
 
-// Without a session the home is not read (it may not be mounted): the
-// state read last stays.
+// The check in never runs flatpak as a user (a stopped flatpak or a hung
+// home would hold it up): it reports what the background run read last.
 func TestUserCatalogStatesNeedSession(t *testing.T) {
 	f := useFakeFlatpak(t, func(who string, args []string) (string, error) {
 		if who == "alice:1001" && args[0] == "list" {
@@ -470,16 +495,212 @@ func TestUserCatalogStatesNeedSession(t *testing.T) {
 	})
 	a := userCatalogAgent(t)
 	withSessions(t, "alice")
-	a.userCatalogStates(nil)
-	withSessions(t)
+	a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
 	f.mu.Lock()
 	f.calls = nil
 	f.mu.Unlock()
 	st := a.userCatalogStates(nil)
 	if slices.ContainsFunc(f.list(), func(c string) bool { return strings.HasPrefix(c, "alice:") || strings.HasPrefix(c, "bob:") }) {
-		t.Fatalf("a home without a session was read: %v", f.list())
+		t.Fatalf("the check in read a home: %v", f.list())
 	}
 	if i := slices.IndexFunc(st, func(s api.AppState) bool { return s.ID == "gimp" && s.User == "alice" }); i < 0 || !st[i].Installed {
 		t.Fatalf("last state lost: %+v", st)
+	}
+}
+
+// A network that comes up only after login (Wi-Fi of the user, 802.1X,
+// VPN): no notification, and the next cycle tries again, not after an hour.
+func TestUserCatalogNetworkDown(t *testing.T) {
+	fail := errors.New("flatpak remote-info: exit status 1: error: Could not resolve hostname dl.flathub.org")
+	f := useFakeFlatpak(t, func(who string, args []string) (string, error) {
+		if args[0] == "remote-info" {
+			return "", fail
+		}
+		return "", nil
+	})
+	a := userCatalogAgent(t)
+	sec := a.state.Catalog.Users[0]
+	sec.Apps[0].Mode, sec.Apps[0].Request, sec.Apps[0].Install = api.AppOnRequest, "approved", true // the user is told
+	a.applyUserCatalog(sec, "IT")
+	j := a.store.job(userKey("gimp", "alice"))
+	if j == nil || j.Err == "" || retryAfter(j.Err) != netRetry || tellUser(sec.Apps[0], errors.New(j.Err), nil) {
+		t.Fatalf("job %+v", j)
+	}
+	a.store.jobs[userKey("gimp", "alice")].At = time.Now().Add(-netRetry - time.Second)
+	fail = errors.New("flatpak remote-info: exit status 1: error: No remote refs found")
+	a.applyUserCatalog(sec, "IT")
+	if n := strings.Count(strings.Join(f.list(), "\n"), "remote-info"); n != 2 {
+		t.Fatalf("not tried again after the short wait: %d runs", n)
+	}
+	j = a.store.job(userKey("gimp", "alice"))
+	if retryAfter(j.Err) != appRetry || !tellUser(sec.Apps[0], fail, nil) || tellUser(sec.Apps[0], errors.New(j.Err), j) {
+		t.Fatalf("a real failure is reported once and waits appRetry: %+v", j)
+	}
+}
+
+// Directory users (SSSD, LDAP) come from getent; an account no one knows
+// is a job error the console shows, not silence.
+func TestUserCatalogAccounts(t *testing.T) {
+	out := "root:x:0:0::/root:/bin/sh\nanna:*:150001:150001:Anna:/home/anna:/bin/bash\n"
+	if acct, err := getentAccount(out, "anna"); err != nil || acct != (api.Account{Name: "anna", UID: 150001, GID: 150001, Home: "/home/anna"}) {
+		t.Fatalf("%+v %v", acct, err)
+	}
+	if _, err := getentAccount(out, "ann"); !errors.Is(err, errNoAccount) {
+		t.Fatalf("prefix matched: %v", err)
+	}
+	f := useFakeFlatpak(t, nil)
+	lookupUser = func(string) (api.Account, error) { return api.Account{}, errNoAccount }
+	a := userCatalogAgent(t)
+	a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
+	if j := a.store.job(userKey("gimp", "alice")); j == nil || j.Err != errNoAccount.Error() {
+		t.Fatalf("required app without a job error: %+v", j)
+	}
+	if a.store.job(userKey("notes", "alice")) != nil || len(f.list()) != 0 {
+		t.Fatalf("an available app got an error or flatpak ran: %v", f.list())
+	}
+}
+
+// A per user install never installs the flatpak package as root.
+func TestUserInstallNeedsFlatpak(t *testing.T) {
+	f := useFakeFlatpak(t, nil)
+	t.Setenv("PATH", t.TempDir())
+	a := userCatalogAgent(t)
+	acct, _ := lookupUser("alice")
+	if err := a.installUserApp(&acct, a.state.Catalog.Users[0].Apps[0]); err == nil || err.Error() != "flatpak is not installed" {
+		t.Fatalf("%v", err)
+	}
+	if len(f.list()) != 0 {
+		t.Fatalf("calls %v", f.list())
+	}
+}
+
+// The cycle leaves the system installation alone while a background
+// install changes it.
+func TestApplyRemotesWaitsForInstall(t *testing.T) {
+	f := useFakeFlatpak(t, nil)
+	a := userCatalogAgent(t)
+	flatpakSysMu.Lock()
+	a.applyRemotes(a.state.Catalog)
+	flatpakSysMu.Unlock()
+	if len(f.list()) != 0 {
+		t.Fatalf("ran while an install held the lock: %v", f.list())
+	}
+}
+
+// A device install holds the system lock while it runs, so the cycle does
+// not change the remote under it (R-AGT-3).
+func TestDeviceInstallHoldsLock(t *testing.T) {
+	held := make(chan bool, 1)
+	useFakeFlatpak(t, func(who string, args []string) (string, error) {
+		if who == "system" && args[0] == "install" {
+			held <- !flatpakSysMu.TryLock()
+		}
+		return "", nil
+	})
+	a := userCatalogAgent(t)
+	if err := a.installApp(a.state.Catalog.Apps[0]); err != nil {
+		t.Fatal(err)
+	}
+	if !<-held {
+		flatpakSysMu.Unlock()
+		t.Fatal("system install ran without the lock")
+	}
+}
+
+// A runtime an agent installed app lacks is installed again and pinned;
+// apps the user installed alone are left to the user.
+func TestUserRuntimeRepair(t *testing.T) {
+	f := useFakeFlatpak(t, func(who string, args []string) (string, error) {
+		switch {
+		case who == "alice:1001" && args[0] == "list":
+			return "org.gimp.GIMP\torg.gnome.Platform/x86_64/46\norg.own.App\torg.kde.Platform/x86_64/6.7\n", nil
+		case who == "system" && args[0] == "list":
+			return "org.mozilla.firefox/x86_64/stable\norg.freedesktop.Platform/x86_64/23.08\n", nil
+		}
+		return "", nil
+	})
+	a := userCatalogAgent(t)
+	a.state.UserInstalled = map[string][]string{"alice": {"org.gimp.GIMP"}}
+	a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
+	if !f.has("system install -y --noninteractive org.gnome.Platform/x86_64/46") || !f.has("system pin runtime/org.gnome.Platform/x86_64/46") ||
+		slices.ContainsFunc(f.list(), func(c string) bool { return strings.Contains(c, "org.kde.Platform") }) {
+		t.Fatalf("calls:\n%s", strings.Join(f.list(), "\n"))
+	}
+}
+
+// A runtime repair that fails waits like a failed install instead of
+// running again, under the system lock, at every cycle (R-AGT-1).
+func TestUserRuntimeRepairBackoff(t *testing.T) {
+	f := useFakeFlatpak(t, func(who string, args []string) (string, error) {
+		switch {
+		case who == "alice:1001" && args[0] == "list":
+			return "org.gimp.GIMP\torg.gnome.Platform/x86_64/46\n", nil
+		case who == "system" && args[0] == "install":
+			return "", errors.New("error: No remote refs found for org.gnome.Platform")
+		}
+		return "", nil
+	})
+	a := userCatalogAgent(t)
+	a.state.UserInstalled = map[string][]string{"alice": {"org.gimp.GIMP"}}
+	for range 3 {
+		a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
+	}
+	n := 0
+	for _, c := range f.list() {
+		if strings.HasPrefix(c, "system install") && strings.Contains(c, "org.gnome.Platform") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("runtime install tried %d times:\n%s", n, strings.Join(f.list(), "\n"))
+	}
+}
+
+// A home root cannot read: the filter is set once, not every cycle. A
+// filter no longer needed becomes an allow all file, so a user remote
+// that still points to it keeps working.
+func TestRemoteFilterApplied(t *testing.T) {
+	f := useFakeFlatpak(t, nil)
+	old := filterDir
+	filterDir = t.TempDir()
+	t.Cleanup(func() { filterDir = old; appliedFilters.Clear() })
+	appliedFilters.Clear()
+	a := userCatalogAgent(t)
+	c := a.state.Catalog
+	c.RestrictFlathub = true
+	alice, _ := lookupUser("alice")
+	m := a.managedRemotes(c)
+	for range 3 {
+		setRemoteFilter(&alice, c, "flathub", m["flathub"], nil)
+	}
+	file := filepath.Join(filterDir, "limdm-flathub.filter")
+	count := func(call string) int { return strings.Count(strings.Join(f.list(), "\n")+"\n", call+"\n") }
+	if n := count("alice:1001 remote-modify --filter=" + file + " flathub"); n != 1 {
+		t.Fatalf("filter set %d times:\n%s", n, strings.Join(f.list(), "\n"))
+	}
+	// a filter the user removed comes back after filterRecheck (R-AGT-2)
+	appliedFilters.Store("user/alice/flathub", appliedFilter{file, time.Now().Add(-2 * filterRecheck)})
+	setRemoteFilter(&alice, c, "flathub", m["flathub"], nil)
+	if n := count("alice:1001 remote-modify --filter=" + file + " flathub"); n != 2 {
+		t.Fatalf("filter not set again after the recheck time: %d", n)
+	}
+	// a read of the user's config that still hangs is not started again (R-AGT-5)
+	path := alice.Home + "/.local/share/flatpak/repo/config"
+	userReads.Store(path, true)
+	if cfg := flatpakRepoConfig(&alice); cfg != "" {
+		t.Fatalf("config read while a read hangs: %q", cfg)
+	}
+	userReads.Delete(path)
+	c.RestrictFlathub = false
+	openFilters(c, m)
+	b, err := os.ReadFile(file)
+	if err != nil || string(b) != allowAllFilter {
+		t.Fatalf("filter file %q %v", b, err)
+	}
+	for range 2 {
+		setRemoteFilter(&alice, c, "flathub", m["flathub"], nil)
+	}
+	if n := count("alice:1001 remote-modify --no-filter flathub"); n != 1 {
+		t.Fatalf("filter lifted %d times", n)
 	}
 }

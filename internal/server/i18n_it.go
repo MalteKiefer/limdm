@@ -51,7 +51,7 @@ var itCatalog = map[string]string{
 	"A named, reusable declaration: a type plus JSON settings. Blueprints assign library items to devices.":                              "Una dichiarazione con nome e riutilizzabile: un tipo più impostazioni JSON. I blueprint assegnano gli elementi della libreria ai dispositivi.",
 	"A new device joined the fleet.":              "Un nuovo dispositivo si è unito alla flotta.",
 	"A one time token lets the first device join": "Un token monouso consente al primo dispositivo di unirsi",
-	"A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, and optionally recovery key views and remote shells before they run.": "Un secondo amministratore approva cancellazione, modalità smarrito, script, cambi di ruolo, modifiche alle impostazioni che indeboliscono i quattro occhi, il SSO o l’accesso locale e facoltativamente la visualizzazione delle chiavi di ripristino e le shell remote prima che vengano eseguiti.",
+	"A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, required catalog apps and apps with a vendor repository (catalog.assign), and optionally recovery key views and remote shells before they run.": "Un secondo amministratore approva cancellazione, modalità smarrito, script, cambi di ruolo, modifiche alle impostazioni che indeboliscono i quattro occhi, il SSO o l’accesso locale, le app obbligatorie dei cataloghi e le app con un repository del produttore (catalog.assign) e facoltativamente la visualizzazione delle chiavi di ripristino e le shell remote prima che vengano eseguiti.",
 	"A tenant with this name exists already.": "Esiste già un tenant con questo nome.",
 	"API data read":              "Dati API letti",
 	"API request denied":         "Richiesta API negata",
@@ -1702,7 +1702,7 @@ var itCatalog = map[string]string{
 	"wipe resumed after an agent restart: %s": "cancellazione ripresa dopo il riavvio dell'agente: %s",
 	"The catalog has this Flatpak from another remote; change the catalog app or deny the request.":                                                  "Il catalogo ha questo Flatpak da un altro remote; modifica l’app del catalogo o rifiuta la richiesta.",
 	"A vendor repository with this name but other settings exists already; agents name its files by the name. Use another name.":                     "Esiste già un repository del produttore con questo nome ma altre impostazioni; gli agent nominano i suoi file in base al nome. Usa un altro nome.",
-	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "L’app del catalogo con questo Flatpak è in pausa o fuori dall’ambito del dispositivo; modificala prima nel catalogo.",
+	"The app is paused or no catalog with it reaches the device; change the app or its catalogs first.":                                              "L’app è in pausa o nessun catalogo che la contiene raggiunge il dispositivo; modifica prima l’app o i suoi cataloghi.",
 	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Questa sorgente usa un metalink o una mirrorlist; le sorgenti gestite richiedono una baseurl. Crea invece un elemento sorgente pacchetti con la baseurl del repository.",
 	// console-retired
 	"this command is sent to one device at a time": "questo comando viene inviato a un dispositivo alla volta",
@@ -1716,6 +1716,7 @@ var itCatalog = map[string]string{
 	// software catalogs (catalogs.go)
 	"catalog not found": "catalogo non trovato",
 	"catalogs of the default tenant are managed by global administrators":             "i cataloghi del tenant predefinito sono gestiti dagli amministratori globali",
+	"the fleet import spans every tenant: only global administrators import":          "l'importazione dalla flotta riguarda tutti i tenant: importano solo gli amministratori globali",
 	"the tenant of a catalog cannot change":                                           "il tenant di un catalogo non può cambiare",
 	"only global administrators share catalogs, and only those of the default tenant": "solo gli amministratori globali condividono cataloghi, e solo quelli del tenant predefinito",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "un catalogo condiviso si rivolge solo a tutti i dispositivi, ai blueprint condivisi e ai tag",
@@ -1750,4 +1751,9 @@ var itCatalog = map[string]string{
 	"tags: up to 32 letters, digits, dot, dash, underscore":                                "tag: fino a 32 lettere, cifre, punto, trattino, trattino basso",
 	"Software catalog saved":                                                               "Catalogo software salvato",
 	"Software catalog deleted":                                                             "Catalogo software eliminato",
+	"catalog changed, reload":                                                              "il catalogo è cambiato, ricaricalo",
+	"an app of the catalog changed since the request":                                      "un’app del catalogo è cambiata dalla richiesta",
+	"an app was changed outside the console; save the app again in full, then add it to these catalogs again. App and catalogs:": "un’app è stata modificata fuori dalla console; salva di nuovo l’app per intero, poi aggiungila di nuovo a questi cataloghi. App e cataloghi:",
+	"Catalog": "Catalogo",
+	"A named set of apps, each with its mode (available, on request or required). The catalog reaches devices by its targets: all devices, single devices, blueprints and tags, or device users and directory groups, who get the app for themselves only. A catalog belongs to a tenant; shared catalogs of the default tenant reach every tenant.": "Insieme con nome di app, ognuna con la sua modalità (disponibile, su richiesta o obbligatoria). Il catalogo raggiunge i dispositivi tramite i suoi destinatari: tutti i dispositivi, singoli dispositivi, blueprint e tag, oppure utenti del dispositivo e gruppi di directory, che ricevono l’app solo per sé. Un catalogo appartiene a un tenant; i cataloghi condivisi del tenant predefinito raggiungono ogni tenant.",
 }

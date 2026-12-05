@@ -43,9 +43,22 @@ func runuserFallback(timeout time.Duration, name, uid string, env []string, prog
 // autolaunched through the user's service files) neither stays in the
 // agent's cgroup nor uses up its task and memory budget. systemd-run
 // creates the scope as root and then drops to uid and gid.
-func userScopeArgs(unit string, cred *syscall.Credential, label, prog string, args []string) []string {
-	argv := []string{"--scope", "--quiet", "--collect", "--unit=" + unit, fmt.Sprintf("--slice=user-%d.slice", cred.Uid),
-		fmt.Sprintf("--uid=%d", cred.Uid), fmt.Sprintf("--gid=%d", cred.Gid), "--"}
+//
+// A unit named *.service runs as a transient service instead: PID 1
+// starts it, so it gets none of the agent's sandbox. flatpak needs that:
+// in the agent's mount namespace (ProtectKernelLogs) bubblewrap cannot
+// mount /proc, and apps with extra data (Spotify, Zoom) fail to install.
+// A service gets PID 1's environment, so env is passed explicitly.
+func userScopeArgs(unit string, cred *syscall.Credential, label string, env []string, prog string, args []string) []string {
+	argv := []string{"--scope", "--quiet", "--collect"}
+	if strings.HasSuffix(unit, ".service") {
+		argv = []string{"--wait", "--pipe", "--quiet", "--collect"}
+		for _, e := range env {
+			argv = append(argv, "--setenv="+e)
+		}
+	}
+	argv = append(argv, "--unit="+unit, fmt.Sprintf("--slice=user-%d.slice", cred.Uid),
+		fmt.Sprintf("--uid=%d", cred.Uid), fmt.Sprintf("--gid=%d", cred.Gid), "--")
 	if label != "" {
 		argv = append(argv, "runcon", label)
 	}

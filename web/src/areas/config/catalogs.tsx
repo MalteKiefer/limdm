@@ -2,9 +2,11 @@
 // editor (/config/software/catalogs/$id) with entries and targets, and the
 // catalog choice for approvals and Flathub adds. Targets are not signed;
 // the server validates tenant, shared and group rules again.
+import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from '@tanstack/react-router'
 import { ArrowLeft, FolderTree, Plus, Trash2, TriangleAlert, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { ApiError } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
 import { useTenantName } from '../../app/tenants'
 import { Field } from '../../components/form'
@@ -15,6 +17,7 @@ import { Badge, Card, Modal, PageHeader, Switch } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { ago } from '../../i18n/format'
 import {
+  catalogEtagOf,
   useBlueprints,
   useCatalog,
   useCatalogGroups,
@@ -33,6 +36,13 @@ import {
 
 const modes: Mode[] = ['available', 'request', 'required']
 export const modeTone = { available: 'ok', request: 'info', required: 'accent' } as const
+
+/** 412: someone saved the catalog after the editor loaded it. The list loads again, so Discard adopts the new version and its ETag. */
+export function reloadOnConflict(qc: QueryClient, e: unknown) {
+  if (!(e instanceof ApiError && e.status === 412)) return false
+  void qc.invalidateQueries({ queryKey: ['config', 'software', 'catalogs'] })
+  return true
+}
 
 /** Catalogs and software requests: catalog admins without device scope; tenant bound sessions allowed (catalogAPI). */
 export function useCatalogAdmin() {
@@ -65,6 +75,21 @@ export function toCatalogInput(c?: SoftwareCatalog, tenant = 1): CatalogInput {
     entries: (c?.entries ?? []).map(({ app, mode }) => ({ app, mode })),
     targets: { all_devices: !!tg.all_devices, devices: tg.devices ?? [], blueprints: tg.blueprints ?? [], tags: tg.tags ?? [], groups: tg.groups ?? [], users: tg.users ?? [] },
   }
+}
+
+/** What a save sends: a shared catalog reaches no single devices, users or groups. */
+export const catalogBody = (c: CatalogInput): CatalogInput => (c.shared ? { ...c, targets: { ...c.targets, devices: [], users: [], groups: [] } } : c)
+
+/** Whether the body to send differs from the stored catalog. */
+export const catalogDirty = (initial: CatalogInput, body: CatalogInput) => JSON.stringify(catalogBody(initial)) !== JSON.stringify(body)
+
+/**
+ * Catalogs a request decision may put the app into: editable ones that reach
+ * the device. reach is the server's list (reaching_catalogs); without it
+ * (older server) the tenant rule: the device's tenant or tenant 1 shared.
+ */
+export function pickable<C extends Pick<SoftwareCatalog, 'id' | 'tenant_id' | 'shared' | 'targets'>>(cats: C[], canEdit: (c: C) => boolean, tenant?: number, reach?: number[] | null): C[] {
+  return cats.filter((c) => canEdit(c) && (reach ? reach.includes(c.id) : tenant == null || c.tenant_id === tenant || (c.tenant_id === 1 && c.shared)))
 }
 
 export const hasUserTargets = (tg: CatalogTargets) => !!(tg.users?.length || tg.groups?.length)
@@ -123,9 +148,22 @@ export function readableCatalog(c: CatalogInput, n: Names) {
   }
 }
 
-export function useNames(): Names {
+/**
+ * The definitions the approver of a catalog.assign decides on: the required
+ * apps and those with a vendor repository, with their sources (as stored now;
+ * the server refuses the approval when one changes before).
+ */
+export function assignedSources(c: CatalogInput, apps: Pick<CatalogApp, 'id' | 'name' | 'sources'>[]) {
+  return c.entries
+    .map((e) => ({ e, a: apps.find((x) => x.id === e.app) }))
+    .filter(({ e, a }) => e.mode === 'required' || hasVendorRepo(a))
+    .map(({ e, a }) => ({ app: e.app, name: a?.name ?? e.app, mode: e.mode, sources: a?.sources ?? [] }))
+}
+
+/** Names for ids; host names only when devices is set (the device list pages through the whole fleet). */
+export function useNames(devices: boolean): Names {
   const bps = useBlueprints()
-  const devs = useDevicePick()
+  const devs = useDevicePick(devices)
   const groups = useCatalogGroups()
   return useMemo(
     () => ({
@@ -142,7 +180,7 @@ export function CatalogsView() {
   const admin = useCatalogAdmin()
   const tenantName = useTenantName()
   const cats = useCatalogs()
-  const names = useNames()
+  const names = useNames(!!cats.data?.some((c) => c.targets.devices?.length))
   if (cats.error) return <ErrorState error={cats.error} onRetry={() => void cats.refetch()} />
   if (!cats.data) return <LoadingState rows={5} />
   return (
@@ -230,10 +268,8 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   const apps = useCatalog()
   const bps = useBlueprints()
   const tags = useTags()
-  const devs = useDevicePick()
   const groups = useCatalogGroups()
   const users = useDirectoryUsers(global)
-  const names = useNames()
   const save = useSaveCatalog()
   const del = useDeleteCatalog()
   const initial = useMemo(() => toCatalogInput(cat, tenant), [cat, tenant])
@@ -244,6 +280,11 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   const [hostErr, setHostErr] = useState<string>()
   const [err, setErr] = useState<string>()
   const [drop, setDrop] = useState(false)
+  const [etag, setEtag] = useState(() => catalogEtagOf(cat?.updated_at)) // the version this editor started from
+  // host names: for device targets, or once the admin types one
+  const hostNames = v.targets.devices.length > 0 || host !== ''
+  const devs = useDevicePick(hostNames)
+  const names = useNames(hostNames)
   // in the view of all tenants only tenant 1 rows are edited (tenant.pick)
   const pickTenant = allTenants && !!cat && cat.tenant_id !== 1
   const readOnly = (cat ? !canEdit(cat) : !admin) || pickTenant
@@ -254,10 +295,12 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   const appOf = (id: string) => allApps.find((a) => a.id === id)
   // a shared catalog takes tenant 1 shared apps only; others their tenant's and shared ones
   const offer = allApps.filter((a) => !v.entries.some((e) => e.app === a.id) && (a.shared || (!v.shared && (a.tenant_id ?? 1) === v.tenant_id)))
-  const out = { ...v, targets: { ...v.targets, tags: list(tagText), users: list(userText).map((x) => x.toLowerCase()) } }
-  const noFlatpak = hasUserTargets(out.targets) ? out.entries.filter((e) => !appOf(e.app)?.sources.some((s) => s.kind === 'flatpak')).map((e) => appOf(e.app)?.name ?? e.app) : []
-  const notShared = out.shared ? out.entries.filter((e) => appOf(e.app) && !appOf(e.app)?.shared).map((e) => appOf(e.app)?.name ?? e.app) : []
-  const approval = me.four_eyes && catalogNeedsApproval(cat && initial, out, (id) => hasVendorRepo(appOf(id)))
+  // what a save sends; label, warnings and dirty state follow it
+  const body = catalogBody({ ...v, targets: { ...v.targets, tags: list(tagText), users: list(userText).map((x) => x.toLowerCase()) } })
+  const dirty = !cat || catalogDirty(initial, body)
+  const noFlatpak = hasUserTargets(body.targets) ? body.entries.filter((e) => !appOf(e.app)?.sources.some((s) => s.kind === 'flatpak')).map((e) => appOf(e.app)?.name ?? e.app) : []
+  const notShared = body.shared ? body.entries.filter((e) => appOf(e.app) && !appOf(e.app)?.shared).map((e) => appOf(e.app)?.name ?? e.app) : []
+  const approval = me.four_eyes && catalogNeedsApproval(cat && catalogBody(initial), body, (id) => hasVendorRepo(appOf(id)))
   const groupList = [...(groups.data ?? []), ...v.targets.groups.filter((g) => !groups.data?.some((x) => x.id === g)).map((id) => ({ id, name: `#${id}` }))]
   const back = () => void nav({ to: '/config', search: { tab: 'software' } })
   const hosts = (devs.data ?? []).filter((d) => d.tenant_id === v.tenant_id) // devices of the catalog's tenant only
@@ -268,21 +311,31 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
     setHost('')
     if (!v.targets.devices.includes(d.id)) setTargets({ devices: [...v.targets.devices, d.id] })
   }
+  const qc = useQueryClient()
+  const failText = (e: unknown) => (reloadOnConflict(qc, e) ? t('config.conflict') : errorText(e))
   const submit = (e: React.FormEvent) => {
     e.preventDefault()
+    if (!dirty) return
     setErr(undefined)
-    const body: CatalogInput = out.shared ? { ...out, targets: { ...out.targets, devices: [], users: [], groups: [] } } : out
     save.mutate(
-      { id: cat?.id, c: body },
+      { id: cat?.id, etag, c: body },
       {
         onSuccess: (r) => {
           toast(t(r.pending ? 'config.pendingToast' : 'config.savedToast', { name: v.name }))
           back()
         },
-        onError: (e) => setErr(errorText(e)),
+        onError: (e) => setErr(failText(e)),
       },
     )
   }
+  const discard = () => {
+    setV(initial)
+    setTagText(initial.targets.tags.join(', '))
+    setUserText(initial.targets.users.join(', '))
+    setEtag(catalogEtagOf(cat?.updated_at)) // discard adopts the stored version
+    setErr(undefined)
+  }
+
   const chip = (key: string | number, label: string, onRemove: () => void) => (
     <li key={key} className="inline-flex items-center gap-1 rounded-md bg-surface-2 py-0.5 pr-0.5 pl-2 text-meta">
       {label}
@@ -352,16 +405,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
               ))}
               {!v.entries.length && <li className="py-1.5 text-meta text-muted">{t('config.cat.noEntries')}</li>}
             </ul>
-            {!readOnly && (
-              <select className="field max-w-sm" aria-label={t('config.cat.addApp')} value="" onChange={(e) => e.target.value && set({ entries: [...v.entries, { app: e.target.value, mode: 'available' }] })}>
-                <option value="">{t('config.cat.addApp')}</option>
-                {offer.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-            )}
+            {!readOnly && <AddApp offer={offer} onAdd={(app) => !v.entries.some((e) => e.app === app) && set({ entries: [...v.entries, { app, mode: 'available' }] })} />}
             {notShared.length > 0 && (
               <p role="alert" className="mt-3 flex gap-2 rounded-lg bg-warn-soft p-2 text-meta">
                 <TriangleAlert size={14} className="mt-0.5 shrink-0 text-warn" aria-hidden />
@@ -503,22 +547,19 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
         </p>
       )}
       {!readOnly && (
-        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 backdrop-blur lg:left-[var(--sb,244px)]">
-          <div className="mx-auto flex max-w-[1600px] items-center justify-end gap-2 px-4 py-2.5 lg:px-6">
-            <button
-              type="button"
-              className="btn"
-              onClick={() => {
-                setV(initial)
-                setTagText(initial.targets.tags.join(', '))
-                setUserText(initial.targets.users.join(', '))
-              }}
-            >
-              {t('form.discard')}
-            </button>
-            <button type="submit" className="btn btn-primary" disabled={!v.name.trim() || save.isPending}>
-              {t(approval ? 'config.submitApproval' : 'common.save')}
-            </button>
+        <div className="fixed inset-x-0 bottom-0 z-20 border-t border-line bg-surface/95 backdrop-blur lg:left-[var(--sb,244px)]" role="region" aria-label={t('form.unsaved')}>
+          <div className="mx-auto flex max-w-[1600px] flex-wrap items-center gap-3 px-4 py-2.5 lg:px-6">
+            <span className="text-body text-muted" aria-live="polite">
+              {dirty ? t('form.unsaved') : t('config.noChanges')}
+            </span>
+            <div className="ml-auto flex gap-2">
+              <button type="button" className="btn" disabled={!dirty} onClick={discard}>
+                {t('form.discard')}
+              </button>
+              <button type="submit" className="btn btn-primary" disabled={!dirty || !v.name.trim() || save.isPending}>
+                {t(approval ? 'config.submitApproval' : 'common.save')}
+              </button>
+            </div>
           </div>
         </div>
       )}
@@ -531,30 +572,83 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
         danger
         busy={del.isPending}
         onConfirm={() =>
-          del.mutate(cat!.id, {
-            onSuccess: () => {
-              toast(t('config.deletedToast', { name: cat!.name }))
-              back()
+          del.mutate(
+            { id: cat!.id, etag },
+            {
+              onSuccess: () => {
+                toast(t('config.deletedToast', { name: cat!.name }))
+                back()
+              },
+              onError: (e) => {
+                setDrop(false)
+                toast(failText(e), 'error')
+              },
             },
-            onError: (e) => toast(errorText(e), 'error'),
-          })
+          )
         }
       />
     </form>
   )
 }
 
+/** Adds an app to the entries on the button only: arrow keys in the select only move the choice (WCAG 3.2.2). */
+export function AddApp({ offer, onAdd }: { offer: { id: string; name: string }[]; onAdd: (app: string) => void }) {
+  const t = useT()
+  const [add, setAdd] = useState('')
+  return (
+    <div className="flex flex-wrap gap-2">
+      <select className="field max-w-sm" aria-label={t('config.cat.pickApp')} value={add} onChange={(e) => setAdd(e.target.value)}>
+        <option value="">{t('config.cat.pickApp')}</option>
+        {offer.map((a) => (
+          <option key={a.id} value={a.id}>
+            {a.name}
+          </option>
+        ))}
+      </select>
+      <button
+        type="button"
+        className="btn"
+        disabled={!add}
+        onClick={() => {
+          onAdd(add)
+          setAdd('')
+        }}
+      >
+        <Plus size={14} aria-hidden /> {t('config.cat.addApp')}
+      </button>
+    </div>
+  )
+}
+
 /**
  * Choice of a catalog the session may edit: approve-all, approving a Flatpak
- * outside the catalogs. tenant is the device's: only its catalogs and shared
- * ones of the default tenant reach it. Nothing is preselected unless the
- * request's own catalog (initial) is editable.
+ * outside the catalogs. Only catalogs that reach the device: reach is the
+ * request's reaching_catalogs, tenant the device's (fallback). Nothing is
+ * preselected unless the request's own catalog (initial) is editable.
  */
-export function CatalogPick({ open, title, initial, tenant, busy, onClose, onPick }: { open: boolean; title: string; initial?: number | null; tenant?: number; busy?: boolean; onClose: () => void; onPick: (id: number) => void }) {
+export function CatalogPick({
+  open,
+  title,
+  initial,
+  tenant,
+  reach,
+  busy,
+  onClose,
+  onPick,
+}: {
+  open: boolean
+  title: string
+  initial?: number | null
+  tenant?: number
+  reach?: number[] | null
+  busy?: boolean
+  onClose: () => void
+  onPick: (id: number) => void
+}) {
   const t = useT()
   const cats = useCatalogs()
   const canEdit = useCanEdit()
-  const editable = (cats.data ?? []).filter((c) => canEdit(c) && (tenant == null || c.tenant_id === tenant || (c.tenant_id === 1 && c.shared)))
+  const editable = pickable(cats.data ?? [], canEdit, tenant, reach)
   const [sel, setSel] = useState<number>()
   const own = editable.some((c) => c.id === initial)
   const value = sel ?? (own ? initial! : undefined)
@@ -576,7 +670,7 @@ export function CatalogPick({ open, title, initial, tenant, busy, onClose, onPic
       }
     >
       {cats.error && <ErrorState error={cats.error} />}
-      {cats.data && !editable.length && <p className="text-body text-muted">{t('config.cat.noEditable')}</p>}
+      {cats.data && !editable.length && <p className="text-body text-muted">{t(reach && (cats.data ?? []).some((c) => canEdit(c)) ? 'config.cat.noReach' : 'config.cat.noEditable')}</p>}
       {initial != null && !own && cats.data && <p className="mb-3 text-meta text-muted">{t('config.cat.pickManaged')}</p>}
       {editable.length > 0 && (
         <Field label={t('config.swCatalog')}>

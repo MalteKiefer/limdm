@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -66,6 +67,12 @@ func (s *Server) signCatalogApp(ctx context.Context, tx pgx.Tx, slug string) err
 	if err != nil || len(apps) == 0 {
 		return err
 	}
+	// the app on its own, the anchor while it has no entries (appIntact)
+	a := apps[0].CatalogApp
+	a.Mode = ""
+	if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET app_signature=$2 WHERE slug=$1`, slug, signData(api.CatalogAppSigned(a))); err != nil {
+		return err
+	}
 	entries, err := appEntries(ctx, tx, slug)
 	if err != nil {
 		return err
@@ -100,25 +107,100 @@ func appEntries(ctx context.Context, q querier, slug string) ([]appEntry, error)
 // not verify: signing it would sign what someone wrote into the database.
 var errChangedOutside = &userError{http.StatusConflict, "this entry was changed outside the console; save it again in full"}
 
-// appIntact is checked before a change that keeps an app's signed fields:
-// every entry of the app must verify.
-func (s *Server) appIntact(ctx context.Context, tx pgx.Tx, slug string) error {
+// errAppChangedOutside is the first line of the 409 for an app whose
+// entries no longer verify; the second names the app and its catalogs.
+const errAppChangedOutside = "an app was changed outside the console; save the app again in full, then add it to these catalogs again. App and catalogs:"
+
+// brokenEntries finds the entries of an app that do not verify against
+// its stored row, with the app's name and the names of those catalogs of
+// tenant, the caller's (others only counted: the caller may not know
+// them; tenant 0 names all). An app without entries is broken when its
+// own signature does not verify: ids is then empty and bare is true.
+func (s *Server) brokenEntries(ctx context.Context, tx pgx.Tx, slug string, tenant int64) (name string, ids []int64, list string, bare bool, err error) {
 	apps, err := s.catalogApps(ctx, tx, `WHERE slug=$1`, slug)
 	if err != nil || len(apps) == 0 {
-		return err
+		return "", nil, "", false, err
 	}
-	entries, err := appEntries(ctx, tx, slug)
+	rows, err := tx.Query(ctx, `SELECT e.catalog_id, e.mode, e.signature, CASE WHEN $2 = 0 OR c.tenant_id = $2 THEN c.name END
+		FROM catalog_entries e JOIN catalogs c ON c.id = e.catalog_id WHERE e.app=$1 ORDER BY lower(c.name), c.id`, slug, tenant)
 	if err != nil {
-		return err
+		return "", nil, "", false, err
 	}
-	for _, e := range entries {
+	defer rows.Close()
+	var names []string
+	others, seen := 0, 0
+	for rows.Next() {
+		seen++
+		var id int64
+		var mode, sig string
+		var name *string
+		if err := rows.Scan(&id, &mode, &sig, &name); err != nil {
+			return "", nil, "", false, err
+		}
 		a := apps[0].CatalogApp
-		a.Mode = e.mode
-		if !dataSigOK(api.CatalogAppSigned(a), e.sig) {
-			return errChangedOutside
+		a.Mode = mode
+		if dataSigOK(api.CatalogAppSigned(a), sig) {
+			continue
+		}
+		ids = append(ids, id)
+		if name != nil {
+			names = append(names, *name)
+		} else {
+			others++
 		}
 	}
-	return nil
+	if err := rows.Err(); err != nil {
+		return "", nil, "", false, err
+	}
+	list = strings.Join(names, ", ")
+	if others > 0 {
+		list = strings.TrimPrefix(fmt.Sprintf("%s (+%d)", list, others), " ")
+	}
+	if seen == 0 {
+		bare = !appSigOK(apps[0])
+	}
+	return apps[0].Name, ids, list, bare, nil
+}
+
+// appSigOK checks an app's own signature (signCatalogApp), or for an app
+// no 0.46 server signed yet the one an older server wrote with its mode.
+func appSigOK(r catalogRow) bool {
+	a := r.CatalogApp
+	a.Mode = ""
+	if r.AppSig != "" || r.LegacySig == "" {
+		return dataSigOK(api.CatalogAppSigned(a), r.AppSig)
+	}
+	a.Mode = r.LegacyMode
+	return dataSigOK(api.CatalogAppSigned(a), r.LegacySig)
+}
+
+// appIntact is checked before a change that keeps an app's signed fields:
+// every entry of the app must verify, and an app without entries its own
+// signature. The 409 names the app and the catalogs of tenant (the
+// caller's) whose entries fail.
+func (s *Server) appIntact(ctx context.Context, tx pgx.Tx, slug string, tenant int64) error {
+	name, broken, cats, bare, err := s.brokenEntries(ctx, tx, slug, tenant)
+	if err != nil || len(broken) == 0 && !bare {
+		return err
+	}
+	return &userError{http.StatusConflict, errAppChangedOutside + "\n" + fmt.Sprintf("%s (%s): %s", name, slug, cats)}
+}
+
+// dropBrokenEntries removes the entries of an app that no longer verify
+// before a full save of the app signs it again: their mode or the app's
+// fields were written into the database, and signing them would launder
+// that. The removal is logged and audited; the admin adds the app to those
+// catalogs again.
+func (s *Server) dropBrokenEntries(ctx context.Context, tx pgx.Tx, slug string) error {
+	_, broken, cats, _, err := s.brokenEntries(ctx, tx, slug, 0)
+	if err != nil || len(broken) == 0 {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM catalog_entries WHERE app=$1 AND catalog_id = ANY($2)`, slug, broken); err != nil {
+		return err
+	}
+	slog.Warn("catalog entries changed outside the console removed", "app", slug, "catalogs", cats)
+	return audit(ctx, tx, "system", "catalog.save", slug, "entries changed outside the console removed from catalogs: "+cats)
 }
 
 // catalogRemoteIntact is appIntact for a managed remote.
@@ -188,6 +270,9 @@ func (s *Server) signedRows(ctx context.Context, q querier) ([]storedData, error
 	byID := map[string]api.CatalogApp{}
 	for _, a := range apps {
 		byID[a.ID] = a.CatalogApp
+		bare := a.CatalogApp
+		bare.Mode = ""
+		out = append(out, storedData{"catalog_apps", "slug", a.ID, api.CatalogAppSigned(bare), a.AppSig})
 	}
 	rows, err := q.Query(ctx, `SELECT catalog_id, app, mode, signature FROM catalog_entries ORDER BY catalog_id, app`)
 	if err != nil {
@@ -254,7 +339,7 @@ func (s *Server) resignRows(ctx context.Context, q interface {
 		if sig == "" {
 			return fmt.Errorf("signing %s %v failed", d.table, d.id)
 		}
-		col := map[string]string{"devices": "users_sig"}[d.table]
+		col := map[string]string{"devices": "users_sig", "catalog_apps": "app_signature"}[d.table]
 		if col == "" {
 			col = "signature"
 		}

@@ -124,20 +124,10 @@ func (s *Server) resolveCatalogs(ctx context.Context, tx pgx.Tx, deviceID string
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return res, err
 	}
-	// a pilot copy stands for its original blueprint (app_config_pilot.go)
-	inChain := make([]int64, 0, len(chain))
-	for _, b := range chain {
-		inChain = append(inChain, b.ID)
-	}
-	rows, err := tx.Query(ctx, `SELECT DISTINCT blueprint_id FROM blueprint_pilots WHERE pilot_id = ANY($1)`, inChain)
+	inChain, err := chainIDs(ctx, tx, chain)
 	if err != nil {
 		return res, err
 	}
-	orig, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return res, err
-	}
-	inChain = append(inChain, orig...)
 	rules, err := eligibleCatalogs(ctx, tx, tenant, "")
 	if err != nil {
 		return res, err
@@ -219,6 +209,21 @@ func (s *Server) resolveCatalogs(ctx context.Context, tx pgx.Tx, deviceID string
 		}
 	}
 	return res, nil
+}
+
+// chainIDs are the blueprint IDs a catalog target matches on a device: its
+// chain, and for a pilot copy its original blueprint (app_config_pilot.go).
+func chainIDs(ctx context.Context, tx pgx.Tx, chain []blueprintRec) ([]int64, error) {
+	ids := make([]int64, 0, len(chain))
+	for _, b := range chain {
+		ids = append(ids, b.ID)
+	}
+	rows, err := tx.Query(ctx, `SELECT DISTINCT blueprint_id FROM blueprint_pilots WHERE pilot_id = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	orig, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	return append(ids, orig...), err
 }
 
 // eligibleCatalogs loads the catalogs that may reach devices of tenant (its
@@ -399,6 +404,7 @@ func (c *softwareCatalog) redactFor(sess session) {
 var (
 	errCatalogNotFound    = &userError{http.StatusNotFound, "catalog not found"}
 	errCatalogGlobal      = &userError{http.StatusForbidden, "catalogs of the default tenant are managed by global administrators"}
+	errImportGlobal       = &userError{http.StatusForbidden, "the fleet import spans every tenant: only global administrators import"}
 	errCatalogTenant      = &userError{http.StatusBadRequest, "the tenant of a catalog cannot change"}
 	errCatalogShared      = &userError{http.StatusBadRequest, "only global administrators share catalogs, and only those of the default tenant"}
 	errCatalogSharedReach = &userError{http.StatusBadRequest, "a shared catalog targets all devices, shared blueprints and tags only"}
@@ -410,7 +416,28 @@ var (
 	errCatalogGroupScope  = &userError{http.StatusForbidden, "directory groups without members in your tenant cannot be targeted"}
 	errCatalogUserFlatpak = &userError{http.StatusBadRequest, "every app of a catalog with user or group targets needs a Flatpak source"}
 	errCatalogNeedsOne    = &userError{http.StatusBadRequest, "choose a catalog"}
+	errCatalogChanged     = &userError{http.StatusPreconditionFailed, "catalog changed, reload"}
 )
+
+// catalogETag is the entity tag of a catalog: its updated_at in unix
+// microseconds. PUT and DELETE compare it with If-Match (visibleCatalog).
+func catalogETag(at time.Time) string { return `"` + strconv.FormatInt(at.UnixMicro(), 10) + `"` }
+
+// ifMatchOK compares the If-Match of the request in ctx (withIfMatch) with
+// the catalog's tag; without one the change goes ahead (API clients).
+func ifMatchOK(ctx context.Context, at time.Time) bool {
+	want, _ := ctx.Value(ifMatchKey{}).(string)
+	if want = strings.TrimSpace(want); want == "" || want == "*" {
+		return true
+	}
+	tag := catalogETag(at)
+	for _, w := range strings.Split(want, ",") {
+		if w = strings.TrimSpace(w); w == tag || w == strings.Trim(tag, `"`) {
+			return true
+		}
+	}
+	return false
+}
 
 // normalize checks what needs no database and brings lists into one form.
 func (in *catalogInput) normalize() error {
@@ -479,6 +506,17 @@ func (in *catalogInput) normalize() error {
 	return nil
 }
 
+// addedTo lists the elements of v that are not in old.
+func addedTo[T comparable](v, old []T) []T {
+	out := []T{}
+	for _, x := range v {
+		if !slices.Contains(old, x) {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 func uniq[T comparable](v []T) []T {
 	out := []T{}
 	for _, x := range v {
@@ -509,37 +547,42 @@ func checkCatalog(ctx context.Context, tx pgx.Tx, sess session, tenant int64, in
 		err := tx.QueryRow(ctx, q, args...).Scan(&n)
 		return n, err
 	}
-	n, err := count(`SELECT count(*) FROM blueprints WHERE id = ANY($1) AND (tenant_id = 1 AND shared OR tenant_id = $2 AND NOT $3)`, t.Blueprints, tenant, in.Shared)
+	// only added targets are checked: one stored already stays, also when
+	// its device or blueprint was deleted meanwhile (it targets nothing)
+	var oldT catalogTargets
+	if old != nil {
+		oldT = old.Targets
+		if in.Shared && !old.Shared { // sharing checks every blueprint again
+			oldT.Blueprints = nil
+		}
+	}
+	bps, devices, groups := addedTo(t.Blueprints, oldT.Blueprints), addedTo(t.Devices, oldT.Devices), addedTo(t.Groups, oldT.Groups)
+	n, err := count(`SELECT count(*) FROM blueprints WHERE id = ANY($1) AND (tenant_id = 1 AND shared OR tenant_id = $2 AND NOT $3)`, bps, tenant, in.Shared)
 	if err != nil {
 		return err
 	}
-	if n != len(t.Blueprints) {
+	if n != len(bps) {
 		return errCatalogBlueprints
 	}
-	if n, err = count(`SELECT count(*) FROM devices WHERE id = ANY($1) AND tenant_id = $2`, t.Devices, tenant); err != nil {
+	if n, err = count(`SELECT count(*) FROM devices WHERE id = ANY($1) AND tenant_id = $2`, devices, tenant); err != nil {
 		return err
 	}
-	if n != len(t.Devices) {
+	if n != len(devices) {
 		return errCatalogDevices
 	}
-	var added []int64 // groups stored already stay, whoever set them
-	for _, g := range t.Groups {
-		if old == nil || !slices.Contains(old.Targets.Groups, g) {
-			added = append(added, g)
-		}
-	}
-	if n, err = count(`SELECT count(*) FROM dir_groups WHERE id = ANY($1)`, added); err != nil {
-		return err
-	}
-	if n != len(added) {
-		return errCatalogGroups
-	}
-	if sess.TenantOnly() && len(added) > 0 {
-		if n, err = count(`SELECT count(*) FROM dir_groups g WHERE g.id = ANY($1) AND `+tenantGroupCond(2), added, tenant); err != nil {
+	if sess.TenantOnly() { // never tells a tenant which groups exist elsewhere
+		if n, err = count(`SELECT count(*) FROM dir_groups g WHERE g.id = ANY($1) AND `+tenantGroupCond(2), groups, tenant); err != nil {
 			return err
 		}
-		if n != len(added) {
+		if n != len(groups) {
 			return errCatalogGroupScope
+		}
+	} else {
+		if n, err = count(`SELECT count(*) FROM dir_groups WHERE id = ANY($1)`, groups); err != nil {
+			return err
+		}
+		if n != len(groups) {
+			return errCatalogGroups
 		}
 	}
 	apps := make([]string, len(in.Entries))
@@ -649,6 +692,7 @@ func (s *Server) writeCatalog(ctx context.Context, tx pgx.Tx, id, tenant int64, 
 	}
 	rows.Close()
 	changed := map[string]bool{}
+	var upsert []catalogEntry
 	for _, e := range in.Entries {
 		if mode, ok := before[e.App]; ok && mode == e.Mode {
 			delete(before, e.App)
@@ -656,18 +700,38 @@ func (s *Server) writeCatalog(ctx context.Context, tx pgx.Tx, id, tenant int64, 
 		}
 		delete(before, e.App)
 		changed[e.App] = true
+		upsert = append(upsert, e)
+	}
+	for app := range before { // removed
+		changed[app] = true
+	}
+	// signing the changed apps again signs their stored fields: refuse when
+	// an entry no longer verifies (changed outside the console)
+	if err := s.appsIntact(ctx, tx, changed, tenant); err != nil {
+		return 0, err
+	}
+	for _, e := range upsert {
 		if _, err := tx.Exec(ctx, `INSERT INTO catalog_entries(catalog_id, app, mode) VALUES ($1,$2,$3)
 			ON CONFLICT (catalog_id, app) DO UPDATE SET mode=EXCLUDED.mode`, id, e.App, e.Mode); err != nil {
 			return 0, err
 		}
 	}
-	for app := range before { // removed
-		changed[app] = true
+	for app := range before {
 		if _, err := tx.Exec(ctx, `DELETE FROM catalog_entries WHERE catalog_id=$1 AND app=$2`, id, app); err != nil {
 			return 0, err
 		}
 	}
 	return id, s.signApps(ctx, tx, changed)
+}
+
+// appsIntact is appIntact for every app of the set, named for tenant.
+func (s *Server) appsIntact(ctx context.Context, tx pgx.Tx, apps map[string]bool, tenant int64) error {
+	for a := range apps {
+		if err := s.appIntact(ctx, tx, a, tenant); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // signApps signs the entries of the apps in a fixed order.
@@ -706,6 +770,49 @@ type catalogAssignApproval struct {
 	Tenant    int64        `json:"tenant"` // the catalog's
 	UpdatedAt time.Time    `json:"updated_at"`
 	Global    bool         `json:"global"` // requested by a global administrator
+	Apps      []boundApp   `json:"apps"`   // the definitions the approver decides on
+}
+
+// boundApp is an app of a catalog request that is required or adds a
+// vendor repository, as it was defined when the request was filed: the
+// approval applies only while its definition is the same (Hash).
+type boundApp struct {
+	App     string          `json:"app"`
+	Name    string          `json:"name"`
+	Sources []api.AppSource `json:"sources"`
+	Hash    string          `json:"hash"`
+}
+
+// boundApps lists the apps of in that are required there or add a vendor
+// repository, with the hash of what decides what gets installed.
+func (s *Server) boundApps(ctx context.Context, q querier, in catalogInput) ([]boundApp, error) {
+	slugs := make([]string, 0, len(in.Entries))
+	required := map[string]bool{}
+	for _, e := range in.Entries {
+		slugs = append(slugs, e.App)
+		required[e.App] = e.Mode == api.AppRequired
+	}
+	apps, err := s.catalogApps(ctx, q, `WHERE slug = ANY($1)`, slugs)
+	if err != nil {
+		return nil, err
+	}
+	out := []boundApp{}
+	for _, a := range apps {
+		if !required[a.ID] && !hasRepos(a.CatalogApp) {
+			continue
+		}
+		d := a.CatalogApp
+		d.Mode, d.Seq = "", 0
+		sum := sha256.Sum256(append(api.CatalogAppSigned(d), fmt.Sprint(a.Enabled)...))
+		out = append(out, boundApp{App: a.ID, Name: a.Name, Sources: a.Sources, Hash: hex.EncodeToString(sum[:])})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].App < out[j].App })
+	return out, nil
+}
+
+// sameApps reports whether two boundApps lists hold the same definitions.
+func sameApps(a, b []boundApp) bool {
+	return slices.EqualFunc(a, b, func(x, y boundApp) bool { return x.App == y.App && x.Hash == y.Hash })
 }
 
 // needsAssign carries a catalog change out of its transaction to file it
@@ -769,6 +876,9 @@ func (s *Server) saveSoftwareCatalog(ctx context.Context, sess session, id int64
 			if old != nil {
 				p.UpdatedAt = old.UpdatedAt
 			}
+			if p.Apps, err = s.boundApps(ctx, tx, in); err != nil {
+				return "", "", "", "", err
+			}
 			return "", "", "", "", needsAssign{p}
 		}
 		in.Tenant = tenant
@@ -804,7 +914,7 @@ func cmpOr(v, def int64) int64 {
 
 // visibleCatalog finds a catalog sess may read (404 otherwise) and must
 // own (403 for shared catalogs of tenant 1). It locks the row for the
-// transaction.
+// transaction and refuses a stale If-Match in ctx (412).
 func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (softwareCatalog, error) {
 	// lock first, so the catalog read below is the one this transaction changes
 	if _, err := tx.Exec(ctx, `SELECT 1 FROM catalogs WHERE id=$1 FOR UPDATE`, id); err != nil {
@@ -821,6 +931,9 @@ func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (sof
 	if sess.Tenant != 0 && list[0].Tenant != sess.Tenant {
 		return softwareCatalog{}, errCatalogGlobal
 	}
+	if !ifMatchOK(ctx, list[0].UpdatedAt) { // an editor that read an older state
+		return softwareCatalog{}, errCatalogChanged
+	}
 	return list[0], nil
 }
 
@@ -833,12 +946,15 @@ func (s *Server) deleteSoftwareCatalog(ctx context.Context, sess session, id int
 		if err != nil {
 			return "", "", "", "", err
 		}
-		if _, err := tx.Exec(ctx, `DELETE FROM catalogs WHERE id=$1`, id); err != nil {
-			return "", "", "", "", err
-		}
 		apps := map[string]bool{}
 		for _, e := range c.Entries {
 			apps[e.App] = true
+		}
+		if err := s.appsIntact(ctx, tx, apps, c.Tenant); err != nil {
+			return "", "", "", "", err
+		}
+		if _, err := tx.Exec(ctx, `DELETE FROM catalogs WHERE id=$1`, id); err != nil {
+			return "", "", "", "", err
 		}
 		if err := s.signApps(ctx, tx, apps); err != nil {
 			return "", "", "", "", err
@@ -885,6 +1001,15 @@ func (s *Server) applyCatalogAssignApproval(ctx context.Context, tx pgx.Tx, a ap
 			return errApproval(ue.Msg)
 		}
 		return err
+	}
+	// the approver saw these definitions: an app saved meanwhile (for
+	// example with other packages) is not what was approved
+	now, err := s.boundApps(ctx, tx, in)
+	if err != nil {
+		return err
+	}
+	if !sameApps(p.Apps, now) {
+		return errApproval("an app of the catalog changed since the request")
 	}
 	id, err := s.writeCatalog(ctx, tx, p.ID, p.Tenant, in)
 	if isUnique(err) {
@@ -942,6 +1067,7 @@ func (s *Server) apiCatalogGet(w http.ResponseWriter, r *http.Request, c apiCall
 		return
 	}
 	list[0].redactFor(sess)
+	w.Header().Set("ETag", catalogETag(list[0].UpdatedAt))
 	writeJSON(w, list[0])
 }
 
@@ -957,7 +1083,7 @@ func (s *Server) apiCatalogSave(w http.ResponseWriter, r *http.Request, c apiCal
 			return
 		}
 	}
-	saved, aid, err := s.saveSoftwareCatalog(r.Context(), c.sess(), id, in)
+	saved, aid, err := s.saveSoftwareCatalog(withIfMatch(r), c.sess(), id, in)
 	switch {
 	case isUnique(err):
 		problemField(w, http.StatusConflict, "name", "a catalog with this name exists already")
@@ -975,6 +1101,7 @@ func (s *Server) apiCatalogSave(w http.ResponseWriter, r *http.Request, c apiCal
 		if id == 0 {
 			status = http.StatusCreated
 		}
+		w.Header().Set("ETag", catalogETag(list[0].UpdatedAt))
 		writeJSONStatus(w, status, list[0])
 	}
 }
@@ -984,7 +1111,7 @@ func (s *Server) apiCatalogDelete(w http.ResponseWriter, r *http.Request, c apiC
 	if !ok {
 		return
 	}
-	if err := s.deleteSoftwareCatalog(r.Context(), c.sess(), id); err != nil {
+	if err := s.deleteSoftwareCatalog(withIfMatch(r), c.sess(), id); err != nil {
 		s.apiFail(w, err)
 		return
 	}
@@ -1017,7 +1144,12 @@ func (s *Server) apiCatalogGroups(w http.ResponseWriter, r *http.Request, c apiC
 // 15): unscoped apps into the shared catalog Standard for all devices,
 // scoped ones into one catalog per owner of the blueprints in their scope
 // (tenant 1 shared, tenant 1 private, each other tenant), so every device
-// gets exactly the apps and modes it got before. Entries take the app's
+// gets exactly the apps and modes it got before. A private tenant 1
+// blueprint that is an ancestor of shared or tenant blueprints reaches
+// other tenants' devices through them: those blueprints join the shared or
+// tenant catalog. An app whose scope spans several tenants without a
+// shared blueprint is not shared with every tenant: it stays a private app
+// of tenant 1 for tenant 1 devices, logged, until an admin decides. Entries take the app's
 // signature: the signed message is the same bytes. Pending app approvals
 // with a mode or scope run out at once (expireApprovals audits them).
 // Icons stored with apps from Flathub count as Flathub's from now on.
@@ -1035,22 +1167,52 @@ func migrateCatalogs(ctx context.Context, tx pgx.Tx) error {
 		tenant int64
 		shared bool
 		name   string
+		parent *int64
 	}
 	bps := map[int64]bp{}
-	rows, err := tx.Query(ctx, `SELECT id, tenant_id, shared, name FROM blueprints`)
+	var bpIDs []int64
+	rows, err := tx.Query(ctx, `SELECT id, tenant_id, shared, name, parent_id FROM blueprints ORDER BY id`)
 	if err != nil {
 		return err
 	}
 	for rows.Next() {
 		var id int64
 		var b bp
-		if err := rows.Scan(&id, &b.tenant, &b.shared, &b.name); err != nil {
+		if err := rows.Scan(&id, &b.tenant, &b.shared, &b.name, &b.parent); err != nil {
 			rows.Close()
 			return err
 		}
 		bps[id] = b
+		bpIDs = append(bpIDs, id)
 	}
 	rows.Close()
+	sharedT1 := func(id int64) bool { b, ok := bps[id]; return ok && b.tenant == 1 && b.shared }
+	// below lists the blueprints other tenants' devices use whose chain holds
+	// the private tenant 1 blueprint a: shared ones, and tenant blueprints
+	// with no shared one between them and a. A catalog that targets a reaches
+	// tenant 1 devices only, so these stand for a there (wideBlueprintsSQL).
+	below := func(a int64) []int64 {
+		var out []int64
+		for _, id := range bpIDs {
+			b := bps[id]
+			if id == a || b.tenant == 1 && !b.shared {
+				continue
+			}
+			via := false // a shared or tenant blueprint between them stands for a already
+			p := b.parent
+			for n := 0; p != nil && n < len(bps); n++ {
+				if *p == a {
+					if !via {
+						out = append(out, id)
+					}
+					break
+				}
+				via = via || sharedT1(*p) || bps[*p].tenant != 1
+				p = bps[*p].parent
+			}
+		}
+		return out
+	}
 	type scoped struct {
 		slug, mode, sig string
 		scope           []int64
@@ -1075,18 +1237,64 @@ func migrateCatalogs(ctx context.Context, tx pgx.Tx) error {
 	tenantOf := map[int64]int64{}   // catalog -> tenant
 	privateT1 := map[int64]bool{}   // catalog -> tenant 1 not shared
 	appCats := map[string][]int64{} // app -> its catalogs
+	var withheld []string           // apps of several tenants: tenant 1 private
 	for _, a := range apps {
 		groups := map[string][]int64{} // "kind/tenant" -> blueprint ids
+		add := func(key string, id int64) {
+			if !slices.Contains(groups[key], id) {
+				groups[key] = append(groups[key], id)
+			}
+		}
+		own := map[int64]bool{} // tenants whose blueprints the admin scoped the app to
+		var dead []int64
 		for _, id := range uniq(a.scope) {
 			b, ok := bps[id]
-			key := "t1/1"
 			switch {
-			case ok && b.tenant == 1 && b.shared:
-				key = "t1s/1"
-			case ok && b.tenant != 1:
-				key = "tx/" + strconv.FormatInt(b.tenant, 10)
+			case !ok: // deleted: targets nothing and counts for no tenant
+				dead = append(dead, id)
+			case b.tenant == 1 && b.shared:
+				own[1] = true
+				add("t1s/1", id)
+			case b.tenant != 1:
+				own[b.tenant] = true
+				add("tx/"+strconv.FormatInt(b.tenant, 10), id)
+			default:
+				own[1] = true
+				add("t1/1", id)
+				for _, d := range below(id) { // other tenants' devices whose chain holds it
+					if sharedT1(d) {
+						add("t1s/1", d)
+					} else {
+						add("tx/"+strconv.FormatInt(bps[d].tenant, 10), d)
+					}
+				}
 			}
-			groups[key] = append(groups[key], id)
+		}
+		if len(groups) == 0 { // only deleted blueprints: a private app of tenant 1 that reaches nothing
+			for _, id := range dead {
+				add("t1/1", id)
+			}
+		}
+		// an app the admin scoped to several tenants and no shared blueprint
+		// would become visible to every tenant as a shared app: it stays a
+		// private app of tenant 1, delivered to tenant 1 devices only, until
+		// an admin decides. Tenant devices below a private tenant 1 blueprint
+		// (below) do not count: that blueprint reaches them already, so its
+		// apps become shared like those of a shared child (SRV-1).
+		if len(groups["t1s/1"]) == 0 {
+			if len(own) > 1 {
+				var dropped []string
+				for k := range groups {
+					if strings.HasPrefix(k, "tx/") {
+						dropped = append(dropped, strings.TrimPrefix(k, "tx/"))
+						delete(groups, k)
+					}
+				}
+				sort.Strings(dropped)
+				slog.Warn("migration 15: app of several tenants kept private to the default tenant, add it to the tenants' catalogs again",
+					"app", a.slug, "tenants", strings.Join(dropped, ","))
+				withheld = append(withheld, a.slug)
+			}
 		}
 		keys := make([]string, 0, len(groups))
 		for k := range groups {
@@ -1154,6 +1362,9 @@ func migrateCatalogs(ctx context.Context, tx pgx.Tx) error {
 		if err != nil {
 			return err
 		}
+	}
+	if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET shared = false WHERE slug = ANY($1)`, withheld); err != nil {
+		return err
 	}
 	// app approvals filed with a mode or scope: run out now, audited by expireApprovals
 	if _, err := tx.Exec(ctx, `UPDATE approvals SET expires_at = now() - interval '1 second'

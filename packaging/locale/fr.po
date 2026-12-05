@@ -950,3 +950,12 @@ msgstr "aucune source Flatpak pour une installation par utilisateur"
 
 msgid "no space in the user's home"
 msgstr "plus d'espace dans le dossier personnel de l'utilisateur"
+
+msgid "installed outside the catalog sources; ask IT to remove it"
+msgstr "installé hors des sources du catalogue ; demandez au service informatique de le supprimer"
+
+msgid "flatpak is not installed"
+msgstr "Flatpak n’est pas installé"
+
+msgid "the account is not found on this device"
+msgstr "le compte est introuvable sur cet appareil"

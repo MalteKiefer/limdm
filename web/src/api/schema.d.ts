@@ -1688,7 +1688,7 @@ export interface paths {
         put?: never;
         /**
          * Add a catalog app
-         * @description Required apps wait for four eyes approval (202).
+         * @description With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.
          */
         post: operations["softwareAppCreate"];
         delete?: never;
@@ -1707,7 +1707,7 @@ export interface paths {
         get?: never;
         /**
          * Change a catalog app
-         * @description Required apps wait for four eyes approval (202).
+         * @description With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.
          */
         put: operations["softwareAppSave"];
         post?: never;
@@ -1732,7 +1732,7 @@ export interface paths {
         put?: never;
         /**
          * Take over installed Flatpaks
-         * @description Adds Flatpaks installed in the fleet as shared apps to a catalog (default Standard), mode available. Global accounts only.
+         * @description Adds Flatpaks installed in the fleet to a catalog (default Standard), mode available, as apps of the catalog's tenant, shared when the catalog is. Global accounts only: 403 for accounts bound to a tenant.
          */
         post: operations["softwareImport"];
         delete?: never;
@@ -4481,6 +4481,8 @@ export interface components {
                 meta_developer: string;
                 /** @description Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session). */
                 meta_icon: boolean;
+                /** @description Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests. */
+                reaching_catalogs?: number[];
             }[];
             encryption_exempt: string[];
             metrics: {
@@ -4810,6 +4812,8 @@ export interface components {
              * @description Tenant of the requesting device: a decision may use only its catalogs and shared ones of the default tenant.
              */
             tenant_id: number;
+            /** @description Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests. */
+            reaching_catalogs: number[];
         };
         Remote: {
             name: string;
@@ -9358,13 +9362,16 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "pending";
+                    };
                 };
             };
             400: components["responses"]["Problem"];
@@ -9401,13 +9408,16 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "pending";
+                    };
                 };
             };
             400: components["responses"]["Problem"];
@@ -9530,13 +9540,18 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the app is created, its catalog entry waits for another administrator (catalog.assign). Until then the app is in no catalog; do not add it again. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @description Slug of the new app. */
+                        id: string;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
                 };
             };
             400: components["responses"]["Problem"];
@@ -9648,8 +9663,12 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        /** @description The request, still pending. */
+                        id: number;
+                        /** @description ID of the approval request (catalog.assign). */
                         approval: number;
-                        status: string;
+                        /** @enum {string} */
+                        status: "pending";
                     };
                 };
             };
@@ -9717,8 +9736,10 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        /** @description ID of the approval request (catalog.assign). */
                         approval: number;
-                        status: string;
+                        /** @enum {string} */
+                        status: "pending";
                     };
                 };
             };
@@ -9746,6 +9767,8 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    /** @description The catalog's version (updated_at in Unix microseconds, quoted). Send it as If-Match with a PUT or DELETE. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -9762,7 +9785,10 @@ export interface operations {
     updateCatalog: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description ETag of the version the change is based on (GET). Another version answers 412 (problem detail "catalog changed, reload"). Without it the change applies to the current version. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description ID */
                 id: number;
@@ -9778,6 +9804,8 @@ export interface operations {
             /** @description OK */
             200: {
                 headers: {
+                    /** @description The saved version, for the next If-Match. */
+                    ETag?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -9791,8 +9819,10 @@ export interface operations {
                 };
                 content: {
                     "application/json": {
+                        /** @description ID of the approval request (catalog.assign). */
                         approval: number;
-                        status: string;
+                        /** @enum {string} */
+                        status: "pending";
                     };
                 };
             };
@@ -9801,6 +9831,7 @@ export interface operations {
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
@@ -9809,7 +9840,10 @@ export interface operations {
     deleteCatalog: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description ETag of the version the change is based on (GET). Another version answers 412 (problem detail "catalog changed, reload"). Without it the change applies to the current version. */
+                "If-Match"?: string;
+            };
             path: {
                 /** @description ID */
                 id: number;
@@ -9828,6 +9862,8 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };

@@ -507,21 +507,31 @@ function Catalog({ d }: { d: DeviceDetail }) {
   )
 }
 
-function Requests({ d }: { d: DeviceDetail }) {
+export function Requests({ d }: { d: DeviceDetail }) {
   const t = useT()
   const admin = useCatalogAdmin()
   const qc = useQueryClient()
   // a Flatpak outside the catalogs joins the catalog picked here
-  const [pick, setPick] = useState<{ id: number; install: boolean }>()
-  const send = (id: number, op: 'approve' | 'deny', install = false, catalog?: number) =>
-    decideRequest(id, op, install, catalog)
-      .then((r) => (setPick(undefined), toast(t(r.pending ? 'devices.sw.decidedPending' : 'devices.sw.decided')), void qc.invalidateQueries({ queryKey: ['devices'] })))
+  const [pick, setPick] = useState<{ id: number; install: boolean; reach?: number[] | null }>()
+  const [busy, setBusy] = useState(false) // one decision at a time: a double click would send it twice
+  const send = (id: number, op: 'approve' | 'deny', install = false, catalog?: number) => {
+    if (busy) return
+    setBusy(true)
+    return decideRequest(id, op, install, catalog)
+      .then((r) => {
+        setPick(undefined)
+        toast(t(r.pending ? 'devices.sw.decidedPending' : 'devices.sw.decided'))
+        void qc.invalidateQueries({ queryKey: ['devices'] })
+        void qc.invalidateQueries({ queryKey: ['config', 'software'] })
+      })
       .catch((e: unknown) => toast(errorText(e), 'error'))
-  const outside = new Set(d.catalog_requests.filter((r) => r.flatpak && !r.app).map((r) => r.id))
-  const decide = (id: number, op: 'approve' | 'deny', install = false) => (op === 'approve' && outside.has(id) ? setPick({ id, install }) : send(id, op, install))
+      .finally(() => setBusy(false))
+  }
+  const outside = new Map(d.catalog_requests.filter((r) => r.flatpak && !r.app).map((r) => [r.id, r.reaching_catalogs]))
+  const decide = (id: number, op: 'approve' | 'deny', install = false) => (op === 'approve' && outside.has(id) ? setPick({ id, install, reach: outside.get(id) }) : send(id, op, install))
   return (
     <Card title={t('devices.sw.requests')} sub={t('devices.sw.requestsSub')} id="dv-req">
-      <CatalogPick key={pick?.id ?? 0} open={!!pick} title={t('config.cat.pick')} tenant={d.tenant_id} onClose={() => setPick(undefined)} onPick={(c) => pick && void send(pick.id, 'approve', pick.install, c)} />
+      <CatalogPick key={pick?.id ?? 0} open={!!pick} title={t('config.cat.pick')} tenant={d.tenant_id} reach={pick?.reach} busy={busy} onClose={() => setPick(undefined)} onPick={(c) => pick && void send(pick.id, 'approve', pick.install, c)} />
       <Table
         caption={t('devices.sw.requests')}
         empty={t('devices.sw.noRequests')}
@@ -545,13 +555,13 @@ function Requests({ d }: { d: DeviceDetail }) {
               ? [
                   r.status === 'pending' ? (
                     <span className="flex gap-2">
-                      <button type="button" className="btn btn-primary !h-7 text-meta" onClick={() => void decide(r.id, 'approve')}>
+                      <button type="button" className="btn btn-primary !h-7 text-meta" disabled={busy} onClick={() => void decide(r.id, 'approve')}>
                         {t('devices.sw.approve')}
                       </button>
-                      <button type="button" className="btn !h-7 text-meta" onClick={() => void decide(r.id, 'approve', true)}>
+                      <button type="button" className="btn !h-7 text-meta" disabled={busy} onClick={() => void decide(r.id, 'approve', true)}>
                         {t('devices.sw.approveInstall')}
                       </button>
-                      <button type="button" className="btn !h-7 text-meta" onClick={() => void decide(r.id, 'deny')}>
+                      <button type="button" className="btn !h-7 text-meta" disabled={busy} onClick={() => void decide(r.id, 'deny')}>
                         {t('devices.sw.deny')}
                       </button>
                     </span>

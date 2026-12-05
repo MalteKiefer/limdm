@@ -51,7 +51,7 @@ var frCatalog = map[string]string{
 	"A named, reusable declaration: a type plus JSON settings. Blueprints assign library items to devices.":                              "Une déclaration nommée et réutilisable : un type plus des paramètres JSON. Les blueprints attribuent les éléments de bibliothèque aux appareils.",
 	"A new device joined the fleet.":              "Un nouvel appareil a rejoint la flotte.",
 	"A one time token lets the first device join": "Un jeton à usage unique permet au premier appareil de rejoindre la flotte",
-	"A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, and optionally recovery key views and remote shells before they run.": "Un second administrateur approuve l’effacement, le mode perdu, les scripts, les changements de rôle, les modifications de paramètres qui affaiblissent les quatre yeux, le SSO ou la connexion locale et, en option, les consultations de clés de récupération et les shells distants avant leur exécution.",
+	"A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, required catalog apps and apps with a vendor repository (catalog.assign), and optionally recovery key views and remote shells before they run.": "Un second administrateur approuve l’effacement, le mode perdu, les scripts, les changements de rôle, les modifications de paramètres qui affaiblissent les quatre yeux, le SSO ou la connexion locale, les apps requises des catalogues et les apps avec un dépôt fournisseur (catalog.assign) et, en option, les consultations de clés de récupération et les shells distants avant leur exécution.",
 	"A tenant with this name exists already.": "Un locataire portant ce nom existe déjà.",
 	"API data read":              "Données de l’API lues",
 	"API request denied":         "Requête API refusée",
@@ -1702,7 +1702,7 @@ var frCatalog = map[string]string{
 	"wipe resumed after an agent restart: %s": "effacement repris après le redémarrage de l'agent : %s",
 	"The catalog has this Flatpak from another remote; change the catalog app or deny the request.":                                                  "Le catalogue a ce Flatpak depuis un autre remote ; modifiez l’app du catalogue ou refusez la demande.",
 	"A vendor repository with this name but other settings exists already; agents name its files by the name. Use another name.":                     "Un dépôt éditeur avec ce nom mais d’autres paramètres existe déjà ; les agents nomment ses fichiers d’après le nom. Choisissez un autre nom.",
-	"The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first.":                                     "L’app du catalogue avec ce Flatpak est en pause ou hors du périmètre de l’appareil ; modifiez-la d’abord dans le catalogue.",
+	"The app is paused or no catalog with it reaches the device; change the app or its catalogs first.":                                              "L’app est en pause ou aucun catalogue qui la contient n’atteint l’appareil ; modifiez d’abord l’app ou ses catalogues.",
 	"This source uses a metalink or mirrorlist; managed sources need a baseurl. Create a package source item with the repository's baseurl instead.": "Cette source utilise un metalink ou une mirrorlist ; les sources gérées exigent une baseurl. Créez plutôt un élément de source de paquets avec la baseurl du dépôt.",
 	// console-retired
 	"this command is sent to one device at a time": "cette commande est envoyée à un appareil à la fois",
@@ -1716,6 +1716,7 @@ var frCatalog = map[string]string{
 	// software catalogs (catalogs.go)
 	"catalog not found": "catalogue introuvable",
 	"catalogs of the default tenant are managed by global administrators":             "les catalogues du locataire par défaut sont gérés par les administrateurs globaux",
+	"the fleet import spans every tenant: only global administrators import":          "la reprise depuis la flotte couvre tous les locataires : seuls les administrateurs globaux l'effectuent",
 	"the tenant of a catalog cannot change":                                           "le locataire d'un catalogue ne peut pas changer",
 	"only global administrators share catalogs, and only those of the default tenant": "seuls les administrateurs globaux partagent des catalogues, et seulement ceux du locataire par défaut",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "un catalogue partagé cible uniquement tous les appareils, les blueprints partagés et les tags",
@@ -1750,4 +1751,9 @@ var frCatalog = map[string]string{
 	"tags: up to 32 letters, digits, dot, dash, underscore":                                "tags : jusqu'à 32 lettres, chiffres, point, tiret, tiret bas",
 	"Software catalog saved":                                                               "Catalogue de logiciels enregistré",
 	"Software catalog deleted":                                                             "Catalogue de logiciels supprimé",
+	"catalog changed, reload":                                                              "le catalogue a changé, rechargez-le",
+	"an app of the catalog changed since the request":                                      "une app du catalogue a changé depuis la demande",
+	"an app was changed outside the console; save the app again in full, then add it to these catalogs again. App and catalogs:": "une app a été modifiée en dehors de la console ; enregistrez l’app à nouveau en entier, puis ajoutez-la de nouveau à ces catalogues. App et catalogues :",
+	"Catalog": "Catalogue",
+	"A named set of apps, each with its mode (available, on request or required). The catalog reaches devices by its targets: all devices, single devices, blueprints and tags, or device users and directory groups, who get the app for themselves only. A catalog belongs to a tenant; shared catalogs of the default tenant reach every tenant.": "Ensemble nommé d’apps, chacune avec son mode (disponible, sur demande ou requis). Le catalogue atteint les appareils par ses cibles : tous les appareils, des appareils précis, des blueprints et des tags, ou des utilisateurs d’appareil et des groupes d’annuaire, qui reçoivent l’app pour eux seuls. Un catalogue appartient à un locataire ; les catalogues partagés du locataire par défaut atteignent chaque locataire.",
 }

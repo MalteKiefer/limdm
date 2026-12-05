@@ -39,6 +39,7 @@ const (
 	lockLogArchive    = 7373 // one log archive run at a time across instances
 	lockWGPool        = 7374 // WireGuard address allocation (wghub.go)
 	lockWGReconcile   = 7375 // one instance revokes ended WireGuard peers at a time (wgReconcile)
+	// 7376 and 7377 are the Flathub refresh and lookup (catalog.go)
 )
 
 const (

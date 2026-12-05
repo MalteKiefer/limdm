@@ -7,7 +7,7 @@ import { diffRows } from './diff'
 import { parseJSON } from './jsoneditor'
 import { SchemaForm, validate, type JSONSchema } from './schemaform'
 import { Field } from './form'
-import { RequestApp } from './requestapp'
+import { RequestApp, requestTitle } from './requestapp'
 
 setPrefs({ locale: 'en' })
 
@@ -112,19 +112,26 @@ describe('request app', () => {
   it('flags apps Flathub does not know and other remotes', () => {
     render(<RequestApp r={{ ...base, meta_state: 'not_found' }} name="Fake App" deviceId="d1" />)
     expect(screen.getByText('not found on Flathub')).toBeTruthy()
-    expect(screen.getByText('Fake App')).toBeTruthy()
-    expect(screen.queryByText(/name sent by the device/)).toBeNull()
+    // the device sent name is untrusted: the Flatpak ID is the title
+    expect(screen.getByText('org.test.App')).toBeTruthy()
+    expect(screen.queryByText('Fake App')).toBeNull()
+    expect(screen.getByText('name sent by the device: Fake App')).toBeTruthy()
     render(<RequestApp r={{ ...base, remote: 'corp', meta_state: 'unchecked' }} name="Corp" deviceId="d1" />)
     expect(screen.getByText('not checked (corp)')).toBeTruthy()
+  })
+  it('never titles a request outside the catalog with the device sent name', () => {
+    expect(requestTitle({ ...base, app: '', app_name: 'Firefox' })).toBe('org.test.App')
+    expect(requestTitle({ ...base, meta_state: 'found', meta_name: 'Real App', app: '', app_name: 'Firefox' })).toBe('Real App')
+    expect(requestTitle({ ...base, app: 'firefox', app_name: 'Firefox' })).toBe('Firefox')
   })
   it('shows the pending lookup and errors for open requests only', () => {
     render(<RequestApp r={base} name="A" deviceId="d1" />)
     expect(screen.getByText('Flathub lookup pending')).toBeTruthy()
     render(<RequestApp r={{ ...base, meta_state: 'error' }} name="B" deviceId="d1" />)
-    expect(screen.getByText('Flathub not reachable, retried')).toBeTruthy()
+    expect(screen.getByText('Flathub not reachable, will retry')).toBeTruthy()
     render(<RequestApp r={{ ...base, status: 'approved' }} name="C" deviceId="d1" />)
     render(<RequestApp r={{ ...base, status: 'denied', meta_state: 'error' }} name="D" deviceId="d1" />)
     expect(screen.getAllByText('Flathub lookup pending')).toHaveLength(1)
-    expect(screen.getAllByText('Flathub not reachable, retried')).toHaveLength(1)
+    expect(screen.getAllByText('Flathub not reachable, will retry')).toHaveLength(1)
   })
 })

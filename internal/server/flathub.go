@@ -10,8 +10,10 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -72,7 +74,91 @@ func catalogCategory(c string) string {
 	return ""
 }
 
-var flathubClient = &http.Client{Timeout: 20 * time.Second}
+// flathubClient talks to Flathub's API and icon server; redirects stay on
+// Flathub's hosts over HTTPS (flathubRedirect).
+var flathubClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: flathubRedirect}
+
+// flathubRedirect follows a redirect only to https on flathub.org or one of
+// its subdomains, at most 5 times: a misconfigured upstream cannot send the
+// server to another host (blind SSRF) or to plain HTTP.
+func flathubRedirect(req *http.Request, via []*http.Request) error {
+	h := req.URL.Hostname()
+	if req.URL.Scheme != "https" || req.URL.User != nil || (h != "flathub.org" && !strings.HasSuffix(h, ".flathub.org")) {
+		return fmt.Errorf("flathub: redirect to %s refused", req.URL.Redacted())
+	}
+	if len(via) >= 5 {
+		return errors.New("flathub: too many redirects")
+	}
+	return nil
+}
+
+// errFlathubBusy: Flathub asked the server to slow down (429, or 502 to 504
+// while overloaded). Every call fails at once until flathubPause ends, so
+// a refresh or lookup run ends quickly instead of getting the server's
+// address blocked for every tenant.
+var errFlathubBusy = errors.New("flathub busy, retrying later")
+
+// flathubPause is when calls to Flathub may start again (Unix nanoseconds).
+var flathubPause atomic.Int64
+
+// flathubPaused reports whether Flathub asked for a pause that is not over.
+func flathubPaused() bool { return time.Now().UnixNano() < flathubPause.Load() }
+
+// pauseFlathub honours Retry-After (seconds or an HTTP date), one minute
+// without it, at most an hour.
+func pauseFlathub(resp *http.Response) {
+	d := time.Minute
+	if v := resp.Header.Get("Retry-After"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			d = time.Duration(min(n, 3600)) * time.Second
+		} else if t, err := http.ParseTime(v); err == nil {
+			d = min(max(time.Until(t), 0), time.Hour)
+		}
+	}
+	until := time.Now().Add(d).UnixNano()
+	for {
+		cur := flathubPause.Load()
+		if cur >= until || flathubPause.CompareAndSwap(cur, until) {
+			return
+		}
+	}
+}
+
+// flathubDo sends req with flathubClient; a busy answer pauses all calls.
+func flathubDo(req *http.Request) (*http.Response, error) {
+	if flathubPaused() {
+		return nil, errFlathubBusy
+	}
+	req.Header.Set("User-Agent", "limdm-server")
+	resp, err := flathubClient.Do(req) //nolint:gosec // Flathub's API or a flathubIconURL, redirects on Flathub only
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests, http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		pauseFlathub(resp)
+		resp.Body.Close()
+		return nil, fmt.Errorf("%w: %s %s", errFlathubBusy, req.URL.Path, resp.Status)
+	}
+	return resp, nil
+}
+
+// flathubGet downloads u (an icon on Flathub's hosts), at most limit bytes.
+func flathubGet(ctx context.Context, u string, limit int64) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil) //nolint:gosec // callers pass flathubIconURL or Flathub's repository URL
+	if err != nil {
+		return nil, err
+	}
+	resp, err := flathubDo(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("GET %s: %s", u, resp.Status)
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, limit))
+}
 
 // flathubCache keeps search results and icons for an hour, so devices and
 // the console cannot make the server hammer Flathub (which would block the
@@ -130,12 +216,11 @@ func flathubJSON(ctx context.Context, method, path string, body, out any) error 
 	if err != nil {
 		return err
 	}
-	req.Header.Set("User-Agent", "limdm-server")
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := flathubClient.Do(req)
+	resp, err := flathubDo(req)
 	if err != nil {
 		return err
 	}
@@ -258,7 +343,7 @@ func (s *Server) flathubApp(ctx context.Context, id string) (flathubInfo, error)
 		ictx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		// validLogo passes an empty file: no icon then, not an empty one
-		if b, err := getBytes(ictx, u, maxLogo+1); err == nil && len(b) > 0 && validLogo(b) == nil {
+		if b, err := flathubGet(ictx, u, maxLogo+1); err == nil && len(b) > 0 && validLogo(b) == nil {
 			info.Icon = b
 		}
 	}
@@ -277,7 +362,7 @@ func (s *Server) flathubIcon(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 	b, err := cached("icon:"+u, func() ([]byte, error) {
-		b, err := getBytes(ctx, u, maxLogo+1)
+		b, err := flathubGet(ctx, u, maxLogo+1)
 		if err == nil {
 			err = validLogo(b)
 		}

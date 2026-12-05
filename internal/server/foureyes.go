@@ -158,8 +158,9 @@ func hasRepos(a api.CatalogApp) bool {
 }
 
 // appNeedsApproval: saving an app definition that adds a vendor repository,
-// or that a catalog holds as required (it installs as root without a user
-// asking, and enabling it installs it everywhere), waits for a second admin.
+// that a catalog holds as required (it installs as root without a user
+// asking, and enabling it installs it everywhere), or that a pending
+// catalog request names, waits for a second admin.
 func (s *Server) appNeedsApproval(ctx context.Context, q querier, a api.CatalogApp) (bool, error) {
 	if !s.settings().FourEyes {
 		return false, nil
@@ -167,8 +168,14 @@ func (s *Server) appNeedsApproval(ctx context.Context, q querier, a api.CatalogA
 	if hasRepos(a) {
 		return true, nil
 	}
+	// a pending catalog request binds the app: the approver decides on the
+	// definition it shows (catalogAssignApproval.Apps), which must not change;
+	// a request without that list (development builds) binds all its apps
 	var required bool
-	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_entries WHERE app=$1 AND mode='required')`, a.ID).Scan(&required)
+	err := q.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_entries WHERE app=$1 AND mode='required')
+		OR EXISTS(SELECT 1 FROM approvals WHERE action='catalog.assign' AND status='pending'
+			AND CASE WHEN jsonb_typeof(payload->'apps') = 'array' THEN payload->'apps' @> jsonb_build_array(jsonb_build_object('app', $1::text))
+				ELSE payload->'catalog'->'entries' @> jsonb_build_array(jsonb_build_object('app', $1::text)) END)`, a.ID).Scan(&required)
 	return required, err
 }
 
@@ -213,19 +220,26 @@ func checkRepoNames(ctx context.Context, tx pgx.Tx, app catalogRow) error {
 	return nil
 }
 
-// writeCatalogApp inserts or updates an app and signs its entries. The
-// tenant of an app never changes; shared only for tenant 1 (table check).
+// writeCatalogApp inserts or updates an app and signs its entries; entries
+// that no longer verify are removed first (dropBrokenEntries). The tenant
+// of an app never changes; shared only for tenant 1 (table check).
 func (s *Server) writeCatalogApp(ctx context.Context, tx pgx.Tx, app catalogRow, isNew bool) error {
 	if err := checkRepoNames(ctx, tx, app); err != nil {
 		return err
 	}
 	src, _ := json.Marshal(app.Sources)
 	detect := append([]string{}, app.Detect...)
+	if !isNew { // signing below must not sign entries written into the database
+		if err := s.dropBrokenEntries(ctx, tx, app.ID); err != nil {
+			return err
+		}
+	}
 	var tag interface{ RowsAffected() int64 }
 	var err error
 	if isNew {
-		tag, err = tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, category, enabled, sources, detect, tenant_id, shared)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (slug) DO NOTHING`,
+		// scope {0}: a server rolled back to 0.45 delivers it to no device
+		tag, err = tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, category, enabled, sources, detect, tenant_id, shared, scope)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,'{0}') ON CONFLICT (slug) DO NOTHING`,
 			app.ID, app.Name, app.Summary, app.Category, app.Enabled, src, detect, cmpOr(app.Tenant, defaultTenant), app.Shared)
 	} else {
 		tag, err = tx.Exec(ctx, `UPDATE catalog_apps SET name=$2, summary=$3, category=$4, enabled=$5, sources=$6, detect=$7, shared=$8,

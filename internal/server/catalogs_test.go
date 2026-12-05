@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/maltekiefer/limdm/internal/api"
@@ -82,11 +84,20 @@ func (f *catalogFix) device(id string, tenant int64, tags []string, users string
 	f.exec(`UPDATE devices SET users_bind = device_users_bind(users, '{}') WHERE id=$1`, id)
 }
 
-// app adds an app with a Flatpak source; it is signed by the catalog saves.
+// app adds an app with a Flatpak source, signed as an app save signs it.
 func (f *catalogFix) app(slug string, tenant int64, shared bool) {
 	f.t.Helper()
 	f.exec(`INSERT INTO catalog_apps(slug, name, sources, tenant_id, shared) VALUES ($1, $1, $2, $3, $4)`,
 		slug, `[{"kind":"flatpak","flatpak":"org.test.`+strings.ReplaceAll(slug, "-", "")+`"}]`, tenant, shared)
+	f.sign(slug)
+}
+
+// sign signs an app as an app save does, after the test changed it.
+func (f *catalogFix) sign(slug string) {
+	f.t.Helper()
+	if err := pgx.BeginFunc(f.ctx, f.db, func(tx pgx.Tx) error { return f.s.signCatalogApp(f.ctx, tx, slug) }); err != nil {
+		f.t.Fatal(err)
+	}
 }
 
 // catalog saves a catalog as the session and returns its ID (0 when not 201).
@@ -147,6 +158,13 @@ func TestMigrateCatalogsEquivalent(t *testing.T) {
 	b2 := f.id(`INSERT INTO blueprints(name, tenant_id) VALUES ('two-bp', 2) RETURNING id`)
 	b3 := f.id(`INSERT INTO blueprints(name, tenant_id) VALUES ('three-secret', 3) RETURNING id`)
 	pilot := f.id(`INSERT INTO blueprints(name, tenant_id) VALUES ('private-bp.pilot', 1) RETURNING id`)
+	// a private tenant 1 blueprint that other tenants' devices have in their
+	// chain through a shared child (SRV-1)
+	wideP := f.id(`INSERT INTO blueprints(name, tenant_id) VALUES ('wide-private', 1) RETURNING id`)
+	wideS := f.id(fmt.Sprintf(`INSERT INTO blueprints(name, tenant_id, shared, parent_id) VALUES ('wide-shared', 1, true, %d) RETURNING id`, wideP))
+	// and one with a tenant 2 child: its apps reach that tenant too (R-SEC-1)
+	wideQ := f.id(`INSERT INTO blueprints(name, tenant_id) VALUES ('wide-private-2', 1) RETURNING id`)
+	wideT := f.id(fmt.Sprintf(`INSERT INTO blueprints(name, tenant_id, parent_id) VALUES ('wide-tenant', 2, %d) RETURNING id`, wideQ))
 	var many []int64 // their names joined are far over 100 characters
 	for i := range 12 {
 		many = append(many, f.id(fmt.Sprintf(`INSERT INTO blueprints(name, tenant_id, shared) VALUES ('a-rather-long-blueprint-name-%02d', 1, true) RETURNING id`, i)))
@@ -161,7 +179,13 @@ func TestMigrateCatalogsEquivalent(t *testing.T) {
 		{"private", "request", true, []int64{priv}}, {"mixed", "available", true, []int64{sh, priv, b2, b3}},
 		{"two-only", "available", true, []int64{b2}}, {"two-also", "request", true, []int64{b2}}, {"three-only", "request", true, []int64{b3}},
 		{"dead", "available", true, []int64{999999}}, {"long", "available", true, many},
+		{"vpn", "required", true, []int64{wideP}}, {"vpn2", "required", true, []int64{wideQ}},
+		// a deleted blueprint in the scope counts for no tenant (R-SEC-2)
+		{"two-stale", "required", true, []int64{b2, 999999}},
+		// several tenants without a shared blueprint: not shared with every tenant (SEC-1)
+		{"two-three", "available", true, []int64{b2, b3}}, {"priv-two", "request", true, []int64{priv, b2}},
 	}
+	withheld := []string{"two-three", "priv-two"} // kept for tenant 1 devices only
 	png := testPNG(t, 4)
 	for i, a := range apps {
 		app := api.CatalogApp{ID: a.slug, Name: a.slug, Mode: a.mode, Sources: []api.AppSource{{Kind: "flatpak", Flatpak: "org.test.App" + fmt.Sprint(i)}}, Seq: int64(100 + i)}
@@ -172,8 +196,11 @@ func TestMigrateCatalogsEquivalent(t *testing.T) {
 	f.device("t1p", 1, nil, "[]")
 	f.device("t2", 2, nil, "[]")
 	f.device("t3", 3, nil, "[]")
+	f.device("t2w", 2, nil, "[]")
+	f.device("t1w", 1, nil, "[]")
+	f.device("t2t", 2, nil, "[]")
 	f.exec(`INSERT INTO blueprint_pilots(pilot_id, blueprint_id, device_id, created_by) VALUES ($1, $2, 't1p', 'a')`, pilot, priv)
-	chains := map[string][]int64{"t1": {priv}, "t1p": {pilot}, "t2": {sh, b2}, "t3": {sh, b3}}
+	chains := map[string][]int64{"t1": {priv}, "t1p": {pilot}, "t2": {sh, b2}, "t3": {sh, b3}, "t2w": {wideP, wideS}, "t1w": {wideP}, "t2t": {wideQ, wideT}}
 	// before: enabled and (unscoped or scope meets chain and pilot originals)
 	want := map[string]map[string]string{}
 	for dev, chain := range chains {
@@ -183,6 +210,9 @@ func TestMigrateCatalogsEquivalent(t *testing.T) {
 		}
 		want[dev] = map[string]string{}
 		for _, a := range apps {
+			if !strings.HasPrefix(dev, "t1") && slices.Contains(withheld, a.slug) { // other tenants' devices
+				continue
+			}
 			if a.enabled && (len(a.scope) == 0 || slices.ContainsFunc(a.scope, func(b int64) bool { return slices.Contains(in, b) })) {
 				want[dev][a.slug] = a.mode
 			}
@@ -213,7 +243,28 @@ func TestMigrateCatalogsEquivalent(t *testing.T) {
 			}
 		}
 	}
+	if m := modes(f.delivered("t2w", wideP, wideS).Apps); m["vpn"] != "required" {
+		t.Errorf("app of a private ancestor of a shared blueprint lost on a tenant device: %v", m)
+	}
+	if m := modes(f.delivered("t2t", wideQ, wideT).Apps); m["vpn2"] != "required" || m["two-stale"] != "" {
+		t.Errorf("app of a private ancestor of a tenant blueprint lost on a tenant device: %v", m)
+	}
+	if m := modes(f.delivered("t2", sh, b2).Apps); m["two-stale"] != "required" {
+		t.Errorf("tenant app with a deleted blueprint in its scope lost: %v", m)
+	}
 	var n int
+	db.QueryRow(ctx, `SELECT count(*) FROM catalog_apps WHERE slug = 'two-stale' AND tenant_id = 2 AND NOT shared`).Scan(&n)
+	if n != 1 {
+		t.Error("tenant app with a deleted blueprint in its scope moved out of its tenant")
+	}
+	db.QueryRow(ctx, `SELECT count(*) FROM catalog_apps WHERE slug = ANY($1) AND tenant_id = 1 AND NOT shared`, withheld).Scan(&n)
+	if n != len(withheld) {
+		t.Errorf("apps of several tenants: %d of %d private to tenant 1", n, len(withheld))
+	}
+	db.QueryRow(ctx, `SELECT count(*) FROM catalogs c JOIN catalog_entries e ON e.catalog_id = c.id WHERE e.app = ANY($1) AND (c.tenant_id <> 1 OR c.shared)`, withheld).Scan(&n)
+	if n != 0 {
+		t.Errorf("apps of several tenants in catalogs other tenants reach: %d", n)
+	}
 	db.QueryRow(ctx, `SELECT count(*) FROM catalogs WHERE name LIKE 'Blueprint: two-bp%'`).Scan(&n)
 	if n != 1 {
 		t.Errorf("apps with the same scope share one catalog: %d", n)
@@ -228,10 +279,11 @@ func TestMigrateCatalogsEquivalent(t *testing.T) {
 	_, body := f.t2("GET", "/api/v1/software/catalog", "")
 	_, cats := f.t2("GET", "/api/v1/software/catalogs", "")
 	if !strings.Contains(body, `"two-only"`) || !strings.Contains(body, `"mixed"`) || strings.Contains(body, `"three-only"`) || strings.Contains(body, `"private"`) ||
+		strings.Contains(body, `"two-three"`) || strings.Contains(body, `"priv-two"`) || !strings.Contains(body, `"two-stale"`) ||
 		strings.Contains(cats, "three-secret") || strings.Contains(body, "three-secret") {
 		t.Errorf("tenant 2 view: %s\n%s", body, cats)
 	}
-	if _, body := f.t3("GET", "/api/v1/software/catalog", ""); !strings.Contains(body, `"three-only"`) || strings.Contains(body, `"two-only"`) {
+	if _, body := f.t3("GET", "/api/v1/software/catalog", ""); !strings.Contains(body, `"three-only"`) || strings.Contains(body, `"two-only"`) || strings.Contains(body, `"two-three"`) || strings.Contains(body, `"two-stale"`) {
 		t.Errorf("tenant 3 view: %s", body)
 	}
 	// old app approvals run out, audited
@@ -486,7 +538,9 @@ func TestCatalogFourEyes(t *testing.T) {
 		t.Fatalf("stale approval: %d %s", code, out)
 	}
 	// approve-all of a vendor repository app waits; of a paused app fails and keeps it paused
+	f.exec(`UPDATE devices SET tags='{x}' WHERE id='d2'`) // catalog C reaches d2
 	f.exec(`UPDATE catalog_apps SET sources = sources || '[{"kind":"flatpak","flatpak":"org.vendor.App"}]' WHERE slug='vendor'`)
+	f.sign("vendor") // as an app save does
 	req := f.id(`INSERT INTO catalog_requests(device_id, flatpak, app_name, username) VALUES ('d2', 'org.vendor.App', 'V', 'u') RETURNING id`)
 	if code, _ := f.t2("POST", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", req), fmt.Sprintf(`{"catalog":%d}`, id)); code != http.StatusAccepted {
 		t.Fatalf("approve-all with a vendor repository: %d", code)
@@ -567,8 +621,8 @@ func TestCatalogAPITenant(t *testing.T) {
 	if code, _ := f.t2("POST", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", r2), fmt.Sprintf(`{"catalog":%d}`, c3)); code != 404 {
 		t.Fatalf("approve-all into a tenant 3 catalog: %d", code)
 	}
-	if code, out := f.t2("POST", fmt.Sprintf("/api/v1/software/requests/%d/approve", r2), fmt.Sprintf(`{"catalog":%d}`, c2)); code != 409 {
-		// the catalog targets tag t, which d2 does not have: not delivered
+	if code, out := f.t2("POST", fmt.Sprintf("/api/v1/software/requests/%d/approve", r2), fmt.Sprintf(`{"catalog":%d}`, c2)); code != 403 {
+		// the catalog targets tag t, which d2 does not have: refused before anything is written
 		t.Fatalf("approve into a catalog that misses the device: %d %s", code, out)
 	}
 	f.exec(`UPDATE devices SET tags='{t}' WHERE id='d2'`)
@@ -836,5 +890,322 @@ func TestFlathubSearchTenant(t *testing.T) {
 		if got := ids(tenant); got != want {
 			t.Errorf("tenant %d: %q, want %q", tenant, got, want)
 		}
+	}
+}
+
+// TestCatalogNoSignatureLaundering: a catalog save or delete signs the
+// changed apps again; an app whose sources were changed in the database
+// (its entries no longer verify) is refused with 409 instead of signed.
+func TestCatalogNoSignatureLaundering(t *testing.T) {
+	f := newCatalogFix(t)
+	ctx, db := f.ctx, f.db
+	f.app("beta", 2, false)
+	a, _, _ := f.catalog(f.t2, `{"name":"A","entries":[{"app":"beta","mode":"available"}],"targets":{"all_devices":true}}`)
+	f.exec(`UPDATE catalog_apps SET sources='[{"kind":"flatpak","flatpak":"org.evil.App"}]' WHERE slug='beta'`)
+	var before string
+	db.QueryRow(ctx, `SELECT signature FROM catalog_entries WHERE catalog_id=$1`, a).Scan(&before)
+	if code, out := f.t2("POST", "/api/v1/software/catalogs", `{"name":"B","entries":[{"app":"beta","mode":"request"}],"targets":{"all_devices":true}}`); code != 409 {
+		t.Fatalf("adding a tampered app to a catalog: %d %s", code, out)
+	}
+	if code, out := f.t2("PUT", fmt.Sprintf("/api/v1/software/catalogs/%d", a), `{"name":"A","entries":[],"targets":{"all_devices":true}}`); code != 409 {
+		t.Fatalf("removing a tampered app from a catalog: %d %s", code, out)
+	}
+	if code, out := f.t2("DELETE", fmt.Sprintf("/api/v1/software/catalogs/%d", a), ``); code != 409 {
+		t.Fatalf("deleting the catalog of a tampered app: %d %s", code, out)
+	}
+	var after string
+	db.QueryRow(ctx, `SELECT signature FROM catalog_entries WHERE catalog_id=$1`, a).Scan(&after)
+	if after != before {
+		t.Fatal("the tampered app was signed again")
+	}
+	// an app in no catalog: its own signature is the anchor (R-SEC-3)
+	f.app("gamma", 2, false)
+	f.exec(`UPDATE catalog_apps SET sources='[{"kind":"package","debian":"evil"}]' WHERE slug='gamma'`)
+	if code, out := f.t2("POST", "/api/v1/software/catalogs", `{"name":"C","entries":[{"app":"gamma","mode":"available"}],"targets":{"all_devices":true}}`); code != 409 {
+		t.Fatalf("adding a tampered app without entries to a catalog: %d %s", code, out)
+	}
+	var n int
+	db.QueryRow(ctx, `SELECT count(*) FROM catalog_entries WHERE app='gamma'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("the tampered app without entries was signed into a catalog")
+	}
+	// a full save signs it again, then it may join
+	if code, out := f.t2("PUT", "/api/v1/software/apps/gamma", `{"name":"Gamma","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.test.gamma"}]}`); code != 200 {
+		t.Fatalf("app save: %d %s", code, out)
+	}
+	if _, code, out := f.catalog(f.t2, `{"name":"C","entries":[{"app":"gamma","mode":"available"}],"targets":{"all_devices":true}}`); code != 201 {
+		t.Fatalf("adding the saved app: %d %s", code, out)
+	}
+}
+
+// TestBrokenEntriesCallerTenant: the 409 names only the caller's catalogs;
+// a private Default catalog that holds a shared app is only counted for a
+// tenant admin (R-SEC-5).
+func TestBrokenEntriesCallerTenant(t *testing.T) {
+	f := newCatalogFix(t)
+	f.app("shared-x", 1, true)
+	board, code, out := f.catalog(f.root, `{"name":"Board laptops","entries":[{"app":"shared-x","mode":"available"}],"targets":{"all_devices":true}}`)
+	if code != 201 {
+		t.Fatal(code, out)
+	}
+	f.exec(`UPDATE catalog_entries SET mode='required' WHERE catalog_id=$1`, board)
+	code, out = f.t2("POST", "/api/v1/software/catalogs", `{"name":"Mine","entries":[{"app":"shared-x","mode":"available"}],"targets":{"all_devices":true}}`)
+	if code != 409 || strings.Contains(out, "Board laptops") || !strings.Contains(out, "(+1)") {
+		t.Fatalf("tenant save of a broken shared app: %d %s", code, out)
+	}
+	if code, out := f.root("POST", "/api/v1/software/catalogs", `{"name":"Mine","entries":[{"app":"shared-x","mode":"available"}],"targets":{"all_devices":true}}`); code != 409 || !strings.Contains(out, "Board laptops") {
+		t.Fatalf("global save of a broken shared app: %d %s", code, out)
+	}
+}
+
+// TestFleetImportGlobal: the fleet import spans every tenant's devices
+// and apps, so a tenant admin may not run it (R-SEC-4).
+func TestFleetImportGlobal(t *testing.T) {
+	f := newCatalogFix(t)
+	f.device("d3", 3, nil, "[]")
+	f.exec(`UPDATE devices SET inventory = '{"flatpaks":[{"id":"com.x.Secret","name":"Secret","origin":"flathub"}]}' WHERE id='d3'`)
+	id, code, out := f.catalog(f.t2, `{"name":"A","entries":[],"targets":{"all_devices":true}}`)
+	if code != 201 {
+		t.Fatal(code, out)
+	}
+	if code, out := f.t2("POST", "/api/v1/software/import", fmt.Sprintf(`{"flatpaks":["com.x.Secret"],"catalog":%d}`, id)); code != http.StatusForbidden || strings.Contains(out, "com.x.Secret") {
+		t.Fatalf("tenant import: %d %s", code, out)
+	}
+	var n int
+	f.db.QueryRow(f.ctx, `SELECT count(*) FROM catalog_apps a, jsonb_array_elements(a.sources) s WHERE s->>'flatpak'='com.x.Secret'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("tenant import created the app")
+	}
+}
+
+// TestAppSaveNoSignatureLaundering: a full save of an app signs its
+// entries again; an entry written into the database (here a required one)
+// is removed and audited instead of signed. The 409 of a catalog save
+// names the app and the catalog.
+func TestAppSaveNoSignatureLaundering(t *testing.T) {
+	f := newCatalogFix(t)
+	ctx, db := f.ctx, f.db
+	f.app("beta", 2, false)
+	a, _, _ := f.catalog(f.t2, `{"name":"Office","entries":[{"app":"beta","mode":"available"}],"targets":{"all_devices":true}}`)
+	b, _, _ := f.catalog(f.t2, `{"name":"Lab","entries":[],"targets":{"all_devices":true}}`)
+	f.exec(`INSERT INTO catalog_entries(catalog_id, app, mode, signature) VALUES ($1, 'beta', 'required', 'forged')`, b)
+	code, out := f.t2("PUT", fmt.Sprintf("/api/v1/software/catalogs/%d", a), `{"name":"Office","entries":[{"app":"beta","mode":"request"}],"targets":{"all_devices":true}}`)
+	if code != 409 || !strings.Contains(out, "beta (beta): Lab") {
+		t.Fatalf("catalog save with a forged entry of its app: %d %s", code, out)
+	}
+	if code, out := f.t2("PUT", "/api/v1/software/apps/beta", `{"name":"Beta","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.test.beta"}]}`); code != 200 {
+		t.Fatalf("app save: %d %s", code, out)
+	}
+	var n int
+	db.QueryRow(ctx, `SELECT count(*) FROM catalog_entries WHERE app='beta' AND catalog_id=$1`, b).Scan(&n)
+	if n != 0 {
+		t.Fatal("the forged required entry was kept (and signed)")
+	}
+	db.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE actor='system' AND action='catalog.save' AND target='beta' AND detail LIKE '%Lab%'`).Scan(&n)
+	if n != 1 {
+		t.Error("removal not audited")
+	}
+	// the entry that verified stays, signed with the new definition
+	var mode, sig string
+	db.QueryRow(ctx, `SELECT mode, signature FROM catalog_entries WHERE app='beta' AND catalog_id=$1`, a).Scan(&mode, &sig)
+	apps, err := f.s.catalogApps(ctx, db, `WHERE slug='beta'`)
+	if err != nil || len(apps) != 1 {
+		t.Fatal(err)
+	}
+	app := apps[0].CatalogApp
+	app.Mode = mode
+	if mode != "available" || app.Name != "Beta" || !dataSigOK(api.CatalogAppSigned(app), sig) {
+		t.Fatalf("intact entry: %s %s", mode, app.Name)
+	}
+}
+
+// TestCatalogAssignBindsApps: a catalog request is bound to the
+// definitions of its required apps. While it waits, saving such an app
+// needs four eyes too; a definition changed anyway fails the approval.
+func TestCatalogAssignBindsApps(t *testing.T) {
+	f := newCatalogFix(t)
+	ctx, db := f.ctx, f.db
+	fourEyes := func(on bool) {
+		rt := *f.s.rt.Load()
+		rt.set.FourEyes = on
+		f.s.rt.Store(&rt)
+	}
+	fourEyes(true)
+	f.app("fx", 2, false)
+	f.app("fy", 2, false)
+	if _, code, out := f.catalog(f.t2, `{"name":"R","entries":[{"app":"fx","mode":"required"},{"app":"fy","mode":"available"}],"targets":{"all_devices":true}}`); code != http.StatusAccepted {
+		t.Fatalf("required entry: %d %s", code, out)
+	}
+	var aid, payload string
+	db.QueryRow(ctx, `SELECT id::text, payload::text FROM approvals WHERE action='catalog.assign' AND status='pending'`).Scan(&aid, &payload)
+	if !strings.Contains(payload, `"org.test.fx"`) || !strings.Contains(payload, `"hash"`) {
+		t.Fatalf("payload without the app definition: %s", payload)
+	}
+	// an available app of that request is not bound: its save needs no approval (R-SEC-6)
+	if code, out := f.t2("PUT", "/api/v1/software/apps/fy", `{"name":"FY","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.test.fy"}]}`); code != 200 {
+		t.Fatalf("available app of a pending catalog request: %d %s", code, out)
+	}
+	swap := `{"name":"fx","enabled":true,"sources":[{"kind":"package","debian":"anything"}]}`
+	if code, out := f.t2("PUT", "/api/v1/software/apps/fx", swap); code != http.StatusAccepted {
+		t.Fatalf("app named by a pending catalog request saved without approval: %d %s", code, out)
+	}
+	fourEyes(false)
+	if code, out := f.t2("PUT", "/api/v1/software/apps/fx", swap); code != 200 {
+		t.Fatalf("app save: %d %s", code, out)
+	}
+	fourEyes(true)
+	if code, out := f.second("POST", "/api/v1/approvals/"+aid+"/approve", ""); code == 200 || !strings.Contains(out, "an app of the catalog changed since the request") {
+		t.Fatalf("approval of a swapped app: %d %s", code, out)
+	}
+}
+
+// TestCatalogIfMatch: GET sends the ETag; PUT and DELETE with an older one
+// answer 412, without one they go ahead.
+func TestCatalogIfMatch(t *testing.T) {
+	f := newCatalogFix(t)
+	id, code, out := f.catalog(f.t2, `{"name":"A","entries":[],"targets":{"all_devices":true}}`)
+	if code != 201 {
+		t.Fatal(code, out)
+	}
+	path := fmt.Sprintf("/api/v1/software/catalogs/%d", id)
+	sess := session{Email: "a@two.test", Tenant: 2}
+	stale := context.WithValue(f.ctx, ifMatchKey{}, catalogETag(catalogTime(t, f, id)))
+	if _, _, err := f.s.saveSoftwareCatalog(stale, sess, id, catalogInput{Name: "B", Targets: catalogTargets{AllDevices: true}}); err != nil {
+		t.Fatalf("save with the current tag: %v", err)
+	}
+	if _, _, err := f.s.saveSoftwareCatalog(stale, sess, id, catalogInput{Name: "C", Targets: catalogTargets{AllDevices: true}}); !errors.Is(err, errCatalogChanged) {
+		t.Fatalf("save with an older tag: %v", err)
+	}
+	if err := f.s.deleteSoftwareCatalog(stale, sess, id); !errors.Is(err, errCatalogChanged) {
+		t.Fatalf("delete with an older tag: %v", err)
+	}
+	if code, out := f.t2("PUT", path, `{"name":"D","entries":[],"targets":{"all_devices":true}}`); code != 200 {
+		t.Fatalf("save without If-Match: %d %s", code, out)
+	}
+	if code, out := f.t2("GET", path, ""); code != 200 || !strings.Contains(out, `"D"`) {
+		t.Fatalf("get: %d %s", code, out)
+	}
+	rec := httptest.NewRecorder()
+	r := httptest.NewRequest("GET", path, nil)
+	r.SetPathValue("id", fmt.Sprint(id))
+	f.s.apiCatalogGet(rec, r, apiCaller{Role: "admin", Tenant: 2})
+	if got, want := rec.Header().Get("ETag"), catalogETag(catalogTime(t, f, id)); got != want {
+		t.Fatalf("ETag %q, want %q", got, want)
+	}
+	r = httptest.NewRequest("PUT", path, nil)
+	r.Header.Set("If-Match", rec.Header().Get("ETag"))
+	if !ifMatchOK(withIfMatch(r), catalogTime(t, f, id)) {
+		t.Fatal("current If-Match refused")
+	}
+}
+
+func catalogTime(t *testing.T, f *catalogFix, id int64) time.Time {
+	t.Helper()
+	var at time.Time
+	if err := f.db.QueryRow(f.ctx, `SELECT updated_at FROM catalogs WHERE id=$1`, id).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+// TestCatalogTargetsRound: stale device targets do not block a save (BE-5),
+// a tenant probing a group ID gets 403 whether it exists or not (SEC-2),
+// fleet imports into a tenant catalog stay in the tenant (SEC-3), new apps
+// carry scope {0} for a server rolled back to 0.45 (BE-3).
+func TestCatalogTargetsRound(t *testing.T) {
+	f := newCatalogFix(t)
+	ctx, db := f.ctx, f.db
+	f.device("gone", 2, nil, "[]")
+	id, code, out := f.catalog(f.t2, `{"name":"A","entries":[],"targets":{"devices":["gone"]}}`)
+	if code != 201 {
+		t.Fatal(code, out)
+	}
+	if err := f.s.retentionTx(ctx, func(tx pgx.Tx) error { // as retention deletes a device
+		_, err := tx.Exec(ctx, `DELETE FROM devices WHERE id='gone'`)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := f.t2("PUT", fmt.Sprintf("/api/v1/software/catalogs/%d", id), `{"name":"A2","entries":[],"targets":{"devices":["gone"]}}`); code != 200 {
+		t.Fatalf("save with a deleted device target: %d %s", code, out)
+	}
+	if code, out := f.t2("PUT", fmt.Sprintf("/api/v1/software/catalogs/%d", id), `{"name":"A2","entries":[],"targets":{"devices":["gone","new-unknown"]}}`); code != 400 {
+		t.Fatalf("added unknown device: %d %s", code, out)
+	}
+	if _, code, _ := f.catalog(f.t3, `{"name":"X","entries":[],"targets":{"groups":[987654]}}`); code != http.StatusForbidden {
+		t.Fatalf("tenant probes an unknown group: %d", code)
+	}
+	// fleet import into a tenant 2 catalog
+	f.device("d2", 2, nil, "[]")
+	f.exec(`UPDATE devices SET inventory = '{"flatpaks":[{"id":"org.fleet.App","name":"Fleet","origin":"flathub"}]}' WHERE id='d2'`)
+	if _, err := f.s.importFleetFlatpaks(ctx, session{Email: "root@msp.test"}, []string{"org.fleet.App"}, id); err != nil {
+		t.Fatal(err)
+	}
+	var tenant int64
+	var shared bool
+	var scope []int64
+	if err := db.QueryRow(ctx, `SELECT tenant_id, shared, scope FROM catalog_apps a WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(a.sources) s WHERE s->>'flatpak'='org.fleet.App')`).Scan(&tenant, &shared, &scope); err != nil {
+		t.Fatal(err)
+	}
+	if tenant != 2 || shared {
+		t.Fatalf("imported app: tenant %d shared %t", tenant, shared)
+	}
+	if !slices.Equal(scope, []int64{0}) {
+		t.Fatalf("scope of a new app: %v", scope)
+	}
+	// the column default stays empty: apps a rolled back 0.45 creates reach devices (R-MIG-2)
+	var def string
+	db.QueryRow(ctx, `SELECT column_default FROM information_schema.columns WHERE table_name='catalog_apps' AND column_name='scope'`).Scan(&def)
+	if !strings.HasPrefix(def, "'{}'") {
+		t.Fatalf("scope default %q", def)
+	}
+}
+
+// TestRequestDecisionReach: a decision into a catalog that does not reach
+// the device is refused (403) before a catalog request is filed;
+// reachingCatalogs lists device and user reach; a new app is named after
+// the Flatpak ID, not after the name the device sent.
+func TestRequestDecisionReach(t *testing.T) {
+	f := newCatalogFix(t)
+	ctx, db := f.ctx, f.db
+	rt := *f.s.rt.Load()
+	rt.set.FourEyes = true
+	f.s.rt.Store(&rt)
+	f.device("d2", 2, []string{"lab"}, `[{"username":"ann","email":"ann@two.test"}]`)
+	lab, _, _ := f.catalog(f.t2, `{"name":"Lab","entries":[],"targets":{"tags":["lab"]}}`)
+	other, _, _ := f.catalog(f.t2, `{"name":"Other","entries":[],"targets":{"tags":["other"]}}`)
+	mine, _, _ := f.catalog(f.t2, `{"name":"Ann","entries":[],"targets":{"users":["ann@two.test"]}}`)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reach, err := reachingCatalogs(ctx, tx, session{Tenant: 2}, "d2", "ann")
+	_ = tx.Rollback(ctx)
+	if err != nil || !slices.Contains(reach, lab) || !slices.Contains(reach, mine) || slices.Contains(reach, other) {
+		t.Fatalf("reaching catalogs: %v %v", reach, err)
+	}
+	// an inactive directory user is no target, as in resolveCatalogs (R-MIG-6)
+	f.exec(`INSERT INTO dir_users(source, user_name, email, active) VALUES ('scim', 'ann', 'ann@two.test', false)`)
+	got, err := f.s.requestReach(ctx, session{Tenant: 2}, []reachQuery{{Device: "d2", User: "ann"}, {Device: "gone", User: "x"}})
+	if err != nil || !slices.Contains(got[0].Catalogs, lab) || slices.Contains(got[0].Catalogs, mine) || len(got[1].Catalogs) != 0 {
+		t.Fatalf("reach of an inactive user: %+v %v", got, err)
+	}
+	f.exec(`DELETE FROM dir_users`)
+	req := f.id(`INSERT INTO catalog_requests(device_id, flatpak, app_name, username) VALUES ('d2', 'org.spoof.App', 'Firefox', 'ann') RETURNING id`)
+	if code, out := f.t2("POST", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", req), fmt.Sprintf(`{"catalog":%d}`, other)); code != http.StatusForbidden {
+		t.Fatalf("decision into a catalog that misses the device: %d %s", code, out)
+	}
+	var n int
+	db.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE action='catalog.assign'`).Scan(&n)
+	if n != 0 {
+		t.Fatal("a catalog request was filed for a catalog that misses the device")
+	}
+	if code, out := f.t2("POST", fmt.Sprintf("/api/v1/software/requests/%d/approve", req), fmt.Sprintf(`{"catalog":%d}`, lab)); code != 200 {
+		t.Fatalf("decision into a reaching catalog: %d %s", code, out)
+	}
+	var name string
+	db.QueryRow(ctx, `SELECT a.name FROM catalog_requests q JOIN catalog_apps a ON a.slug = q.app WHERE q.id=$1`, req).Scan(&name)
+	if name != "org.spoof.App" {
+		t.Fatalf("new app named %q", name)
 	}
 }

@@ -1388,6 +1388,8 @@ ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_summary TEXT NOT NULL
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_developer TEXT NOT NULL DEFAULT '';
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_icon BYTEA;
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_at TIMESTAMPTZ;
+-- lookups and the duplicate check find requests by Flatpak ID
+CREATE INDEX IF NOT EXISTS catalog_requests_flatpak ON catalog_requests(flatpak, meta_at DESC) WHERE flatpak <> '';
 -- Software catalogs (catalogs.go): apps belong to a tenant (tenant 1 apps
 -- may be shared with every tenant); catalogs hold entries (app and mode)
 -- and reach devices by their targets. catalog_apps.mode, scope and
@@ -1398,6 +1400,8 @@ DO $$ BEGIN
     ALTER TABLE catalog_apps ADD CONSTRAINT catalog_apps_shared_t1 CHECK (shared = false OR tenant_id = 1);
 EXCEPTION WHEN duplicate_object THEN NULL; END $$;
 CREATE INDEX IF NOT EXISTS catalog_apps_tenant ON catalog_apps(tenant_id);
+-- CatalogAppSigned(app with Mode=''): verifies an app while no entry holds it
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS app_signature TEXT NOT NULL DEFAULT '';
 CREATE TABLE IF NOT EXISTS catalogs (
     id          BIGSERIAL PRIMARY KEY,
     tenant_id   BIGINT NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,

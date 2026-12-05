@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -348,6 +350,9 @@ type apiAppRequest struct {
 	apiRequestMeta
 	PerUser  bool  `json:"per_user"`  // the app reaches only the requesting user, not the device
 	TenantID int64 `json:"tenant_id"` // the device's: which catalogs a decision may use
+	// pending requests: catalogs the session may edit that reach the device
+	// or the requesting user, the ones a decision may use (requestReach)
+	ReachingCatalogs []int64 `json:"reaching_catalogs"`
 }
 
 // apiRequestMeta is what Flathub says about a requested Flatpak
@@ -368,7 +373,7 @@ func (s *Server) apiAppRequests(w http.ResponseWriter, r *http.Request, c apiCal
 	cond, args := tenantCond(c.sess(), "d.tenant_id", 0)
 	rows, err := s.db.Query(ctx, `SELECT q.id, q.device_id, d.hostname, coalesce(q.app, ''), coalesce(a.name, q.app_name), q.username, q.note, q.status,
 		q.decided_by, q.created_at, q.decided_at, q.flatpak, q.remote, q.install AND q.status='approved', q.install_state, q.install_error,
-		q.catalog_id, coalesce(k.name, ''), `+requestMetaCols+`, false, d.tenant_id
+		q.catalog_id, coalesce(k.name, ''), `+requestMetaCols+`, false, d.tenant_id, '{}'::bigint[]
 		FROM catalog_requests q JOIN devices d ON d.id=q.device_id LEFT JOIN catalog_apps a ON a.slug=q.app LEFT JOIN catalogs k ON k.id=q.catalog_id
 		WHERE `+cond+` ORDER BY (q.status='pending') DESC, q.created_at DESC LIMIT 300`, args...)
 	if err != nil {
@@ -380,42 +385,193 @@ func (s *Server) apiAppRequests(w http.ResponseWriter, r *http.Request, c apiCal
 		s.apiFail(w, err)
 		return
 	}
-	if err := s.markPerUser(ctx, list); err != nil {
+	var qs []reachQuery
+	var at []int
+	for i, q := range list {
+		list[i].ReachingCatalogs = []int64{}
+		if q.Status == "pending" {
+			qs, at = append(qs, reachQuery{Device: q.DeviceID, User: q.User, App: q.App}), append(at, i)
+			if q.Flatpak != "" {
+				qs[len(qs)-1].App = "" // not in a catalog yet: nothing to be per user
+			}
+		}
+	}
+	reach, err := s.requestReach(ctx, c.sess(), qs)
+	if err != nil {
 		s.apiFail(w, err)
 		return
+	}
+	for j, i := range at {
+		list[i].PerUser, list[i].ReachingCatalogs = reach[j].PerUser, reach[j].Catalogs
 	}
 	writeJSON(w, listPage{Items: nonNilSlice(list)})
 }
 
-// markPerUser sets PerUser on pending requests of catalog apps that reach
-// only the requesting user (a user section), resolving each device once.
-func (s *Server) markPerUser(ctx context.Context, list []apiAppRequest) error {
-	byDevice := map[string][]int{}
-	for i, q := range list {
-		if q.Status == "pending" && q.App != "" && q.Flatpak == "" && q.User != "" {
-			byDevice[q.DeviceID] = append(byDevice[q.DeviceID], i)
+// reachQuery is a pending request to decide: its device, the requesting
+// local user and the catalog app ("" for a Flatpak outside the catalog).
+type reachQuery struct{ Device, User, App string }
+
+// reachAnswer: whether the app reaches only the requesting user (a user
+// section, as resolveCatalogs finds it) and the catalogs sess may edit
+// that reach the device or the user (reachingCatalogs).
+type reachAnswer struct {
+	PerUser  bool
+	Catalogs []int64
+}
+
+// reachDevice is where a device stands for catalog targets.
+type reachDevice struct {
+	id     string
+	tenant int64
+	tags   []string
+	chain  []int64            // blueprint chain with the originals of pilot copies
+	emails map[string]string  // local username -> lower email, active users only
+	groups map[string][]int64 // lower email -> directory groups of the bound person
+}
+
+func (d *reachDevice) userMatch(c catalogRule, user string) bool {
+	e, ok := d.emails[user]
+	return ok && (slices.Contains(c.Users, e) || slices.ContainsFunc(c.Groups, func(g int64) bool { return slices.Contains(d.groups[e], g) }))
+}
+
+// reaching lists the IDs of cats that reach the device or its user.
+func (d *reachDevice) reaching(cats []catalogRule, user string) []int64 {
+	out := []int64{}
+	for _, c := range cats {
+		if c.deviceMatch(d.id, d.tags, d.chain) || user != "" && d.userMatch(c, user) {
+			out = append(out, c.ID)
 		}
 	}
-	if len(byDevice) == 0 {
-		return nil
+	return out
+}
+
+// requestReach answers qs: the reaching catalogs as decideCatalog checks
+// them (reachingCatalogs) and per_user, from one device load per device
+// and the catalog rules read once per tenant, instead of a full catalog
+// resolution per request.
+// ponytail: still a few queries per device with pending requests (chain,
+// pilots, users, groups); batch them or cache chains per blueprint if
+// lists get big.
+func (s *Server) requestReach(ctx context.Context, sess session, qs []reachQuery) ([]reachAnswer, error) {
+	out := make([]reachAnswer, len(qs))
+	if len(qs) == 0 {
+		return out, nil
 	}
-	return pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
-		for device, idx := range byDevice {
-			chain, err := deviceChain(ctx, tx, device)
-			if err != nil {
-				return err
+	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		rules := map[int64][]catalogRule{} // device tenant -> eligibleCatalogs
+		edit := map[int64][]catalogRule{}  // device tenant -> editableCatalogs
+		devs := map[string]*reachDevice{}
+		for i, q := range qs {
+			out[i].Catalogs = []int64{}
+			d, ok := devs[q.Device]
+			if !ok {
+				var err error
+				if d, err = loadReachDevice(ctx, tx, q.Device); errors.Is(err, pgx.ErrNoRows) {
+					d = nil // gone meanwhile
+				} else if err != nil {
+					return err
+				}
+				devs[q.Device] = d
 			}
-			res, err := s.resolveCatalogs(ctx, tx, device, chain, true)
-			if err != nil {
-				return err
+			if d == nil {
+				continue
 			}
-			for _, i := range idx {
-				// user sections hold only apps stronger there than on the device
-				_, list[i].PerUser = res.Users[list[i].User][list[i].App]
+			cats, ok := edit[d.tenant]
+			if !ok {
+				var err error
+				if cats, err = editableCatalogs(ctx, tx, sess, d.tenant); err != nil {
+					return err
+				}
+				edit[d.tenant] = cats
 			}
+			out[i].Catalogs = d.reaching(cats, q.User)
+			if q.App == "" || q.User == "" {
+				continue
+			}
+			rs, ok := rules[d.tenant]
+			if !ok {
+				var err error
+				if rs, err = eligibleCatalogs(ctx, tx, d.tenant, ""); err != nil {
+					return err
+				}
+				rules[d.tenant] = rs
+			}
+			// as resolveCatalogs: a user section holds an app stronger
+			// there than on the device
+			dev, usr := 0, 0
+			for _, r := range rs {
+				devMatch := r.deviceMatch(d.id, d.tags, d.chain)
+				if !devMatch && !d.userMatch(r, q.User) {
+					continue
+				}
+				for j, app := range r.Apps {
+					if app != q.App {
+						continue
+					}
+					if rank := modeRank[r.Entries[j].Mode]; devMatch {
+						dev = max(dev, rank)
+					} else {
+						usr = max(usr, rank)
+					}
+				}
+			}
+			out[i].PerUser = usr > dev
 		}
 		return nil
 	})
+	return out, err
+}
+
+// loadReachDevice reads tags, tenant, blueprint chain and active users of
+// a device the way resolveCatalogs does.
+func loadReachDevice(ctx context.Context, tx pgx.Tx, id string) (*reachDevice, error) {
+	d := &reachDevice{id: id, emails: map[string]string{}, groups: map[string][]int64{}}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT tenant_id, tags, coalesce(users, '[]') FROM devices WHERE id=$1`, id).Scan(&d.tenant, &d.tags, &raw); err != nil {
+		return nil, err
+	}
+	chain, err := deviceChain(ctx, tx, id)
+	if err != nil {
+		return nil, err
+	}
+	if d.chain, err = chainIDs(ctx, tx, chain); err != nil {
+		return nil, err
+	}
+	var users []api.User
+	if err := json.Unmarshal(raw, &users); err != nil {
+		return nil, err
+	}
+	if users, err = activeUsers(ctx, tx, id, users); err != nil {
+		return nil, err
+	}
+	var emails []string
+	for _, u := range users {
+		if u.Username != "" {
+			e := api.LowerEmail(u.Email)
+			d.emails[u.Username], emails = e, append(emails, e)
+		}
+	}
+	if len(emails) == 0 {
+		return d, nil
+	}
+	// groups of the person an entry is bound to, never of whoever holds the
+	// address now (directory.go)
+	rows, err := tx.Query(ctx, `SELECT e, coalesce((SELECT array_agg(m.group_id) FROM dir_members m
+			WHERE m.user_id = CASE WHEN dir_identity_active(d.users_bind->>e) THEN split_part(d.users_bind->>e, ':', 1)::bigint END), '{}')
+		FROM unnest($2::text[]) e JOIN devices d ON d.id=$1`, id, emails)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e string
+		var g []int64
+		if err := rows.Scan(&e, &g); err != nil {
+			return nil, err
+		}
+		d.groups[e] = g
+	}
+	return d, rows.Err()
 }
 
 func (s *Server) apiAppRequestDecide(w http.ResponseWriter, r *http.Request, c apiCaller) {

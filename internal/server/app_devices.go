@@ -133,6 +133,7 @@ type apiCatalogRequest struct {
 	Flatpak   string     `json:"flatpak"`
 	Remote    string     `json:"remote"`
 	apiRequestMeta
+	ReachingCatalogs []int64 `json:"reaching_catalogs"` // pending: catalogs a decision may use (requestReach)
 }
 
 // apiDeviceDetailDoc is everything the device page shows except the
@@ -366,10 +367,26 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 		d.AppNotes = append(d.AppNotes, apiAppNote(n))
 	}
 	if d.CatalogRequests, err = collect(ctx, s.db, pgx.RowToStructByPos[apiCatalogRequest], `SELECT id, coalesce(app, flatpak), coalesce(nullif(app_name, ''), app, flatpak),
-		username, note, status, decided_by, decided_at, created_at, install AND status='approved', install_state, install_error, flatpak, remote, `+requestMetaCols+`
+		username, note, status, decided_by, decided_at, created_at, install AND status='approved', install_state, install_error, flatpak, remote, `+requestMetaCols+`, '{}'::bigint[]
 		FROM catalog_requests q WHERE device_id=$1 ORDER BY id DESC LIMIT 50`, id); err != nil {
 		s.apiFail(w, err)
 		return
+	}
+	var qs []reachQuery
+	var at []int
+	for i, q := range d.CatalogRequests {
+		d.CatalogRequests[i].ReachingCatalogs = []int64{}
+		if q.Status == "pending" {
+			qs, at = append(qs, reachQuery{Device: id, User: q.Username}), append(at, i)
+		}
+	}
+	reach, err := s.requestReach(ctx, c.sess(), qs)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	for j, i := range at {
+		d.CatalogRequests[i].ReachingCatalogs = reach[j].Catalogs
 	}
 	if d.Metrics, err = collect(ctx, s.db, pgx.RowToStructByPos[apiMetric], `SELECT at, mem_used_mb * 100.0 / greatest(mem_total_mb, 1), root_used_pct::float8, load1::float8
 		FROM device_metrics WHERE device_id=$1 AND at > now() - interval '7 days' ORDER BY at`, id); err != nil {

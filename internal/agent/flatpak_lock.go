@@ -71,7 +71,7 @@ func (a *Agent) enforceUserApps(inst *api.Account, c *api.Catalog, managed map[s
 	if inst == nil || !c.StoresReadOnly && !c.OnlyManagedRemotes {
 		return
 	}
-	out, err := flatpakCmd(inst, time.Minute, "list", "--app", "--columns=application,name,version,branch,origin")
+	out, err := flatpakCmd(inst, flatpakRead, "list", "--app", "--columns=application,name,version,branch,origin")
 	if err != nil {
 		return
 	}

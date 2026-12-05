@@ -146,7 +146,7 @@ var errAppExists = errors.New("app exists or is unknown")
 
 var (
 	errRequestOtherRemote  = &userError{http.StatusConflict, "The catalog has this Flatpak from another remote; change the catalog app or deny the request."}
-	errRequestNotDelivered = &userError{http.StatusConflict, "The catalog app with this Flatpak is paused or outside the device's scope; change it in the catalog first."}
+	errRequestNotDelivered = &userError{http.StatusConflict, "The app is paused or no catalog with it reaches the device; change the app or its catalogs first."}
 )
 
 // remoteOrFlathub names the remote of a Flatpak source or request, flathub
@@ -182,8 +182,8 @@ func (s *Server) deleteCatalogApp(ctx context.Context, sess session, id string) 
 var errAppUnknown = &userError{http.StatusNotFound, "Unknown app."}
 
 // decideCatalog is the catalog a request decision writes to: one sess may
-// edit that reaches the request's device.
-func decideCatalog(ctx context.Context, tx pgx.Tx, sess session, id, deviceTenant int64) (*softwareCatalog, error) {
+// edit that reaches the request's device or its requesting user.
+func decideCatalog(ctx context.Context, tx pgx.Tx, sess session, id, deviceTenant int64, device, user string) (*softwareCatalog, error) {
 	c, err := visibleCatalog(ctx, tx, sess, id)
 	if err != nil {
 		return nil, err
@@ -191,7 +191,47 @@ func decideCatalog(ctx context.Context, tx pgx.Tx, sess session, id, deviceTenan
 	if c.Tenant != deviceTenant && (c.Tenant != defaultTenant || !c.Shared) {
 		return nil, errCatalogReach
 	}
+	reach, err := reachingCatalogs(ctx, tx, sess, device, user)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.Contains(reach, c.ID) { // checked before a catalog request is filed
+		return nil, errCatalogReach
+	}
 	return &c, nil
+}
+
+// reachingCatalogs lists the IDs of the catalogs sess may edit that reach
+// the device by a device target, or its local user (an active one, as
+// resolveCatalogs counts them) by a user or group target (the request
+// list's reaching_catalogs).
+func reachingCatalogs(ctx context.Context, tx pgx.Tx, sess session, device, user string) ([]int64, error) {
+	d, err := loadReachDevice(ctx, tx, device)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return []int64{}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	cats, err := editableCatalogs(ctx, tx, sess, d.tenant)
+	if err != nil {
+		return nil, err
+	}
+	return d.reaching(cats, user), nil
+}
+
+// editableCatalogs are the target rules of the catalogs sess may edit that
+// may reach devices of tenant.
+func editableCatalogs(ctx context.Context, tx pgx.Tx, sess session, tenant int64) ([]catalogRule, error) {
+	rows, err := tx.Query(ctx, `SELECT c.id, c.all_devices, c.devices, c.blueprints, c.tags, c.groups, c.users FROM catalogs c
+		WHERE (c.tenant_id = $1 OR c.tenant_id = 1 AND c.shared) AND ($2::bigint = 0 OR c.tenant_id = $2) ORDER BY c.id`, tenant, sess.Tenant)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (catalogRule, error) {
+		var c catalogRule
+		return c, row.Scan(&c.ID, &c.All, &c.Devices, &c.Blueprints, &c.Tags, &c.Groups, &c.Users)
+	})
 }
 
 var errCatalogReach = &userError{http.StatusForbidden, "the catalog does not reach the device of the request"}
@@ -233,7 +273,11 @@ func (s *Server) addEntry(ctx context.Context, tx pgx.Tx, sess session, c *softw
 		return err
 	}
 	if need {
-		return needsAssign{catalogAssignApproval{Catalog: in, ID: c.ID, Tenant: c.Tenant, UpdatedAt: c.UpdatedAt, Global: !sess.TenantOnly()}}
+		p := catalogAssignApproval{Catalog: in, ID: c.ID, Tenant: c.Tenant, UpdatedAt: c.UpdatedAt, Global: !sess.TenantOnly()}
+		if p.Apps, err = s.boundApps(ctx, tx, in); err != nil {
+			return err
+		}
+		return needsAssign{p}
 	}
 	_, err = s.writeCatalog(ctx, tx, c.ID, c.Tenant, in)
 	return err
@@ -265,10 +309,11 @@ func (s *Server) decideAppRequest(ctx context.Context, sess session, id int64, o
 		var icon []byte
 		var deviceTenant int64
 		tcond, targs := tenantCond(sess, "d.tenant_id", 1)
-		// what Flathub knows of the app (lookupRequestMeta) wins over the
-		// name the device sent
+		// a new app is named after what Flathub knows of it
+		// (lookupRequestMeta), else after its Flatpak ID: never after the
+		// name the device sent, which anyone on the device can choose
 		err := tx.QueryRow(ctx, `SELECT q.device_id, coalesce(q.app, ''), q.flatpak, q.remote,
-				CASE WHEN q.meta_state='found' AND q.meta_name <> '' THEN q.meta_name ELSE q.app_name END,
+				CASE WHEN q.meta_state='found' AND q.meta_name <> '' THEN q.meta_name ELSE coalesce(nullif(q.flatpak, ''), q.app_name) END,
 				CASE WHEN q.meta_state='found' THEN q.meta_summary ELSE '' END, CASE WHEN q.meta_state='found' THEN q.meta_icon END, q.username, d.tenant_id
 			FROM catalog_requests q JOIN devices d ON d.id = q.device_id WHERE q.id=$1 AND q.status='pending' AND `+tcond+` FOR UPDATE OF q`,
 			append([]any{id}, targs...)...).Scan(&device, &app, &flatpak, &remote, &name, &summary, &icon, &user, &deviceTenant)
@@ -281,7 +326,7 @@ func (s *Server) decideAppRequest(ctx context.Context, sess session, id int64, o
 		}
 		var cat *softwareCatalog
 		if catalogID != 0 {
-			if cat, err = decideCatalog(ctx, tx, sess, catalogID, deviceTenant); err != nil {
+			if cat, err = decideCatalog(ctx, tx, sess, catalogID, deviceTenant, device, user); err != nil {
 				return "", "", "", "", err
 			}
 		}
@@ -304,9 +349,12 @@ func (s *Server) decideAppRequest(ctx context.Context, sess session, id int64, o
 					src.Remote = remote
 				}
 				doc, _ := json.Marshal([]api.AppSource{src})
-				if _, err := tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, sources, icon, meta_summary, meta_icon_hash, tenant_id, shared)
-					VALUES ($1,$2,$3,$4,$5,$3,coalesce(encode(sha256($5::bytea), 'hex'), ''),$6,$7)`,
+				if _, err := tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, sources, icon, meta_summary, meta_icon_hash, tenant_id, shared, scope)
+					VALUES ($1,$2,$3,$4,$5,$3,coalesce(encode(sha256($5::bytea), 'hex'), ''),$6,$7,'{0}')`,
 					app, truncate(name, 80), summary, doc, icon, cat.Tenant, cat.Shared); err != nil {
+					return "", "", "", "", err
+				}
+				if err := s.signCatalogApp(ctx, tx, app); err != nil {
 					return "", "", "", "", err
 				}
 			case err != nil:
@@ -314,13 +362,13 @@ func (s *Server) decideAppRequest(ctx context.Context, sess session, id int64, o
 			case remoteOrFlathub(appRemote) != remoteOrFlathub(remote):
 				return "", "", "", "", errRequestOtherRemote
 			default:
-				if err := s.appIntact(ctx, tx, app); err != nil {
+				if err := s.appIntact(ctx, tx, app, cat.Tenant); err != nil {
 					return "", "", "", "", err
 				}
 			}
 			detail = flatpak + " -> " + app
 		} else if cat != nil {
-			if err := s.appIntact(ctx, tx, app); err != nil {
+			if err := s.appIntact(ctx, tx, app, cat.Tenant); err != nil {
 				return "", "", "", "", err
 			}
 		}
@@ -426,10 +474,13 @@ func (s *Server) slugFor(ctx context.Context, tx pgx.Tx, name string) (string, e
 }
 
 // importFleetFlatpaks adds installed Flatpaks (IDs from fleetFlatpaks) to
-// the catalog (default Standard) as shared apps, mode available; devices
+// the catalog (default Standard) as apps of its tenant, mode available; devices
 // that have them count them as installed and managed from then on. Unknown
 // IDs are skipped.
 func (s *Server) importFleetFlatpaks(ctx context.Context, sess session, ids []string, catalogID int64) ([]string, error) {
+	if sess.TenantOnly() { // the fleet and the duplicate check span every tenant
+		return nil, errImportGlobal
+	}
 	fleet, err := s.fleetFlatpaks(ctx)
 	if err != nil {
 		return nil, err
@@ -490,7 +541,11 @@ func (s *Server) importFleetFlatpaks(ctx context.Context, sess session, ids []st
 				continue
 			}
 			doc, _ := json.Marshal(app.Sources)
-			if _, err := tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, sources, tenant_id, shared) VALUES ($1,$2,$3,1,true)`, app.ID, app.Name, doc); err != nil {
+			// the catalog's tenant, shared only when the catalog is (as addFlathubApp)
+			if _, err := tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, sources, tenant_id, shared, scope) VALUES ($1,$2,$3,$4,$5,'{0}')`, app.ID, app.Name, doc, cat.Tenant, cat.Shared); err != nil {
+				return "", "", "", "", err
+			}
+			if err := s.signCatalogApp(ctx, tx, slug); err != nil {
 				return "", "", "", "", err
 			}
 			in.Entries = append(in.Entries, catalogEntry{App: slug, Mode: api.AppAvailable})
@@ -611,16 +666,18 @@ func (s *Server) addFlathubApp(ctx context.Context, sess session, id, mode strin
 		}
 		doc, _ := json.Marshal(app.Sources)
 		// the texts and the icon count as Flathub's (meta_*): a refresh updates them until an admin changes them
-		if _, err = tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, category, sources, icon, icon_tried, meta_summary, meta_category, meta_icon_hash, meta_at, tenant_id, shared)
-			VALUES ($1,$2,$3,$4,$5,$6,now(),$3,$4,coalesce(encode(sha256($6::bytea), 'hex'), ''),now(),$7,$8)`,
+		if _, err = tx.Exec(ctx, `INSERT INTO catalog_apps(slug, name, summary, category, sources, icon, icon_tried, meta_summary, meta_category, meta_icon_hash, meta_at, tenant_id, shared, scope)
+			VALUES ($1,$2,$3,$4,$5,$6,now(),$3,$4,coalesce(encode(sha256($6::bytea), 'hex'), ''),now(),$7,$8,'{0}')`,
 			slug, app.Name, app.Summary, app.Category, doc, icon, cat.Tenant, cat.Shared); err != nil {
+			return "", "", "", "", err
+		}
+		if err := s.signCatalogApp(ctx, tx, slug); err != nil {
 			return "", "", "", "", err
 		}
 		err = s.addEntry(ctx, tx, sess, &cat, slug, mode, false)
 		var na needsAssign
 		if errors.As(err, &na) { // the app stays without the entry until approved
-			assign = &na.p
-			err = s.signCatalogApp(ctx, tx, slug)
+			assign, err = &na.p, nil
 		}
 		return sess.Email, "catalog.save", slug, fmt.Sprintf("from Flathub %s into catalog #%d", id, cat.ID), err
 	})
