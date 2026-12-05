@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -265,7 +266,7 @@ func (a *Agent) applyUserCatalog(sec api.UserCatalog, company string) {
 		return
 	}
 	a.cacheUserFlatpaks(acct.Name, fl)
-	a.repairRuntimes(acct.Name, missing)
+	a.repairRuntimes(acct.Name, missing, sec)
 	done := false
 	for _, app := range sec.Apps {
 		key := userKey(app.ID, acct.Name)
@@ -374,6 +375,9 @@ func (a *Agent) installRuntimeOf(remote, flatpak string) error {
 	return nil
 }
 
+// runtimeRefRe is a runtime ref without its "runtime/" prefix: name/arch/branch.
+var runtimeRefRe = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_-]+)+/[A-Za-z0-9_]+/[A-Za-z0-9_.-]+$`)
+
 // installRuntime installs a runtime system wide from remote, or from any
 // system remote that has it (remote "", or a vendor remote that ships the
 // app without its runtime, as a device install does). It is pinned: no
@@ -381,6 +385,10 @@ func (a *Agent) installRuntimeOf(remote, flatpak string) error {
 // came as a dependency, would remove it with "uninstall --unused".
 // The caller holds flatpakSysMu.
 func installRuntime(remote, rt string) error {
+	if !runtimeRefRe.MatchString(rt) {
+		return fmt.Errorf("flatpak runtime: not a runtime ref: %q", truncate(rt, 120))
+	}
+	rt = "runtime/" + rt // an explicit ref: never read as an option or an app
 	var err error
 	if remote != "" {
 		_, err = flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", remote, rt)
@@ -390,39 +398,50 @@ func installRuntime(remote, rt string) error {
 			return fmt.Errorf("flatpak runtime: %w", err)
 		}
 	}
-	_, _ = flatpakCmd(nil, time.Minute, "pin", "runtime/"+rt) // flatpak before 1.9.1 has no pin
+	_, _ = flatpakCmd(nil, time.Minute, "pin", rt) // flatpak before 1.9.1 has no pin
 	return nil
 }
 
 // repairRuntimes installs again the system runtimes that apps the agent
 // installed for a user lack (removed by hand or by "uninstall --unused"):
 // without them the app does not start and still counts as installed.
-func (a *Agent) repairRuntimes(name string, missing map[string]string) {
+// missing comes from the user's installation, which the user controls: it
+// only says which apps to look at. The runtime installed as root is the
+// one the system remote of the app's catalog source names
+// (installRuntimeOf), never the name read as the user.
+func (a *Agent) repairRuntimes(name string, missing map[string]string, sec api.UserCatalog) {
 	a.evMu.Lock()
 	own := slices.Clone(a.state.UserInstalled[name])
 	a.evMu.Unlock()
-	done := map[string]bool{}
-	for id, rt := range missing {
-		if !slices.Contains(own, id) || done[rt] {
+	for id := range missing {
+		if !slices.Contains(own, id) || !api.ValidFlatpakID(id) {
 			continue
 		}
-		done[rt] = true
+		remote := ""
+		for _, app := range sec.Apps {
+			for _, src := range app.Sources {
+				if src.Kind == "flatpak" && src.Flatpak == id {
+					remote = src.RemoteOf()
+				}
+			}
+		}
+		if remote == "" { // no longer in the user's catalog: nothing to repair from
+			continue
+		}
 		// a failed repair waits like a failed install (a.event drops the
 		// same failure text for eventRepeat)
-		key := "rt:" + rt
+		key := "rt:" + id
 		prev := a.store.job(key)
 		if prev != nil && (prev.Err == "" || time.Since(prev.At) < retryAfter(prev.Err)) || !a.store.start(key, "install") {
 			continue
 		}
-		flatpakSysMu.Lock()
-		err := installRuntime("", rt)
-		flatpakSysMu.Unlock()
+		err := a.installRuntimeOf(remote, id)
 		a.store.finish(key, err)
 		// the event formats of an install (api.EventFormats)
 		if err != nil {
 			a.event("installing %s failed: %v", "the runtime of "+id+" ("+name+")", err)
 		} else {
-			a.event("installed %s (Flatpak %s)", "the missing runtime of "+id+" ("+name+")", rt)
+			a.event("installed %s (Flatpak %s)", "the missing runtime of "+id+" ("+name+")", id)
 		}
 	}
 }

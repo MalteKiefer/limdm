@@ -146,7 +146,7 @@ func TestUserCatalogInstall(t *testing.T) {
 	a := userCatalogAgent(t)
 	a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
 	calls := f.list()
-	runtime := slices.Index(calls, "system install -y --noninteractive flathub org.gnome.Platform/x86_64/46")
+	runtime := slices.Index(calls, "system install -y --noninteractive flathub runtime/org.gnome.Platform/x86_64/46")
 	app := slices.Index(calls, "alice:1001 install -y --noninteractive flathub org.gimp.GIMP")
 	if !f.has("alice:1001 list --app --columns=application,runtime") || !f.has("system remote-info --show-runtime flathub org.gimp.GIMP") ||
 		runtime < 0 || app < runtime || !f.has("alice:1001 remote-add --if-not-exists flathub "+flathubURL) ||
@@ -465,7 +465,7 @@ func TestUserCatalogRuntimeOtherRemote(t *testing.T) {
 	if err := a.installUserApp(&acct, app); err != nil {
 		t.Fatalf("%v\n%s", err, strings.Join(f.list(), "\n"))
 	}
-	if !f.has("system install -y --noninteractive org.gnome.Platform/x86_64/46") ||
+	if !f.has("system install -y --noninteractive runtime/org.gnome.Platform/x86_64/46") ||
 		!f.has("alice:1001 install -y --noninteractive vendor com.vendor.Tool") {
 		t.Fatalf("calls:\n%s", strings.Join(f.list(), "\n"))
 	}
@@ -614,6 +614,8 @@ func TestUserRuntimeRepair(t *testing.T) {
 		switch {
 		case who == "alice:1001" && args[0] == "list":
 			return "org.gimp.GIMP\torg.gnome.Platform/x86_64/46\norg.own.App\torg.kde.Platform/x86_64/6.7\n", nil
+		case who == "system" && args[0] == "remote-info":
+			return "org.gnome.Platform/x86_64/46\n", nil
 		case who == "system" && args[0] == "list":
 			return "org.mozilla.firefox/x86_64/stable\norg.freedesktop.Platform/x86_64/23.08\n", nil
 		}
@@ -622,7 +624,7 @@ func TestUserRuntimeRepair(t *testing.T) {
 	a := userCatalogAgent(t)
 	a.state.UserInstalled = map[string][]string{"alice": {"org.gimp.GIMP"}}
 	a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
-	if !f.has("system install -y --noninteractive org.gnome.Platform/x86_64/46") || !f.has("system pin runtime/org.gnome.Platform/x86_64/46") ||
+	if !f.has("system install -y --noninteractive flathub runtime/org.gnome.Platform/x86_64/46") || !f.has("system pin runtime/org.gnome.Platform/x86_64/46") ||
 		slices.ContainsFunc(f.list(), func(c string) bool { return strings.Contains(c, "org.kde.Platform") }) {
 		t.Fatalf("calls:\n%s", strings.Join(f.list(), "\n"))
 	}
@@ -635,6 +637,8 @@ func TestUserRuntimeRepairBackoff(t *testing.T) {
 		switch {
 		case who == "alice:1001" && args[0] == "list":
 			return "org.gimp.GIMP\torg.gnome.Platform/x86_64/46\n", nil
+		case who == "system" && args[0] == "remote-info":
+			return "org.gnome.Platform/x86_64/46\n", nil
 		case who == "system" && args[0] == "install":
 			return "", errors.New("error: No remote refs found for org.gnome.Platform")
 		}
@@ -647,12 +651,12 @@ func TestUserRuntimeRepairBackoff(t *testing.T) {
 	}
 	n := 0
 	for _, c := range f.list() {
-		if strings.HasPrefix(c, "system install") && strings.Contains(c, "org.gnome.Platform") {
-			n++
+		if strings.HasPrefix(c, "system remote-info --show-runtime") {
+			n++ // one repair attempt: the app's remote, then any remote
 		}
 	}
 	if n != 1 {
-		t.Fatalf("runtime install tried %d times:\n%s", n, strings.Join(f.list(), "\n"))
+		t.Fatalf("runtime repair tried %d times:\n%s", n, strings.Join(f.list(), "\n"))
 	}
 }
 
@@ -702,5 +706,43 @@ func TestRemoteFilterApplied(t *testing.T) {
 	}
 	if n := count("alice:1001 remote-modify --no-filter flathub"); n != 1 {
 		t.Fatalf("filter lifted %d times", n)
+	}
+}
+
+// The user's installation names the runtimes the repair looks at, but the
+// user controls it: the runtime installed as root is the one the system
+// remote names for the catalog app, never the text read as the user.
+func TestUserRuntimeRepairIgnoresUserRuntime(t *testing.T) {
+	f := useFakeFlatpak(t, func(who string, args []string) (string, error) {
+		switch {
+		case who == "alice:1001" && args[0] == "list":
+			return "org.gimp.GIMP\t--from=https://evil.example/x.flatpakref\norg.own.App\torg.evil.Platform/x86_64/1\n", nil
+		case who == "system" && args[0] == "remote-info":
+			return "org.gnome.Platform/x86_64/46\n", nil
+		}
+		return "", nil
+	})
+	a := userCatalogAgent(t)
+	a.state.UserInstalled = map[string][]string{"alice": {"org.gimp.GIMP", "org.own.App"}}
+	a.applyUserCatalog(a.state.Catalog.Users[0], "IT")
+	for _, c := range f.list() {
+		if strings.Contains(c, "evil") {
+			t.Fatalf("user supplied runtime used as root: %s\n%s", c, strings.Join(f.list(), "\n"))
+		}
+	}
+	if !f.has("system install -y --noninteractive flathub runtime/org.gnome.Platform/x86_64/46") {
+		t.Fatalf("runtime from the system remote not installed:\n%s", strings.Join(f.list(), "\n"))
+	}
+}
+
+func TestInstallRuntimeRefShape(t *testing.T) {
+	useFakeFlatpak(t, func(string, []string) (string, error) { return "", nil })
+	for _, rt := range []string{"--from=x", "org.gnome.Platform", "app/org.x.Y/x86_64/1", "org.gnome.Platform/x86_64/46 --x", ""} {
+		if err := installRuntime("flathub", rt); err == nil {
+			t.Errorf("accepted %q", rt)
+		}
+	}
+	if err := installRuntime("flathub", "org.gnome.Platform/x86_64/46"); err != nil {
+		t.Fatal(err)
 	}
 }
