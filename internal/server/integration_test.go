@@ -1641,8 +1641,11 @@ func TestAgentUpdates(t *testing.T) {
 	if seeded != len(defaultCatalog)+len(moreCatalog) {
 		t.Fatalf("seeded catalog: %d", seeded)
 	}
-	db.Exec(ctx, `UPDATE catalog_apps SET mode='request' WHERE slug='slack'`)
-	db.Exec(ctx, `UPDATE catalog_apps SET scope='{999}' WHERE slug='zoom'`)
+	var standard int64
+	db.QueryRow(ctx, `SELECT id FROM catalogs WHERE name='Standard'`).Scan(&standard)
+	db.Exec(ctx, `UPDATE catalog_entries SET mode='request' WHERE app='slack'`)
+	db.Exec(ctx, `WITH c AS (INSERT INTO catalogs(name, blueprints) VALUES ('Blueprint 999', '{999}') RETURNING id)
+		UPDATE catalog_entries SET catalog_id=(SELECT id FROM c) WHERE app='zoom'`)
 	db.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('software', '{"restrict_flathub":true}') ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`)
 	ctx2 := ctx
 	tx2, _ := db.Begin(ctx2)
@@ -1728,9 +1731,9 @@ func TestAgentUpdates(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("one request for the unknown Flatpak expected, got %d", n)
 	}
-	rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), "", admin)
+	rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), fmt.Sprintf(`{"catalog":%d}`, standard), admin)
 	var mode, linked string
-	db.QueryRow(ctx, `SELECT a.mode, q.app FROM catalog_requests q JOIN catalog_apps a ON a.slug=q.app WHERE q.id=$1`, reqID).Scan(&mode, &linked)
+	db.QueryRow(ctx, `SELECT e.mode, q.app FROM catalog_requests q JOIN catalog_entries e ON e.app=q.app AND e.catalog_id=q.catalog_id WHERE q.id=$1`, reqID).Scan(&mode, &linked)
 	if rc.Code != http.StatusOK || mode != "available" || linked != "notes" {
 		t.Fatalf("approve for everyone: %d mode=%q app=%q", rc.Code, mode, linked)
 	}
@@ -1743,24 +1746,29 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatal("approval from a Flatpak request lost after 90 days")
 	}
 	// a paused catalog app with the Flatpak: no approval the device cannot use
-	db.Exec(ctx, `INSERT INTO catalog_apps(slug, name, mode, enabled, sources) VALUES ('paused', 'Paused', 'available', false, '[{"kind":"flatpak","flatpak":"org.example.Paused"}]')`)
+	db.Exec(ctx, `INSERT INTO catalog_apps(slug, name, enabled, shared, sources) VALUES ('paused', 'Paused', false, true, '[{"kind":"flatpak","flatpak":"org.example.Paused"}]')`)
 	db.QueryRow(ctx, `INSERT INTO catalog_requests(device_id, flatpak, app_name, username, app) VALUES ('d3', 'org.example.Paused', 'Paused', 'bob', NULL) RETURNING id`).Scan(&reqID)
-	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve", reqID), "", admin); rc.Code != http.StatusConflict {
+	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve", reqID), fmt.Sprintf(`{"catalog":%d}`, standard), admin); rc.Code != http.StatusConflict {
 		t.Fatalf("approval linked to a paused app: %d %s", rc.Code, rc.Body)
+	}
+	var enabled bool
+	if db.QueryRow(ctx, `SELECT enabled FROM catalog_apps WHERE slug='paused'`).Scan(&enabled); enabled {
+		t.Fatal("approving enabled a paused app")
 	}
 	// a scoped app reaches the devices of a pilot copy of its blueprint
 	var orig, pilot int64
 	db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('eng', 1) RETURNING id`).Scan(&orig)
 	db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('eng.pilot', 1) RETURNING id`).Scan(&pilot)
 	db.Exec(ctx, `INSERT INTO blueprint_pilots(pilot_id, blueprint_id, device_id, created_by) VALUES ($1, $2, 'd3', 'a')`, pilot, orig)
-	db.Exec(ctx, `UPDATE catalog_apps SET scope=ARRAY[$1::bigint] WHERE slug='notes'`, orig)
+	db.Exec(ctx, `WITH c AS (INSERT INTO catalogs(name, blueprints) VALUES ('Eng', ARRAY[$1::bigint]) RETURNING id)
+		UPDATE catalog_entries SET catalog_id=(SELECT id FROM c) WHERE app='notes'`, orig)
 	txPilot, _ := db.Begin(ctx)
 	cat, _ = s.deviceCatalog(ctx, txPilot, "d3", []blueprintRec{{ID: pilot}}, nil)
 	txPilot.Rollback(ctx)
 	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "notes" }) {
 		t.Fatal("app scoped to the original blueprint missing on a pilot device")
 	}
-	db.Exec(ctx, `UPDATE catalog_apps SET scope='{}' WHERE slug='notes'`)
+	db.Exec(ctx, `UPDATE catalog_entries SET catalog_id=$1 WHERE app='notes'`, standard)
 
 	// approve and install: the poll reports the decision at once, the
 	// device's catalog asks for the install, the agent's result lands on the request
@@ -1837,7 +1845,7 @@ func TestAgentUpdates(t *testing.T) {
 	db.Exec(ctx, `DELETE FROM catalog_requests WHERE id=$1`, oldReq)
 
 	// an app from a vendor repository keeps its repository through the editor
-	vpn := `{"id":"vendor-vpn","name":"Vendor VPN","mode":"available","enabled":true,"sources":[{"kind":"package","debian":"vendor-vpn",
+	vpn := `{"id":"vendor-vpn","name":"Vendor VPN","shared":true,"enabled":true,"sources":[{"kind":"package","debian":"vendor-vpn",
 		"repos":[{"name":"vendor-vpn","family":"debian","url":"https://repo.example.com/apt","suites":"stable","components":"main",
 		"key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\\nx\\n-----END PGP PUBLIC KEY BLOCK-----"}]}]}`
 	if rc := apiServe(s.apiCatalogAppSave, "POST /api/v1/software/apps", "/api/v1/software/apps", vpn, admin); rc.Code/100 != 2 {
@@ -1854,7 +1862,7 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatalf("repository name of another app taken: %d %s", rc.Code, rc.Body)
 	}
 	// approve for everyone does not open an app with a vendor repository past four eyes
-	paused := strings.Replace(strings.Replace(vpn, `"mode":"available"`, `"mode":"request"`, 1), `"sources":[`, `"sources":[{"kind":"flatpak","flatpak":"com.vendor.Vpn"},`, 1)
+	paused := strings.Replace(vpn, `"sources":[`, `"sources":[{"kind":"flatpak","flatpak":"com.vendor.Vpn"},`, 1)
 	if rc := apiServe(s.apiCatalogAppSave, "PUT /api/v1/software/apps/{id}", "/api/v1/software/apps/vendor-vpn", paused, admin); rc.Code/100 != 2 {
 		t.Fatalf("save app on request: %d %s", rc.Code, rc.Body)
 	}
@@ -1862,8 +1870,14 @@ func TestAgentUpdates(t *testing.T) {
 	rt.set.FourEyes = true
 	s.rt.Store(&rt)
 	db.QueryRow(ctx, `INSERT INTO catalog_requests(device_id, flatpak, app_name, username, app) VALUES ('d3', 'com.vendor.Vpn', 'VPN', 'bob', NULL) RETURNING id`).Scan(&reqID)
-	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), "", admin); rc.Code != http.StatusConflict {
+	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), fmt.Sprintf(`{"catalog":%d}`, standard), admin); rc.Code != http.StatusAccepted {
 		t.Fatalf("approve for everyone opened a vendor repository app under four eyes: %d %s", rc.Code, rc.Body)
+	}
+	var reqStatus string
+	db.QueryRow(ctx, `SELECT status FROM catalog_requests WHERE id=$1`, reqID).Scan(&reqStatus)
+	db.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE action='catalog.assign' AND status='pending'`).Scan(&n)
+	if reqStatus != "pending" || n != 1 {
+		t.Fatalf("request %q, catalog requests %d", reqStatus, n)
 	}
 	rt.set.FourEyes = false
 	s.rt.Store(&rt)

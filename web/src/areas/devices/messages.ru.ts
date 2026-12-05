@@ -760,4 +760,9 @@ export default {
   'devices.fw.riskBody.ssh': 'Это правило пропускает SSH. Без него удалённый доступ по SSH может прерваться.',
   'devices.fw.riskBody.server': 'Это правило позволяет агенту связываться с сервером. Без него устройство может потерять связь с LiMDM.',
   'devices.fw.riskAck': 'Я понимаю риск и всё равно хочу удалить правило.',
+  'devices.sw.userApps': 'Приложения пользователей',
+  'devices.sw.userAppsSub': 'Из каталогов пользователей и групп, установлены в домашний каталог пользователя.',
+  'devices.sw.mode': 'Режим',
+  'devices.sw.userCatalogsOld': 'Пользовательским каталогам нужен агент {version} или новее. Это устройство получит их после обновления.',
+  'devices.sw.decidedPending': 'Отправлено на согласование',
 } satisfies Record<keyof typeof de, Msg>

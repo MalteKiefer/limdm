@@ -142,6 +142,18 @@ func installedFlatpaks(apps []api.FlatpakApp) map[string]string {
 	return m
 }
 
+// deviceFlatpaks is installedFlatpaks for device level apps: a per user
+// install the agent made (UserInstalled) serves that user only, so it
+// neither counts as installed for the device nor stops a device install.
+func (a *Agent) deviceFlatpaks(apps []api.FlatpakApp) map[string]string {
+	a.evMu.Lock()
+	kept := slices.DeleteFunc(slices.Clone(apps), func(f api.FlatpakApp) bool {
+		return f.Installation != "system" && slices.Contains(a.state.UserInstalled[f.Installation], f.ID)
+	})
+	a.evMu.Unlock()
+	return installedFlatpaks(kept)
+}
+
 // appState tells whether and how an app is installed.
 func (a *Agent) appState(app api.CatalogApp, flatpaks map[string]string) api.AppState {
 	st := api.AppState{ID: app.ID}
@@ -178,7 +190,7 @@ func (a *Agent) catalogStates(flatpaks []api.FlatpakApp) []api.AppState {
 	if c == nil {
 		return nil
 	}
-	fl := installedFlatpaks(flatpaks)
+	fl := a.deviceFlatpaks(flatpaks)
 	out := make([]api.AppState, 0, len(c.Apps))
 	for _, app := range c.Apps {
 		out = append(out, a.appState(app, fl))
@@ -321,7 +333,7 @@ func (a *Agent) removeApp(app api.CatalogApp, flatpaks map[string]string, also [
 func (a *Agent) removalCheck(app api.CatalogApp, also []string) *DesktopResponse {
 	accts, _ := nssAccounts()
 	apps, _ := flatpakInventory(accts)
-	src, names, _ := a.removalSource(app, installedFlatpaks(apps))
+	src, names, _ := a.removalSource(app, a.deviceFlatpaks(apps))
 	if src.Kind != "package" || len(names) == 0 {
 		return nil
 	}
@@ -344,7 +356,7 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 	}
 	a.applyRemotes(c)
 	a.applyStoreLock(c.StoresReadOnly, true)
-	fl := installedFlatpaks(flatpaks)
+	fl := a.deviceFlatpaks(flatpaks)
 	var due []api.CatalogApp
 	for _, app := range c.Apps {
 		installed := a.appState(app, fl).Installed
@@ -385,6 +397,7 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 			a.kickCheckin()
 		}()
 	}
+	a.startUserApps(c) // usercatalog.go
 	a.cacheCatalogIcons(c)
 }
 
@@ -392,13 +405,22 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 // install. An available app (approved for everyone) is installed once: once
 // it was there, a removal by the user is final.
 func (a *Agent) autoInstall(app api.CatalogApp, installed bool) bool {
+	return a.autoInstallKey(app, app.ID, installed)
+}
+
+// autoInstallKey is autoInstall with the ApprovedInstalled key: the app ID,
+// or app@user for a per user app (userKey). Per user runs are goroutines,
+// so the map is guarded by evMu.
+func (a *Agent) autoInstallKey(app api.CatalogApp, key string, installed bool) bool {
 	if app.Mode == api.AppRequired {
 		return true
 	}
+	a.evMu.Lock()
+	defer a.evMu.Unlock()
 	if app.Request != "approved" || !app.Install {
 		// the server sends Install until the agent reported the install: a
 		// later approval with install installs again
-		delete(a.state.ApprovedInstalled, app.ID)
+		delete(a.state.ApprovedInstalled, key)
 		return false
 	}
 	if app.Mode != api.AppAvailable {
@@ -408,9 +430,9 @@ func (a *Agent) autoInstall(app api.CatalogApp, installed bool) bool {
 		if a.state.ApprovedInstalled == nil {
 			a.state.ApprovedInstalled = map[string]bool{}
 		}
-		a.state.ApprovedInstalled[app.ID] = true
+		a.state.ApprovedInstalled[key] = true
 	}
-	return !a.state.ApprovedInstalled[app.ID]
+	return !a.state.ApprovedInstalled[key]
 }
 
 // applyRemotes manages Flatpak remotes in the system and in users'
@@ -528,7 +550,7 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		a.enforceUserApps(inst, c, managed, declared)
 	}
 	// filter files of remotes that no longer need one
-	files, _ := filepath.Glob("/etc/flatpak/limdm-*.filter")
+	files, _ := filepath.Glob(filterDir + "/limdm-*.filter")
 	for _, f := range files {
 		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(f), "limdm-"), ".filter")
 		if m := managed[name]; !c.RestrictFlathub || !m.CatalogOnly || m.State != "allowed" {
@@ -552,13 +574,18 @@ func (a *Agent) managedRemotes(c *api.Catalog) map[string]api.CatalogRemote {
 	return managed
 }
 
+// filterDir holds the remote filter files; tests replace it.
+var filterDir = "/etc/flatpak"
+
 // setRemoteFilter limits a catalog only remote to the catalog's apps while
 // RestrictFlathub is on, and lifts the filter otherwise.
 func setRemoteFilter(inst *api.Account, c *api.Catalog, name string, m api.CatalogRemote, declared []string) {
-	file := "/etc/flatpak/limdm-" + name + ".filter"
+	file := filterDir + "/limdm-" + name + ".filter"
 	if c.RestrictFlathub && m.CatalogOnly && m.State == "allowed" {
-		// declared installs (com.limdm.flatpak) pass the filter too
-		ids := slices.Concat(c.Flatpaks(name), declared)
+		// declared installs (com.limdm.flatpak) pass the filter too, and the
+		// per user apps of every user: one file serves the system and the
+		// user remotes, enforceUserApps limits each user to their own
+		ids := slices.Concat(c.AllFlatpaks(name), declared)
 		// remote-modify rewrites the repository config and logs a line each
 		// time: only when the filter changed or the remote does not use it
 		if changed, err := writeIfChanged(file, flathubFilterContent(ids), 0o644); err == nil &&
@@ -631,22 +658,9 @@ func (a *Agent) ensureRemote(name string) error {
 			return err
 		}
 	}
-	url := ""
-	if c := a.state.Catalog; c != nil {
-		for _, r := range c.Remotes {
-			if r.Name == name {
-				if r.State != "allowed" {
-					return fmt.Errorf("remote %s is blocked", name)
-				}
-				url = r.URL
-			}
-		}
-	}
-	if url == "" && name == "flathub" && !a.state.SignedData { // server before 0.10.1 (applyRemotes)
-		url = flathubURL
-	}
-	if url == "" {
-		return fmt.Errorf("remote %s is not managed", name)
+	url, err := a.remoteURL(name)
+	if err != nil {
+		return err
 	}
 	out, _ := flatpakCmd(nil, time.Minute, "remotes", "--show-disabled", "--columns=name,url,title,options")
 	if err := applyRemote(nil, api.FlatpakRemote{Name: name, URL: url}, parseFlatpakRemotes(out, "system")); err != nil {
@@ -657,6 +671,28 @@ func (a *Agent) ensureRemote(name string) error {
 		setRemoteFilter(nil, c, name, a.managedRemotes(c)[name], a.declaredFlatpaks())
 	}
 	return nil
+}
+
+// remoteURL is the URL of an allowed managed remote.
+func (a *Agent) remoteURL(name string) (string, error) {
+	url := ""
+	if c := a.state.Catalog; c != nil {
+		for _, r := range c.Remotes {
+			if r.Name == name {
+				if r.State != "allowed" {
+					return "", fmt.Errorf("remote %s is blocked", name)
+				}
+				url = r.URL
+			}
+		}
+	}
+	if url == "" && name == "flathub" && !a.state.SignedData { // server before 0.10.1 (applyRemotes)
+		url = flathubURL
+	}
+	if url == "" {
+		return "", fmt.Errorf("remote %s is not managed", name)
+	}
+	return url, nil
 }
 
 // storeLockActions are the polkit actions the store lock denies to every
@@ -848,7 +884,11 @@ func (a *Agent) cacheCatalogIcons(c *api.Catalog) {
 	}
 	_ = os.Chmod(brandingDir, 0o755)     //nolint:gosec // see above
 	_ = os.Chmod(catalogIconsDir, 0o755) //nolint:gosec // see above
-	for _, app := range c.Apps {
+	apps := c.Apps
+	for _, u := range c.Users {
+		apps = slices.Concat(apps, u.Apps)
+	}
+	for _, app := range apps {
 		if app.IconHash == "" {
 			continue
 		}
@@ -877,7 +917,8 @@ type DesktopApp struct {
 	Via       string `json:"via,omitempty"`
 	Busy      string `json:"busy,omitempty"` // install | remove while running
 	Error     string `json:"error,omitempty"`
-	Icon      string `json:"icon,omitempty"` // cached icon file
+	Icon      string `json:"icon,omitempty"`  // cached icon file
+	Scope     string `json:"scope,omitempty"` // "user": a per user app, installed for the caller only
 }
 
 func (a *Agent) desktopCatalog(flatpaks []api.FlatpakApp) []DesktopApp {
@@ -885,23 +926,34 @@ func (a *Agent) desktopCatalog(flatpaks []api.FlatpakApp) []DesktopApp {
 	if c == nil {
 		return nil
 	}
-	fl := installedFlatpaks(flatpaks)
+	fl := a.deviceFlatpaks(flatpaks)
 	out := make([]DesktopApp, 0, len(c.Apps))
 	for _, app := range c.Apps {
-		st := a.appState(app, fl)
-		d := DesktopApp{CatalogApp: app, Installed: st.Installed, Via: st.Via, Error: st.Error}
-		if f := catalogIconsDir + "/" + app.ID + ".png"; exists(f) {
-			d.Icon = f
-		}
-		out = append(out, d)
+		out = append(out, a.desktopApp(app, fl))
 	}
 	return out
 }
 
+func (a *Agent) desktopApp(app api.CatalogApp, fl map[string]string) DesktopApp {
+	st := a.appState(app, fl)
+	d := DesktopApp{CatalogApp: app, Installed: st.Installed, Via: st.Via, Error: st.Error}
+	if f := catalogIconsDir + "/" + app.ID + ".png"; exists(f) {
+		d.Icon = f
+	}
+	return d
+}
+
 // storeAction runs an install, removal or request a user asked for.
 // also are the additional packages a user confirmed for a removal.
+// An app of the user's own section (Catalog.Users) wins over the device's.
 func (a *Agent) storeAction(op, id, user, note string, also []string) DesktopResponse {
 	app, ok := a.catalogApp(id)
+	perUser := false
+	if sec := a.userSection(user); sec != nil {
+		if i := slices.IndexFunc(sec.Apps, func(x api.CatalogApp) bool { return x.ID == id }); i >= 0 {
+			app, ok, perUser = sec.Apps[i], true, true
+		}
+	}
 	if !ok {
 		return DesktopResponse{Error: "not in the catalog"}
 	}
@@ -911,7 +963,7 @@ func (a *Agent) storeAction(op, id, user, note string, also []string) DesktopRes
 			return DesktopResponse{Error: "this app needs no request"}
 		}
 		a.evMu.Lock()
-		if !slices.ContainsFunc(a.state.AppRequests, func(r api.AppRequest) bool { return r.App == id }) {
+		if !slices.ContainsFunc(a.state.AppRequests, func(r api.AppRequest) bool { return r.App == id && r.User == user }) {
 			a.state.AppRequests = append(a.state.AppRequests, api.AppRequest{App: id, User: user, Note: truncate(note, 500)})
 		}
 		a.evMu.Unlock()
@@ -926,17 +978,46 @@ func (a *Agent) storeAction(op, id, user, note string, also []string) DesktopRes
 		if app.Mode != api.AppAvailable {
 			return DesktopResponse{Error: "IT manages this app"}
 		}
-		if r := a.removalCheck(app, also); r != nil {
-			return *r
+		if !perUser { // a user's Flatpak takes no packages with it
+			if r := a.removalCheck(app, also); r != nil {
+				return *r
+			}
 		}
 	default:
 		return DesktopResponse{Error: "unknown operation"}
+	}
+	if perUser {
+		if !a.store.start(userKey(id, user), op) {
+			return DesktopResponse{Error: "already in progress"}
+		}
+		a.runUserStoreJob(app, op, user)
+		return DesktopResponse{OK: true}
 	}
 	if !a.store.start(id, op) {
 		return DesktopResponse{Error: "already in progress"}
 	}
 	a.runStoreJob(app, op, user, also)
 	return DesktopResponse{OK: true}
+}
+
+// runUserStoreJob is runStoreJob for a per user app: flatpak --user as
+// that user.
+func (a *Agent) runUserStoreJob(app api.CatalogApp, op, who string) {
+	go func() {
+		acct, err := lookupUser(who)
+		if err == nil && op == "install" {
+			err = a.installUserApp(&acct, app)
+		} else if err == nil {
+			err = a.removeUserApp(&acct, app)
+		}
+		a.store.finish(userKey(app.ID, who), err)
+		if err != nil {
+			a.event("%s of %s requested by %s failed: %v", op, app.Name, who, err)
+		} else {
+			a.event("%s of %s requested by %s", op, app.Name, who)
+		}
+		a.kickCheckin()
+	}()
 }
 
 // runStoreJob installs or removes an app in the background; the job
@@ -949,7 +1030,7 @@ func (a *Agent) runStoreJob(app api.CatalogApp, op, who string, also []string) {
 		if op == "install" {
 			err = a.installApp(app)
 		} else {
-			err = a.removeApp(app, installedFlatpaks(apps), also)
+			err = a.removeApp(app, a.deviceFlatpaks(apps), also)
 		}
 		a.store.finish(app.ID, err)
 		if err != nil {
@@ -1052,23 +1133,25 @@ func (a *Agent) requestNewApp(r api.AppRequest) DesktopResponse {
 	return DesktopResponse{OK: true}
 }
 
-// withQueued adds requests not yet sent to the server as pending.
-func (a *Agent) withQueued(reqs []api.RequestState) []api.RequestState {
+// withQueued adds the requests of user not yet sent to the server as pending.
+func (a *Agent) withQueued(reqs []api.RequestState, user string) []api.RequestState {
 	out := slices.Clone(reqs)
 	a.evMu.Lock()
 	defer a.evMu.Unlock()
 	for _, q := range a.state.AppRequests {
-		if q.Flatpak != "" && !slices.ContainsFunc(out, func(r api.RequestState) bool { return r.Flatpak == q.Flatpak }) {
+		if q.Flatpak != "" && q.User == user && !slices.ContainsFunc(out, func(r api.RequestState) bool { return r.Flatpak == q.Flatpak }) {
 			out = append(out, api.RequestState{Flatpak: q.Flatpak, Name: q.Name, Status: "pending"})
 		}
 	}
 	return out
 }
 
-// requestDecision is IT's answer to a request of this device.
+// requestDecision is IT's answer to a request of this device; User is set
+// for the request of one user (a per user app, a request for a new app).
 type requestDecision struct {
 	Name, Status string // approved | denied
 	Install      bool
+	User         string
 }
 
 // requestDecisions lists the requests pending in old and decided in cur.
@@ -1082,20 +1165,35 @@ func requestDecisions(old, cur *api.Catalog) []requestDecision {
 			pending["app:"+app.ID] = true
 		}
 	}
-	for _, r := range old.Requests {
-		if r.Status == "pending" {
-			pending["flatpak:"+r.Flatpak] = true
+	for _, u := range old.Users {
+		for _, app := range u.Apps {
+			if app.Request == "pending" {
+				pending["app:"+userKey(app.ID, u.Username)] = true
+			}
 		}
 	}
+	for _, r := range old.Requests {
+		if r.Status == "pending" {
+			pending["flatpak:"+userKey(r.Flatpak, r.User)] = true
+		}
+	}
+	decided := func(s string) bool { return s == "approved" || s == "denied" }
 	var out []requestDecision
 	for _, app := range cur.Apps {
-		if pending["app:"+app.ID] && (app.Request == "approved" || app.Request == "denied") {
+		if pending["app:"+app.ID] && decided(app.Request) {
 			out = append(out, requestDecision{Name: app.Name, Status: app.Request, Install: app.Install})
 		}
 	}
+	for _, u := range cur.Users {
+		for _, app := range u.Apps {
+			if pending["app:"+userKey(app.ID, u.Username)] && decided(app.Request) {
+				out = append(out, requestDecision{Name: app.Name, Status: app.Request, Install: app.Install, User: u.Username})
+			}
+		}
+	}
 	for _, r := range cur.Requests {
-		if pending["flatpak:"+r.Flatpak] && (r.Status == "approved" || r.Status == "denied") {
-			out = append(out, requestDecision{Name: r.Name, Status: r.Status, Install: r.Install})
+		if pending["flatpak:"+userKey(r.Flatpak, r.User)] && decided(r.Status) {
+			out = append(out, requestDecision{Name: r.Name, Status: r.Status, Install: r.Install, User: r.User})
 		}
 	}
 	return out
@@ -1108,14 +1206,21 @@ func (a *Agent) announceDecisions(old, cur *api.Catalog) bool {
 	install := false
 	for _, d := range requestDecisions(old, cur) {
 		d.Name = notifyText(d.Name)
+		notifyUsers := a.notifyUsers // the name keeps the texts in the locale check
+		if d.User != "" {            // only the user who asked
+			company := a.company()
+			notifyUsers = func(urgency, title, body string, args ...any) bool {
+				return notifyOnly(company, d.User, urgency, title, body, args...)
+			}
+		}
 		switch {
 		case d.Status == "denied":
-			a.notifyUsers(normal, "App request declined", "IT declined your request for %s.", d.Name)
+			notifyUsers(normal, "App request declined", "IT declined your request for %s.", d.Name)
 		case d.Install:
 			install = true
-			a.notifyUsers(normal, "App request approved", "IT approved %s and installs it now.", d.Name)
+			notifyUsers(normal, "App request approved", "IT approved %s and installs it now.", d.Name)
 		default:
-			a.notifyUsers(normal, "App request approved", "IT approved %s. You can install it now in the software catalog.", d.Name)
+			notifyUsers(normal, "App request approved", "IT approved %s. You can install it now in the software catalog.", d.Name)
 		}
 	}
 	return install
@@ -1137,7 +1242,9 @@ func notifyText(s string) string {
 func (a *Agent) trackRequests() {
 	open := false
 	if c := a.state.Catalog; c != nil {
-		open = slices.ContainsFunc(c.Apps, func(x api.CatalogApp) bool { return x.Request == "pending" }) ||
+		pending := func(x api.CatalogApp) bool { return x.Request == "pending" }
+		open = slices.ContainsFunc(c.Apps, pending) ||
+			slices.ContainsFunc(c.Users, func(u api.UserCatalog) bool { return slices.ContainsFunc(u.Apps, pending) }) ||
 			slices.ContainsFunc(c.Requests, func(r api.RequestState) bool { return r.Status == "pending" })
 	}
 	a.evMu.Lock()

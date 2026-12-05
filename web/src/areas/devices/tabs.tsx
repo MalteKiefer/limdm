@@ -19,13 +19,24 @@ import { useQueryClient } from '@tanstack/react-query'
 import { useRun, type Dialog } from './actions'
 import { useCommandEntry, usePackages, useTimeline, type DeviceDetail, type Params, type TimelineEntry } from './api'
 import { addToken } from '../../lib/query'
+import { CatalogPick } from '../config/catalogs'
+import { decideRequest } from '../config/api'
 import { accountActionable, accountActions, type AccountAction, checkTone, filterByName, parseAlsoRemoves, pkgValue, statusTone, usedPct } from './logic'
 
-/** The software catalog is managed by global accounts without device scope (softwareAPI on the server). */
+/** Catalogs and requests: admins without device scope, tenant bound ones too (catalogAPI on the server). */
 function useCatalogAdmin() {
   const me = useMe()
-  return useCan('admin') && (me.super || !me.tenant) && !me.scope_tags.length && !me.scope_groups.length
+  return useCan('admin') && !me.scope_tags.length && !me.scope_groups.length
 }
+
+/** Taking a Flatpak over into the catalogs is global only (softwareAPI import). */
+function useImportAdmin() {
+  const me = useMe()
+  return useCatalogAdmin() && (me.super || !me.tenant)
+}
+
+/** The agent version that installs apps of user and group catalogs (userCatalogsSince on the server). */
+const userCatalogsSince = '0.46.0'
 
 type Col = { label: ReactNode; className?: string }
 
@@ -297,7 +308,7 @@ function Sources({ d }: { d: DeviceDetail }) {
 function Apps({ d }: { d: DeviceDetail }) {
   const t = useT()
   const admin = useCan('admin') && !d.retired
-  const catalogAdmin = useCatalogAdmin() && !d.retired
+  const catalogAdmin = useImportAdmin() && !d.retired
   const qc = useQueryClient()
   const inv = d.inventory
   const { remove, dialog } = useRemove(d)
@@ -415,10 +426,16 @@ function Catalog({ d }: { d: DeviceDetail }) {
   const admin = useCan('admin') && !d.retired
   const { run, pending } = useRun({ id: d.id, hostname: d.hostname, detail: d })
   const { ask, dialog } = useRemove(d)
-  const apps = d.inventory.apps ?? []
+  const apps = (d.inventory.apps ?? []).filter((a) => !a.user)
+  const users = d.catalog_users ?? []
   return (
     <div className="flex flex-col gap-3">
       {dialog}
+      {d.catalog_users_unsupported && (
+        <p role="status" className="rounded-lg border border-warn/30 bg-warn-soft px-4 py-2 text-body">
+          {t('devices.sw.userCatalogsOld', { version: userCatalogsSince })}
+        </p>
+      )}
       {d.app_notes.map((n) => (
         <div key={n.app + n.at} role="status" className={'rounded-lg border px-4 py-2 text-body ' + (n.ok ? 'border-ok/30 bg-ok-soft' : 'border-bad/30 bg-bad-soft')}>
           <strong>{n.app}</strong>{' '}
@@ -431,7 +448,7 @@ function Catalog({ d }: { d: DeviceDetail }) {
         <Table
           caption={t('devices.sw.catalogTitle')}
           empty={t('devices.sw.noCatalog')}
-          cols={[{ label: t('devices.sw.app') }, { label: t('devices.sw.state') }, { label: t('devices.sw.via') }, { label: t('devices.sw.lastError') }, ...(admin ? [{ label: '' }] : [])]}
+          cols={[{ label: t('devices.sw.app') }, { label: t('devices.sw.state') }, { label: t('devices.sw.catalog') }, { label: t('devices.sw.via') }, { label: t('devices.sw.lastError') }, ...(admin ? [{ label: '' }] : [])]}
           rows={apps.map((a) => {
             const busy = d.app_busy[a.id]
             return {
@@ -439,6 +456,7 @@ function Catalog({ d }: { d: DeviceDetail }) {
               cells: [
                 d.app_names[a.id] ?? a.id,
                 <Badge tone={a.installed ? 'ok' : 'off'}>{t(a.installed ? 'devices.sw.installed' : 'devices.sw.notInstalled')}</Badge>,
+                <span className="text-muted">{d.catalog_via?.[a.id] ?? ''}</span>,
                 a.via === 'flatpak' ? 'Flatpak' : a.via === 'package' ? t('devices.sw.systemPackage') : '',
                 <span className="text-muted">{a.error}</span>,
                 ...(admin
@@ -463,6 +481,28 @@ function Catalog({ d }: { d: DeviceDetail }) {
           })}
         />
       </Card>
+      {users.length > 0 && (
+        <Card title={t('devices.sw.userApps')} sub={t('devices.sw.userAppsSub')} id="dv-ucat">
+          <Table
+            caption={t('devices.sw.userApps')}
+            empty=""
+            cols={[{ label: t('devices.sw.user') }, { label: t('devices.sw.app') }, { label: t('devices.sw.mode') }, { label: t('devices.sw.catalog') }, { label: t('devices.sw.state') }, { label: t('devices.sw.lastError') }]}
+            rows={users.flatMap((u) =>
+              u.apps.map((a) => ({
+                key: `${u.username}/${a.id}`,
+                cells: [
+                  u.username,
+                  a.name || a.id,
+                  t(`config.mode.${a.mode}` as MessageKey),
+                  <span className="text-muted">{a.catalog}</span>,
+                  <Badge tone={a.installed ? 'ok' : 'off'}>{t(a.installed ? 'devices.sw.installed' : 'devices.sw.notInstalled')}</Badge>,
+                  <span className="text-muted">{a.error}</span>,
+                ],
+              })),
+            )}
+          />
+        </Card>
+      )}
     </div>
   )
 }
@@ -471,12 +511,17 @@ function Requests({ d }: { d: DeviceDetail }) {
   const t = useT()
   const admin = useCatalogAdmin()
   const qc = useQueryClient()
-  const decide = (id: number, op: 'approve' | 'deny', install = false) =>
-    unwrap(api.POST('/api/v1/software/requests/{id}/{op}', { params: { path: { id, op } }, body: install ? { install } : undefined }))
-      .then(() => (toast(t('devices.sw.decided')), void qc.invalidateQueries({ queryKey: ['devices'] })))
+  // a Flatpak outside the catalogs joins the catalog picked here
+  const [pick, setPick] = useState<{ id: number; install: boolean }>()
+  const send = (id: number, op: 'approve' | 'deny', install = false, catalog?: number) =>
+    decideRequest(id, op, install, catalog)
+      .then((r) => (setPick(undefined), toast(t(r.pending ? 'devices.sw.decidedPending' : 'devices.sw.decided')), void qc.invalidateQueries({ queryKey: ['devices'] })))
       .catch((e: unknown) => toast(errorText(e), 'error'))
+  const outside = new Set(d.catalog_requests.filter((r) => r.flatpak && !r.app).map((r) => r.id))
+  const decide = (id: number, op: 'approve' | 'deny', install = false) => (op === 'approve' && outside.has(id) ? setPick({ id, install }) : send(id, op, install))
   return (
     <Card title={t('devices.sw.requests')} sub={t('devices.sw.requestsSub')} id="dv-req">
+      <CatalogPick key={pick?.id ?? 0} open={!!pick} title={t('config.cat.pick')} tenant={d.tenant_id} onClose={() => setPick(undefined)} onPick={(c) => pick && void send(pick.id, 'approve', pick.install, c)} />
       <Table
         caption={t('devices.sw.requests')}
         empty={t('devices.sw.noRequests')}

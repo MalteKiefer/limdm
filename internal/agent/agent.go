@@ -122,7 +122,8 @@ type State struct {
 	Catalog             *api.Catalog              `json:"catalog,omitempty"`            // software catalog for the desktop app
 	SignedData          bool                      `json:"signed_data,omitempty"`        // the server signs its data: it always sends its remotes (applyRemotes)
 	AppRequests         []api.AppRequest          `json:"app_requests,omitempty"`       // requests not yet sent
-	ApprovedInstalled   map[string]bool           `json:"approved_installed,omitempty"` // available apps seen installed after an approval with install (applyCatalog)
+	ApprovedInstalled   map[string]bool           `json:"approved_installed,omitempty"` // available apps seen installed after an approval with install (applyCatalog), per user apps as app@user; guarded by evMu
+	UserInstalled       map[string][]string       `json:"user_installed,omitempty"`     // username -> Flatpak IDs the agent installed for that user (usercatalog.go); guarded by evMu
 	LastContact         time.Time                 `json:"last_contact"`
 	ClockSeen           time.Time                 `json:"clock_seen,omitzero"`      // latest time seen (enforceOffline): a clock set back offline is detected
 	DirRemoved          map[string]bool           `json:"dir_removed,omitempty"`    // accounts locked because the directory removed them; helpdesk unlocks refused
@@ -218,14 +219,17 @@ type Agent struct {
 	lastStatus   *api.Status      // of the last full cycle, reused by a quick check in
 	lastFullAt   time.Time        // when that full cycle ran
 	lastFlatpaks []api.FlatpakApp // from the last inventory, for the desktop catalog
-	lastSystem   DesktopSystem    // from the last inventory, for limdm info
-	shell        atomic.Pointer[runningShell]
-	consent      consentHub     // remote shell consent dialogs waiting for an answer
-	slow         slowRunner     // scripts and updates (slow.go)
-	clockSkew    atomic.Int64   // server clock minus device clock at the last check in (serverNow)
-	pollNow      chan struct{}  // netWatch: poll at once after a resume or a network change
-	upd          updateDownload // agent update downloading in the background (update.go)
-	renewTried   time.Time      // last renewal after the server rejected the certificate (renewRejected)
+	// lastUserFlatpaks are the per user catalog users' Flatpaks, read as
+	// them in the last cycle (userCatalogStates), for the desktop catalog
+	lastUserFlatpaks map[string]map[string]string
+	lastSystem       DesktopSystem // from the last inventory, for limdm info
+	shell            atomic.Pointer[runningShell]
+	consent          consentHub     // remote shell consent dialogs waiting for an answer
+	slow             slowRunner     // scripts and updates (slow.go)
+	clockSkew        atomic.Int64   // server clock minus device clock at the last check in (serverNow)
+	pollNow          chan struct{}  // netWatch: poll at once after a resume or a network change
+	upd              updateDownload // agent update downloading in the background (update.go)
+	renewTried       time.Time      // last renewal after the server rejected the certificate (renewRejected)
 }
 
 // serverNow is the current time on the server's clock, so the age checks of
@@ -1113,7 +1117,7 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 	inv.WireGuardKeys = wireguardKeys(a.pol.Extra.Network)
 	inv.HostnameInfo = a.hostnameInfo(a.pol.Privacy)
 	a.applyCatalog(inv.Flatpaks)
-	inv.Apps = a.catalogStates(inv.Flatpaks)
+	inv.Apps = append(a.catalogStates(inv.Flatpaks), a.userCatalogStates(inv.Flatpaks)...)
 	a.lastFlatpaks = inv.Flatpaks
 	a.lastSystem = DesktopSystem{OS: osLabel(inv.OSName, inv.OSVersion), Kernel: inv.Kernel, Arch: inv.Arch,
 		Inventory: inv.Source, Vendor: inv.Vendor, Model: inv.Model, Serial: inv.Serial}
@@ -1248,8 +1252,14 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 	a.state.FallbackDNS = resp.FallbackDNS
 	a.state.SignedData = resp.SignedData
 	fallbackDNS.Store(resp.FallbackDNS && !a.cfg.NoFallbackDNS)
+	if users, err := a.verifyUsers(resp); err != nil {
+		a.refused("device user list (the previous one stays)", err)
+	} else if !slices.Equal(users, a.state.Users) {
+		a.state.Users = users
+		a.syncNow = true
+	}
 	if resp.Catalog != nil {
-		a.verifyCatalog(resp.SignedData, resp.Catalog)
+		a.verifyCatalog(resp.SignedData, resp.Catalog) // user sections against the list above
 		old := a.state.Catalog
 		a.state.Catalog = resp.Catalog
 		if a.announceDecisions(old, resp.Catalog) { // store.go
@@ -1283,12 +1293,6 @@ func (a *Agent) cycle(ctx context.Context, quick bool) {
 		a.state.Declarations, a.state.DeclToken = resp.Declarations, resp.DeclarationsToken
 		a.event("declarations updated (token %s)", resp.DeclarationsToken)
 		a.syncNow = true // converge and report right away
-	}
-	if users, err := a.verifyUsers(resp); err != nil {
-		a.refused("device user list (the previous one stays)", err)
-	} else if !slices.Equal(users, a.state.Users) {
-		a.state.Users = users
-		a.syncNow = true
 	}
 	a.state.UpdateGate = resp.UpdateGate
 	a.compose()

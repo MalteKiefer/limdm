@@ -630,9 +630,9 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("POST /api/v1/logs", s.deviceAuth(s.agentLogs, false)) // logs.go
 	mux.HandleFunc("POST /api/v1/network-cert", s.deviceAuth(notWiped(s.deviceLimit(5, s.networkCert)), false))
 	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(notWiped(s.agentPackage), false))
-	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(notWiped(s.catalogIcon), false))
+	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(notWiped(s.deviceCatalogIcon), false))
 	mux.HandleFunc("GET /api/v1/artifacts/{sha}", s.deviceAuth(notWiped(s.deviceLimit(10, s.agentArtifact)), false)) // packages.go
-	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(notWiped(s.deviceLimit(30, s.flathubSearchJSON)), false))
+	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(notWiped(s.deviceLimit(30, func(w http.ResponseWriter, r *http.Request) { s.flathubSearchJSON(w, r, -1) })), false))
 	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(notWiped(s.deviceLimit(300, s.flathubIcon)), false))
 	s.shellAgentRoutes(mux)
 	// TLS ends here, so no HTTP proxy can have set X-Forwarded-For: rate
@@ -1471,6 +1471,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	forAgent(catalog, req.AgentVersion) // user sections only for agents that handle them (catalogs.go)
 	if catalog.Hash != req.CatalogHash {
 		resp.Catalog = catalog
 	}

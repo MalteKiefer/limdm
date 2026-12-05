@@ -199,9 +199,8 @@ func TestTenantSepCompliance(t *testing.T) {
 		t.Fatalf("global feed list: %s", body)
 	}
 
-	// M46: apps scoped to another tenant's blueprints stay hidden
-	bpB := scalar(`INSERT INTO blueprints(name, tenant_id) VALUES ('bp-b', 3) RETURNING id::text`)
-	exec(`INSERT INTO catalog_apps(slug, name, sources, scope) VALUES ('open-app', 'Open App', '[]', '{}'), ('b-app', 'B Secret App', '[]', ARRAY[` + bpB + `]::bigint[])`)
+	// M46: apps of another tenant stay hidden, shared ones are visible
+	exec(`INSERT INTO catalog_apps(slug, name, sources, tenant_id, shared) VALUES ('open-app', 'Open App', '[]', 1, true), ('b-app', 'B Secret App', '[]', 3, false)`)
 	if _, body := admA("GET", "/api/v1/devices/catalog-apps", ""); strings.Contains(body, "B Secret App") || !strings.Contains(body, "Open App") {
 		t.Fatalf("tenant catalog apps: %s", body)
 	}

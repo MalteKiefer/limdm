@@ -224,6 +224,8 @@ func (s *Server) loadTenant(ctx context.Context, sess *session) error {
 var tenantRoutes = map[string]bool{
 	"GET /network/ca.pem": true, "GET /tenants/{id}/logo.png": true,
 	"GET /devices/{id}/requests/{rid}/icon": true, // pageFor checks the device against tenant and scope
+	"GET /software/icons/{id}":              true, // apps of the tenant and shared ones (catalogIcon)
+	"GET /software/flathub/icon":            true, // Flathub search of the tenant's catalog admins
 }
 
 // tenantAllowed is the route gate of pageFor.

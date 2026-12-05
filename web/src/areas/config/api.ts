@@ -10,10 +10,23 @@ export type BlueprintRow = Schemas['ConfigBlueprint']
 export type LibraryRow = Schemas['ConfigLibraryItem']
 export type Preview = Schemas['ConfigPreview']
 export type Node = Schemas['Node']
+export type Mode = Schemas['CatalogEntry']['mode']
+/** A catalog an app is in (only catalogs the session sees). */
+export type CatalogRef = Schemas['CatalogApp']['catalogs'][number]
 export type CatalogApp = Schemas['CatalogApp']
 export type CatalogAppInput = Schemas['CatalogAppInput']
 export type Remote = Schemas['Remote']
 export type AppRequest = Schemas['AppRequest']
+/** Who a catalog reaches; `redacted` (response only) for a shared catalog seen by a tenant session. */
+export type CatalogTargets = Schemas['CatalogTargets']
+export type CatalogEntry = Schemas['CatalogEntry']
+export type SoftwareCatalog = Schemas['Catalog']
+export type CatalogInput = Omit<Schemas['CatalogInput'], 'description' | 'shared' | 'entries' | 'targets'> & {
+  description: string
+  shared: boolean
+  entries: { app: string; mode: Mode }[]
+  targets: Required<Omit<CatalogTargets, 'redacted'>>
+}
 export type Package = Schemas['Package']
 export type PackageConfig = Schemas['PackageConfig']
 export type TypeInfo = { type: string; title: string; description: string; doc: string; four_eyes: boolean }
@@ -138,8 +151,45 @@ export function usePilot() {
 
 // ---- software ----
 
-export const useCatalog = () => useQuery({ queryKey: ['config', 'software', 'catalog'], queryFn: () => unwrap(api.GET('/api/v1/software/catalog')) })
+const getCatalog = () => unwrap(api.GET('/api/v1/software/catalog'))
+export const useCatalog = () => useQuery({ queryKey: ['config', 'software', 'catalog'], queryFn: getCatalog })
 export const useRequests = () => useQuery({ queryKey: ['config', 'software', 'requests'], queryFn: () => unwrap(api.GET('/api/v1/software/requests')).then((p) => p.items) })
+/** The software catalogs the session sees: own and tenant 1 shared (shared key with components/catalogpick). */
+export const useCatalogs = () => useQuery({ queryKey: ['config', 'software', 'catalogs'], queryFn: () => unwrap(api.GET('/api/v1/software/catalogs')).then((p) => p.items) })
+/** Directory groups a catalog may target: all for global sessions, the tenant's for tenant sessions (server filters). */
+export const useCatalogGroups = () => useQuery({ queryKey: ['config', 'software', 'groups'], queryFn: () => unwrap(api.GET('/api/v1/software/groups')).then((p) => p.items) })
+export const useTags = () => useQuery({ queryKey: ['config', 'tags'], queryFn: () => unwrap(api.GET('/api/v1/tags')).then((p) => (p.items ?? []).map((x) => x.name ?? '').filter(Boolean)) })
+/** Devices for the host name picker (ids stored, host names shown), every page. */
+export const useDevicePick = () =>
+  useQuery({
+    queryKey: ['devices', 'catalog-picker'],
+    queryFn: async () => {
+      const out: { id: string; hostname: string; tenant_id: number }[] = []
+      let cursor: string | undefined
+      do {
+        const p = await unwrap(api.GET('/api/v1/devices', { params: { query: { limit: 500, sort: 'hostname', cursor } } }))
+        out.push(...(p.items ?? []).map((d) => ({ id: d.id ?? '', hostname: d.hostname ?? '', tenant_id: d.tenant_id ?? 1 })))
+        cursor = p.next_cursor
+      } while (cursor)
+      return out
+    },
+  })
+export const useDirectoryUsers = (enabled: boolean) =>
+  useQuery({ queryKey: ['config', 'directory-users'], enabled, queryFn: () => unwrap(api.GET('/api/v1/directory/users', { params: { query: { q: '' } } })).then((p) => p.items.map((u) => u.email).filter(Boolean)) })
+
+export function useSaveCatalog() {
+  const refresh = useRefresh()
+  return useMutation({
+    mutationFn: ({ id, c }: { id?: number; c: CatalogInput }) =>
+      check(id ? api.PUT('/api/v1/software/catalogs/{id}', { params: { path: { id } }, body: c }) : api.POST('/api/v1/software/catalogs', { body: c })),
+    onSuccess: refresh,
+  })
+}
+
+export function useDeleteCatalog() {
+  const refresh = useRefresh()
+  return useMutation({ mutationFn: (id: number) => unwrap(api.DELETE('/api/v1/software/catalogs/{id}', { params: { path: { id } } })), onSuccess: refresh })
+}
 export const useRemotes = () => useQuery({ queryKey: ['config', 'software', 'remotes'], queryFn: () => unwrap(api.GET('/api/v1/software/remotes')).then((p) => p.items) })
 export const useStoreSettings = () => useQuery({ queryKey: ['config', 'software', 'settings'], queryFn: () => unwrap(api.GET('/api/v1/software/settings')) })
 
@@ -153,15 +203,17 @@ export function useSoftware() {
     deleteApp: m((id: string) => unwrap(api.DELETE('/api/v1/software/apps/{id}', { params: { path: { id } } }))),
     importFleet: m((flatpaks: string[]) => unwrap(api.POST('/api/v1/software/import', { body: { flatpaks } }))),
     refreshMeta: m(() => unwrap(api.POST('/api/v1/software/refresh'))),
-    addFlathub: m(({ id, mode }: { id: string; mode: 'available' | 'request' | 'required' }) => check(api.POST('/api/v1/software/flathub', { body: { id, mode } }))),
-    decide: m(({ id, op, install }: { id: number; op: 'approve' | 'approve-all' | 'deny'; install?: boolean }) =>
-      unwrap(api.POST('/api/v1/software/requests/{id}/{op}', { params: { path: { id, op } }, body: install ? { install } : undefined })),
-    ),
+    addFlathub: m(({ id, mode, catalog }: { id: string; mode: Mode; catalog: number }) => check(api.POST('/api/v1/software/flathub', { body: { id, mode, catalog } }))),
+    decide: m(({ id, op, install, catalog }: { id: number; op: 'approve' | 'approve-all' | 'deny'; install?: boolean; catalog?: number }) => decideRequest(id, op, install, catalog)),
     saveRemote: m((r: Remote) => unwrap(api.PUT('/api/v1/software/remotes/{name}', { params: { path: { name: r.name } }, body: r }))),
     remoteOp: m(({ name, op }: { name: string; op: 'allow' | 'block' | 'filter' | 'unmanage' }) => unwrap(api.POST('/api/v1/software/remotes/{name}/{op}', { params: { path: { name, op } } }))),
     saveSettings: m((s: Schemas['SoftwareSettings']) => unwrap(api.PUT('/api/v1/software/settings', { body: s }))),
   }
 }
+
+/** Decides a software request; `catalog` is required for approve-all and for a Flatpak outside the catalogs. */
+export const decideRequest = (id: number, op: 'approve' | 'approve-all' | 'deny', install?: boolean, catalog?: number) =>
+  check(api.POST('/api/v1/software/requests/{id}/{op}', { params: { path: { id, op } }, body: install || catalog ? { ...(install ? { install } : {}), ...(catalog ? { catalog } : {}) } : undefined }))
 
 export const searchFlathub = (q: string) => unwrap(api.GET('/api/v1/software/flathub/search', { params: { query: { q } } }))
 

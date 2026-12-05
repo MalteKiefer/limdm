@@ -944,6 +944,15 @@ func (s *Server) apiCommandCreate(w http.ResponseWriter, r *http.Request, c apiC
 	fr := r.Clone(ctx)
 	fr.Form, fr.PostForm = form, form
 	payload, code, msg := s.commandPayload(fr, c.sess(), id, body.Type)
+	if code == 0 && (body.Type == "app_install" || body.Type == "app_remove") {
+		// the agent acts only on apps of its catalog (bulk.go checks per device)
+		if in, err := s.appDelivered(ctx, id, payload); err != nil {
+			s.apiFail(w, err)
+			return
+		} else if !in {
+			code, msg = http.StatusConflict, "the app is not in the device's catalog"
+		}
+	}
 	switch code {
 	case 0:
 	case http.StatusForbidden:

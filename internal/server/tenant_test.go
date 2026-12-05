@@ -40,7 +40,7 @@ func resetDB(t *testing.T, dsn string) *pgxpool.Pool {
 
 func TestTenantRouteGate(t *testing.T) {
 	tenantAdmin := session{Role: "admin", Tenant: 2}
-	if !tenantAllowed(tenantAdmin, "GET /network/ca.pem") || tenantAllowed(tenantAdmin, "GET /software/icons/{id}") {
+	if !tenantAllowed(tenantAdmin, "GET /network/ca.pem") || tenantAllowed(tenantAdmin, "GET /agents") {
 		t.Fatal("tenant accounts reach listed routes only")
 	}
 	if !tenantAllowed(session{Role: "admin", Super: true, Tenant: 2}, "GET /agents") || !tenantAllowed(session{Role: "admin", Super: true}, "GET /agents") {

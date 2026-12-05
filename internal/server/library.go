@@ -233,6 +233,7 @@ var migrations = []struct {
 		return err
 	}},
 	{14, baselineCatalogMeta},
+	{15, migrateCatalogs}, // mode and scope of apps into catalogs (catalogs.go)
 }
 
 // baselineCatalogMeta (migration 14) marks texts nobody changed as

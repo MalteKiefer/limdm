@@ -118,4 +118,5 @@ export default {
   'inbox.deviceActivity': 'Активность устройства',
   'inbox.palette.approvals': 'Ожидающие одобрения',
   'inbox.palette.failed': 'Неудачные команды',
+  'inbox.action.catalog.assign': 'Назначение каталога',
 } satisfies Record<keyof typeof de, Msg>

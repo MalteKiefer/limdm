@@ -761,6 +761,11 @@ export const de = {
   'devices.fw.riskBody.ssh': 'Diese Regel lässt SSH herein. Ohne sie kann der Fernzugang über SSH abbrechen.',
   'devices.fw.riskBody.server': 'Diese Regel lässt den Agenten den Server erreichen. Ohne sie kann das Gerät die Verbindung zu LiMDM verlieren.',
   'devices.fw.riskAck': 'Ich habe das Risiko verstanden und will die Regel trotzdem entfernen.',
+  'devices.sw.userApps': 'Apps pro Benutzer',
+  'devices.sw.userAppsSub': 'Aus Benutzer und Gruppenkatalogen, im Benutzerverzeichnis installiert.',
+  'devices.sw.mode': 'Modus',
+  'devices.sw.userCatalogsOld': 'Benutzerkataloge brauchen Agent {version} oder neuer. Dieses Gerät erhält sie erst nach einem Update.',
+  'devices.sw.decidedPending': 'Zur Freigabe eingereicht',
 } satisfies Catalog
 
 export const en: Record<keyof typeof de, Msg> = {
@@ -1523,4 +1528,9 @@ export const en: Record<keyof typeof de, Msg> = {
   'devices.fw.riskBody.ssh': 'This rule lets SSH in. Without it, remote access over SSH may break.',
   'devices.fw.riskBody.server': 'This rule lets the agent reach the server. Without it, the device may lose its connection to LiMDM.',
   'devices.fw.riskAck': 'I understand the risk and want to remove the rule anyway.',
+  'devices.sw.userApps': 'Apps per user',
+  'devices.sw.userAppsSub': 'From user and group catalogs, installed in the user’s home.',
+  'devices.sw.mode': 'Mode',
+  'devices.sw.userCatalogsOld': 'User catalogs need agent {version} or newer. This device gets them after an update.',
+  'devices.sw.decidedPending': 'Submitted for approval',
 }

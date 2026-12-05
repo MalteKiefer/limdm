@@ -306,6 +306,9 @@ msgstr "Installato"
 msgid "Remove"
 msgstr "Rimuovi"
 
+msgid "Only for you"
+msgstr "Solo per Lei"
+
 msgid "Installed by IT soon"
 msgstr "Presto installato dall'IT"
 
@@ -941,3 +944,9 @@ msgstr "scostamento dell’orologio dal server: "
 
 msgid "the request is no longer open"
 msgstr "la richiesta non è più aperta"
+
+msgid "no Flatpak source for a per user install"
+msgstr "nessuna sorgente Flatpak per un'installazione per utente"
+
+msgid "no space in the user's home"
+msgstr "spazio esaurito nella cartella home dell'utente"

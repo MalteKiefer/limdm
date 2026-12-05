@@ -16,6 +16,8 @@ import { Badge, Modal, PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { ago, dateTime } from '../../i18n/format'
 import { cx } from '../../lib/cx'
+import { readableCatalog, toCatalogInput, useNames } from '../config/catalogs'
+import { useCatalogs, type CatalogInput } from '../config/api'
 import { useApprovals, useAttention, useAuditStatus, useDecide, useFailedCommands, useLibraryItem, useOpenRequests } from './api'
 import { actionLabel, byRisk, commandType, isMuted, mute, nextAfter, risk, type Approval, type Risk } from './risk'
 
@@ -51,8 +53,8 @@ export function InboxPage() {
   const commands = useFailedCommands()
   const attention = useAttention()
   const audit = useAuditStatus(canAudit)
-  // software requests are fleet wide: global readers without a device scope (as the server checks)
-  const requests = useOpenRequests(canAudit && (me.super || !me.tenant) && !me.scope_tags.length && !me.scope_groups.length)
+  // software requests: readers without a device scope, tenant bound ones see their tenant's (as the server checks)
+  const requests = useOpenRequests(canAudit && !me.scope_tags.length && !me.scope_groups.length)
   const [, setTick] = useState(0) // re-render after muting
   // new credentials of an approved request, shown once; the request leaves the list
   const [creds, setCreds] = useState('')
@@ -384,6 +386,8 @@ function Payload({ a }: { a: Approval }) {
     body = <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta whitespace-pre-wrap">{typeof p.payload === 'string' && p.payload ? p.payload : t('inbox.noPayload')}</pre>
   } else if (a.action === 'recovery.view' || a.action === 'remote_shell') {
     body = <p className="text-body text-muted">{a.action === 'remote_shell' ? t('inbox.shellBody') : t('inbox.recoveryBody')}</p>
+  } else if (a.action === 'catalog.assign') {
+    body = <CatalogPayload p={p} />
   } else if (item) {
     body = current.data ? <DiffViewer before={pretty(current.data)} after={pretty({ ...current.data, ...item })} label={t('inbox.diff')} /> : <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(p)}</pre>
   } else {
@@ -395,6 +399,20 @@ function Payload({ a }: { a: Approval }) {
       {body}
     </section>
   )
+}
+
+/** A catalog request: the stored catalog against the requested one, names instead of ids (a new catalog: the request only). */
+function CatalogPayload({ p }: { p: Record<string, unknown> }) {
+  const t = useT()
+  const cats = useCatalogs()
+  const names = useNames()
+  const after = p.catalog as CatalogInput | undefined
+  if (!after?.targets) return <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(p)}</pre>
+  const id = typeof p.id === 'number' ? p.id : 0
+  const cur = id ? cats.data?.find((c) => c.id === id) : undefined
+  if (id && !cats.data && !cats.error) return <LoadingState rows={3} />
+  const before = cur && !cur.targets.redacted ? pretty(readableCatalog(toCatalogInput(cur), names)) : ''
+  return <DiffViewer before={before} after={pretty(readableCatalog(after, names))} label={t('inbox.diff')} />
 }
 
 function CommandDetail({ c }: { c: Schemas['FleetCommand'] }) {

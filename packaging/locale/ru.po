@@ -306,6 +306,9 @@ msgstr "Установлено"
 msgid "Remove"
 msgstr "Удалить"
 
+msgid "Only for you"
+msgstr "Только для вас"
+
 msgid "Installed by IT soon"
 msgstr "Скоро установит ИТ-отдел"
 
@@ -944,3 +947,9 @@ msgstr "расхождение часов с сервером: "
 
 msgid "the request is no longer open"
 msgstr "запрос больше не открыт"
+
+msgid "no Flatpak source for a per user install"
+msgstr "нет источника Flatpak для установки для отдельного пользователя"
+
+msgid "no space in the user's home"
+msgstr "нет места в домашнем каталоге пользователя"

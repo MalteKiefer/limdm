@@ -29,6 +29,7 @@ https://docs.limdm.com/concepts/tenants/
 https://docs.limdm.com/console/
 https://docs.limdm.com/console/roles/#console-users-and-roles
 https://docs.limdm.com/console/software/
+https://docs.limdm.com/console/software/catalogs/
 https://docs.limdm.com/console/software/packages/
 https://docs.limdm.com/console/software/policy/#flatpak-remotes
 https://docs.limdm.com/console/workloads/

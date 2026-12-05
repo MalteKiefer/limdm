@@ -29,6 +29,11 @@ export const configArea: Area = {
     }),
     createRoute({
       getParentRoute: () => shell,
+      path: '/config/software/catalogs/$id',
+      component: lazyRouteComponent(() => import('./catalogs'), 'CatalogPage'),
+    }),
+    createRoute({
+      getParentRoute: () => shell,
       path: '/config/software/$id',
       component: lazyRouteComponent(() => import('./software'), 'AppPage'),
     }),

@@ -2,9 +2,7 @@ package server
 
 import (
 	"context"
-	"crypto/sha256"
 	"embed"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -205,18 +203,24 @@ func (s *Server) softwareSettings(ctx context.Context, q querier) (SoftwareSetti
 type catalogRow struct {
 	api.CatalogApp
 	Enabled  bool
-	Scope    []int64
+	Tenant   int64 `json:"tenant_id"`
+	Shared   bool  `json:"shared"`
 	HasIcon  bool
 	Updated  time.Time
 	Installs int
+	// the app's own mode and signature from before catalogs (migration 15);
+	// only read to tell an app changed by an older server
+	LegacyMode string `json:"-"`
+	LegacySig  string `json:"-"`
 }
 
-const catalogCols = `slug, name, summary, category, mode, sources, detect, enabled, scope, icon_hash <> '', icon_hash, updated_at, signature, seq`
+const catalogCols = `slug, name, summary, category, sources, detect, enabled, tenant_id, shared, icon_hash <> '', icon_hash, updated_at, seq, mode, signature`
 
 func scanCatalog(row pgx.CollectableRow) (catalogRow, error) {
 	var r catalogRow
 	var src []byte
-	err := row.Scan(&r.ID, &r.Name, &r.Summary, &r.Category, &r.Mode, &src, &r.Detect, &r.Enabled, &r.Scope, &r.HasIcon, &r.IconHash, &r.Updated, &r.Signature, &r.Seq)
+	err := row.Scan(&r.ID, &r.Name, &r.Summary, &r.Category, &src, &r.Detect, &r.Enabled, &r.Tenant, &r.Shared, &r.HasIcon, &r.IconHash, &r.Updated, &r.Seq,
+		&r.LegacyMode, &r.LegacySig)
 	if err == nil {
 		err = json.Unmarshal(src, &r.Sources)
 	}
@@ -224,26 +228,16 @@ func scanCatalog(row pgx.CollectableRow) (catalogRow, error) {
 }
 
 func (s *Server) catalogApps(ctx context.Context, q querier, where string, args ...any) ([]catalogRow, error) {
-	rows, err := q.Query(ctx, `SELECT `+catalogCols+` FROM catalog_apps `+where+` ORDER BY lower(name)`, args...)
+	rows, err := q.Query(ctx, `SELECT `+catalogCols+` FROM catalog_apps `+where+` ORDER BY lower(name), slug`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, scanCatalog)
 }
 
-// catalogTenantCond limits catalog apps to those a tenant's devices can get:
-// an empty scope, or one naming a blueprint the tenant uses (its own or a
-// shared one). Apps scoped to other tenants' blueprints stay hidden.
-func catalogTenantCond(sess session, n int) (string, []any) {
-	if sess.Tenant == 0 {
-		return "TRUE", nil
-	}
-	cond, args := sharedCond(sess, "b", n)
-	return `(cardinality(scope) = 0 OR EXISTS (SELECT 1 FROM blueprints b WHERE b.id = ANY(scope) AND ` + cond + `))`, args
-}
-
-// deviceCatalog is the catalog a device gets: enabled apps whose scope is
-// empty or contains one of its blueprints, with the device's requests.
+// deviceCatalog is the catalog a device gets: the entries of the catalogs
+// that reach it (resolveCatalogs), per app the strongest, with the device's
+// requests, and per device user the entries that reach only the user.
 // A store policy declaration of the device overrides the console default.
 func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, chain []blueprintRec, policy *api.SoftwareStore) (*api.Catalog, error) {
 	set, err := s.softwareSettings(ctx, tx)
@@ -265,7 +259,20 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 		slog.Error("catalog remote signature invalid, remote not delivered", "remote", r.Name)
 		return true
 	})
-	apps, err := s.catalogApps(ctx, tx, `WHERE enabled`)
+	res, err := s.resolveCatalogs(ctx, tx, deviceID, chain, true)
+	if err != nil {
+		return nil, err
+	}
+	slugs := make([]string, 0, len(res.Device))
+	for app := range res.Device {
+		slugs = append(slugs, app)
+	}
+	for _, m := range res.Users {
+		for app := range m {
+			slugs = append(slugs, app)
+		}
+	}
+	apps, err := s.catalogApps(ctx, tx, `WHERE slug = ANY($1)`, slugs)
 	if err != nil {
 		return nil, err
 	}
@@ -273,26 +280,35 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 	// created or linked the app (no age limit, unlike the Requests list
 	// below). Install holds only until the agent reported
 	// the app installed: the install runs once, a removal by the user is final.
-	reqs := map[string]api.RequestState{}
-	rows, err := tx.Query(ctx, `SELECT DISTINCT ON (app) app, status, install AND status='approved' AND install_state <> 'installed' FROM catalog_requests WHERE device_id=$1 AND app IS NOT NULL AND (flatpak='' OR status='approved')
-		ORDER BY app, created_at DESC`, deviceID)
+	// A user's own request counts for the apps of the user's section.
+	reqs := map[string]api.RequestState{}     // device section: latest of the device
+	userReqs := map[string]api.RequestState{} // user section: latest of the user, key app + "\x00" + user
+	rows, err := tx.Query(ctx, `SELECT app, username, status, install AND status='approved' AND install_state <> 'installed', id FROM catalog_requests
+		WHERE device_id=$1 AND app IS NOT NULL AND (flatpak='' OR status='approved') ORDER BY id`, deviceID)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var app string
+		var app, user string
 		var st api.RequestState
-		if err := rows.Scan(&app, &st.Status, &st.Install); err != nil {
+		var id int64
+		if err := rows.Scan(&app, &user, &st.Status, &st.Install, &id); err != nil {
 			rows.Close()
 			return nil, err
 		}
-		reqs[app] = st
+		reqs[app] = st // ordered by id: the latest wins
+		if user != "" {
+			userReqs[app+"\x00"+user] = st
+		}
 	}
 	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	c := &api.Catalog{Apps: []api.CatalogApp{}, RestrictFlathub: set.RestrictFlathub, StoresReadOnly: set.StoresReadOnly,
 		Remotes: remotes, OnlyManagedRemotes: set.OnlyManagedRemotes}
-	rows, err = tx.Query(ctx, `SELECT DISTINCT ON (flatpak) flatpak, app_name, status, coalesce(app, ''), install AND status='approved' AND install_state <> 'installed' FROM catalog_requests
-		WHERE device_id=$1 AND flatpak <> '' AND created_at > now() - interval '90 days' ORDER BY flatpak, created_at DESC`, deviceID)
+	rows, err = tx.Query(ctx, `SELECT DISTINCT ON (flatpak) flatpak, app_name, status, coalesce(app, ''), install AND status='approved' AND install_state <> 'installed', username
+		FROM catalog_requests WHERE device_id=$1 AND flatpak <> '' AND created_at > now() - interval '90 days' ORDER BY flatpak, created_at DESC`, deviceID)
 	if err != nil {
 		return nil, err
 	}
@@ -301,40 +317,72 @@ func (s *Server) deviceCatalog(ctx context.Context, tx pgx.Tx, deviceID string, 
 	}
 	for _, r := range c.Requests { // an approved request makes the new app this device's approved app
 		if r.Status == "approved" && r.App != "" {
-			reqs[r.App] = r
+			reqs[r.App] = api.RequestState{Status: r.Status, Install: r.Install}
+			if r.User != "" {
+				userReqs[r.App+"\x00"+r.User] = api.RequestState{Status: r.Status, Install: r.Install}
+			}
 		}
 	}
-	// a pilot copy stands for its original blueprint, whose scoped apps its
-	// devices keep (app_config_pilot.go)
-	inChain := make([]int64, 0, len(chain))
-	for _, b := range chain {
-		inChain = append(inChain, b.ID)
-	}
-	rows, err = tx.Query(ctx, `SELECT DISTINCT blueprint_id FROM blueprint_pilots WHERE pilot_id = ANY($1)`, inChain)
-	if err != nil {
-		return nil, err
-	}
-	orig, err := pgx.CollectRows(rows, pgx.RowTo[int64])
-	if err != nil {
-		return nil, err
-	}
-	inChain = append(inChain, orig...)
 	for _, a := range apps {
-		if len(a.Scope) > 0 && !slices.ContainsFunc(inChain, func(id int64) bool { return slices.Contains(a.Scope, id) }) {
+		h, ok := res.Device[a.ID]
+		if !ok {
 			continue
 		}
-		app := a.CatalogApp
-		if !dataSigOK(api.CatalogAppSigned(app), app.Signature) {
-			slog.Error("catalog app signature invalid, app not delivered", "app", app.ID)
-			continue
+		if app, ok := entryApp(a, h); ok {
+			app.Request, app.Install = reqs[a.ID].Status, reqs[a.ID].Install
+			c.Apps = append(c.Apps, app)
 		}
-		app.Request, app.Install = reqs[app.ID].Status, reqs[app.ID].Install
-		c.Apps = append(c.Apps, app)
 	}
-	b, _ := json.Marshal(c)
-	sum := sha256.Sum256(b)
-	c.Hash = hex.EncodeToString(sum[:16])
+	users := make([]string, 0, len(res.Users))
+	for u := range res.Users {
+		users = append(users, u)
+	}
+	slices.Sort(users)
+	for _, u := range users {
+		uc := api.UserCatalog{Username: u, Apps: []api.CatalogApp{}}
+		for _, a := range apps {
+			h, ok := res.Users[u][a.ID]
+			if !ok {
+				continue
+			}
+			if app, ok := entryApp(a, h); ok {
+				st := userReqs[a.ID+"\x00"+u]
+				app.Request, app.Install = st.Status, st.Install
+				uc.Apps = append(uc.Apps, app)
+			}
+		}
+		for _, r := range c.Requests {
+			if r.User == u {
+				uc.Requests = append(uc.Requests, r)
+			}
+		}
+		if len(uc.Apps) > 0 {
+			c.Users = append(c.Users, uc)
+		}
+	}
+	c.Hash = catalogHash(c)
 	return c, nil
+}
+
+// userSection is the section of a local user in c, or nil.
+func userSection(c *api.Catalog, user string) *api.UserCatalog {
+	if user == "" {
+		return nil
+	}
+	for i := range c.Users {
+		if c.Users[i].Username == user {
+			return &c.Users[i]
+		}
+	}
+	return nil
+}
+
+func findApp(apps []api.CatalogApp, id string) (api.CatalogApp, bool) {
+	i := slices.IndexFunc(apps, func(a api.CatalogApp) bool { return a.ID == id })
+	if i < 0 {
+		return api.CatalogApp{}, false
+	}
+	return apps[i], true
 }
 
 // recordAppRequests stores users' requests for "request" apps from a check
@@ -359,20 +407,34 @@ func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []a
 			}
 			continue
 		}
-		allowed := slices.ContainsFunc(catalog.Apps, func(a api.CatalogApp) bool { return a.ID == r.App && a.Mode == api.AppOnRequest })
-		if !allowed {
+		// on request in the requesting user's section (it holds only apps
+		// stronger there than on the device; sections exist only for active
+		// device users), else in the device's section: the order the agent
+		// offers it in
+		app, inDevice := findApp(catalog.Apps, r.App)
+		if sec := userSection(catalog, r.User); sec != nil {
+			if a, ok := findApp(sec.Apps, r.App); ok {
+				app, inDevice = a, false
+			}
+		}
+		if app.Mode != api.AppOnRequest {
 			continue
 		}
+		// one open request per device, or per user for a user's own app
 		var open bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_requests WHERE device_id=$1 AND app=$2 AND status IN ('pending','approved'))`,
-			deviceID, r.App).Scan(&open); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_requests WHERE device_id=$1 AND app=$2 AND status IN ('pending','approved')
+				AND ($4 OR username=$3))`, deviceID, r.App, truncate(r.User, 64), inDevice).Scan(&open); err != nil {
 			return nil, err
 		}
 		if open {
 			continue
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO catalog_requests(device_id, app, username, note) VALUES ($1,$2,$3,$4)`,
-			deviceID, truncate(r.App, 120), truncate(r.User, 64), truncate(r.Note, 500)); err != nil {
+		var cat *int64 // the catalog whose entry won
+		if app.CatalogID != 0 {
+			cat = &app.CatalogID
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO catalog_requests(device_id, app, username, note, catalog_id) VALUES ($1,$2,$3,$4,$5)`,
+			deviceID, truncate(r.App, 120), truncate(r.User, 64), truncate(r.Note, 500), cat); err != nil {
 			return nil, err
 		}
 		if err := audit(ctx, tx, "device:"+deviceID, "catalog.request", deviceID, truncate(r.App, 120)+" for "+truncate(r.User, 64)+": "+truncate(r.Note, 200)); err != nil {
@@ -385,7 +447,8 @@ func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []a
 
 // recordInstallStates stores the agent's result of an "approve and install"
 // request from the catalog states of a check in: installed, or
-// install_failed with the error. An installed request stays installed.
+// install_failed with the error. An installed request stays installed. A
+// per user state (User set) lands only on that user's latest request.
 func recordInstallStates(ctx context.Context, tx pgx.Tx, deviceID string, apps []api.AppState) error {
 	if len(apps) == 0 {
 		return nil
@@ -396,7 +459,9 @@ func recordInstallStates(ctx context.Context, tx pgx.Tx, deviceID string, apps [
 		FROM jsonb_array_elements($2::jsonb) s
 		WHERE q.device_id=$1 AND q.app = s->>'id' AND q.status='approved' AND q.install AND q.install_state <> 'installed'
 		  AND ((s->>'installed')::boolean OR coalesce(s->>'error', '') <> '')
-		  AND q.id = (SELECT max(id) FROM catalog_requests WHERE device_id=$1 AND app=q.app)`, deviceID, jsonb(apps))
+		  AND (coalesce(s->>'user', '') = '' OR q.username = s->>'user')
+		  AND q.id = (SELECT max(id) FROM catalog_requests WHERE device_id=$1 AND app=q.app
+			AND (coalesce(s->>'user', '') = '' OR username = s->>'user'))`, deviceID, jsonb(apps))
 	return err
 }
 
@@ -644,13 +709,63 @@ func (s *Server) requestIcon(w http.ResponseWriter, r *http.Request, _ session) 
 	_, _ = w.Write(png)
 }
 
-// catalogIcon serves an app icon (console and agents).
-func (s *Server) catalogIcon(w http.ResponseWriter, r *http.Request) {
+// catalogIcon serves an app icon to the console: apps of the session's
+// tenant and shared ones.
+func (s *Server) catalogIcon(w http.ResponseWriter, r *http.Request, sess session) {
+	cond, args := appVisibleCond(sess, 1)
 	var png []byte
-	if err := s.db.QueryRow(r.Context(), `SELECT icon FROM catalog_apps WHERE slug=$1 AND icon IS NOT NULL`, r.PathValue("id")).Scan(&png); err != nil {
+	if err := s.db.QueryRow(r.Context(), `SELECT icon FROM catalog_apps a WHERE slug=$1 AND icon IS NOT NULL AND `+cond,
+		append([]any{r.PathValue("id")}, args...)...).Scan(&png); err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	writeIcon(w, png)
+}
+
+// deviceCatalogIcon serves an app icon to an agent: an app of its catalog
+// (the device's or a user's section) or of one of its requests.
+func (s *Server) deviceCatalogIcon(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	device, _ := ctx.Value(deviceKey).(string)
+	slug := r.PathValue("id")
+	var png []byte
+	err := pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var requested bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_requests WHERE device_id=$1 AND app=$2)`, device, slug).Scan(&requested); err != nil {
+			return err
+		}
+		if !requested {
+			chain, err := deviceChain(ctx, tx, device)
+			if err != nil {
+				return err
+			}
+			res, err := s.resolveCatalogs(ctx, tx, device, chain, true)
+			if err != nil {
+				return err
+			}
+			_, ok := res.Device[slug]
+			for _, m := range res.Users {
+				_, in := m[slug]
+				ok = ok || in
+			}
+			if !ok {
+				return pgx.ErrNoRows
+			}
+		}
+		return tx.QueryRow(ctx, `SELECT icon FROM catalog_apps WHERE slug=$1 AND icon IS NOT NULL`, slug).Scan(&png)
+	})
+	if errors.Is(err, pgx.ErrNoRows) {
+		http.NotFound(w, r)
+		return
+	}
+	if err != nil {
+		s.failAPI(w, err)
+		return
+	}
+	writeIcon(w, png)
+}
+
+func writeIcon(w http.ResponseWriter, png []byte) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	_, _ = w.Write(png)
@@ -683,7 +798,11 @@ func recordNewAppRequest(ctx context.Context, tx pgx.Tx, deviceID string, r api.
 	for _, rem := range catalog.Remotes {
 		allowed = allowed || (rem.Name == remote && rem.State == "allowed")
 	}
-	if !allowed || slices.Contains(catalog.Flatpaks(remote), r.Flatpak) {
+	have := catalog.Flatpaks(remote) // the device's apps and the requesting user's own
+	if sec := userSection(catalog, r.User); sec != nil {
+		have = append(have, sec.Flatpaks(remote)...)
+	}
+	if !allowed || slices.Contains(have, r.Flatpak) {
 		return false, nil
 	}
 	// open already, or too many open: every new one costs a Flathub lookup

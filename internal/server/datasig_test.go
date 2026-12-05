@@ -27,14 +27,14 @@ func TestSignedCatalogAndUsers(t *testing.T) {
 	// recorded in the database: another instance (its own CA directory
 	// copy) never signs a row emptied in the database later
 	var firefoxSig string
-	db.QueryRow(ctx, `SELECT signature FROM catalog_apps WHERE slug='firefox'`).Scan(&firefoxSig)
-	db.Exec(ctx, `UPDATE catalog_apps SET signature='' WHERE slug='firefox'`)
+	db.QueryRow(ctx, `SELECT signature FROM catalog_entries WHERE app='firefox'`).Scan(&firefoxSig)
+	db.Exec(ctx, `UPDATE catalog_entries SET signature='' WHERE app='firefox'`)
 	s.cfg.CADir = t.TempDir()
 	if err := s.signExistingData(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var sig string
-	if db.QueryRow(ctx, `SELECT signature FROM catalog_apps WHERE slug='firefox'`).Scan(&sig); sig != "" || firefoxSig == "" {
+	if db.QueryRow(ctx, `SELECT signature FROM catalog_entries WHERE app='firefox'`).Scan(&sig); sig != "" || firefoxSig == "" {
 		t.Fatalf("signed again on a second instance: %q (first %q)", sig, firefoxSig)
 	}
 	// nor after the settings row was deleted: other rows are signed already
@@ -43,7 +43,7 @@ func TestSignedCatalogAndUsers(t *testing.T) {
 	if err := s.signExistingData(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if db.QueryRow(ctx, `SELECT signature FROM catalog_apps WHERE slug='firefox'`).Scan(&sig); sig != "" {
+	if db.QueryRow(ctx, `SELECT signature FROM catalog_entries WHERE app='firefox'`).Scan(&sig); sig != "" {
 		t.Fatalf("signed again after the marker row was deleted: %q", sig)
 	}
 	// an upgraded installation (settings row, no file): the file is written,
@@ -56,22 +56,25 @@ func TestSignedCatalogAndUsers(t *testing.T) {
 		t.Fatalf("marker file not written for an upgraded installation: %v", err)
 	}
 	db.Exec(ctx, `DELETE FROM settings WHERE key='data-signed-v1'`)
-	db.Exec(ctx, `UPDATE catalog_apps SET signature=''`)
+	db.Exec(ctx, `UPDATE catalog_entries SET signature=''`)
 	db.Exec(ctx, `UPDATE catalog_remotes SET signature=''`)
 	if err := s.signExistingData(ctx); err != nil {
 		t.Fatal(err)
 	}
 	var nsigned int
-	if db.QueryRow(ctx, `SELECT count(*) FROM catalog_apps WHERE signature <> ''`).Scan(&nsigned); nsigned != 0 {
+	if db.QueryRow(ctx, `SELECT count(*) FROM catalog_entries WHERE signature <> ''`).Scan(&nsigned); nsigned != 0 {
 		t.Fatalf("%d planted rows signed after the settings row was deleted", nsigned)
 	}
 	if err := s.resignRows(ctx, s.db, func(d storedData) bool { return d.table != "devices" }); err != nil {
 		t.Fatal(err)
 	}
-	db.Exec(ctx, `UPDATE catalog_apps SET signature=$1 WHERE slug='firefox'`, firefoxSig)
-	if code, _ := ui("POST", "/api/v1/software/apps", `{"id":"tool","name":"Tool","mode":"available","enabled":true,
+	db.Exec(ctx, `UPDATE catalog_entries SET signature=$1 WHERE app='firefox'`, firefoxSig)
+	if code, _ := ui("POST", "/api/v1/software/apps", `{"id":"tool","name":"Tool","enabled":true,
 		"sources":[{"kind":"flatpak","flatpak":"org.example.Tool"}]}`); code != http.StatusOK {
 		t.Fatalf("save app: %d", code)
+	}
+	if code, body := ui("POST", "/api/v1/software/catalogs", `{"name":"Tools","entries":[{"app":"tool","mode":"available"}],"targets":{"all_devices":true}}`); code != http.StatusCreated {
+		t.Fatalf("save catalog: %d %s", code, body)
 	}
 	catalog := func() *api.Catalog {
 		t.Helper()
@@ -92,7 +95,7 @@ func TestSignedCatalogAndUsers(t *testing.T) {
 	if c := catalog(); !has(c, "tool") || !has(c, "firefox") || len(c.Remotes) != 1 {
 		t.Fatalf("signed entries missing: %d apps, %d remotes", len(c.Apps), len(c.Remotes))
 	}
-	db.Exec(ctx, `UPDATE catalog_apps SET mode='required', sources='[{"kind":"package","debian":"evil"}]' WHERE slug='tool'`)
+	db.Exec(ctx, `UPDATE catalog_apps SET sources='[{"kind":"package","debian":"evil"}]' WHERE slug='tool'`)
 	db.Exec(ctx, `UPDATE catalog_remotes SET url='https://evil.example/repo' WHERE name='flathub'`)
 	if c := catalog(); has(c, "tool") || !has(c, "firefox") || len(c.Remotes) != 0 {
 		t.Fatal("entries changed in the database must not be delivered")

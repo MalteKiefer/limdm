@@ -40,6 +40,12 @@ type CatalogApp struct {
 	Signature string `json:"signature,omitempty"`
 	// Seq grows with every signed change (SignedSeq).
 	Seq int64 `json:"seq,omitempty"`
+	// Catalog is the display name of the catalog whose entry won on this
+	// device (Mode comes from it). Not signed, display only; older agents
+	// ignore it.
+	Catalog string `json:"catalog,omitempty"`
+	// CatalogID is the ID of that catalog, server side only (never sent).
+	CatalogID int64 `json:"-"`
 }
 
 // AppSource is a way to install an app.
@@ -56,7 +62,11 @@ type AppSource struct {
 
 // Catalog is what a device receives in the check in.
 type Catalog struct {
-	Apps []CatalogApp `json:"apps"`
+	Apps []CatalogApp `json:"apps"` // device level, installed system wide
+	// Users are per local account additions, keyed by username. The server
+	// sends them only to agents that handle them (0.46 and newer) and hashes
+	// what it sent, so older agents never see the field.
+	Users []UserCatalog `json:"users,omitempty"`
 	// RestrictFlathub limits every remote marked CatalogOnly (Flathub by
 	// default) to the catalog's apps with a remote filter.
 	RestrictFlathub    bool            `json:"restrict_flathub"`
@@ -65,6 +75,17 @@ type Catalog struct {
 	OnlyManagedRemotes bool            `json:"only_managed_remotes,omitempty"` // other remotes are disabled, also users'
 	Requests           []RequestState  `json:"requests,omitempty"`             // this device's requests for apps outside the catalog
 	Hash               string          `json:"hash"`
+}
+
+// UserCatalog is what one local account gets on top of the device's apps:
+// only apps it gets in a stronger mode than the device, or not at all at
+// device level. Installed with flatpak --user, Flatpak sources only. The
+// agent accepts a section only for a username in the device's signed user
+// list; Apps carry the same signatures as device level apps.
+type UserCatalog struct {
+	Username string         `json:"username"`
+	Apps     []CatalogApp   `json:"apps"`               // Request and Install are this user's request state
+	Requests []RequestState `json:"requests,omitempty"` // this user's requests for apps outside the catalog
 }
 
 // CatalogRemote is a Flatpak remote IT manages for all devices.
@@ -124,6 +145,7 @@ type RequestState struct {
 	Status  string `json:"status"`            // pending | approved | denied
 	App     string `json:"app,omitempty"`     // catalog app created on approval
 	Install bool   `json:"install,omitempty"` // approved with install by the agent
+	User    string `json:"user,omitempty"`    // requesting local user
 }
 
 // FlatpakHit is a search result for apps outside the catalog.
@@ -149,6 +171,7 @@ type AppState struct {
 	Installed bool   `json:"installed"`
 	Via       string `json:"via,omitempty"` // flatpak | package
 	Error     string `json:"error,omitempty"`
+	User      string `json:"user,omitempty"` // set for a per user install (flatpak --user)
 }
 
 var (
@@ -209,10 +232,26 @@ func (a CatalogApp) Validate() error {
 	return nil
 }
 
-// Flatpaks returns the Flatpak IDs the catalog installs from a remote.
-func (c Catalog) Flatpaks(remote string) []string {
+// Flatpaks returns the Flatpak IDs the catalog installs system wide from a
+// remote (device level apps only).
+func (c Catalog) Flatpaks(remote string) []string { return flatpaksOf(c.Apps, remote) }
+
+// Flatpaks returns the Flatpak IDs the user's section installs from a remote.
+func (u UserCatalog) Flatpaks(remote string) []string { return flatpaksOf(u.Apps, remote) }
+
+// AllFlatpaks returns the Flatpak IDs of the device level apps and of every
+// user section from a remote: what the device's remote filter allows.
+func (c Catalog) AllFlatpaks(remote string) []string {
+	ids := c.Flatpaks(remote)
+	for _, u := range c.Users {
+		ids = append(ids, u.Flatpaks(remote)...)
+	}
+	return ids
+}
+
+func flatpaksOf(apps []CatalogApp, remote string) []string {
 	var ids []string
-	for _, a := range c.Apps {
+	for _, a := range apps {
 		for _, s := range a.Sources {
 			if s.Kind == "flatpak" && s.RemoteOf() == remote {
 				ids = append(ids, s.Flatpak)

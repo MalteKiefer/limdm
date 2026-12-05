@@ -149,8 +149,10 @@ func flathubJSON(ctx context.Context, method, path string, body, out any) error 
 	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
 }
 
-// flathubSearch finds apps on Flathub, without those the catalog has already.
-func (s *Server) flathubSearch(ctx context.Context, query string) ([]api.FlatpakHit, error) {
+// flathubSearch finds apps on Flathub, without those tenant has already
+// (its own apps and shared ones; tenant 0: every app). Apps of other
+// tenants stay in the hits: they neither show nor hide what others have.
+func (s *Server) flathubSearch(ctx context.Context, query string, tenant int64) ([]api.FlatpakHit, error) {
 	query = strings.TrimSpace(query)
 	if len(query) < 2 || len(query) > 80 {
 		return []api.FlatpakHit{}, nil // nothing to search
@@ -170,7 +172,8 @@ func (s *Server) flathubSearch(ctx context.Context, query string) ([]api.Flatpak
 		return nil, err
 	}
 	known := map[string]bool{}
-	rows, err := s.db.Query(ctx, `SELECT src->>'flatpak' FROM catalog_apps a, jsonb_array_elements(a.sources) src WHERE src->>'flatpak' IS NOT NULL`)
+	rows, err := s.db.Query(ctx, `SELECT src->>'flatpak' FROM catalog_apps a, jsonb_array_elements(a.sources) src
+		WHERE src->>'flatpak' IS NOT NULL AND ($1 = 0 OR a.tenant_id = $1 OR a.tenant_id = 1 AND a.shared)`, tenant)
 	if err != nil {
 		return nil, err
 	}
@@ -289,9 +292,17 @@ func (s *Server) flathubIcon(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(b)
 }
 
-// flathubSearchPage shows search results on the "add app" page.
-func (s *Server) flathubSearchJSON(w http.ResponseWriter, r *http.Request) {
-	hits, err := s.flathubSearch(r.Context(), r.URL.Query().Get("q"))
+// flathubSearchJSON answers a search of the console (tenant of the
+// session) or of a device (its tenant; tenant -1: look it up).
+func (s *Server) flathubSearchJSON(w http.ResponseWriter, r *http.Request, tenant int64) {
+	if tenant < 0 {
+		device, _ := r.Context().Value(deviceKey).(string)
+		if err := s.db.QueryRow(r.Context(), `SELECT tenant_id FROM devices WHERE id=$1`, device).Scan(&tenant); err != nil {
+			s.failAPI(w, err)
+			return
+		}
+	}
+	hits, err := s.flathubSearch(r.Context(), r.URL.Query().Get("q"), tenant)
 	if err != nil {
 		s.log.Warn("flathub search", "err", err)
 		problem(w, errFlathubDown.Status, errFlathubDown.Msg) // not "no apps found"

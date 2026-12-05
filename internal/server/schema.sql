@@ -1275,7 +1275,8 @@ ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS handed_to TEXT;
 -- Requests filed before global requests had no tenant kept tenant 1 or the
 -- viewed tenant: the rules of globalRequest and requestApproval (approvals.go)
 -- move them out, so that tenant's accounts no longer read their payloads.
-UPDATE approvals SET tenant_id = NULL WHERE tenant_id IS NOT NULL AND (action IN ('catalog.save', 'settings.save')
+UPDATE approvals SET tenant_id = NULL WHERE tenant_id IS NOT NULL AND (action = 'settings.save'
+    OR action IN ('catalog.save', 'catalog.assign') AND coalesce(payload->>'tenant', '0') IN ('0', '1')
     OR action IN ('user.add', 'token.add') AND payload->>'tenant' IS NULL
     OR action = 'library.save' AND coalesce(payload->>'tenant', '0') = '0'
     OR action IN ('user.update', 'user.reset') AND (EXISTS(SELECT 1 FROM console_users WHERE email = target AND tenant_id IS NULL)
@@ -1387,3 +1388,41 @@ ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_summary TEXT NOT NULL
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_developer TEXT NOT NULL DEFAULT '';
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_icon BYTEA;
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_at TIMESTAMPTZ;
+-- Software catalogs (catalogs.go): apps belong to a tenant (tenant 1 apps
+-- may be shared with every tenant); catalogs hold entries (app and mode)
+-- and reach devices by their targets. catalog_apps.mode, scope and
+-- signature are no longer used after migration 15.
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS tenant_id BIGINT NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE;
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+DO $$ BEGIN
+    ALTER TABLE catalog_apps ADD CONSTRAINT catalog_apps_shared_t1 CHECK (shared = false OR tenant_id = 1);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE INDEX IF NOT EXISTS catalog_apps_tenant ON catalog_apps(tenant_id);
+CREATE TABLE IF NOT EXISTS catalogs (
+    id          BIGSERIAL PRIMARY KEY,
+    tenant_id   BIGINT NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    shared      BOOLEAN NOT NULL DEFAULT false,   -- tenant 1 only: reaches devices of every tenant
+    all_devices BOOLEAN NOT NULL DEFAULT false,
+    devices     TEXT[]   NOT NULL DEFAULT '{}',   -- devices.id
+    blueprints  BIGINT[] NOT NULL DEFAULT '{}',   -- blueprints.id, matched against chain and pilot originals
+    tags        TEXT[]   NOT NULL DEFAULT '{}',
+    groups      BIGINT[] NOT NULL DEFAULT '{}',   -- dir_groups.id
+    users       TEXT[]   NOT NULL DEFAULT '{}',   -- lower case email of a device user entry
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, name),
+    CHECK (shared = false OR tenant_id = 1),
+    CHECK (shared = false OR (cardinality(devices) = 0 AND cardinality(groups) = 0 AND cardinality(users) = 0))
+);
+CREATE TABLE IF NOT EXISTS catalog_entries (
+    catalog_id BIGINT NOT NULL REFERENCES catalogs(id) ON DELETE CASCADE,
+    app        TEXT NOT NULL REFERENCES catalog_apps(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    mode       TEXT NOT NULL CHECK (mode IN ('available','request','required')),
+    signature  TEXT NOT NULL DEFAULT '',   -- CatalogAppSigned(app with Mode=mode, Seq=catalog_apps.seq)
+    PRIMARY KEY (catalog_id, app)
+);
+CREATE INDEX IF NOT EXISTS catalog_entries_app ON catalog_entries(app);
+-- requests: the catalog whose entry made the app requestable
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS catalog_id BIGINT REFERENCES catalogs(id) ON DELETE SET NULL;

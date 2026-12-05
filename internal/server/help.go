@@ -119,6 +119,7 @@ var auditActions = map[string]string{ //nolint:gosec // action labels such as "E
 	"agent_release.block": "Agent version blocked", "agent_release.fetch": "Agent version available", "agent_update.request": "Agent update requested", "agent_updates.policy": "Agent update policy changed",
 	"blueprint.delete": "Blueprint deleted", "blueprint.save": "Blueprint saved",
 	"catalog.delete": "Catalog app deleted", "catalog.import": "App added to the catalog", "catalog.save": "Catalog app saved", "catalog.settings": "Software settings changed",
+	"catalog.assign": "Software catalog saved", "catalog.drop": "Software catalog deleted",
 	"command.failed": "Command failed", "command.result": "Command result",
 	"compliance.lock": "Locked by compliance policy", "compliance.unlock": "Unlocked by compliance policy", "compliance.notify": "Non-compliance notified",
 	"device.assign": "Device details changed", "device.cert_activate": "Device certificate activated", "device.cert_renew": "Device certificate renewed",

@@ -98,4 +98,5 @@ export default {
   'inbox.deviceActivity': 'Attività del dispositivo',
   'inbox.palette.approvals': 'Approvazioni in sospeso',
   'inbox.palette.failed': 'Comandi non riusciti',
+  'inbox.action.catalog.assign': 'Assegnazione del catalogo',
 } satisfies Record<keyof typeof de, Msg>

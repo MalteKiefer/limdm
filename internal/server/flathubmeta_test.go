@@ -221,7 +221,11 @@ func TestCatalogRefreshMeta(t *testing.T) {
 		t.Fatal(err)
 	}
 	exec(`UPDATE catalog_requests SET app_name='Evil name' WHERE id=$1`, reqID)
-	if err := s.decideAppRequest(ctx, "admin@firma.de", reqID, "approve-all", false); err != nil {
+	var standard int64
+	if err := db.QueryRow(ctx, `SELECT id FROM catalogs WHERE name='Standard'`).Scan(&standard); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.decideAppRequest(ctx, session{Email: "admin@firma.de", Role: "admin"}, reqID, "approve-all", false, standard); err != nil {
 		t.Fatal(err)
 	}
 	var name, summary string

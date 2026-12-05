@@ -46,6 +46,52 @@ administrators, four eyes approval, the keyed hash chained audit log, key rotati
 support, and data minimisation. Key handling and the compromise procedure are in
 [Keys](https://docs.limdm.com/installation/keys/).
 
+## Software catalogs
+
+Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/software/catalogs/)).
+
+- Signed with the command key, and checked by server and agent: what an app installs (ID,
+  name, sources with their vendor repositories, detect names), its mode in the entry and the
+  app's sequence number (`limdm-catalog-app-v1`). Not signed: which catalog an entry belongs
+  to, the tenant of catalogs and apps, the targets, which entry wins on a device, and the
+  usernames of the per user sections. Whoever can write to the database can therefore send
+  any existing signed entry, required ones included, to any device or listed user, as with
+  the blueprint scope of earlier releases. They can also write back an older state of an app
+  (old sequence number and old entry signatures): agents refuse it only for apps they
+  accepted at a higher number already, a device that never had the app takes it. They cannot
+  create a required entry that was never signed or change what an app installs.
+- Per user sections are bound on the agent to the signed device user list: a section for an
+  account not on that list is dropped and reported. Group targets follow the directory
+  identity a user entry is bound to (active identities only), never the email address.
+- Four eyes (`catalog.assign`) covers required apps, apps with a vendor repository and
+  target changes of catalogs that hold them. The reach of an approved catalog also depends
+  on data outside four eyes: device tags, device user lists (also editable by admins with a
+  device scope), blueprint assignment, pilots and blueprint groups, and directory membership
+  from Google Workspace or SCIM. Whoever edits a device's user list decides which user and
+  group catalogs of the tenant apply on it; tag and group targets hand the reach to whoever
+  controls tags and the directory. Use blueprint or explicit user targets for required
+  catalogs where four eyes matters.
+- Per user installs run as the user (`flatpak --user`), so they gain no privileges, and they
+  are best effort: the user owns the user installation and its remote configuration and can
+  create a remote of the same name first or change its filter. Required per user apps and
+  per user restrictions can therefore be undone by the user. Native stores are limited per
+  user only while the stores are read only or only managed remotes count.
+- The Flatpak filter file of a remote (`/etc/flatpak/limdm-<remote>.filter`) lists the apps
+  of the device and of every per user section on it, and every local account can read it.
+- The agent passes its proxy to `flatpak --user` only when no proxy URL carries credentials;
+  a user could read them from the process.
+- Tenants: targets of a shared catalog are hidden from tenant admins, and shared catalogs
+  cannot target devices, users or groups. App IDs are unique across the installation, so a
+  refused ID (409) shows that the ID exists elsewhere.
+- Directory groups for tenant admins: the group list and the group targets of a tenant admin
+  cover the groups with an active member bound to a user entry of a device of the tenant.
+  Tenant admins edit those user lists themselves, and the binding takes any address of the
+  installation wide directory, as long as tenant email domains are not enforced. Adding an
+  address to a device's user list therefore shows that person's group memberships to the
+  tenant admin (the group list before and after) and lets the admin target those groups.
+  Grant tenant admin roles only where that is acceptable, or keep directory groups out of tenant
+  catalogs.
+
 ## WireGuard hub
 
 Optional (`LIMDM_WG_ENDPOINT`), on host installs (deb, rpm, tarball) with the drop in

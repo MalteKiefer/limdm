@@ -306,6 +306,9 @@ msgstr "Instalado"
 msgid "Remove"
 msgstr "Eliminar"
 
+msgid "Only for you"
+msgstr "Solo para usted"
+
 msgid "Installed by IT soon"
 msgstr "TI lo instalará pronto"
 
@@ -941,3 +944,9 @@ msgstr "desfase del reloj con el servidor: "
 
 msgid "the request is no longer open"
 msgstr "la solicitud ya no está abierta"
+
+msgid "no Flatpak source for a per user install"
+msgstr "no hay ninguna fuente Flatpak para una instalación por usuario"
+
+msgid "no space in the user's home"
+msgstr "no queda espacio en la carpeta personal del usuario"

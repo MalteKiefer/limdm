@@ -97,6 +97,7 @@ export const de = {
   'inbox.deviceActivity': 'Aktivität des Geräts',
   'inbox.palette.approvals': 'Offene Freigaben',
   'inbox.palette.failed': 'Fehlgeschlagene Befehle',
+  'inbox.action.catalog.assign': 'Katalogzuordnung',
 } satisfies Catalog
 
 export const en: Record<keyof typeof de, Msg> = {
@@ -195,4 +196,5 @@ export const en: Record<keyof typeof de, Msg> = {
   'inbox.deviceActivity': 'Activity of the device',
   'inbox.palette.approvals': 'Pending approvals',
   'inbox.palette.failed': 'Failed commands',
+  'inbox.action.catalog.assign': 'Catalog assignment',
 }
