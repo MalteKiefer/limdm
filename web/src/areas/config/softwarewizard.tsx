@@ -562,7 +562,7 @@ function UploadStep({ f, set }: { f: Form; set: SetForm }) {
       </label>
       <p className="text-meta text-muted">
         {t('config.sw.pkgbuild')}{' '}
-        <a className="text-accent hover:underline" href="https://docs.limdm.com/admin/software/uploads">
+        <a className="text-accent hover:underline" href="https://docs.limdm.com/console/software/custom-installs/">
           {t('config.sw.docs')}
         </a>
       </p>
