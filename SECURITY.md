@@ -154,6 +154,32 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
   Grant tenant admin roles only where that is acceptable, or keep directory groups out of tenant
   catalogs.
 
+### Custom installs and hooks (0.49, in development)
+
+Apps of kind upload or script and apps with any hook are root risk apps: they run code as root
+beyond the distribution's and Flathub's packages. The release gate of 0.49:
+- Root risk apps always need a second admin, also with four eyes off. A global admin can accept
+  the single admin risk for one tenant (off by default, needs a reason, audited as
+  `tenant.single_admin_risk`, shown in the console); a tenant admin's own change then applies
+  without a second admin and every such apply is audited. It never covers a software manager.
+- The approval binds the app, its catalog entries and the SHA-256 of the signed app; any change
+  reopens it. The agent drops root risk apps from an unsigned catalog or one without a sequence
+  number, and runs their hooks only with `allow_scripts`.
+- Hooks get an allowlisted environment, no package manager token unless the signed
+  `pkg_manager` flag says so, a fresh work directory, and no process outlives them.
+- Plain params are visible to admins, approvers and in results; they are not confidential.
+  Secret params are sealed with the session key, write only in the console, never in events,
+  logs, audit details, script results or the signed catalog. The signed app carries only their
+  name and version; the agent fetches the values over its mTLS connection for one hook run and
+  refuses a version that differs from the signed one. Whoever controls the server can read
+  them, as with every sealed setting.
+- A hook asks for a reboot only by writing `LIMDM_REBOOT_FILE`, honored only for a source with
+  the signed `allow_reboot` flag, with notice and deferral, at most once per device in 24 hours.
+- The software manager role manages catalogs, apps, uploads, hooks, params and secret params of
+  its tenant. It never runs device commands or scripts, never manages users or settings, and
+  never approves its own change.
+- Unsigned apk and openSUSE rpm uploads rely on the SHA-256 pin plus four eyes.
+
 ## Store lock
 
 The store lock (`stores_read_only`) keeps users without root from installing software outside

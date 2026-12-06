@@ -48,9 +48,11 @@ type CatalogApp struct {
 	CatalogID int64 `json:"-"`
 }
 
-// AppSource is a way to install an app.
+// AppSource is a way to install an app. Every field after Repos came with
+// 0.49 (software.go) and is left out when empty, so the signature message of
+// an older source (CatalogAppSigned) stays byte identical.
 type AppSource struct {
-	Kind    string `json:"kind"`              // flatpak | package
+	Kind    string `json:"kind"`              // AppKindFlatpak | AppKindPackage | AppKindUpload | AppKindScript
 	Flatpak string `json:"flatpak,omitempty"` // application ID
 	Remote  string `json:"remote,omitempty"`  // Flatpak remote, flathub when empty
 	Debian  string `json:"debian,omitempty"`  // package name(s), space separated
@@ -58,6 +60,30 @@ type AppSource struct {
 	// Repos are vendor package repositories the packages come from, at
 	// most one per family; the agent adds it before installing.
 	Repos []Repository `json:"repos,omitempty"`
+	// Packages are the package names per family (Families), space
+	// separated. When set, a family without a name is not offered; when
+	// unset, Debian and Fedora apply with the legacy fallback (C6).
+	Packages map[string]string `json:"packages,omitempty"`
+	// Uploads are the package files of kind upload, at most MaxAppUploads.
+	Uploads []ArtifactRef `json:"uploads,omitempty"`
+	// Install is the install script of kind script; Check, Pre, Post and
+	// Uninstall are optional hooks of every kind (HookPhases). Any hook
+	// makes the app a root risk app (RootRisk).
+	Install   *Hook `json:"install,omitempty"`
+	Check     *Hook `json:"check,omitempty"`
+	Pre       *Hook `json:"pre,omitempty"`
+	Post      *Hook `json:"post,omitempty"`
+	Uninstall *Hook `json:"uninstall,omitempty"`
+	// Params reach the hooks as PARAM_<NAME> environment variables; the
+	// values are visible to admins and approvers, not confidential.
+	Params map[string]string `json:"params,omitempty"`
+	// Secrets name the secret params of the app; the agent fetches their
+	// values at run time (SecretFetchRequest) and exports them as
+	// PARAM_<NAME> too. Names are unique across Params and Secrets.
+	Secrets []SecretRef `json:"secrets,omitempty"`
+	// AllowReboot lets the hooks of this source ask for a reboot by
+	// writing EnvRebootFile; without it the agent ignores the file.
+	AllowReboot bool `json:"allow_reboot,omitempty"`
 }
 
 // Catalog is what a device receives in the check in.
@@ -172,6 +198,13 @@ type AppState struct {
 	Via       string `json:"via,omitempty"` // flatpak | package
 	Error     string `json:"error,omitempty"`
 	User      string `json:"user,omitempty"` // set for a per user install (flatpak --user)
+	// Phase is the hook phase that failed (HookPhases) and Failures the
+	// tries of that phase so far (MaxHookTries); 0.49 agents and later.
+	Phase    string `json:"phase,omitempty"`
+	Failures int    `json:"failures,omitempty"`
+	// Reboot is RebootScheduled when a hook asked for a reboot and the
+	// agent planned it, RebootLimited when the rate limit refused it.
+	Reboot string `json:"reboot,omitempty"`
 }
 
 var (

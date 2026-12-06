@@ -1447,3 +1447,56 @@ CREATE TABLE IF NOT EXISTS catalog_entries (
 CREATE INDEX IF NOT EXISTS catalog_entries_app ON catalog_entries(app);
 -- requests: the catalog whose entry made the app requestable
 ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS catalog_id BIGINT REFERENCES catalogs(id) ON DELETE SET NULL;
+-- Custom installs, hooks and secret params (0.49, api/software.go).
+-- Uploads: families and arch the admin confirmed, the metadata the server
+-- parsed (pkgname, version, obsoletes, conflicts, replaces, provides) and,
+-- for tenant 1 rows, whether other tenants may reference them (never kind
+-- file).
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS families TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT 'any';
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+DO $$ BEGIN
+    ALTER TABLE artifacts ADD CONSTRAINT artifacts_shared_t1 CHECK (shared = false OR (tenant_id = 1 AND kind <> 'file'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- Chunked uploads: the bytes go to <state dir>/spool/<id> (0600); the
+-- janitor drops sessions older than 24 hours and their files.
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    id         TEXT PRIMARY KEY,
+    tenant_id  BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    created_by TEXT NOT NULL,
+    filename   TEXT NOT NULL,
+    size       BIGINT NOT NULL CHECK (size > 0),
+    received   BIGINT NOT NULL DEFAULT 0 CHECK (received >= 0 AND received <= size),
+    reason     TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS upload_sessions_tenant ON upload_sessions(tenant_id);
+-- Failed hook runs per device, app and phase as the agent reports them
+-- (api.AppState Phase and Failures); a success of the app clears its rows.
+CREATE TABLE IF NOT EXISTS hook_failures (
+    device_id  TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    app        TEXT NOT NULL,
+    phase      TEXT NOT NULL CHECK (phase IN ('check', 'pre', 'install', 'post', 'uninstall')),
+    count      INT NOT NULL DEFAULT 0,
+    error      TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (device_id, app, phase)
+);
+-- Secret params of catalog apps: the value sealed with the session key
+-- (sealField, field "catalog-secret:<app>:<name>"), never returned to the
+-- console; version is the signed api.SecretRef.Version.
+CREATE TABLE IF NOT EXISTS catalog_app_secrets (
+    app        TEXT NOT NULL REFERENCES catalog_apps(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    name       TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    version    BIGINT NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (app, name)
+);
+-- A tenant's opt out of the second admin for root risk apps (api.SingleAdminRisk),
+-- set only by a global admin.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_at TIMESTAMPTZ;

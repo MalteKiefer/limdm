@@ -893,6 +893,12 @@ type Inventory struct {
 	TPM            *TPMInfo            `json:"tpm,omitempty"`
 	Wipe           *WipeInfo           `json:"wipe,omitempty"` // how a wipe would erase the device (agent 0.26 and later)
 	Batteries      []Battery           `json:"batteries,omitempty"`
+	// ImageBased: an ostree or transactional root, where only Flatpak
+	// apps are offered (C14). Init is InitSystemd, InitOpenRC or
+	// InitRunit; Libc is glibc or musl. Agents 0.49 and later.
+	ImageBased bool   `json:"image_based,omitempty"`
+	Init       string `json:"init,omitempty"`
+	Libc       string `json:"libc,omitempty"`
 }
 
 // WipeInfo is how a wipe erases the device, best first: luks (the LUKS

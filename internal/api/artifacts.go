@@ -22,7 +22,7 @@ const TypeArtifacts = "com.limdm.artifacts"
 const MaxItemArtifacts = 100
 
 // ArtifactKinds are the kinds an upload can have.
-var ArtifactKinds = []string{"deb", "rpm", "apk", "pacman", "flatpak", "script", "file"}
+var ArtifactKinds = []string{"deb", "rpm", "apk", "pacman", "xbps", "flatpak", "script", "file"}
 
 // Artifact is one uploaded file to install on the device.
 type Artifact struct {

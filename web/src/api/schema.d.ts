@@ -4,6 +4,170 @@
  */
 
 export interface paths {
+    "/api/v1/software/installers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add software (stepper)
+         * @description One transaction: validates the draft, checks its uploads, writes the app and its catalog entries or one approval binding app, entries and the SHA-256 of the signed app. Root risk apps (upload, script, any hook) always need approval, unless the tenant accepted the single admin risk and the author is an admin. Roles admin and software.
+         */
+        post: operations["softwareInstallerCreate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/installers/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a draft
+         * @description Dry run of the save: errors per field, the first invalid step, the family matrix, target counts and lint warnings, scoped to the caller's tenant. Writes nothing.
+         */
+        post: operations["softwareInstallerPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/installers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change software
+         * @description Same rules as the create; any change to a root risk app reopens approval.
+         */
+        put: operations["softwareInstallerUpdate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/apps/{id}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Secret params of an app
+         * @description Names, versions and who set them; never the values.
+         */
+        get: operations["softwareAppSecrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a chunked upload
+         * @description Reserves the declared size against the quota; at most 3 open sessions per tenant. Audited.
+         */
+        post: operations["packageUploadOpen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/uploads/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Send one chunk
+         * @description application/octet-stream with Content-Range; the offset must equal received. 409 answers the session with received to resume from.
+         */
+        put: operations["packageUploadChunk"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/uploads/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish a chunked upload
+         * @description Hashes the file, decides its kind from magic bytes, parses rpm, apk and gzip deb metadata and stores it as an upload. Refuses packages whose metadata names limdm-agent in Obsoletes, Conflicts, Replaces or Provides.
+         */
+        post: operations["packageUploadComplete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tenants/{id}/single-admin-risk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Single admin risk of a tenant
+         * @description Whether root risk apps of the tenant apply without a second admin, who set it and when.
+         */
+        get: operations["tenantSingleAdminRisk"];
+        /**
+         * Accept or revoke the single admin risk
+         * @description Global admins only. Off by default; switching on needs a reason. Audited as tenant.single_admin_risk.
+         */
+        put: operations["tenantSingleAdminRiskSave"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices": {
         parameters: {
             query?: never;
@@ -3690,7 +3854,7 @@ export interface components {
         ApiToken: {
             name?: string;
             /** @enum {string} */
-            role?: "admin" | "helpdesk" | "auditor" | "metrics";
+            role?: "admin" | "helpdesk" | "auditor" | "software" | "metrics";
             read_only?: boolean;
             /** @description Device scope of a helpdesk or auditor token: only devices with one of these tags are visible and reachable; empty means every device (of the token's tenant). Scoped tokens get no metrics. */
             scope_tags?: string[];
@@ -3791,7 +3955,7 @@ export interface components {
         TokenInput: {
             name: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor" | "metrics";
+            role: "admin" | "helpdesk" | "auditor" | "software" | "metrics";
             days: number;
             read_only?: boolean;
             /** @description device tags, helpdesk and auditor tokens only */
@@ -3829,7 +3993,7 @@ export interface components {
         Me: {
             login: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             /** @description null: the global view */
             tenant: null | {
                 id: number;
@@ -4688,8 +4852,11 @@ export interface components {
             status: string;
         };
         AppSource: {
-            /** @enum {string} */
-            kind: "flatpak" | "package";
+            /**
+             * @description upload and script, and any hook, make a root risk app: always four eyes, only on devices with allow_scripts.
+             * @enum {string}
+             */
+            kind: "flatpak" | "package" | "upload" | "script";
             flatpak?: string;
             remote?: string;
             debian?: string;
@@ -4704,6 +4871,148 @@ export interface components {
                 key_file?: string;
                 signed_metadata?: boolean;
             }[];
+            /** @description Package names per family (debian, fedora, suse, arch, alpine, void), space separated. When set, a family without a name is not offered. */
+            packages?: {
+                [key: string]: string;
+            };
+            uploads?: components["schemas"]["ArtifactRef"][];
+            /** @description Install script, kind script only. */
+            install?: components["schemas"]["Hook"];
+            /** @description Exit 0 means installed; the rest is skipped. At most 60 seconds. */
+            check?: components["schemas"]["Hook"];
+            pre?: components["schemas"]["Hook"];
+            post?: components["schemas"]["Hook"];
+            /** @description Runs from the last verified local copy before removal. */
+            uninstall?: components["schemas"]["Hook"];
+            /** @description Hook environment as PARAM_<NAME>; visible to admins and approvers, not confidential. */
+            params?: {
+                [key: string]: string;
+            };
+            /** @description Secret params; values are set through InstallerDraft.secret_values and never returned. */
+            secrets?: components["schemas"]["SecretRef"][];
+            /** @description Hooks may ask for a reboot by writing LIMDM_REBOOT_FILE. */
+            allow_reboot?: boolean;
+        };
+        Hook: {
+            /** @description Script with its shebang, for example #!/bin/sh. */
+            body: string;
+            /** @description 0: phase default (10, install 30). */
+            timeout_minutes?: number;
+            /** @description Runs under the package lock with a per run token, at most 15 minutes. */
+            pkg_manager?: boolean;
+        };
+        ArtifactRef: {
+            sha256: string;
+            /** @enum {string} */
+            kind: "deb" | "rpm" | "apk" | "pacman" | "xbps";
+            /** @description x86_64, aarch64 or any. */
+            arch: string;
+            size: number;
+            families: string[];
+            pkgname?: string;
+            version?: string;
+        };
+        SecretRef: {
+            name: string;
+            version: number;
+        };
+        /** @description A secret param as the console sees it: never the value. */
+        SecretStatus: {
+            name: string;
+            version: number;
+            set: boolean;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        InstallerEntry: {
+            catalog_id: number;
+            /**
+             * @description request is refused for root risk apps.
+             * @enum {string}
+             */
+            mode: "available" | "request" | "required";
+        };
+        InstallerDraft: {
+            app: components["schemas"]["CatalogAppInput"];
+            shared?: boolean;
+            entries: components["schemas"]["InstallerEntry"][];
+            /** @description Write only: a value replaces the stored one (new version); a name left out keeps it. */
+            secret_values?: {
+                [key: string]: string;
+            };
+            /** @description The admin confirmed params with secret looking names. */
+            confirm_secret_names?: boolean;
+            reason?: string;
+        };
+        FamilyFit: {
+            family: string;
+            devices: number;
+            offered: boolean;
+            /** @enum {string} */
+            reason?: "no_name" | "no_upload" | "arch_mismatch" | "image_based" | "agent_too_old";
+        };
+        LintWarning: {
+            field: string;
+            line?: number;
+            /** @enum {string} */
+            code: "systemctl_non_systemd" | "interpreter_missing" | "eval" | "uninstall_removes" | "secret_name" | "unquoted_var";
+        };
+        InstallerPreview: {
+            /** @description Field path (app.sources.0.pre.body) to message. */
+            errors?: {
+                [key: string]: string;
+            };
+            /** @enum {string} */
+            first_invalid_step?: "what" | "source" | "name" | "targets" | "hooks" | "review";
+            root_risk: boolean;
+            needs_approval: boolean;
+            single_admin_risk?: boolean;
+            families: components["schemas"]["FamilyFit"][];
+            targets: number;
+            targets_without_scripts: number;
+            agent_too_old: number;
+            warnings?: components["schemas"]["LintWarning"][];
+            secrets?: components["schemas"]["SecretStatus"][];
+        };
+        InstallerSaved: {
+            id: string;
+            applied: boolean;
+            approval_id?: number;
+            single_admin_risk?: boolean;
+        };
+        UploadOpen: {
+            filename: string;
+            size: number;
+            reason?: string;
+        };
+        UploadSession: {
+            id: string;
+            chunk: number;
+            received: number;
+            size: number;
+        };
+        UploadResult: {
+            id: number;
+            sha256: string;
+            kind: string;
+            size: number;
+            families: string[];
+            arch: string;
+            pkgname?: string;
+            version?: string;
+            /** @description false: only the device checks the metadata. */
+            meta_checked: boolean;
+            /** @enum {string} */
+            status: "ok" | "pending";
+        };
+        SingleAdminRisk: {
+            accepted: boolean;
+            /** @description Required when switching on. */
+            reason?: string;
+            by?: string;
+            /** Format: date-time */
+            at?: string;
         };
         /** @description Who gets the catalog. A tenant account sees the targets of another tenant's shared catalog as {"redacted": true} only. */
         CatalogTargets: {
@@ -4936,7 +5245,7 @@ export interface components {
         RoleGroup: {
             group: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             tags?: string[];
         };
         RemoteShellSettings: {
@@ -5089,12 +5398,12 @@ export interface components {
             kind: "oidc" | "local";
             login: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             reason?: string;
         };
         ConsoleUserPatch: {
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             disabled?: boolean;
             scope_tags?: string[];
             scope_groups?: string[];
@@ -6125,6 +6434,302 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    softwareInstallerCreate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallerDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            /** @description Waits for approval by a second admin (or a software manager other than the author). */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareInstallerPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallerDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerPreview"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareInstallerUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallerDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            /** @description Waits for approval by a second admin (or a software manager other than the author). */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareAppSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretStatus"][];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    packageUploadOpen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadOpen"];
+            };
+        };
+        responses: {
+            /** @description Opened */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSession"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    packageUploadChunk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSession"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            416: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    packageUploadComplete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadResult"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    tenantSingleAdminRisk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SingleAdminRisk"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    tenantSingleAdminRiskSave: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SingleAdminRisk"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SingleAdminRisk"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
     listDevices: {
         parameters: {
             query?: {
