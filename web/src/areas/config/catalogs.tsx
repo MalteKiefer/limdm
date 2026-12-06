@@ -44,10 +44,10 @@ export function reloadOnConflict(qc: QueryClient, e: unknown) {
   return true
 }
 
-/** Catalogs and software requests: catalog admins without device scope; tenant bound sessions allowed (catalogAPI). */
+/** Catalogs, apps, uploads and software requests: admins and software managers without device scope; tenant bound sessions allowed (catalogAPI). */
 export function useCatalogAdmin() {
   const me = useMe()
-  return useCan('admin') && !me.scope_tags.length && !me.scope_groups.length
+  return (useCan('admin') || me.role === 'software') && !me.scope_tags.length && !me.scope_groups.length
 }
 
 /** Sessions outside a tenant view: remotes, settings, import, shared rows. */
@@ -302,7 +302,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   const notShared = body.shared ? body.entries.filter((e) => appOf(e.app) && !appOf(e.app)?.shared).map((e) => appOf(e.app)?.name ?? e.app) : []
   const approval = me.four_eyes && catalogNeedsApproval(cat && catalogBody(initial), body, (id) => hasVendorRepo(appOf(id)))
   const groupList = [...(groups.data ?? []), ...v.targets.groups.filter((g) => !groups.data?.some((x) => x.id === g)).map((id) => ({ id, name: `#${id}` }))]
-  const back = () => void nav({ to: '/config', search: { tab: 'software' } })
+  const back = () => void nav({ to: '/config', search: { tab: 'software', sub: 'catalogs' } })
   const hosts = (devs.data ?? []).filter((d) => d.tenant_id === v.tenant_id) // devices of the catalog's tenant only
   const addHost = () => {
     const d = hosts.find((x) => x.hostname.toLowerCase() === host.trim().toLowerCase())
@@ -348,7 +348,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   )
   return (
     <form onSubmit={submit} className="pb-24" noValidate>
-      <Link to="/config" search={{ tab: 'software' }} className="mb-3 inline-flex items-center gap-1 text-body text-muted hover:text-fg">
+      <Link to="/config" search={{ tab: 'software', sub: 'catalogs' }} className="mb-3 inline-flex items-center gap-1 text-body text-muted hover:text-fg">
         <ArrowLeft size={14} aria-hidden /> {t('config.tabSoftware')}
       </Link>
       <PageHeader title={cat?.name ?? t('config.cat.new')} sub={cat && t('config.cat.entriesN', { count: cat.entries.length })} />

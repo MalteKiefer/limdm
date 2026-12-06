@@ -36,7 +36,7 @@ describe('blueprint map', () => {
 })
 
 describe('catalog app form', () => {
-  const base = { id: 'code', name: 'Code', summary: '', category: '', enabled: true, shared: false, flatpak: 'com.visualstudio.code', remote: 'flathub', debian: 'code', fedora: '', prefer: 'package' as const, detect: 'code-insiders  code-oss', repoName: '', debUrl: 'https://packages.microsoft.com/repos/code', debSuite: 'stable', debComponents: 'main', debKey: 'KEY', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [] }
+  const base = { id: 'code', name: 'Code', summary: '', category: '', enabled: true, shared: false, flatpak: 'com.visualstudio.code', remote: 'flathub', debian: 'code', fedora: '', prefer: 'package' as const, detect: 'code-insiders  code-oss', repoName: '', debUrl: 'https://packages.microsoft.com/repos/code', debSuite: 'stable', debComponents: 'main', debKey: 'KEY', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [], packages: {}, uploads: [], hooks: {}, params: [], secrets: [], allowReboot: false }
   it('maps sources: packages first, vendor repo named after the app', () => {
     const app = fromForm(base)
     expect(app.sources.map((s) => s.kind)).toEqual(['package', 'flatpak'])

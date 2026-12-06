@@ -233,6 +233,12 @@ Single admin risk (deliberate deviation):
 - This deviates from separation of duties (ISO 27001 A.5.3, BSI OPS.1.1.6) for that tenant;
   the compliance report lists the tenants that accepted it.
 
+Console:
+- The console never keeps hook bodies, params or secret values in browser storage; only the
+  rest of an unsaved stepper draft stays in the tab's sessionStorage. Secret values are sent
+  only with the save, never with the preview, and the console has no way to read them back.
+  The approval view shows every hook body expanded and diffed against the stored app.
+
 ## Store lock
 
 The store lock (`stores_read_only`) keeps users without root from installing software outside
