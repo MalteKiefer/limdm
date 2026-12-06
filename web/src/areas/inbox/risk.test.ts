@@ -6,6 +6,7 @@ describe('inbox risk', () => {
     expect(risk({ action: 'command', payload: { type: 'wipe' } })).toBe(3)
     expect(risk({ action: 'command', payload: { type: 'script' } })).toBe(2)
     expect(risk({ action: 'remote_shell', payload: {} })).toBe(3)
+    expect(risk({ action: 'backup.config', payload: {} })).toBe(3)
     expect(risk({ action: 'token.add', payload: {} })).toBe(2)
     expect(risk({ action: 'library.save', payload: {} })).toBe(1)
   })

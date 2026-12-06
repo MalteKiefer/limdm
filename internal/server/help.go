@@ -106,7 +106,7 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"Network certificate", "EAP-TLS device certificate for WLAN and wired 802.1X from the separate network CA, revoked on retire and wipe.", "security/network/#device-certificates-for-eap-tls"},
 	{"NSS", "Name Service Switch: how Linux finds users and groups, in local files or in directory services such as sssd, LDAP or winbind.", ""},
 	{"OIDC", "OpenID Connect: sign in through an identity provider such as Google, Entra ID or Keycloak.", "security/sso/"},
-	{"Outbound pause", "After a restore the server sends no backups to targets, no log archive uploads and no notifications until a global admin resumes them in the console banner.", "operations/backup/restore/#outbound-jobs-after-a-restore"},
+	{"Outbound pause", "After a restore, or after limdm-server backup pause, the server sends no backups to targets, uploads and prunes no log archive, sends no notifications or reports, forwards nothing to syslog and does not write to an S3 package store, until a global admin resumes them in the console banner or with limdm-server backup resume. Notices raised during the pause are discarded.", "operations/backup/restore/#outbound-jobs-after-a-restore"},
 	{"Recovery key", "LUKS key that opens an encrypted disk without the user's passphrase. Every view is recorded in the audit log.", "security/disk-encryption/"},
 	{"Remediation", "The agent fixes a failing check automatically when the compliance item has remediate on.", "compliance/checks/"},
 	{"Remote", "A Flatpak repository, for example Flathub, that apps are installed from.", "console/software/policy/#flatpak-remotes"},

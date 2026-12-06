@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { absDir, ageRecipients, badNet, badTime, cleanSchedule, colorCheck, commaList, holdMinutes, holdParts, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText, maxOffset, secretDropped } from './logic'
+import { absDir, ageRecipients, b2Bucket, b2Region, davEndpoint, objectPrefix, s3Bucket, s3Endpoint, badNet, badTime, cleanSchedule, colorCheck, commaList, holdMinutes, holdParts, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText, maxOffset, runActive, RUN_LIMIT_MS, secretDropped, verifyMark, verifyPending } from './logic'
 
 describe('settings logic', () => {
   it('converts the release hold', () => {
@@ -71,5 +71,43 @@ describe('settings logic', () => {
     for (const bad of ['srv', '/srv/', '/srv/../etc', '/srv//x', '/./x']) expect(absDir(bad)).toBe(false)
     expect(maxOffset(6)).toBe(359)
     expect(maxOffset(48)).toBe(1439)
+  })
+  it('treats a running row past the run limit as cut off', () => {
+    const now = Date.parse('2026-12-06T12:00:00Z')
+    const at = (ms: number) => new Date(now - ms).toISOString()
+    expect(runActive({ status: 'running', started_at: at(60_000) }, now)).toBe(true)
+    expect(runActive({ status: 'running', started_at: at(RUN_LIMIT_MS + 1) }, now)).toBe(false)
+    expect(runActive({ status: 'ok', started_at: at(60_000) }, now)).toBe(false)
+  })
+  it('notices a finished verification', () => {
+    const before = verifyMark({ verified_at: '2026-12-01T00:00:00Z', verify_error: '' })
+    expect(verifyMark({ verified_at: '2026-12-01T00:00:00Z' })).toBe(before)
+    expect(verifyMark({ verified_at: '2026-12-06T00:00:00Z', verify_error: '' })).not.toBe(before)
+    expect(verifyMark({ verified_at: '2026-12-01T00:00:00Z', verify_error: 'mismatch' })).not.toBe(before)
+    const now = Date.parse('2026-12-06T12:00:00Z')
+    const asked = { 3: { mark: before, at: now - 60_000 } }
+    expect(verifyPending({ id: 3, verified_at: '2026-12-01T00:00:00Z' }, asked, now)).toBe(true)
+    expect(verifyPending({ id: 3, verified_at: '2026-12-06T00:00:00Z' }, asked, now)).toBe(false)
+    expect(verifyPending({ id: 4 }, asked, now)).toBe(false)
+    // no result within the run limit (a restart, an early error): not pending any more
+    expect(verifyPending({ id: 3, verified_at: '2026-12-01T00:00:00Z' }, { 3: { mark: before, at: now - RUN_LIMIT_MS - 1 } }, now)).toBe(false)
+  })
+  it('checks backup targets like the server', () => {
+    expect(s3Endpoint('https://s3.example.com')).toBe(true)
+    expect(s3Endpoint('https://s3.example.com/')).toBe(true)
+    expect(s3Endpoint('https://s3.example.com/x')).toBe(false)
+    expect(s3Endpoint('https://u@s3.example.com')).toBe(false)
+    expect(davEndpoint('https://cloud.example.com/remote.php/dav/files/b')).toBe(true)
+    expect(davEndpoint('https://cloud.example.com/dav?x=1')).toBe(false)
+    expect(s3Bucket('my.bucket', false)).toBe(false)
+    expect(s3Bucket('my.bucket', true)).toBe(true)
+    expect(s3Bucket('a..b', true)).toBe(false)
+    expect(b2Bucket('limdm-backup')).toBe(true)
+    expect(b2Bucket('short')).toBe(false)
+    expect(b2Region('us-west-004')).toBe(true)
+    expect(b2Region('us-west-4')).toBe(false)
+    expect(objectPrefix('limdm/prod/')).toBe(true)
+    expect(objectPrefix('a/../b')).toBe(false)
+    expect(objectPrefix('a b')).toBe(false)
   })
 })

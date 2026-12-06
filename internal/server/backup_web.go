@@ -61,8 +61,13 @@ func targetDescriptions(list []StoreTarget) []string {
 				where = append(where, v)
 			}
 		}
+		if t.PathStyle {
+			where = append(where, "path_style")
+		}
 		if t.Host != "" {
 			where = append(where, fmt.Sprintf("%s@%s:%d", t.User, t.Host, t.Port))
+		} else if t.User != "" { // WebDAV: the account the password belongs to
+			where = append(where, "user="+t.User)
 		}
 		if t.AccessKey != "" {
 			where = append(where, "access_key="+t.AccessKey)
@@ -136,22 +141,37 @@ func (s *Server) changeBackup(ctx context.Context, sess session, what string, fn
 	if err != nil {
 		return err
 	}
-	base, before := backupHash(c), backupDestinations(c)
+	base, before, had := backupHash(c), backupDestinations(c), backupSafeguards(c)
 	if err := fn(&c); err != nil {
 		return err
 	}
-	var added []string
-	for _, d := range backupDestinations(c) {
+	after := backupDestinations(c)
+	var added, removed []string
+	for _, d := range after {
 		if !slices.Contains(before, d) {
 			added = append(added, d)
 		}
 	}
+	for _, d := range before {
+		if !slices.Contains(after, d) {
+			removed = append(removed, "removed "+d)
+		}
+	}
+	// the approver and the alert see what goes too; losing the last
+	// schedule, off-site or locked target alerts without an addition
+	var lost []string
+	for _, g := range had {
+		if !slices.Contains(backupSafeguards(c), g) {
+			lost = append(lost, "no "+g+" left")
+		}
+	}
+	changes := slices.Concat(added, removed, lost)
 	if len(added) > 0 {
 		if err := c.validate(); err != nil {
 			return invalid("backup", err)
 		}
 		if rt := s.rt.Load(); rt != nil && rt.set.FourEyes {
-			id, err := s.requestApproval(ctx, sess, "backup.config", "backup", backupApproval{Config: c, What: what, Changes: added, Base: base}, "")
+			id, err := s.requestApproval(ctx, sess, "backup.config", "backup", backupApproval{Config: c, What: what, Changes: changes, Base: base}, "")
 			if err != nil {
 				return err
 			}
@@ -161,8 +181,26 @@ func (s *Server) changeBackup(ctx context.Context, sess session, what string, fn
 	if err := s.saveBackupConfig(ctx, sess.Email, c, what); err != nil {
 		return err
 	}
-	s.alertBackupChange(sess.Email, "", added)
+	if len(added) > 0 || len(lost) > 0 {
+		s.alertBackupChange(sess.Email, "", changes)
+	}
 	return nil
+}
+
+// backupSafeguards names what keeps backups going and safe: an active
+// schedule, an off-site target, a locked target.
+func backupSafeguards(c BackupConfig) []string {
+	var out []string
+	if slices.ContainsFunc(c.Schedules, func(sc BackupSchedule) bool { return !sc.Paused }) {
+		out = append(out, "active schedule")
+	}
+	if slices.ContainsFunc(c.Targets, func(t StoreTarget) bool { return t.Kind != "local" }) {
+		out = append(out, "off-site target")
+	}
+	if slices.ContainsFunc(c.Targets, func(t StoreTarget) bool { return t.LockMode != "" }) {
+		out = append(out, "locked target")
+	}
+	return out
 }
 
 // applyBackupApproval stores an approved backup.config request, audited
@@ -319,6 +357,9 @@ func (s *Server) testTarget(ctx context.Context, sess session, name string) (str
 	if !backupAdmin(sess) {
 		return "", errBackupAdmin
 	}
+	if s.outboundPaused(ctx) { // a test object on a locked production bucket stays for its lock time
+		return "", errPausedRun
+	}
 	c, err := s.backupConfig(ctx, s.db)
 	if err != nil {
 		return "", err
@@ -369,6 +410,8 @@ func (s *Server) deleteTarget(ctx context.Context, sess session, name string) er
 	})
 }
 
+var errStateUnavailable = &userError{http.StatusServiceUnavailable, "The database did not answer; try again in a moment."}
+
 var errPausedRun = &userError{http.StatusConflict, "Outbound jobs are paused after a restore; resume them in the console banner or with limdm-server backup resume first."}
 
 // startBackup runs a backup in the background (all targets, or those of
@@ -378,6 +421,11 @@ var errPausedRun = &userError{http.StatusConflict, "Outbound jobs are paused aft
 func (s *Server) startBackup(ctx context.Context, sess session, schedule string) (int64, error) {
 	if !backupAdmin(sess) {
 		return 0, errBackupAdmin
+	}
+	// outboundPaused reads a database error as paused: answered as such here
+	if _, _, err := restoreFlags(ctx, s.db); err != nil {
+		s.log.Error("restore state", "err", err)
+		return 0, errStateUnavailable
 	}
 	if _, err := s.backupPlan(ctx, schedule); errors.Is(err, errOutboundPaused) {
 		return 0, errPausedRun

@@ -296,7 +296,7 @@ export interface paths {
         };
         /**
          * List approval requests
-         * @description Newest first, of the token's tenant; helpdesk tokens see their own requests. Scope read for the role, admin for the scope check.
+         * @description Newest first, of the token's tenant; helpdesk tokens see their own requests. Scope read for the role, admin for the scope check. A backup.config request (Settings, Backup) shows only what and changes: the configuration it stores holds sealed target secrets and stays out of the API.
          */
         get: operations["listApprovals"];
         put?: never;
@@ -335,7 +335,7 @@ export interface paths {
         put?: never;
         /**
          * Approve an approval request
-         * @description Admin tokens, not read only. Never a request of the same token or of the person who created it (409); an approved command is queued at once. Audited as approval.approve.
+         * @description Admin tokens, not read only. Never a request of the same token or of the person who created it (409); an approved command is queued at once. Audited as approval.approve. A backup.config request is refused with 409 when the backup configuration changed since the request (reject it and file it again) or when the approver is no global administrator.
          */
         post: operations["approveApproval"];
         delete?: never;
@@ -1039,7 +1039,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Run a schedule now and send it */
+        /**
+         * Run a schedule now and send it
+         * @description 409 while outbound jobs are paused after a restore: the recipients may be production ones.
+         */
         post: operations["runReportSchedule"];
         delete?: never;
         options?: never;
@@ -2003,7 +2006,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a package
-         * @description multipart/form-data with name, version, kind, reason and file; the body may be as large as the upload limit. With four eyes on it waits for approval (status pending).
+         * @description multipart/form-data with name, version, kind, reason and file; the body may be as large as the upload limit. With four eyes on it waits for approval (status pending). 409 while outbound jobs are paused and the package store is S3.
          */
         post: operations["packageUpload"];
         delete?: never;
@@ -2024,7 +2027,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an upload
-         * @description Warning: deletes or revokes data; the API cannot undo it. Refused while a library item references it.
+         * @description Warning: deletes or revokes data; the API cannot undo it. Refused (409) while a library item references it, or while outbound jobs are paused and the package store is S3 (the bucket is shared with production).
          */
         delete: operations["packageDelete"];
         options?: never;
@@ -2318,7 +2321,7 @@ export interface paths {
         get: operations["getBackup"];
         /**
          * Save recipients, time zone and retention
-         * @description Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). 409 while LIMDM_BACKUP_RECIPIENTS pins the recipients and the request changes them.
+         * @description Replaces recipients, time_zone and keep as a whole: send all three (read them with GET /api/v1/backup first); a body without one of them answers 422 with that field. Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). 409 while LIMDM_BACKUP_RECIPIENTS pins the recipients and the request changes them.
          */
         put: operations["saveBackup"];
         post?: never;
@@ -2339,7 +2342,7 @@ export interface paths {
         put?: never;
         /**
          * Back up now
-         * @description Starts a backup to every target and answers 202 with the id of its history row. 409 while another backup runs or outbound jobs are paused after a restore; 422 without recipients or targets.
+         * @description Starts a backup to every target and answers 202 with the id of its history row. 409 with one of two details: another backup runs, or outbound jobs are paused after a restore or limdm-server backup pause (resume them first). 422 without recipients or targets; 503 when the pause state cannot be read from the database.
          */
         post: operations["runBackup"];
         delete?: never;
@@ -2357,7 +2360,7 @@ export interface paths {
         };
         /**
          * Outbound jobs after a restore
-         * @description Whether backups to targets, log archive uploads, notifications and webhooks are paused after a restore. Global administrators only.
+         * @description Whether outbound jobs are paused after a restore or limdm-server backup pause: backups to targets, log archive uploads and pruning, notifications and webhooks, reports, syslog forwarding and writes to an S3 package store. Global administrators only.
          */
         get: operations["backupState"];
         put?: never;
@@ -2379,7 +2382,7 @@ export interface paths {
         put?: never;
         /**
          * Resume outbound jobs
-         * @description Ends the pause after a restore: backups to targets, log archive uploads, notifications and webhooks run again. Audited as backup.resume_outbound; 204 also when nothing was paused. Global administrators only.
+         * @description Ends the pause after a restore or limdm-server backup pause: backups to targets, log archive uploads and pruning, notifications and webhooks, reports, syslog forwarding and writes to an S3 package store run again. Audited as backup.resume_outbound. Every enabled global channel gets a critical backup.config notice that lists the backup configuration changes since the pause; notices raised during the pause were discarded. 409 when nothing is paused. Global administrators only.
          */
         post: operations["resumeOutbound"];
         delete?: never;
@@ -2424,7 +2427,7 @@ export interface paths {
         post?: never;
         /**
          * Remove a target
-         * @description Warning: deletes or revokes data; the API cannot undo it. Refused while a schedule uses it; archives on it stay.
+         * @description Warning: deletes or revokes data; the API cannot undo it. Refused with 409 while a schedule or the log archive uses it, or while archived log days are stored on it (they could no longer be restored or pruned); archives on it stay.
          */
         delete: operations["deleteBackupTarget"];
         options?: never;
@@ -2443,7 +2446,7 @@ export interface paths {
         put?: never;
         /**
          * Test a target
-         * @description Writes, reads and deletes a test object.
+         * @description Writes, reads and deletes a test object. 409 while outbound jobs are paused: on a locked bucket the test object would stay for the lock time.
          */
         post: operations["testBackupTarget"];
         delete?: never;
@@ -2507,7 +2510,7 @@ export interface paths {
         put?: never;
         /**
          * Run, pause or resume a schedule
-         * @description run answers 202 and backs up in the background.
+         * @description run answers 202 with the id of the history row and backs up in the background; pause, resume and delete answer 204 and are audited as backup.settings. 404 for an unknown schedule or op. run answers 409 while another backup runs or outbound jobs are paused, 422 without recipients or targets, 503 when the pause state cannot be read.
          */
         post: operations["backupScheduleAction"];
         delete?: never;
@@ -2575,7 +2578,7 @@ export interface paths {
         put?: never;
         /**
          * Send a test notification
-         * @description A failed delivery answers 502 with the reason (tenant accounts without network details).
+         * @description A failed delivery answers 502 with the reason (tenant accounts without network details). 409 while outbound jobs are paused after a restore.
          */
         post: operations["testChannel"];
         delete?: never;
@@ -3401,7 +3404,7 @@ export interface paths {
         put?: never;
         /**
          * Archive finished days now
-         * @description Global admins; runs in the background. Audited as logs.archive_run.
+         * @description Global admins; runs in the background. Audited as logs.archive_run. 409 while archiving is off or outbound jobs are paused after a restore (nothing is audited then).
          */
         post: operations["runLogArchive"];
         delete?: never;
@@ -5297,7 +5300,7 @@ export interface components {
         BackupInput: {
             /** @description age public keys: all X25519 (age1...) or all hybrid post quantum ML-KEM-768 + X25519 (age1pq1..., age-keygen -pq); the two kinds cannot be mixed */
             recipients: string[];
-            time_zone?: string;
+            time_zone: string;
             keep: components["schemas"]["KeepRule"];
         };
         ChannelConfig: {
@@ -8210,6 +8213,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -10886,6 +10890,7 @@ export interface operations {
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -11133,12 +11138,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Started */
+            /** @description Started: the run is in the history with status running */
             202: {
                 headers: {
+                    /** @description /api/v1/backup, whose history shows the result */
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["BackupStarted"];
+                };
             };
             /** @description Done */
             204: {

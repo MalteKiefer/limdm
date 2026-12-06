@@ -18,7 +18,7 @@ import { currentLocale, locales, useT, type MessageKey } from '../../i18n'
 import type { Locale } from '../../lib/prefs'
 import { queued, useAction, useBackup, useChannels, useKeys, useSettings } from './api'
 import { Confirm, Facts, ListField, NOT_APPLIED, OnceSecret, SectionHead, SelectField, SettingsForm, TargetHelp, TextField, Toggle } from '../../components/settingsform'
-import { absDir, ageRecipients, badTime, cleanSchedule, keepEmpty, lines, maxOffset, parseTimes, secretDropped, unlines, weekOrder, type Keep, type Schedule } from './logic'
+import { absDir, ageRecipients, b2Bucket, b2Region, badTime, cleanSchedule, davEndpoint, objectPrefix, s3Bucket, s3Endpoint, keepEmpty, lines, maxOffset, parseTimes, runActive, secretDropped, unlines, verifyMark, verifyPending, weekOrder, type Checking, type Keep, type Schedule } from './logic'
 import { Monitoring } from './server'
 
 // ---- keys ----
@@ -399,7 +399,9 @@ const keepOut = (k: Record<string, number>): Keep => Object.fromEntries(keepKeys
 
 export function Backup() {
   const t = useT()
-  const q = useBackup()
+  // runs whose verification was requested, with their verify state at the request
+  const [checking, setChecking] = useState<Checking>({})
+  const q = useBackup(checking)
   const [target, setTarget] = useState<Target | 'new' | null>(null)
   const [sched, setSched] = useState<Schedule | 'new' | null>(null)
   const [delTarget, setDelTarget] = useState('')
@@ -413,10 +415,12 @@ export function Backup() {
   const removeS = useAction(key, (name: string) => unwrap(api.DELETE('/api/v1/backup/schedules/{name}', { params: { path: { name } } })), t('settings.backup.scheduleRemoved'))
   const op = useAction(key, (v: { name: string; op: 'run' | 'pause' | 'resume' }) => unwrap(api.POST('/api/v1/backup/schedules/{name}/{op}', { params: { path: v } })))
   const verify = useAction(key, (id: number) => unwrap(api.POST('/api/v1/backup/{id}/verify', { params: { path: { id } } })), t('settings.backup.verified'))
+  const startVerify = (r: Run) =>
+    verify.mutate(r.id, { onSuccess: () => setChecking((c) => ({ ...c, [r.id]: { mark: verifyMark(r), at: Date.now() } })) })
   if (q.isPending) return <LoadingState rows={6} />
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   const b: Backup = q.data
-  const running = b.history.some((r) => r.status === 'running')
+  const running = b.history.some((r) => runActive(r))
   const signer = b.command_key
   return (
     <>
@@ -525,7 +529,7 @@ export function Backup() {
                 </span>
               </span>
               <span className="flex gap-1">
-                <button type="button" className="btn" onClick={() => void op.mutate({ name: s.name, op: 'run' })}>
+                <button type="button" className="btn" disabled={running || op.isPending} onClick={() => op.mutate({ name: s.name, op: 'run' }, { onSuccess: () => toast(t('settings.backup.runStarted')) })}>
                   <CirclePlay size={14} aria-hidden /> {t('settings.backup.runOne')}
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={() => void op.mutate({ name: s.name, op: s.paused ? 'resume' : 'pause' })} aria-label={`${s.paused ? t('settings.backup.resume') : t('settings.backup.pause')} ${s.name}`}>
@@ -546,7 +550,7 @@ export function Backup() {
         </button>
       </FormSection>
 
-      <History rows={b.history} verifying={verify.isPending ? verify.variables : undefined} onVerify={(id) => void verify.mutate(id)} />
+      <History rows={b.history} verifying={(r) => (verify.isPending && verify.variables === r.id) || verifyPending(r, checking)} onVerify={startVerify} />
 
       {target && <TargetForm target={target === 'new' ? null : target} onClose={() => setTarget(null)} />}
       {sched && <ScheduleForm schedule={sched === 'new' ? null : sched} targets={b.targets.map((x) => x.name)} onClose={() => setSched(null)} />}
@@ -603,7 +607,8 @@ function RunState({ r }: { r: Run }) {
   return (
     <span className="flex flex-col gap-0.5">
       <span className="flex flex-wrap gap-1">
-        <Badge tone={r.status === 'ok' ? 'ok' : r.status === 'running' ? 'info' : 'bad'}>{statusText(t, r.status)}</Badge>
+        {/* a running row past the run limit was cut off by a stop: the next run marks it failed */}
+        <Badge tone={r.status === 'ok' ? 'ok' : runActive(r) ? 'info' : 'bad'}>{statusText(t, r.status === 'running' && !runActive(r) ? 'failed' : r.status)}</Badge>
         {r.deleted_at && <Badge tone="off">{t('settings.backup.deleted')}</Badge>}
         {r.verified_at && !r.verify_error && <Badge tone="ok"><ShieldCheck size={12} aria-hidden /> {t('settings.backup.checked')}</Badge>}
         {r.restore_tested_at && !r.restore_test_error && <Badge tone="ok">{t('settings.backup.restoreTested')}</Badge>}
@@ -617,15 +622,15 @@ function RunState({ r }: { r: Run }) {
   )
 }
 
-function History({ rows, verifying, onVerify }: { rows: Run[]; verifying?: number; onVerify: (id: number) => void }) {
+function History({ rows, verifying, onVerify }: { rows: Run[]; verifying: (r: Run) => boolean; onVerify: (r: Run) => void }) {
   const t = useT()
   const [restore, setRestore] = useState<Run | null>(null)
   const actions = (r: Run) =>
     r.status === 'ok' &&
     !r.deleted_at && (
       <span className="flex gap-1">
-        <button type="button" className="btn btn-ghost" disabled={verifying === r.id} aria-label={`${t('settings.backup.verify')} ${r.name}`} onClick={() => onVerify(r.id)}>
-          {verifying === r.id ? t('settings.backup.verifying') : t('settings.backup.verify')}
+        <button type="button" className="btn btn-ghost" disabled={verifying(r)} aria-label={`${t('settings.backup.verify')} ${r.name}`} onClick={() => onVerify(r)}>
+          {verifying(r) ? t('settings.backup.verifying') : t('settings.backup.verify')}
         </button>
         <button type="button" className="btn btn-ghost" aria-label={`${t('settings.backup.restore')} ${r.name}`} onClick={() => setRestore(r)}>
           {t('settings.backup.restore')}
@@ -683,7 +688,7 @@ function CopyField({ label, value }: { label: string; value: string }) {
 /** What a restore of this archive needs: name, checksum, signer and the command to run on the restore host. */
 function RestoreHint({ run, onClose }: { run: Run; onClose: () => void }) {
   const t = useT()
-  const cmd = `limdm-server backup restore -identity limdm-backup.agekey -command-key ${run.command_key || 'HEX'} ${run.name}`
+  const cmd = `sudo -u limdm limdm-server backup -env /etc/limdm-server/server.env restore -identity limdm-backup.agekey -command-key ${run.command_key || 'HEX'} ${run.name}`
   return (
     <Modal open wide onClose={onClose} title={`${t('settings.backup.restore')} ${run.name}`} description={t('settings.backup.restoreHelp')}>
       <div className="flex flex-col gap-3">
@@ -747,10 +752,13 @@ function TargetForm({ target, onClose }: { target: Target | null; onClose: () =>
       if (v.kind === 'local' && v.dir.trim() && !absDir(v.dir)) bad('dir', 'settings.backup.dirBad')
       if (v.kind === 'sftp' && v.dir.trim() && !v.dir.trim().startsWith('/')) bad('dir', 'settings.backup.sftpDirBad')
       const ep = v.endpoint.trim()
-      if (v.kind === 's3' && ep && !/^https:\/\/[^/@\s]+$/.test(ep)) bad('endpoint', 'settings.backup.s3EndpointBad')
-      if (v.kind === 'webdav' && ep && !/^https:\/\/[^/@\s]+(\/\S*)?$/.test(ep)) bad('endpoint', 'settings.backup.davEndpointBad')
+      if (v.kind === 's3' && ep && !s3Endpoint(ep)) bad('endpoint', 'settings.backup.s3EndpointBad')
+      if (v.kind === 'webdav' && ep && !davEndpoint(ep)) bad('endpoint', 'settings.backup.davEndpointBad')
       const bucket = v.bucket.trim()
-      if (v.kind === 's3' && bucket && (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..') || (bucket.includes('.') && !v.path_style))) bad('bucket', 'settings.backup.bucketBad')
+      if (v.kind === 's3' && bucket && !s3Bucket(bucket, v.path_style)) bad('bucket', 'settings.backup.bucketBad')
+      if (v.kind === 'b2' && bucket && !b2Bucket(bucket)) bad('bucket', 'settings.backup.b2BucketBad')
+      if (v.kind === 'b2' && v.region.trim() && !b2Region(v.region.trim())) bad('region', 'settings.backup.b2RegionBad')
+      if ((v.kind === 's3' || v.kind === 'b2') && !objectPrefix(v.prefix.trim())) bad('prefix', 'settings.backup.prefixBad')
       if ((v.kind === 's3' || v.kind === 'b2') && v.lock_mode && !(v.lock_days >= 1 && v.lock_days <= 3650)) bad('lock_days', 'settings.backup.lockDaysBad')
       // a stored secret is kept only while the target points at the same server
       if (!v.secret.trim() && !v.private_key.trim() && secretDropped(x, { ...v, port: v.port || 0 })) bad(v.kind === 'sftp' && x?.has_key ? 'private_key' : 'secret', 'settings.backup.secretAgain')

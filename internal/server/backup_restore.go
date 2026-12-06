@@ -167,6 +167,7 @@ type restoreOptions struct {
 	IgnoreInstances bool // restore although server instances sent a heartbeat a moment ago
 	Window          time.Duration
 	SkipCA          bool // restore-test: CA files go to CADir, a temporary directory
+	Locked          bool // the caller holds restoreLocks for the whole restore (BackupCommand)
 	Out             io.Writer
 }
 
@@ -178,7 +179,7 @@ func (o restoreOptions) Log(msg string) {
 }
 
 // pausedReason is restore_state.paused_reason after a restore: outbound
-// jobs (backups to targets, log archive uploads, notifications) wait for
+// jobs (outboundScope) wait for
 // a global admin to resume them, so a restored copy does not act as
 // production (a drill host would write to production targets).
 const pausedReason = "restore"
@@ -196,6 +197,11 @@ const pausedReason = "restore"
 // directory is in place (the server refuses to start meanwhile) and pauses
 // the outbound jobs.
 func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids []age.Identity, m *backupManifest, o restoreOptions) error {
+	// ca/ would stage into the directory itself (H-1)
+	o.CADir = filepath.Clean(o.CADir)
+	if !filepath.IsAbs(o.CADir) {
+		return errors.New("the CA directory must be an absolute path (LIMDM_CA_DIR or -ca)")
+	}
 	if err := ensureEmptyDir(o.CADir, o.Force); err != nil {
 		return err
 	}
@@ -213,25 +219,32 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 		return err
 	}
 	defer db.Close()
-	if err := migrate(ctx, db); err != nil {
-		return fmt.Errorf("create schema: %w", err)
-	}
-	// no instance may start, rotate keys or run a backup meanwhile
-	for _, key := range []int64{lockStartup, lockBackup} {
-		unlock, err := clusterLock(ctx, db, key, 30*time.Second)
+	// the locks and the instance check come before the schema: a running
+	// older instance must not see this version's migrations (L-23)
+	if !o.Locked {
+		unlock, err := restoreLocks(ctx, db)
 		if err != nil {
-			return fmt.Errorf("a server instance holds the startup or backup lock; stop every instance before the restore: %w", err)
+			return err
 		}
 		defer unlock()
 	}
 	if !o.IgnoreInstances {
 		var live int
-		if err := db.QueryRow(ctx, `SELECT count(*) FROM server_instances WHERE seen_at > now() - interval '1 minute'`).Scan(&live); err != nil {
+		var have bool
+		if err := db.QueryRow(ctx, `SELECT to_regclass('server_instances') IS NOT NULL`).Scan(&have); err != nil {
 			return err
+		}
+		if have {
+			if err := db.QueryRow(ctx, `SELECT count(*) FROM server_instances WHERE seen_at > now() - interval '1 minute'`).Scan(&live); err != nil {
+				return err
+			}
 		}
 		if live > 0 {
 			return fmt.Errorf("%d server instances sent a heartbeat in the last minute; stop every instance before the restore (or -ignore-instances)", live)
 		}
+	}
+	if err := migrate(ctx, db); err != nil {
+		return fmt.Errorf("create schema: %w", err)
 	}
 	var used bool
 	if err := db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM devices) OR EXISTS(SELECT 1 FROM audit_log)`).Scan(&used); err != nil {
@@ -239,6 +252,20 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 	}
 	if used && !o.Force {
 		return errors.New("the database already holds devices or audit entries; restore into a new, empty database (or -force)")
+	}
+	// staged holds the CA files of a committed restore until they are in
+	// place, and may be their only copy then: this run writes to fresh and
+	// replaces staged only after its own commit (L-9)
+	staged := o.CADir + ".restore"
+	fresh := staged + ".new"
+	// a committed restore whose swap failed has its CA files only in
+	// fresh: they become staged before this run empties fresh
+	if _, incomplete, err := restoreFlags(ctx, db); err != nil {
+		return err
+	} else if incomplete && !dirExists(staged) && dirExists(fresh) {
+		if err := os.Rename(fresh, staged); err != nil {
+			return err
+		}
 	}
 	tx, err := db.Begin(ctx)
 	if err != nil {
@@ -303,8 +330,15 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 			return err
 		}
 	}
-	staged := o.CADir + ".restore"
-	if err := os.RemoveAll(staged); err != nil {
+	// foreign keys are checked at the end of the load, not per row: the
+	// table order of an older archive predates later references (the
+	// tenant_id columns, B-1), and DISABLE TRIGGER USER leaves the
+	// referential checks on
+	fks, err := deferForeignKeys(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := os.RemoveAll(fresh); err != nil {
 		return err
 	}
 	// uploaded packages land next to the CA directory; nothing of a failed
@@ -319,7 +353,7 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 	committed := false
 	defer func() {
 		if !committed {
-			os.RemoveAll(staged)
+			os.RemoveAll(fresh)
 			if !o.SkipCA {
 				os.RemoveAll(artDir)
 			}
@@ -334,7 +368,10 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 		return err
 	}
 	defer rc.Close()
-	m2, err := readArchive(rc, ids, func(name string, body io.Reader) error {
+	// hashed as BackupCommand does: the archive's own row gets its sum
+	h := sha256.New()
+	sum := &countWriter{w: h}
+	m2, err := readArchive(io.TeeReader(rc, sum), ids, func(name string, body io.Reader) error {
 		dir, rest, _ := strings.Cut(name, "/")
 		switch dir {
 		case "db":
@@ -348,7 +385,7 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 			_, err := tx.Conn().PgConn().CopyFrom(ctx, body, `COPY `+pgx.Identifier{t.Name}.Sanitize()+` (`+columnList(t.Columns)+`) FROM STDIN`)
 			return err
 		case "ca":
-			return writeStaged(filepath.Join(staged, filepath.FromSlash(rest)), body, true)
+			return writeStaged(filepath.Join(fresh, filepath.FromSlash(rest)), body, true)
 		case "artifacts":
 			if o.SkipCA {
 				return nil
@@ -358,6 +395,9 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 		}
 		return nil
 	})
+	if err == nil {
+		_, err = io.Copy(sum, rc) // age's trailing bytes
+	}
 	if err != nil {
 		return err
 	}
@@ -366,7 +406,7 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 	if !reflect.DeepEqual(m, m2) {
 		return errors.New("the archive changed between verification and restore")
 	}
-	for _, d := range []string{staged, artDir} {
+	for _, d := range []string{fresh, artDir} {
 		if err := syncTree(d); err != nil {
 			return err
 		}
@@ -376,24 +416,53 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 			return fmt.Errorf("sequence %s: %w", seq, err)
 		}
 	}
+	if err := fks(); err != nil {
+		return fmt.Errorf("the archive's rows do not satisfy the foreign keys: %w", err)
+	}
 	if err := triggers("ENABLE"); err != nil {
 		return err
 	}
 	if err := upgradeRestored(ctx, tx); err != nil {
 		return fmt.Errorf("migrate the restored data (nothing was changed): %w", err)
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO restore_state(one, backup_name, backup_at, restored_at, window_until, outbound_paused, paused_reason, paused_at, incomplete)
-		VALUES (true, $1, $2, now(), now() + make_interval(secs => $3), true, $4, now(), true)
-		ON CONFLICT (one) DO UPDATE SET backup_name=EXCLUDED.backup_name, backup_at=EXCLUDED.backup_at, restored_at=now(), window_until=EXCLUDED.window_until,
-			outbound_paused=true, paused_reason=EXCLUDED.paused_reason, paused_at=now(), incomplete=true`,
-		m.Name, m.CreatedAt, o.Window.Seconds(), pausedReason); err != nil {
+	// the archive holds its own run as running (startRow commits it before
+	// the snapshot), and runs of other processes may be cut off: neither
+	// runs on the restored host. The own run gets the archive's sum and
+	// size and counts as verified: this restore has just checked it end to
+	// end, and the weekly verify would find no target and call it damaged
+	if _, err := tx.Exec(ctx, `UPDATE backups SET status='ok', finished_at=greatest(started_at, $2), sha256=$3, size=$4, verified_at=now(), verify_error=''
+		WHERE name=$1 AND status='running'`,
+		m.Name, m.CreatedAt, hex.EncodeToString(h.Sum(nil)), sum.n); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE backups SET status='failed', error='interrupted: still running when the backup was taken', finished_at=now() WHERE status='running'`); err != nil {
+		return err
+	}
+	if err := pauseOutbound(ctx, tx, pausedReason); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE restore_state SET backup_name=$1, backup_at=$2, restored_at=now(), window_until=now() + make_interval(secs => $3), incomplete=true`,
+		m.Name, m.CreatedAt, o.Window.Seconds()); err != nil {
+		return err
+	}
+	// limdm-server 0.46 and older know neither the pause nor the incomplete
+	// mark: they refuse to start on the restored database (M-5)
+	if err := guardOldBinaries(ctx, tx); err != nil {
 		return err
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
 	committed = true
-	aside, err := placeStaged(staged, o.CADir, time.Now())
+	err = os.RemoveAll(staged)
+	if err == nil {
+		err = os.Rename(fresh, staged)
+	}
+	if err != nil {
+		return fmt.Errorf("database restored, but the CA files stay in %s; do not start the server (it refuses while the restore is incomplete): "+
+			"fix the cause and run the restore again with -force: %w", fresh, err)
+	}
+	aside, err := placeCA(staged, o.CADir, time.Now())
 	if err != nil {
 		return fmt.Errorf("database restored, but moving the CA files into %s failed; they are in %s. Do not start the server (it refuses while the restore is incomplete): "+
 			"fix the cause and run the restore again with -force: %w", o.CADir, staged, err)
@@ -411,6 +480,60 @@ func restoreArchive(ctx context.Context, open func() (io.ReadCloser, error), ids
 		return fmt.Errorf("CA directory placed, but clearing the incomplete mark failed (UPDATE restore_state SET incomplete=false): %w", err)
 	}
 	return nil
+}
+
+// deferForeignKeys makes every foreign key of the schema deferred for the
+// rest of tx and returns the function that checks the rows loaded since
+// and makes the keys as they were. ALTER TABLE refuses a table with
+// pending checks, so it runs before anything else alters a table.
+func deferForeignKeys(ctx context.Context, tx pgx.Tx) (func() error, error) {
+	rows, err := tx.Query(ctx, `SELECT format('ALTER TABLE %s ALTER CONSTRAINT %I', conrelid::regclass, conname) FROM pg_constraint
+		WHERE contype='f' AND conparentid=0 AND NOT condeferrable AND connamespace=current_schema()::regnamespace`)
+	if err != nil {
+		return nil, err
+	}
+	alters, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, err
+	}
+	for _, a := range alters {
+		if _, err := tx.Exec(ctx, a+` DEFERRABLE INITIALLY DEFERRED`); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := tx.Exec(ctx, `SET CONSTRAINTS ALL DEFERRED`); err != nil {
+		return nil, err
+	}
+	return func() error {
+		if _, err := tx.Exec(ctx, `SET CONSTRAINTS ALL IMMEDIATE`); err != nil {
+			return err
+		}
+		for _, a := range alters {
+			if _, err := tx.Exec(ctx, a+` NOT DEFERRABLE`); err != nil {
+				return err
+			}
+		}
+		return nil
+	}, nil
+}
+
+// restoreLockWait is how long a restore waits for the locks.
+var restoreLockWait = 30 * time.Second
+
+// restoreLocks takes the startup and the backup lock: no instance may
+// start, rotate keys or run a backup during a restore.
+func restoreLocks(ctx context.Context, db *pgxpool.Pool) (func(), error) {
+	const busy = "a server instance holds the startup or backup lock; stop every instance before the restore: %w"
+	unlockStartup, err := clusterLock(ctx, db, lockStartup, restoreLockWait)
+	if err != nil {
+		return nil, fmt.Errorf(busy, err)
+	}
+	unlockBackup, err := clusterLock(ctx, db, lockBackup, restoreLockWait)
+	if err != nil {
+		unlockStartup()
+		return nil, fmt.Errorf(busy, err)
+	}
+	return func() { unlockBackup(); unlockStartup() }, nil
 }
 
 // upgradeRestored brings restored rows to this version inside the restore
@@ -439,26 +562,52 @@ func upgradeRestored(ctx context.Context, tx pgx.Tx) error {
 }
 
 // refuseMountPoint refuses a CA directory that is a mount point (a shared
-// volume of a high availability setup): renaming it aside or into place
-// fails there, after the database was replaced.
+// volume of a high availability setup, a bind mount): renaming it aside or
+// into place fails there, after the database was replaced.
 func refuseMountPoint(dir string) error {
-	st, err := os.Stat(dir)
+	real, err := filepath.EvalSymlinks(dir)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	parent, err := os.Stat(filepath.Dir(dir))
-	if err != nil {
-		return err
+	var mount bool
+	if info, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
+		// a bind mount of the same filesystem keeps st_dev, and a btrfs
+		// subvolume changes it without being a mount point (M-9)
+		mount = mountPointIn(info, real)
+	} else {
+		st, err := os.Stat(real)
+		if err != nil {
+			return err
+		}
+		parent, err := os.Stat(filepath.Dir(real))
+		if err != nil {
+			return err
+		}
+		a, ok1 := st.Sys().(*syscall.Stat_t)
+		b, ok2 := parent.Sys().(*syscall.Stat_t)
+		mount = ok1 && ok2 && a.Dev != b.Dev
 	}
-	a, ok1 := st.Sys().(*syscall.Stat_t)
-	b, ok2 := parent.Sys().(*syscall.Stat_t)
-	if ok1 && ok2 && a.Dev != b.Dev {
+	if mount {
 		return fmt.Errorf("%s is a mount point, which the restore cannot replace: restore into a local directory with -ca DIR, then copy its files onto the volume (https://docs.limdm.com/operations/backup/)", dir)
 	}
 	return nil
+}
+
+// mountUnesc undoes the octal escapes of a mountinfo path.
+var mountUnesc = strings.NewReplacer(`\040`, " ", `\011`, "\t", `\012`, "\n", `\134`, `\`)
+
+// mountPointIn tells whether dir is the mount point of a line of
+// /proc/self/mountinfo (field 5).
+func mountPointIn(mountinfo []byte, dir string) bool {
+	for _, l := range strings.Split(string(mountinfo), "\n") {
+		if f := strings.Fields(l); len(f) > 4 && mountUnesc.Replace(f[4]) == dir {
+			return true
+		}
+	}
+	return false
 }
 
 // syncTree flushes the directories below dir, deepest first, so the
@@ -529,10 +678,10 @@ func ensureEmptyDir(dir string, force bool) error {
 // (restored keys must survive a power loss; a backup's temporary copy
 // need not).
 func writeStaged(dst string, body io.Reader, sync ...bool) error {
-	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil { //nolint:gosec // validEntry names below a staging directory
 		return err
 	}
-	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(dst, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600) //nolint:gosec // validEntry names below a staging directory
 	if err != nil {
 		return err
 	}
@@ -548,6 +697,9 @@ func writeStaged(dst string, body io.Reader, sync ...bool) error {
 	}
 	return f.Close()
 }
+
+// placeCA is placeStaged; a test makes it fail after the commit.
+var placeCA = placeStaged
 
 // placeStaged puts the verified CA directory in place with one rename. A
 // directory that is not empty (restore -force) is moved aside first, to
@@ -685,6 +837,9 @@ func parseReplayLines(r io.Reader) ([]replayEntry, map[int64]auditLine, error) {
 			if err := json.Unmarshal(line, &l); err != nil {
 				return nil, nil, err
 			}
+			if prev, dup := lines[l.ID]; dup && !reflect.DeepEqual(prev, l) {
+				return nil, nil, fmt.Errorf("audit entry #%d twice with different content", l.ID)
+			}
 			lines[l.ID] = l
 			out = append(out, replayEntry{l.ID, l.Action, l.Target, l.Detail})
 		default:
@@ -752,6 +907,27 @@ func verifyReplay(head auditHead, lines map[int64]auditLine) int64 {
 		}
 		prev, id = h, id+1
 	}
+}
+
+// replayPlan splits the replay entries into those to apply and those to
+// review by hand. A verified entry is applied as its hashed JSON Lines
+// entry says, never as a syslog copy of the same id says (M-1).
+func replayPlan(entries []replayEntry, lines map[int64]auditLine, head auditHead, unverified bool) (apply, manual []replayEntry) {
+	upTo := verifyReplay(head, lines)
+	for _, e := range entries {
+		switch {
+		case e.ID <= upTo:
+			if l, ok := lines[e.ID]; ok {
+				e = replayEntry{l.ID, l.Action, l.Target, l.Detail}
+			}
+			apply = append(apply, e)
+		case unverified:
+			apply = append(apply, e)
+		case e.ID > head.ID:
+			manual = append(manual, e)
+		}
+	}
+	return apply, manual
 }
 
 // hexPrefixRe is the token hash prefix of a token.revoke entry; LIKE
@@ -831,6 +1007,13 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 	if err := fs.Parse(args[1:]); err != nil {
 		return err
 	}
+	if *caDir != "" {
+		// a relative or ca/ spelling stages inside the directory (H-1)
+		if !filepath.IsAbs(*caDir) {
+			return errors.New("-ca: give an absolute path")
+		}
+		*caDir = filepath.Clean(*caDir)
+	}
 	cfg, cfgErr := ConfigFromEnv()
 	// the backup command never creates keys: OpenKeys would make a new CA
 	// in an empty directory (and a schema in an empty database), after
@@ -873,7 +1056,7 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 		res, err := s.runBackup(ctx, actor, *reason, "")
 		if *ifConfigured && errors.Is(err, errOutboundPaused) { // restored host: the upgrade goes on
 			fmt.Fprintln(out, "outbound jobs are paused after a restore; no backup before the upgrade")
-			return nil
+			return s.auditAction(ctx, actor, "backup.skip_upgrade", "", "no backup before the upgrade ("+*reason+"): outbound jobs are paused", nil)
 		}
 		if err != nil {
 			return err
@@ -901,7 +1084,25 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 			fmt.Fprintln(out, "outbound jobs are not paused; nothing to do")
 			return nil
 		}
-		fmt.Fprintln(out, "outbound jobs resumed: backups to targets, log archive uploads and notifications run again")
+		fmt.Fprintln(out, "outbound jobs resumed: "+outboundScope+" run again")
+		return nil
+	case "pause":
+		// a point in time copy or an HA drill host before its first start:
+		// no restore paused it (H-2)
+		s, err := openServer()
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		paused, err := s.PauseOutbound(ctx, actor, *reason)
+		if err != nil {
+			return err
+		}
+		if !paused {
+			fmt.Fprintln(out, "outbound jobs are paused already; nothing to do")
+			return nil
+		}
+		fmt.Fprintln(out, "outbound jobs paused: "+outboundScope+" wait until a global admin resumes them")
 		return nil
 	case "verify", "restore", "restore-test":
 	default:
@@ -1005,9 +1206,11 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 	default:
 		pinned = false
 	}
-	if missing := missingSessionKeys(cfg, m); cfgErr == nil && len(missing) > 0 {
+	if cfgErr != nil {
+		fmt.Fprintln(out, "session key not checked: server environment missing (-env FILE)")
+	} else if missing := missingSessionKeys(cfg, m); len(missing) > 0 {
 		fmt.Fprintf(out, "WARNING: LIMDM_SESSION_KEY lacks session key(s) %s of this backup: sealed values (recovery keys, secrets) will not open\n", strings.Join(missing, ", "))
-		if args[0] == "restore" && !*ignoreSessionKey {
+		if args[0] != "verify" && !*ignoreSessionKey {
 			return errors.New("set every LIMDM_SESSION_KEY of the backup (kept separately; comma separated, the current key first) or pass -ignore-session-key")
 		}
 	}
@@ -1041,6 +1244,24 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 		s.Close()
 		s = nil
 	}
+	o.CADir = filepath.Clean(o.CADir)
+	// held until the replay is done: no instance starts on a half restored
+	// database (L-26)
+	pc, err := pgxPoolConfig(o.DatabaseURL, 2)
+	if err != nil {
+		return err
+	}
+	lockDB, err := newPool(ctx, pc)
+	if err != nil {
+		return err
+	}
+	defer lockDB.Close()
+	unlock, err := restoreLocks(ctx, lockDB)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	o.Locked = true
 	if err := restoreArchive(ctx, open, ids, m, o); err != nil {
 		return fmt.Errorf("restore: %w", err)
 	}
@@ -1052,6 +1273,15 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 	defer rs.Close()
 	// key files OpenKeys created for an older archive belong to the service
 	if err := chownLike(o.CADir, filepath.Dir(o.CADir)); err != nil {
+		return err
+	}
+	// the archive's own run took these keys: no "key rotation" backup
+	// right after the resume
+	keys, err := rs.backupKeysHash(ctx, rs.db)
+	if err != nil {
+		return err
+	}
+	if _, err := rs.db.Exec(ctx, `UPDATE backups SET keys_hash=$2 WHERE name=$1 AND keys_hash=''`, m.Name, keys); err != nil {
 		return err
 	}
 	detail := fmt.Sprintf("%s from %s (server %s), restore window %s", m.Name, m.CreatedAt.Format(time.RFC3339), m.Server, o.Window)
@@ -1073,17 +1303,9 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 		}
 	}
 	fmt.Fprintln(out, "restored:", detail)
-	fmt.Fprintln(out, "outbound jobs (backups to targets, log archive uploads, notifications) stay paused until a global admin resumes them in the console or with limdm-server backup resume")
+	fmt.Fprintln(out, "outbound jobs ("+outboundScope+") stay paused until a global admin resumes them in the console or with limdm-server backup resume")
 	if *replayFile != "" {
-		upTo := verifyReplay(m.AuditHead, lines)
-		var apply, manual []replayEntry
-		for _, e := range entries {
-			if e.ID <= upTo || *replayUnverified {
-				apply = append(apply, e)
-			} else if e.ID > m.AuditHead.ID {
-				manual = append(manual, e)
-			}
-		}
+		apply, manual := replayPlan(entries, lines, m.AuditHead, *replayUnverified)
 		applied, more, err := rs.replay(ctx, actor, m.AuditHead.ID, apply)
 		if err != nil {
 			return fmt.Errorf("replay: %w", err)
@@ -1097,12 +1319,14 @@ func BackupCommand(ctx context.Context, log *slog.Logger, args []string, out io.
 	if dir := filepath.Join(filepath.Dir(o.CADir), "artifacts.restore"); dirExists(dir) {
 		fmt.Fprintf(out, "uploaded packages restored to %s: move them into LIMDM_ARTIFACT_DIR\n", dir)
 	}
-	fmt.Fprintln(out, "next: start one instance, check /readyz and the audit chain, then open the agent port (https://docs.limdm.com/operations/backup/)")
+	fmt.Fprintln(out, "next: review WireGuard admin peers (limdm-server wg-admin -env FILE list), start one instance, check /readyz and the audit chain, then open the agent and hub ports (https://docs.limdm.com/operations/backup/restore/#steps)")
 	return nil
 }
 
 // cliActor is the audit actor of a backup command: the login behind sudo
 // and the account that runs it ($USER can be set to anything).
+func init() { auditActions["backup.skip_upgrade"] = "Backup before an upgrade skipped while paused" }
+
 func cliActor() string {
 	name := "unknown"
 	if u, err := user.Current(); err == nil {
@@ -1149,7 +1373,9 @@ const backupUsage = `usage: limdm-server backup create [-reason TEXT] [-if-confi
        limdm-server backup verify  -identity KEY -from TARGET [-command-key HEX] NAME
        limdm-server backup restore -identity KEY -command-key HEX [-db URL] [-ca DIR] [-window 168h]
                                    [-replay FILE [-replay-unverified]] [-force] [-ignore-session-key] [-ignore-instances] [-accept-name] FILE
-       limdm-server backup restore-test -identity KEY [-from TARGET] [-command-key HEX] [-db SCRATCH_URL] FILE
+       limdm-server backup restore -identity KEY -from TARGET [-command-key HEX] [restore flags as above] NAME
+       limdm-server backup restore-test -identity KEY [-from TARGET] [-command-key HEX] [-db SCRATCH_URL] [-ignore-session-key] FILE
+       limdm-server backup pause [-reason TEXT]
        limdm-server backup resume`
 
 func (s *Server) listBackups(ctx context.Context, from string, out io.Writer) error {
@@ -1223,7 +1449,17 @@ func (s *Server) restoreTest(ctx context.Context, actor string, open func() (io.
 			return err
 		}
 	}
-	dir, err := os.MkdirTemp("", "limdm-restore-test-*")
+	// the restored CA private keys lie here in plain text: in the state
+	// directory, not in a shared /tmp of the host (M-11); sweepTemps
+	// removes what a killed run left
+	tmp := filepath.Join(filepath.Dir(s.cfg.CADir), "tmp")
+	if err := os.MkdirAll(tmp, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(tmp, 0o700); err != nil { //nolint:gosec // a directory: 0700 is owner only
+		return err
+	}
+	dir, err := os.MkdirTemp(tmp, "limdm-restore-test-*")
 	if err != nil {
 		return err
 	}
@@ -1254,7 +1490,8 @@ func (s *Server) restoreTest(ctx context.Context, actor string, open func() (io.
 }
 
 // checkRestored opens a restored database with its restored keys and
-// checks the audit chain and the sealed settings secret.
+// checks the audit chain, the hub key and that every sealed value opens
+// with the configured session keys.
 func checkRestored(ctx context.Context, cfg Config, log *slog.Logger, dbURL, caDir string) (string, error) {
 	cfg.DatabaseURL, cfg.CADir = dbURL, caDir
 	// OpenKeys sets the process wide audit and item keys to the archive's;
@@ -1275,14 +1512,13 @@ func checkRestored(ctx context.Context, cfg Config, log *slog.Logger, dbURL, caD
 	if broken != 0 {
 		return "", fmt.Errorf("audit chain broken at entry %d", broken)
 	}
-	var raw []byte
-	if err := rs.db.QueryRow(ctx, `SELECT value FROM settings WHERE key='server'`).Scan(&raw); err == nil {
-		var st storedSettings
-		if err := json.Unmarshal(raw, &st); err != nil {
-			return "", err
-		}
-		if _, err := rs.openField("settings.oidc_client_secret", st.SecretEnc); err != nil {
-			return "", fmt.Errorf("sealed settings do not open with this LIMDM_SESSION_KEY: %w", err)
+	// every store of sealed values, as reseal walks them; dry, a value no
+	// session key opens is an error (L-1)
+	for _, step := range []func(context.Context, bool) (int, error){
+		rs.resealSettings, rs.resealStores, rs.resealChannels, rs.resealRecovery, rs.resealItems, rs.resealItemVersions, rs.resealTOTP,
+	} {
+		if _, err := step(ctx, true); err != nil {
+			return "", fmt.Errorf("sealed values do not open with this LIMDM_SESSION_KEY: %w", err)
 		}
 	}
 	// the hub key must be the one the WireGuard peers were enrolled with

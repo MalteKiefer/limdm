@@ -11,7 +11,10 @@ esac
 # versions before the backup command have nothing to run
 /usr/bin/limdm-server backup 2>&1 | grep -q -- -if-configured || exit 0
 # decrypted keys and table dumps are staged on disk in the state directory
-# (the server removes leftovers at start), not in a shared or RAM backed /tmp
+# (the server removes leftovers at start and every hour), not in a shared or RAM backed /tmp
+# the state directory belongs to the unit (StateDirectory); without it
+# there is no installed server to back up
+[ -d /var/lib/limdm-server ] || exit 0
 tmp=/var/lib/limdm-server/tmp
 install -d -m 0700 -o limdm -g limdm "$tmp" || exit 1
 # a scheduled or manual run holds the backup lock: the command waits for

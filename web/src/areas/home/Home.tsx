@@ -128,10 +128,10 @@ export function Home() {
             <Card title={t('home.os')} sub={t('home.osSub')} id="h-os">
               <Distribution items={f.os} label={t('home.os')} />
             </Card>
-            {/* installation wide: the server sends it to global admins and auditors only */}
-            {canAudit && (!me.tenant || me.super) && (
+            {/* installation wide: the server sends it outside tenant views to global admins and auditors, once a run finished */}
+            {a.last_backup && (
               <Card title={t('home.backup')} id="h-backup">
-                <Backup b={a.last_backup} admin={me.permissions.includes('admin')} />
+                <Backup b={a.last_backup} />
               </Card>
             )}
             {canAudit && (
@@ -394,18 +394,17 @@ function Distribution({ items, label, filterKey }: { items: Schemas['FacetCount'
   )
 }
 
-function Backup({ b, admin }: { b: Schemas['StatsAttention']['last_backup']; admin: boolean }) {
+function Backup({ b }: { b: NonNullable<Schemas['StatsAttention']['last_backup']> }) {
   const t = useT()
-  if (!b) return <p className="text-muted">{t('home.backupNone')}{admin && ` ${t('home.backupSetup')}`}</p>
+  // the server leaves out running rows: the last finished run counts
   const ok = b.status === 'ok'
-  const running = b.status === 'running'
   return (
     <div className="flex items-center gap-3">
-      <span className={cx('grid size-9 shrink-0 place-items-center rounded-lg', ok ? 'bg-ok-soft text-ok' : running ? 'bg-surface-2 text-muted' : 'bg-bad-soft text-bad')}>
+      <span className={cx('grid size-9 shrink-0 place-items-center rounded-lg', ok ? 'bg-ok-soft text-ok' : 'bg-bad-soft text-bad')}>
         <DatabaseBackup size={18} aria-hidden />
       </span>
       <div className="min-w-0">
-        <div className="font-semibold">{ok ? t('home.backupOk') : running ? t('home.backupRunning') : t('home.backupFailed')}</div>
+        <div className="font-semibold">{ok ? t('home.backupOk') : t('home.backupFailed')}</div>
         <div className="num truncate text-meta text-muted">
           {dateTime(b.started_at)}
           {b.size > 0 && ` · ${bytes(b.size)}`}

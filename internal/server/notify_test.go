@@ -185,6 +185,11 @@ func TestChannelWants(t *testing.T) {
 		channelWants(channel{Events: []string{"y"}}, n) {
 		t.Fatal("channelWants")
 	}
+	// a backup.config alert ignores the event filter of global channels
+	bc := notice{Type: "backup.config"}
+	if !channelWants(channel{Events: []string{"y"}}, bc) || channelWants(channel{Tenant: &two}, bc) {
+		t.Fatal("backup.config filtered")
+	}
 }
 
 func TestTenantWebhookSignature(t *testing.T) {

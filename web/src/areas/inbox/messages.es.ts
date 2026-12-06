@@ -90,6 +90,7 @@ export default {
   'inbox.noPayload': 'sin parámetros',
   'inbox.shellBody': 'Tras la aprobación, la persona solicitante puede abrir un shell en el plazo de una hora; cada sesión se graba.',
   'inbox.recoveryBody': 'Tras la aprobación, la persona solicitante puede ver la clave durante una hora.',
+  'inbox.backupChanges': 'Cambios en los destinatarios y destinos de las copias de seguridad:',
   'inbox.diff': 'Cambio en el elemento de biblioteca',
   'inbox.catSources': 'Orígenes de las apps obligatorias y de las apps con repositorio del fabricante',
   'inbox.catSourcesNote': 'Estado actual. Si una de estas definiciones cambia antes de la decisión, el servidor rechaza la aprobación.',

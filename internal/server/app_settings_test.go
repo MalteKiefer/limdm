@@ -253,11 +253,11 @@ func TestAppSettingsAPI(t *testing.T) {
 		t.Fatalf("preview: %s", body)
 	}
 	id, _ := age.GenerateX25519Identity()
-	code, body = call(admin, "PUT", "/api/v1/backup", `{"recipients":["`+id.Recipient().String()+`"],"keep":{"last":3}}`)
+	code, body = call(admin, "PUT", "/api/v1/backup", `{"recipients":["`+id.Recipient().String()+`"],"time_zone":"","keep":{"last":3}}`)
 	want(code, body, 202, "new recipient waits for approval")
 	code, body = call(second, "POST", "/api/v1/approvals/"+approvalID(body)+"/approve", `{}`)
 	want(code, body, 200, "second admin approves the recipient")
-	code, body = call(admin, "PUT", "/api/v1/backup", `{"recipients":["`+id.Recipient().String()+`"],"keep":{"last":4}}`)
+	code, body = call(admin, "PUT", "/api/v1/backup", `{"recipients":["`+id.Recipient().String()+`"],"time_zone":"","keep":{"last":4}}`)
 	want(code, body, 204, "retention change without a new destination")
 	code, body = call(admin, "PUT", "/api/v1/backup/schedules/nightly", `{"kind":"weekly","days":[1],"times":["02:00"],"targets":["disk"],"keep":{"daily":7}}`)
 	want(code, body, 204, "save schedule")

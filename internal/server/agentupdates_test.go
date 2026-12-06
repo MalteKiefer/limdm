@@ -1,15 +1,21 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -248,5 +254,51 @@ func TestReleaseImportChecks(t *testing.T) {
 	got := missingPackages(sums, "1.0.0", map[string]string{api.PackageName("1.0.0", "amd64", "deb"): "https://x"})
 	if len(got) != 1 || got[0] != api.PackageName("1.0.0", "arm64", "apk") {
 		t.Fatalf("missing: %v", got)
+	}
+}
+
+// L-12: a recorded release fetched again (after a restore) checks its
+// packages against the recorded sums, not against sums the release
+// carries now; the release's SHA256SUMS is not even read.
+func TestRefetchUsesRecordedSums(t *testing.T) {
+	db := loadTestDB(t, 4)
+	s := loadTestServer(db)
+	ctx := context.Background()
+	s.cfg.ReleaseDir = t.TempDir()
+	pkg := api.PackageName("1.0.0", "amd64", "deb")
+	good := []byte("signed package")
+	recorded := fmt.Sprintf("%x  %s\n", sha256.Sum256(good), pkg)
+	if _, err := db.Exec(ctx, `INSERT INTO agent_releases(version, published_at, sums, sums_sig) VALUES ('1.0.0', now(), $1, 'sig')`, recorded); err != nil {
+		t.Fatal(err)
+	}
+	serve := []byte("replaced package")
+	var paths []string
+	old := releaseClient
+	t.Cleanup(func() { releaseClient = old })
+	releaseClient = &http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+		paths = append(paths, r.URL.Path)
+		body := serve
+		if strings.HasSuffix(r.URL.Path, "SHA256SUMS") {
+			body = []byte(fmt.Sprintf("%x  %s\n", sha256.Sum256(serve), pkg))
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{}}, nil
+	})}
+	var rel ghRelease
+	json.Unmarshal([]byte(`{"assets":[{"name":"limdm_1.0.0_SHA256SUMS","browser_download_url":"https://gh.test/limdm_1.0.0_SHA256SUMS"},
+		{"name":"`+pkg+`","browser_download_url":"https://gh.test/`+pkg+`"}]}`), &rel)
+	if err := s.fetchRelease(ctx, "1.0.0", rel); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("replaced package: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(s.cfg.ReleaseDir, "1.0.0", pkg)); !os.IsNotExist(err) {
+		t.Fatalf("replaced package kept: %v", err)
+	}
+	serve = good
+	if err := s.fetchRelease(ctx, "1.0.0", rel); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range paths {
+		if strings.HasSuffix(p, "SHA256SUMS") {
+			t.Fatalf("release sums read: %v", paths)
+		}
 	}
 }

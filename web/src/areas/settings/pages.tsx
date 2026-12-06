@@ -51,11 +51,12 @@ export function SettingsPage() {
   const list = visibleSections(me)
   const current = list.find((x) => x.id === search.s) ?? list[0]
   // a deep link to a section this account may not open says so instead of showing another one
-  if (!me.permissions.includes('audit') || (search.s && !list.some((x) => x.id === search.s) && sections.some((x) => x.id === search.s))) {
+  const noSettings = !me.permissions.includes('audit')
+  if (noSettings || (search.s && !list.some((x) => x.id === search.s) && sections.some((x) => x.id === search.s))) {
     return (
       <div>
         <PageHeader title={t('settings.title')} />
-        <ErrorState error={new Error(t('settings.noAccess'))} />
+        <ErrorState error={new Error(t(noSettings ? 'settings.noAccess' : 'settings.sectionNoAccess'))} />
       </div>
     )
   }

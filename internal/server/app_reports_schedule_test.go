@@ -108,6 +108,22 @@ func TestAppReportSchedules(t *testing.T) {
 
 	// the leader runs it when due, as the owner; the file stays on the server
 	db.Exec(ctx, `UPDATE report_schedules SET next_run = now() - interval '1 minute'`)
+	// a pause set while the loop runs holds the due run instead of
+	// claiming and dropping it (R-OUT-1)
+	if _, err := s.PauseOutbound(ctx, "root", "drill"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runDueReports(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var held int
+	db.QueryRow(ctx, `SELECT count(*) FROM report_schedules WHERE next_run < now()`).Scan(&held)
+	if held == 0 {
+		t.Fatal("paused run claimed")
+	}
+	if _, err := s.ResumeOutbound(ctx, "root"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.runDueReports(ctx); err != nil {
 		t.Fatal(err)
 	}

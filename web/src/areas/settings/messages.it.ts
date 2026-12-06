@@ -7,6 +7,7 @@ export default {
   'settings.sub': 'Server, accesso, persone, operazioni e flotta. Database, listener e file delle chiavi restano nell’ambiente del server.',
   'settings.sections': 'Sezioni delle impostazioni',
   'settings.noAccess': 'Le impostazioni sono riservate ad amministratori e auditor.',
+  'settings.sectionNoAccess': 'Il suo account non può aprire questa sezione delle impostazioni. Serve un altro ruolo o la vista dell’intera installazione.',
   'settings.saved': 'Salvato e attivo.',
   'settings.pending': 'La modifica attende l’approvazione di un secondo amministratore (posta in arrivo).',
   'settings.reason': 'Motivo o ticket',
@@ -467,8 +468,8 @@ export default {
   'settings.notify.e.audit.broken': 'Verifica del registro di audit non riuscita',
   'settings.notify.e.network.crl_token': 'Token CRL di rete rinnovato',
   'settings.notify.e.keys.rotate': 'Rotazione delle chiavi avviata o completata',
-  'settings.notify.e.backup.failed': 'Backup non riuscito o backup salvato danneggiato',
-  'settings.notify.e.backup.config': 'Destinatari o destinazioni del backup modificati',
+  'settings.notify.e.backup.failed': 'Backup non riuscito, in ritardo o backup salvato danneggiato',
+  'settings.notify.e.backup.config': 'Destinatari o destinazioni del backup modificati (i canali globali lo ricevono sempre)',
   'settings.backup.commandKey': 'Chiave dei comandi attiva (da annotare per restore -command-key)',
   'settings.backup.bucketBad': 'Da 3 a 63 lettere minuscole, cifre, punti e trattini; con punti solo con l’indirizzamento a percorso.',
 
@@ -614,6 +615,9 @@ export default {
   'settings.backup.s3EndpointBad': 'Un URL https senza percorso, ad esempio https://s3.eu-central-1.amazonaws.com',
   'settings.backup.davEndpointBad': 'Un URL https di cartella senza credenziali.',
   'settings.backup.lockDaysBad': 'Da 1 a 3650 giorni.',
+  'settings.backup.b2BucketBad': 'Da 6 a 50 lettere, cifre o trattini.',
+  'settings.backup.b2RegionBad': 'La regione dell’endpoint del bucket, ad esempio us-west-004.',
+  'settings.backup.prefixBad': 'Fino a 200 lettere, cifre, punti, trattini, trattini bassi e barre, senza «..».',
   'settings.backup.secretAgain': 'La destinazione punta ora a un altro server; il segreto salvato vale solo per quello precedente. Lo inserisca di nuovo.',
   'settings.backup.offsetBad': 'Al massimo {max} minuti: lo scostamento resta sotto l’intervallo e sotto un giorno.',
 

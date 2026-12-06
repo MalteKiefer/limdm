@@ -158,7 +158,7 @@ func TestFinishSessionNamesArchives(t *testing.T) {
 		t.Fatal(err)
 	}
 	msg, err := s.FinishKey(ctx, "admin@x", kindSession, false)
-	if err != nil || !strings.Contains(msg, "2 retained backup archives need an old session key") || !strings.Contains(msg, "backup create") {
+	if err != nil || !strings.Contains(msg, "2 retained backup archives need an old session key (a, b)") || !strings.Contains(msg, "backup create") {
 		t.Fatalf("finish: %q %v", msg, err)
 	}
 }

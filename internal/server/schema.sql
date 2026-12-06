@@ -1,5 +1,9 @@
 -- Idempotent schema applied at startup under an advisory lock; data conversions run in Go at startup (library.go migrate).
 
+-- marks this transaction as run by a binary that knows the restore guard
+-- (guardOldBinaries, server.go); schema.sql of 0.46 and older lacks it
+SELECT set_config('limdm.restore_guard', 'v1', true);
+
 -- Reusable configuration building blocks (one declaration type each).
 CREATE TABLE IF NOT EXISTS library_items (
     id          BIGSERIAL PRIMARY KEY,

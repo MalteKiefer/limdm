@@ -25,6 +25,7 @@ import (
 	"filippo.io/age"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
 )
 
 // restoreFixture is a server with data, whose backup method writes an
@@ -228,7 +229,7 @@ func TestRestoreOlderSchema(t *testing.T) {
 	}
 	full := f.backup(t)
 	old := f.rewriteArchive(t, full, filepath.Base(full), f.s.cmdKey, func(e map[string][]byte, m *backupManifest) {
-		dropTables(e, m, "catalogs", "catalog_entries", "tenants", "restore_state")
+		dropTables(e, m, "catalogs", "catalog_entries", "restore_state")
 		m.Server = "0.41.0"
 	})
 	ca := filepath.Join(t.TempDir(), "ca")
@@ -372,17 +373,16 @@ func TestBackupCommandNewHost(t *testing.T) {
 		Targets: []StoreTarget{{Name: "l", Kind: "local", Dir: t.TempDir()}}, Keep: KeepRule{Last: 1}}, "test"); err != nil {
 		t.Fatal(err)
 	}
+	// the archive's own run, committed as running before the snapshot
+	for i := range 3 {
+		if _, err := f.s.db.Exec(ctx, `INSERT INTO backups(name, status) VALUES ($1, 'running')`, f.s.backupName(time.Now().Add(time.Duration(i)*time.Second), "")); err != nil {
+			t.Fatal(err)
+		}
+	}
 	archive := f.backup(t)
 	identity := filepath.Join(t.TempDir(), "age.key")
 	os.WriteFile(identity, []byte(f.id.String()+"\n"), 0o600)
 	ca := filepath.Join(t.TempDir(), "ca")
-	t.Setenv("LIMDM_DATABASE_URL", f.target)
-	t.Setenv("LIMDM_CA_DIR", ca)
-	t.Setenv("LIMDM_RELEASE_DIR", t.TempDir())
-	t.Setenv("LIMDM_PUBLIC_URL", "https://mdm.test")
-	t.Setenv("LIMDM_AGENT_URL", "https://mdm.test:8443")
-	t.Setenv("LIMDM_LOCAL_LOGIN", "true")
-	t.Setenv("LIMDM_SESSION_KEY", hex.EncodeToString(bytes.Repeat([]byte{9}, 32))) // not the backup's
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	run := func(args ...string) (string, error) {
 		var out bytes.Buffer
@@ -390,6 +390,19 @@ func TestBackupCommandNewHost(t *testing.T) {
 		return out.String(), err
 	}
 	pin := pubHex(f.s.cmdKey)
+	// without the server environment verify says it did not check the
+	// session key (M-18)
+	t.Setenv("LIMDM_DATABASE_URL", "")
+	if out, err := run("verify", "-identity", identity, "-command-key", pin, archive); err != nil || !strings.Contains(out, "session key not checked") {
+		t.Fatalf("verify without environment: %v\n%s", err, out)
+	}
+	t.Setenv("LIMDM_DATABASE_URL", f.target)
+	t.Setenv("LIMDM_CA_DIR", ca)
+	t.Setenv("LIMDM_RELEASE_DIR", t.TempDir())
+	t.Setenv("LIMDM_PUBLIC_URL", "https://mdm.test")
+	t.Setenv("LIMDM_AGENT_URL", "https://mdm.test:8443")
+	t.Setenv("LIMDM_LOCAL_LOGIN", "true")
+	t.Setenv("LIMDM_SESSION_KEY", hex.EncodeToString(bytes.Repeat([]byte{9}, 32))) // not the backup's
 	if out, err := run("verify", "-identity", identity, archive); err == nil || !strings.Contains(out, "archive intact") {
 		t.Fatalf("unpinned verify: %v\n%s", err, out)
 	}
@@ -433,18 +446,63 @@ func TestBackupCommandNewHost(t *testing.T) {
 	if err := target.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='tenant.restored' AND tenant_id=1`).Scan(&restored); err != nil || restored != 1 {
 		t.Fatalf("tenant.restored entries %d: %v", restored, err)
 	}
-	if !strings.Contains(out, "paused") {
-		t.Fatalf("restore output does not mention the paused outbound jobs:\n%s", out)
+	if !strings.Contains(out, "paused") || !strings.Contains(out, "wg-admin") || !strings.Contains(out, "restore/#steps") {
+		t.Fatalf("restore output does not mention the paused outbound jobs or the admin peer review:\n%s", out)
 	}
-	// the package upgrade hook on the restored host: no backup, no failure
+	// the own run records the restored keys: no key rotation backup after the resume
+	var keyed int
+	if err := target.QueryRow(ctx, `SELECT count(*) FROM backups WHERE name=$1 AND status='ok' AND keys_hash LIKE 'v2:%'`, filepath.Base(archive)).Scan(&keyed); err != nil || keyed != 1 {
+		t.Fatalf("own run with keys hash: %d %v", keyed, err)
+	}
+	// the package upgrade hook on the restored host: no backup, no
+	// failure, but an audit entry (L-14)
 	if out, err := run("create", "-reason", "upgrade", "-if-configured"); err != nil || !strings.Contains(out, "paused after a restore") {
 		t.Fatalf("upgrade backup while paused: %v\n%s", err, out)
+	}
+	var skipped int
+	if err := target.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='backup.skip_upgrade'`).Scan(&skipped); err != nil || skipped != 1 {
+		t.Fatalf("skipped upgrade backup audited %d times: %v", skipped, err)
+	}
+	// restore-test needs the backup's session key (L-1) and stages the
+	// restored keys in the state directory, not in TMPDIR (M-11)
+	tmpdir := t.TempDir()
+	t.Setenv("TMPDIR", tmpdir)
+	t.Setenv("LIMDM_SESSION_KEY", hex.EncodeToString(bytes.Repeat([]byte{7}, 32)))
+	// another name: the restore recorded the sum of the original archive
+	lostName := f.s.backupName(time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC), "")
+	lost := f.rewriteArchive(t, archive, lostName, f.s.cmdKey, func(_ map[string][]byte, m *backupManifest) {
+		m.Name = lostName
+		m.SessionKeyIDs = append(m.SessionKeyIDs, "lost")
+	})
+	if _, err := run("restore-test", "-identity", identity, "-command-key", pin, lost); err == nil || !strings.Contains(err.Error(), "-ignore-session-key") {
+		t.Fatalf("restore-test without a session key of the backup: %v", err)
+	}
+	if out, err := run("restore-test", "-identity", identity, "-command-key", pin, "-ignore-session-key", lost); err != nil || !strings.Contains(out, "sealed values open") {
+		t.Fatalf("restore-test: %v\n%s", err, out)
+	}
+	if left, _ := os.ReadDir(tmpdir); len(left) != 0 {
+		t.Fatalf("restore-test wrote to TMPDIR: %v", left)
+	}
+	if st, err := os.Stat(filepath.Join(filepath.Dir(ca), "tmp")); err != nil || st.Mode().Perm() != 0o700 {
+		t.Fatalf("state tmp directory: %v %v", st, err)
 	}
 	if out, err := run("resume"); err != nil || !strings.Contains(out, "resumed") {
 		t.Fatalf("resume: %v\n%s", err, out)
 	}
 	if out, err := run("resume"); err != nil || !strings.Contains(out, "not paused") {
 		t.Fatalf("second resume: %v\n%s", err, out)
+	}
+	// a point in time copy is paused by hand before its first start (H-2)
+	if out, err := run("pause", "-reason", "drill"); err != nil || !strings.Contains(out, "outbound jobs paused") {
+		t.Fatalf("pause: %v\n%s", err, out)
+	}
+	if out, err := run("pause"); err != nil || !strings.Contains(out, "already") {
+		t.Fatalf("second pause: %v\n%s", err, out)
+	}
+	var paused bool
+	var reason string
+	if err := target.QueryRow(ctx, `SELECT outbound_paused, paused_reason FROM restore_state`).Scan(&paused, &reason); err != nil || !paused || reason != "drill" {
+		t.Fatalf("after pause: %v %q %v", paused, reason, err)
 	}
 	var actor string
 	if err := target.QueryRow(ctx, `SELECT actor FROM audit_log WHERE action='backup.resume_outbound'`).Scan(&actor); err != nil || !strings.HasPrefix(actor, "cli:") {
@@ -500,6 +558,21 @@ func TestVerifyReplay(t *testing.T) {
 	if len(entries) != 2 || entries[0].ID != 3 {
 		t.Fatalf("not sorted and deduplicated: %+v", entries)
 	}
+	// a syslog line with the id of a verified entry, read first: the hashed
+	// entry is applied, not the spoofed one (M-1)
+	spoof := fmt.Sprintf("<110>1 2026-01-01T00:00:00Z mdm limdm-server - audit [limdm@32473 id=\"%d\" action=\"device.retire\" target=\"d9\"] forged\n", head.ID+1)
+	entries, lines, err = parseReplayLines(strings.NewReader(spoof + export.String()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	apply, manual := replayPlan(entries, lines, head, false)
+	if len(apply) != 2 || len(manual) != 0 || apply[0].Target != "d1" || apply[1].Target != "d2" {
+		t.Fatalf("mixed file: apply %+v manual %+v", apply, manual)
+	}
+	// two different JSON Lines entries with one id
+	if _, _, err := parseReplayLines(strings.NewReader(export.String() + forged)); err == nil {
+		t.Fatal("two different entries with one id accepted")
+	}
 }
 
 func TestSameDatabase(t *testing.T) {
@@ -531,5 +604,263 @@ func TestMissingSessionKeys(t *testing.T) {
 		if got := missingSessionKeys(c.cfg, c.m); !slices.Equal(got, c.want) {
 			t.Errorf("%s: %v, want %v", c.name, got, c.want)
 		}
+	}
+}
+
+// Archives the release binaries of 0.41.0, 0.41.1 and 0.45.0 wrote
+// (testdata/backup/README.md) restore with this version: their table order
+// predates the tenant columns, so foreign keys are checked at the end of
+// the load, not per row (B-1). No backups row stays running (M-6), and the
+// restored keys open.
+func TestRestoreReleaseArchives(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := context.Background()
+	idText, err := os.ReadFile("testdata/backup/identity.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := age.ParseX25519Identity(strings.TrimSpace(string(idText)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, err := pgxpool.New(ctx, f.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	for _, v := range []string{"0.41.0", "0.41.1", "0.45.0"} {
+		t.Run(v, func(t *testing.T) {
+			if _, err := target.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
+				t.Fatal(err)
+			}
+			archive := "testdata/backup/v" + v + ".archive"
+			open := func() (io.ReadCloser, error) { return os.Open(archive) }
+			rc, _ := open()
+			m, err := readArchive(rc, []age.Identity{id}, nil)
+			rc.Close()
+			if err != nil || m.Server != v {
+				t.Fatalf("read: %v (server %s)", err, m.Server)
+			}
+			ca := filepath.Join(t.TempDir(), "ca")
+			if err := restoreArchive(ctx, open, []age.Identity{id}, m, restoreOptions{DatabaseURL: f.target, CADir: ca, Window: time.Hour}); err != nil {
+				t.Fatalf("restore: %v", err)
+			}
+			var devices, running int
+			var paused, incomplete bool
+			if err := target.QueryRow(ctx, `SELECT (SELECT count(*) FROM devices), (SELECT count(*) FROM backups WHERE status='running'),
+				outbound_paused, incomplete FROM restore_state`).Scan(&devices, &running, &paused, &incomplete); err != nil {
+				t.Fatal(err)
+			}
+			if devices != 2 || running != 0 || !paused || incomplete {
+				t.Fatalf("devices %d running %d paused %v incomplete %v", devices, running, paused, incomplete)
+			}
+			if _, err := checkRestored(ctx, f.cfg, f.s.log, f.target, ca); err != nil {
+				t.Fatalf("check: %v", err)
+			}
+		})
+	}
+}
+
+// A restore whose CA files cannot be placed after the commit leaves the
+// database marked incomplete and the files staged (M-8). A rerun that fails
+// before its own commit keeps them (L-9), a -force rerun finishes the
+// restore. The hub key check of the restore test (L-3) runs on the result.
+func TestRestoreAfterCommitFailure(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := context.Background()
+	archive := f.backup(t)
+	ca := filepath.Join(t.TempDir(), "ca") + "/" // as LIMDM_CA_DIR may be spelled (H-1)
+	clean := filepath.Clean(ca)
+	staged := clean + ".restore"
+	placeCA = func(string, string, time.Time) (string, error) { return "", errors.New("injected") }
+	err := f.restore(t, archive, ca, false)
+	placeCA = placeStaged
+	if err == nil || !strings.Contains(err.Error(), "injected") {
+		t.Fatalf("placing failed: %v", err)
+	}
+	target, err := pgxpool.New(ctx, f.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	if err := refuseIncomplete(ctx, target); err == nil {
+		t.Fatal("start allowed on an incomplete restore")
+	}
+	if entries, err := os.ReadDir(staged); err != nil || len(entries) == 0 {
+		t.Fatalf("staged CA files: %v", err)
+	}
+	rc, _ := os.Open(archive)
+	m, err := readArchive(rc, []age.Identity{f.id}, nil)
+	rc.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// as a swap that failed after the commit leaves them: only in .new
+	if err := os.Rename(staged, staged+".new"); err != nil {
+		t.Fatal(err)
+	}
+	gone := func() (io.ReadCloser, error) { return nil, errors.New("archive gone") }
+	if err := restoreArchive(ctx, gone, []age.Identity{f.id}, m, restoreOptions{DatabaseURL: f.target, CADir: ca, Force: true, Window: time.Hour}); err == nil {
+		t.Fatal("restore without an archive")
+	}
+	if entries, err := os.ReadDir(staged); err != nil || len(entries) == 0 {
+		t.Fatalf("a failed rerun removed the staged CA files: %v", err)
+	}
+	if err := f.restore(t, archive, ca, true); err != nil {
+		t.Fatalf("forced rerun: %v", err)
+	}
+	if err := refuseIncomplete(ctx, target); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{staged, staged + ".new"} {
+		if _, err := os.Stat(p); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("%s left behind: %v", p, err)
+		}
+	}
+	if entries, err := os.ReadDir(clean); err != nil || len(entries) == 0 {
+		t.Fatalf("CA directory not placed: %v", err)
+	}
+
+	key, err := loadWGKey(clean, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, _ := wgtypes.GeneratePrivateKey()
+	for _, c := range []struct {
+		name, pub string
+		remove    bool
+		ok        bool
+	}{
+		{"matching", key.PublicKey().String(), false, true},
+		{"swapped", other.PublicKey().String(), false, false},
+		{"missing", key.PublicKey().String(), true, false},
+	} {
+		if _, err := target.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('wg_hub_key', to_jsonb($1::text)) ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`, c.pub); err != nil {
+			t.Fatal(err)
+		}
+		if c.remove {
+			os.Remove(filepath.Join(clean, wgKeyFile))
+		}
+		if _, err := checkRestored(ctx, f.cfg, f.s.log, f.target, clean); (err == nil) != c.ok {
+			t.Errorf("hub key %s: %v", c.name, err)
+		}
+	}
+}
+
+// The archive's own run, committed as running before the snapshot, is ok
+// after the restore; another run cut off by the snapshot failed (M-6).
+func TestRestoreFinishesRunningRows(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := context.Background()
+	now := time.Now()
+	name := f.s.backupName(now, "")
+	if _, err := f.s.db.Exec(ctx, `INSERT INTO backups(name, status) VALUES ($1, 'running'), ('other', 'running')`, name); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if _, err := f.s.writeArchive(ctx, &buf, []age.Recipient{f.id.Recipient()}, name, "test", now); err != nil {
+		t.Fatal(err)
+	}
+	archive := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(archive, buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.restore(t, archive, filepath.Join(t.TempDir(), "ca"), false); err != nil {
+		t.Fatal(err)
+	}
+	target, err := pgxpool.New(ctx, f.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	got := map[string]string{}
+	rows, _ := target.Query(ctx, `SELECT name, status FROM backups`)
+	for rows.Next() {
+		var n, st string
+		rows.Scan(&n, &st)
+		got[n] = st
+	}
+	rows.Close()
+	if got[name] != "ok" || got["other"] != "failed" {
+		t.Fatalf("backups after the restore: %v", got)
+	}
+	// verified by the restore, with the archive's sum and size: the weekly
+	// verify does not call it damaged for lack of a target
+	sum := sha256.Sum256(buf.Bytes())
+	var sha, verr string
+	var size int64
+	var verified bool
+	if err := target.QueryRow(ctx, `SELECT sha256, size, verified_at IS NOT NULL, verify_error FROM backups WHERE name=$1`, name).Scan(&sha, &size, &verified, &verr); err != nil {
+		t.Fatal(err)
+	}
+	if sha != hex.EncodeToString(sum[:]) || size != int64(buf.Len()) || !verified || verr != "" {
+		t.Fatalf("own run: sha %s size %d verified %v error %q", sha, size, verified, verr)
+	}
+	if err := loadTestServer(target).backupTick(ctx, time.Now()); err != nil {
+		t.Fatalf("tick on the restored database: %v", err)
+	}
+	if err := target.QueryRow(ctx, `SELECT verify_error FROM backups WHERE name=$1`, name).Scan(&verr); err != nil || verr != "" {
+		t.Fatalf("own run after the tick: %q %v", verr, err)
+	}
+}
+
+// R-REST1-2: a relative CA directory is refused by the shared restore.
+func TestRestoreRelativeCADir(t *testing.T) {
+	err := restoreArchive(context.Background(), nil, nil, &backupManifest{}, restoreOptions{CADir: "ca/"})
+	if err == nil || !strings.Contains(err.Error(), "absolute") {
+		t.Fatalf("relative CA directory: %v", err)
+	}
+}
+
+// The locks come before the schema: a restore that waits for a running
+// instance leaves an empty database empty (L-23).
+func TestRestoreLocksBeforeSchema(t *testing.T) {
+	f := newRestoreFixture(t)
+	ctx := context.Background()
+	archive := f.backup(t)
+	target, err := pgxpool.New(ctx, f.target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer target.Close()
+	unlock, err := clusterLock(ctx, target, lockStartup, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlock()
+	wait := restoreLockWait
+	restoreLockWait = 200 * time.Millisecond
+	defer func() { restoreLockWait = wait }()
+	if err := f.restore(t, archive, filepath.Join(t.TempDir(), "ca"), false); err == nil || !strings.Contains(err.Error(), "lock") {
+		t.Fatalf("restore while an instance holds the startup lock: %v", err)
+	}
+	var tables int
+	if err := target.QueryRow(ctx, `SELECT count(*) FROM pg_tables WHERE schemaname='public'`).Scan(&tables); err != nil || tables != 0 {
+		t.Fatalf("the restore created %d tables before the lock: %v", tables, err)
+	}
+}
+
+func TestMountPointIn(t *testing.T) {
+	info := []byte(`22 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+97 22 259:2 /srv/ca /var/lib/limdm-server/ca rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw
+98 22 0:45 / /mnt/with\040space rw - nfs4 nas:/x rw
+`)
+	for dir, want := range map[string]bool{
+		"/var/lib/limdm-server/ca": true, // bind mount, same st_dev
+		"/mnt/with space":          true,
+		"/var/lib/limdm-server":    false,
+		"/var/lib/limdm-server/c":  false,
+	} {
+		if got := mountPointIn(info, dir); got != want {
+			t.Errorf("%s: %v, want %v", dir, got, want)
+		}
+	}
+}
+
+// -ca must be absolute: a relative one would follow the working directory.
+func TestBackupCommandRelativeCA(t *testing.T) {
+	err := BackupCommand(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)), []string{"restore", "-ca", "ca/", "x.lbk"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "-ca") {
+		t.Fatalf("relative -ca: %v", err)
 	}
 }

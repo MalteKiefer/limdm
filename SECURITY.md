@@ -59,18 +59,27 @@ support, and data minimisation. Key handling and the compromise procedure are in
   and a restore test refuse a signer other than `-command-key`; `verify` of a local file
   needs `-command-key` and exits non zero for an unpinned signer. A restore refuses an archive
   whose signed name differs from its file name (an older archive copied over a newer name).
+  With `-from` and in a restore test the archive's SHA-256 must also match the recorded one.
   Keep at least one target with Object Lock against deletion and rollback.
-- Who changes it: only global admins see, configure, run and verify backups. Adding a
-  recipient or a target, or changing where a target writes or its credentials, waits for a
-  second global admin with four eyes on, is audited with recipient fingerprints and target
-  endpoints, and sends a critical notification. `LIMDM_BACKUP_RECIPIENTS` in `server.env`
-  pins the recipients so the console and the API cannot change them.
-- After a restore: backups to targets, log archive uploads and notifications stay paused
-  until a global admin resumes them (audited), so a drill or restored copy does not write to
-  production targets. `-force` allows only a database or CA directory that is not empty; a
-  wrong session key needs `-ignore-session-key`.
-- Staging: decrypted files of a backup or restore test are staged in `TMPDIR`; the packaged
-  unit uses `/var/lib/limdm-server/tmp` (0700, swept at start).
+- Who changes it: only global admins configure, run and verify backups and see their
+  history; global auditors see the last finished run on Home. Adding a recipient or a target,
+  or changing where a target writes or its credentials, waits for a second global admin with
+  four eyes on, is audited with recipient fingerprints and target endpoints (removals too),
+  and sends a critical notification to every enabled global channel, whatever events it
+  chose. `LIMDM_BACKUP_RECIPIENTS` in `server.env` pins the recipients so the console and the
+  API cannot change them.
+- After a restore: backups to targets, log archive uploads and pruning, reports,
+  notifications, webhooks and syslog forwarding stay paused until a global admin resumes them
+  (audited), so a drill or restored copy does not write to production targets; manual runs,
+  tests and package changes on an S3 store answer 409. Notices of the pause are discarded:
+  review the audit log after the resume. A point in time copy needs `limdm-server backup
+  pause` before its first start. Every instance must run this release or newer: older
+  binaries refuse a restored database. `-force` allows only a database or CA directory that
+  is not empty; a wrong session key needs `-ignore-session-key`.
+- Staging: a backup reads the CA in memory and encrypts its table dumps before they touch
+  `TMPDIR`. Only the restore test stages decrypted files (CA private keys, table data), always
+  in `/var/lib/limdm-server/tmp` next to the CA directory (0700, swept at start and every
+  hour), whatever `TMPDIR` says.
 - Tenants: there is no per tenant backup, restore, export or deletion. Data of a removed
   tenant stays in the archives until they expire by retention or Object Lock.
 - [Backup](https://docs.limdm.com/operations/backup/), [Restore](https://docs.limdm.com/operations/backup/restore/),

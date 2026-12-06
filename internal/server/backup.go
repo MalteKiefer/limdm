@@ -197,16 +197,43 @@ func recipientPin() []string {
 	return strings.FieldsFunc(os.Getenv("LIMDM_BACKUP_RECIPIENTS"), func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
 }
 
-// pauseOutboundAfterRestore pauses the outbound jobs (backups, log archive
-// uploads, notifications) in q, the restore transaction or the database:
-// a restored copy must not act as production until a global admin resumes
-// them (ResumeOutbound). It needs no server (s may be nil).
-func (s *Server) pauseOutboundAfterRestore(ctx context.Context, q execer, reason string) error {
+// outboundScope names what the pause holds back, in the CLI and audit texts.
+const outboundScope = "backups to targets, log archive uploads and pruning, notifications and webhooks, reports, syslog forwarding and S3 package store writes"
+
+// pauseOutbound pauses the outbound jobs (outboundScope) in q, the restore
+// transaction or the database: a restored copy must not act as production
+// until a global admin resumes them (ResumeOutbound).
+func pauseOutbound(ctx context.Context, q execer, reason string) error {
 	_, err := q.Exec(ctx, `INSERT INTO restore_state(one, backup_name, backup_at, restored_at, window_until, outbound_paused, paused_reason, paused_at)
 		VALUES (true, '', now(), now(), now(), true, $1, now())
 		ON CONFLICT (one) DO UPDATE SET outbound_paused=true, paused_reason=EXCLUDED.paused_reason, paused_at=now()`, reason)
 	return err
 }
+
+// PauseOutbound pauses the outbound jobs on a database that no restore
+// paused: a point in time copy or an HA drill host, before its first
+// start (limdm-server backup pause). Audited; it reports whether they ran.
+func (s *Server) PauseOutbound(ctx context.Context, actor, reason string) (bool, error) {
+	paused := false
+	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
+		var already bool
+		if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT outbound_paused FROM restore_state), false)`).Scan(&already); err != nil || already {
+			return "", "", "", "", err
+		}
+		if err := pauseOutbound(ctx, tx, reason); err != nil {
+			return "", "", "", "", err
+		}
+		// an older binary on the copy would ignore the pause (H-2)
+		if err := guardOldBinaries(ctx, tx); err != nil {
+			return "", "", "", "", err
+		}
+		paused = true
+		return actor, "backup.pause_outbound", "", outboundScope + " paused: " + reason, nil
+	})
+	return paused, err
+}
+
+func init() { auditActions["backup.pause_outbound"] = "Outbound jobs paused" }
 
 // outboundState is GET /api/v1/backup/state.
 type outboundState struct {
@@ -425,14 +452,20 @@ func (s *Server) runBackupLocked(ctx context.Context, actor, reason, schedule st
 // an earlier process are failed first: the caller holds lockBackup, so no
 // other run is going on.
 func (s *Server) startRow(ctx context.Context, name, actor, reason, schedule string) (int64, error) {
-	if _, err := s.db.Exec(ctx, `UPDATE backups SET status='failed', error='interrupted: the server stopped during the run', finished_at=now()
-		WHERE status='running'`); err != nil {
+	if err := s.failStaleRuns(ctx); err != nil {
 		return 0, err
 	}
 	var id int64
 	err := s.db.QueryRow(ctx, `INSERT INTO backups(name, reason, actor, status, server_version, started_at, schedule)
 		VALUES ($1,$2,$3,'running',$4, now(), $5) RETURNING id`, name, reason, actor, Version, schedule).Scan(&id)
 	return id, err
+}
+
+// failStaleRuns fails rows still running; the caller holds lockBackup.
+func (s *Server) failStaleRuns(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, `UPDATE backups SET status='failed', error='interrupted: the server stopped during the run', finished_at=now()
+		WHERE status='running'`)
+	return err
 }
 
 func errText(err error) string {
@@ -960,16 +993,21 @@ func (s *Server) backupKeysHash(ctx context.Context, q querier) (string, error) 
 	}
 	h := sha256.New()
 	fmt.Fprintf(h, "files\x00%s\x00session\x00%s\x00log_keys\x00%s", files, strings.Join(s.sessionKeyIDs(), ","), logKeys)
-	return hex.EncodeToString(h.Sum(nil)), nil
+	return keysHashV2 + hex.EncodeToString(h.Sum(nil)), nil
 }
+
+// keysHashV2 marks backupKeysHash values; a row without it holds the
+// format of 0.46 and older, which this one replaces without a backup run.
+const keysHashV2 = "v2:"
 
 // pruneBackups deletes archives their retention rule no longer keeps, on
 // every target: each schedule's archives by its rule, archives outside a
 // schedule (or of a deleted one) by the general rule. An archive under
 // Object Lock cannot be deleted before its lock ends; that is logged and
 // retried at the next run. Targets in skip (those that just failed to
-// take the new archive) are left alone. An archive whose verification
-// failed neither keeps a slot of the rule nor gets deleted.
+// take the new archive) are left alone. An archive whose checksum did not
+// match neither keeps a slot of the rule nor gets deleted; one that could
+// not be read (verifyTransferError) stays in retention.
 func (s *Server) pruneBackups(ctx context.Context, actor string, skip []string) error {
 	cfg, err := s.backupConfig(ctx, s.db)
 	if err != nil {
@@ -1071,10 +1109,16 @@ func (r archiveRecords) has(name, target string, size int64) bool {
 	return ok && a.size == size && slices.Contains(a.targets, target)
 }
 
+// verifyTransferError starts the verify_error of a verification that
+// could not read the archive (no mismatch, no missing target): the
+// archive stays in retention.
+const verifyTransferError = "not readable, kept: "
+
 // storedArchives reads the archives that reached at least one target, also
 // of runs that failed on another target.
 func (s *Server) storedArchives(ctx context.Context) (archiveRecords, error) {
-	rows, err := s.db.Query(ctx, `SELECT name, size, targets FROM backups WHERE cardinality(targets) > 0 AND deleted_at IS NULL AND verify_error = ''`)
+	rows, err := s.db.Query(ctx, `SELECT name, size, targets FROM backups WHERE cardinality(targets) > 0 AND deleted_at IS NULL
+		AND (verify_error = '' OR starts_with(verify_error, $1))`, verifyTransferError)
 	if err != nil {
 		return nil, err
 	}
@@ -1111,7 +1155,7 @@ func (s *Server) verifyStored(ctx context.Context, id int64, actor string) error
 		return err
 	}
 	var errs []string
-	checked := 0
+	checked, damaged := 0, false
 	for _, t := range cfg.Targets {
 		if !slices.Contains(targets, t.Name) {
 			continue
@@ -1132,18 +1176,24 @@ func (s *Server) verifyStored(ctx context.Context, id int64, actor string) error
 				return err
 			}
 			if got := hex.EncodeToString(h.Sum(nil)); got != want {
+				damaged = true
 				return fmt.Errorf("checksum %s, expected %s", got[:12], want[:12])
 			}
 			return nil
 		}()
 		if err != nil {
+			damaged = damaged || errors.Is(err, os.ErrNotExist) // gone from the target, not unreachable
 			errs = append(errs, t.Name+": "+err.Error())
 		}
 	}
 	if checked == 0 {
 		errs = append(errs, "no configured target holds the archive")
+		damaged = true
 	}
 	verr := strings.Join(errs, "; ")
+	if verr != "" && !damaged { // a target down for a while: the archive keeps its retention slot
+		verr = verifyTransferError + verr
+	}
 	action := "backup.verify"
 	if verr != "" {
 		action = "backup.verify_fail"
@@ -1180,6 +1230,18 @@ func (s *Server) backupLoop(ctx context.Context) {
 }
 
 func (s *Server) backupTick(ctx context.Context, now time.Time) error {
+	// a running row nobody holds the lock for is left from a crash: failed
+	// now, not at the next run, which may wait for a resume (the console
+	// would keep Back up now disabled)
+	if unlock, err := clusterLock(ctx, s.db, lockBackup, 0); err == nil {
+		err = s.failStaleRuns(ctx)
+		unlock()
+		if err != nil {
+			return err
+		}
+	} else if !errors.Is(err, errLockBusy) {
+		return err
+	}
 	cfg, err := s.backupConfig(ctx, s.db)
 	if err != nil {
 		return err
@@ -1213,12 +1275,21 @@ func (s *Server) backupTick(ctx context.Context, now time.Time) error {
 		}
 	}
 	var lastKeys *string
-	if err := s.db.QueryRow(ctx, `SELECT keys_hash FROM backups WHERE status='ok' ORDER BY started_at DESC LIMIT 1`).Scan(&lastKeys); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	var lastID int64
+	if err := s.db.QueryRow(ctx, `SELECT id, keys_hash FROM backups WHERE status='ok' ORDER BY started_at DESC LIMIT 1`).Scan(&lastID, &lastKeys); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	keys, err := s.backupKeysHash(ctx, s.db)
 	if err != nil {
 		return err
+	}
+	// the hash of an older release: recorded, no "key rotation" run for a
+	// changed format
+	if lastKeys != nil && *lastKeys != "" && !strings.HasPrefix(*lastKeys, keysHashV2) {
+		if _, err := s.db.Exec(ctx, `UPDATE backups SET keys_hash=$2 WHERE id=$1`, lastID, keys); err != nil {
+			return err
+		}
+		lastKeys = &keys
 	}
 	if lastKeys != nil && *lastKeys != keys && len(cfg.Recipients) > 0 && len(cfg.Targets) > 0 {
 		var lastTry *time.Time
@@ -1234,6 +1305,7 @@ func (s *Server) backupTick(ctx context.Context, now time.Time) error {
 	var id int64
 	err = s.db.QueryRow(ctx, `SELECT id FROM backups WHERE status='ok' AND deleted_at IS NULL
 		AND (verified_at IS NULL OR verified_at < now() - interval '7 days') AND started_at > now() - interval '2 days'
+		AND cardinality(targets) > 0
 		ORDER BY started_at DESC LIMIT 1`).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
@@ -1258,6 +1330,9 @@ func (s *Server) backupOverdue(schedule string, due, now time.Time) {
 		return
 	}
 	if last, ok := overdueNoticed.Load(schedule); ok && now.Sub(last.(time.Time)) < 24*time.Hour {
+		return
+	}
+	if s.outboundPaused(context.Background()) { // notify would drop it: announce it after the resume
 		return
 	}
 	overdueNoticed.Store(schedule, now)
@@ -1313,7 +1388,7 @@ func (s *Server) backupMetrics(ctx context.Context, p *promWriter) error {
 	p.sample("limdm_backup_last_verify_failed", flag(verifyFailed))
 	p.family("limdm_backup_last_restore_test_timestamp_seconds", "gauge", "Time of the last successful restore test, 0 for none.")
 	p.sample("limdm_backup_last_restore_test_timestamp_seconds", unix(restoreTested))
-	p.family("limdm_backup_outbound_paused", "gauge", "1 while backups to targets, log archive uploads and notifications are paused after a restore.")
+	p.family("limdm_backup_outbound_paused", "gauge", "1 while outbound jobs are paused after a restore or limdm-server backup pause: backups to targets, log archive uploads and pruning, notifications, reports, syslog forwarding and S3 package store writes.")
 	p.sample("limdm_backup_outbound_paused", flag(s.outboundPaused(ctx)))
 	p.family("limdm_backup_schedule_last_success_timestamp_seconds", "gauge", "Start of the last successful run per schedule, 0 for none.")
 	for _, sc := range cfg.Schedules {

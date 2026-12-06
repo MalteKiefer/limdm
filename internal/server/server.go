@@ -138,6 +138,15 @@ func ConfigFromEnv() (Config, error) {
 		AuditAPIReads: envOr("LIMDM_AUDIT_API_READS", "sensitive"),
 		MultiTenant:   os.Getenv("LIMDM_MULTI_TENANT") == "true",
 	}
+	// "ca/" would put the restore's ca/.restore inside the CA directory
+	c.CADir = filepath.Clean(c.CADir)
+	if !filepath.IsAbs(c.CADir) {
+		return c, errors.New("LIMDM_CA_DIR must be an absolute path")
+	}
+	// a typo in the pin would fail every backup run, not the start
+	if _, err := parseRecipients(recipientPin()); err != nil {
+		return c, fmt.Errorf("LIMDM_BACKUP_RECIPIENTS: %w", err)
+	}
 	if c.GeoIPURL == "off" {
 		c.GeoIPURL = ""
 	}
@@ -373,12 +382,10 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, fmt.Errorf("startup lock: %w", err)
 	}
 	defer unlock()
-	if _, incomplete, err := restoreFlags(ctx, db); err != nil {
-		return nil, fmt.Errorf("restore state: %w", err)
-	} else if incomplete {
-		return nil, errors.New("the last restore did not finish (restore_state.incomplete): run limdm-server backup restore again before starting the server (https://docs.limdm.com/operations/backup/)")
+	if err := refuseIncomplete(ctx, db); err != nil {
+		return nil, err
 	}
-	sweepTemp(os.TempDir(), 24*time.Hour, log)
+	sweepTemps(cfg.CADir, log)
 	s, err := openCore(ctx, cfg, log, db)
 	if err != nil {
 		return nil, err
@@ -495,6 +502,19 @@ func checkCAPresent(ctx context.Context, db *pgxpool.Pool, caDir string) error {
 	return nil
 }
 
+// refuseIncomplete stops the server, a resume and key rotations on a
+// database whose restore did not finish: the CA directory may not match
+// it. OpenKeys does not check: restore -force -from opens the server to
+// download the archive again.
+func refuseIncomplete(ctx context.Context, db *pgxpool.Pool) error {
+	if _, incomplete, err := restoreFlags(ctx, db); err != nil {
+		return fmt.Errorf("restore state: %w", err)
+	} else if incomplete {
+		return errors.New("the last restore did not finish (restore_state.incomplete): run limdm-server backup restore -force again with the same flags before starting the server (https://docs.limdm.com/operations/backup/restore/#restore-an-archive)")
+	}
+	return nil
+}
+
 // errOutboundPaused: after a restore, jobs that write to external targets
 // or notify wait until a global administrator resumes them.
 var errOutboundPaused = errors.New("outbound jobs are paused after a restore: a global administrator resumes them in the console or with limdm-server backup resume")
@@ -510,8 +530,7 @@ func restoreFlags(ctx context.Context, db *pgxpool.Pool) (paused, incomplete boo
 	return paused, incomplete, err
 }
 
-// outboundPaused reports whether outbound jobs (backups to targets, log
-// archive uploads, notifications, reports) must wait. A failed read counts
+// outboundPaused reports whether outbound jobs (outboundScope) must wait. A failed read counts
 // as paused: a restored copy must not write to production targets because
 // its database hiccuped.
 func (s *Server) outboundPaused(ctx context.Context) bool {
@@ -526,19 +545,76 @@ func (s *Server) outboundPaused(ctx context.Context) bool {
 // resume; the console calls it through POST /api/v1/backup/resume-outbound).
 // It reports whether anything was paused.
 func (s *Server) ResumeOutbound(ctx context.Context, actor string) (bool, error) {
+	if err := refuseIncomplete(ctx, s.db); err != nil {
+		return false, err
+	}
 	resumed := false
 	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		tag, err := tx.Exec(ctx, `UPDATE restore_state SET outbound_paused = false WHERE outbound_paused`)
 		if err != nil || tag.RowsAffected() == 0 {
 			return "", "", "", "", err
 		}
+		// nothing is left that an older binary would ignore: a lagging
+		// package instance may upgrade with its own pre-upgrade backup
+		if _, err := tx.Exec(ctx, `DROP TRIGGER IF EXISTS limdm_restore_guard ON tenants; DROP FUNCTION IF EXISTS limdm_restore_guard()`); err != nil {
+			return "", "", "", "", err
+		}
 		resumed = true
-		return actor, "backup.resume_outbound", "", "backups to targets, log archive uploads and notifications resumed after the restore", nil
+		return actor, "backup.resume_outbound", "", outboundScope + " resumed", nil
 	})
+	if resumed && err == nil {
+		s.noticeResumed(ctx, actor)
+	}
 	return resumed, err
 }
 
 func init() { auditActions["backup.resume_outbound"] = "Outbound jobs resumed after restore" }
+
+// guardOldBinaries makes limdm-server 0.46 and older refuse a restored or
+// paused database: they know neither the pause nor the incomplete mark and
+// would run every outbound job or mint keys into an empty CA directory.
+// The restore and backup pause call it inside their transaction; the
+// resume drops it. Every schema.sql since 0.37
+// inserts the default tenant; the trigger refuses that insert unless the
+// transaction ran this schema.sql, which sets limdm.restore_guard. The old
+// schema transaction rolls back, so nothing of the old binary is applied.
+// Emptying schema_applied makes every binary run its schema.sql once.
+func guardOldBinaries(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `DELETE FROM schema_applied;
+CREATE OR REPLACE FUNCTION limdm_restore_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF NEW.id = 1 AND coalesce(current_setting('limdm.restore_guard', true), '') = '' THEN
+		RAISE EXCEPTION 'this database was restored by a newer limdm-server: run that version or newer on every instance (https://docs.limdm.com/operations/backup/restore/)';
+	END IF;
+	RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS limdm_restore_guard ON tenants;
+CREATE TRIGGER limdm_restore_guard BEFORE INSERT ON tenants FOR EACH ROW EXECUTE FUNCTION limdm_restore_guard()`)
+	return err
+}
+
+// sweepTemps sweeps the temporary directory and the state tmp directory
+// next to the CA directory (the restore test stages there).
+func sweepTemps(caDir string, log *slog.Logger) {
+	for _, d := range []string{os.TempDir(), filepath.Join(filepath.Dir(caDir), "tmp")} {
+		sweepTemp(d, 24*time.Hour, log)
+	}
+}
+
+// sweepLoop sweeps every hour: a long running server outlives what a
+// killed run left behind at its start.
+func (s *Server) sweepLoop(ctx context.Context) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			sweepTemps(s.cfg.CADir, s.log)
+		}
+	}
+}
 
 // sweepTemp removes what killed backup, restore test and log archive runs
 // left in the temporary directory (decrypted keys and table dumps):
@@ -608,6 +684,7 @@ func (s *Server) Background(ctx context.Context) {
 	}
 	// every instance serves agent packages from its own release directory
 	go s.background(ctx, "releases", s.releaseLoop, false)
+	go s.background(ctx, "sweep", s.sweepLoop, false) // every host its own directories
 	if s.wg != nil {
 		go s.background(ctx, "wireguard", s.wgLoop, false) // every instance runs its own interface
 	}

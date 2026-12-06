@@ -7,6 +7,7 @@ export default {
   'settings.sub': 'Сервер, вход, пользователи, эксплуатация и парк. База данных, порты и файлы ключей остаются в окружении сервера.',
   'settings.sections': 'Разделы настроек',
   'settings.noAccess': 'Настройки доступны администраторам и аудиторам.',
+  'settings.sectionNoAccess': 'Ваша учётная запись не может открыть этот раздел настроек. Нужна другая роль или представление всей установки.',
   'settings.saved': 'Сохранено и действует.',
   'settings.pending': 'Изменение ожидает одобрения второго администратора (входящие).',
   'settings.reason': 'Причина или заявка',
@@ -467,8 +468,8 @@ export default {
   'settings.notify.e.audit.broken': 'Сбой проверки журнала аудита',
   'settings.notify.e.network.crl_token': 'Выполнена ротация токена CRL сети',
   'settings.notify.e.keys.rotate': 'Ротация ключа начата или завершена',
-  'settings.notify.e.backup.failed': 'Сбой резервного копирования или повреждена сохранённая копия',
-  'settings.notify.e.backup.config': 'Изменены получатели или цели резервного копирования',
+  'settings.notify.e.backup.failed': 'Сбой или просрочка резервного копирования либо повреждена сохранённая копия',
+  'settings.notify.e.backup.config': 'Изменены получатели или цели резервного копирования (глобальные каналы получают это всегда)',
   'settings.backup.commandKey': 'Активный ключ команд (запишите его для restore -command-key)',
   'settings.backup.bucketBad': 'От 3 до 63 строчных букв, цифр, точек и дефисов; с точками только при адресации по пути.',
 
@@ -614,6 +615,9 @@ export default {
   'settings.backup.s3EndpointBad': 'URL https без пути, например https://s3.eu-central-1.amazonaws.com',
   'settings.backup.davEndpointBad': 'URL https папки без учётных данных.',
   'settings.backup.lockDaysBad': 'От 1 до 3650 дней.',
+  'settings.backup.b2BucketBad': 'От 6 до 50 букв, цифр или дефисов.',
+  'settings.backup.b2RegionBad': 'Регион из адреса бакета, например us-west-004.',
+  'settings.backup.prefixBad': 'До 200 букв, цифр, точек, дефисов, подчёркиваний и косых черт, без «..».',
   'settings.backup.secretAgain': 'Цель теперь указывает на другой сервер; сохранённый секрет действует только для прежнего. Введите его заново.',
   'settings.backup.offsetBad': 'Не более {max} минут: смещение меньше интервала и меньше суток.',
 

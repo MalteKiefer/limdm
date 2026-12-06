@@ -6,6 +6,7 @@ import { toast } from '../../components/toast'
 import { errorText } from '../../components/states'
 import { NOT_APPLIED } from '../../components/settingsform'
 import { t } from '../../i18n'
+import { runActive, verifyPending, type Checking } from './logic'
 
 export type Settings = Schemas['Settings']
 export type SettingsInput = Schemas['SettingsInput']
@@ -56,9 +57,11 @@ export const useTenantList = () => useQuery({ queryKey: ['settings', 'tenants'],
 export const useTenant = (id: number) => useQuery({ queryKey: ['settings', 'tenants', id], queryFn: () => unwrap(api.GET('/api/v1/tenants/{id}', { params: { path: { id } } })) })
 export const useShared = (on: boolean) => useQuery({ queryKey: ['settings', 'shared'], enabled: on, queryFn: () => unwrap(api.GET('/api/v1/tenants/shared')) })
 export const useKeys = () => useQuery({ queryKey: ['settings', 'keys'], queryFn: () => unwrap(api.GET('/api/v1/keys')) })
-// refreshed every 5 s while a run is in progress, so the history shows its end
-export const useBackup = () =>
-  useQuery({ queryKey: ['settings', 'backup'], queryFn: () => unwrap(api.GET('/api/v1/backup')), refetchInterval: (q) => (q.state.data?.history.some((r) => r.status === 'running') ? 5000 : false) })
+// refreshed every 5 s while a run is in progress or a verification was
+// requested (checking), so the history shows its end; a running row past the run
+// limit is a run cut off by a stop and is not polled
+export const useBackup = (checking: Checking = {}) =>
+  useQuery({ queryKey: ['settings', 'backup'], queryFn: () => unwrap(api.GET('/api/v1/backup')), refetchInterval: (q) => (q.state.data?.history.some((r) => runActive(r) || verifyPending(r, checking)) ? 5000 : false) })
 export const useChannels = () => useQuery({ queryKey: ['settings', 'channels'], queryFn: () => unwrap(api.GET('/api/v1/notification-channels')) })
 export const useDirectory = () => useQuery({ queryKey: ['settings', 'directory'], queryFn: () => unwrap(api.GET('/api/v1/directory')) })
 export const useDirectoryUsers = (q: string) =>

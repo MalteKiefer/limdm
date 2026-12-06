@@ -7,6 +7,7 @@ export default {
   'settings.sub': 'Serveur, connexion, personnes, exploitation et flotte. Base de données, écouteurs et fichiers de clés restent dans l’environnement du serveur.',
   'settings.sections': 'Sections des paramètres',
   'settings.noAccess': 'Les paramètres sont visibles par les administrateurs et les auditeurs.',
+  'settings.sectionNoAccess': 'Votre compte ne peut pas ouvrir cette section des paramètres. Elle demande un autre rôle ou la vue de toute l’installation.',
   'settings.saved': 'Enregistré et actif.',
   'settings.pending': 'La modification attend l’approbation d’un second administrateur (boîte de réception).',
   'settings.reason': 'Justification ou ticket',
@@ -467,8 +468,8 @@ export default {
   'settings.notify.e.audit.broken': 'Échec du contrôle du journal d’audit',
   'settings.notify.e.network.crl_token': 'Jeton de la liste de révocation réseau renouvelé',
   'settings.notify.e.keys.rotate': 'Rotation de clé lancée ou terminée',
-  'settings.notify.e.backup.failed': 'Sauvegarde en échec ou sauvegarde stockée endommagée',
-  'settings.notify.e.backup.config': 'Destinataires ou cibles de sauvegarde modifiés',
+  'settings.notify.e.backup.failed': 'Sauvegarde en échec, en retard ou sauvegarde stockée endommagée',
+  'settings.notify.e.backup.config': 'Destinataires ou cibles de sauvegarde modifiés (les canaux globaux le reçoivent toujours)',
   'settings.backup.commandKey': 'Clé de commande active (à noter pour restore -command-key)',
   'settings.backup.bucketBad': '3 à 63 minuscules, chiffres, points et tirets ; avec des points uniquement avec l’adressage par chemin.',
 
@@ -614,6 +615,9 @@ export default {
   'settings.backup.s3EndpointBad': 'Une URL https sans chemin, par exemple https://s3.eu-central-1.amazonaws.com',
   'settings.backup.davEndpointBad': 'Une URL https de dossier sans identifiants.',
   'settings.backup.lockDaysBad': '1 à 3650 jours.',
+  'settings.backup.b2BucketBad': '6 à 50 lettres, chiffres ou tirets.',
+  'settings.backup.b2RegionBad': 'La région du point de terminaison du bucket, par exemple us-west-004.',
+  'settings.backup.prefixBad': 'Jusqu’à 200 lettres, chiffres, points, tirets, soulignés et barres obliques, sans « .. ».',
   'settings.backup.secretAgain': 'La cible pointe maintenant vers un autre serveur ; le secret enregistré ne vaut que pour l’ancien. Saisissez-le à nouveau.',
   'settings.backup.offsetBad': 'Au plus {max} minutes : le décalage reste sous l’intervalle et sous un jour.',
 

@@ -506,12 +506,22 @@ func (s *Server) fetchRelease(ctx context.Context, version string, rel ghRelease
 		assets[a.Name] = a.URL
 	}
 	sumsName := "limdm_" + version + "_SHA256SUMS"
-	sums, err := getBytes(ctx, assets[sumsName], 1<<20)
-	if err != nil {
-		return fmt.Errorf("%s: %w", sumsName, err)
+	// a release recorded before (restored, or imported by another
+	// instance): its packages are checked against the recorded, signed
+	// sums, not against sums the release may carry now
+	var recorded string
+	if err := s.db.QueryRow(ctx, `SELECT sums FROM agent_releases WHERE version=$1`, version).Scan(&recorded); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	sums := []byte(recorded)
+	var err error
+	if recorded == "" {
+		if sums, err = getBytes(ctx, assets[sumsName], 1<<20); err != nil {
+			return fmt.Errorf("%s: %w", sumsName, err)
+		}
 	}
 	var sig []byte
-	if u := assets[sumsName+".sig"]; u != "" {
+	if u := assets[sumsName+".sig"]; u != "" && recorded == "" {
 		if sig, err = getBytes(ctx, u, 4<<10); err != nil {
 			return err
 		}

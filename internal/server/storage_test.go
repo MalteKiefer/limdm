@@ -15,11 +15,15 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -137,10 +141,15 @@ func TestWebDAVListPropstat(t *testing.T) {
 // fakeS3 keeps objects in memory and supports multipart uploads; it checks
 // that every request is signed and every body matches its Content-MD5.
 func fakeS3() (*httptest.Server, *int) {
+	h, multipart := fakeS3Handler()
+	return httptest.NewTLSServer(h), multipart
+}
+
+func fakeS3Handler() (http.Handler, *int) {
 	var mu sync.Mutex
 	objects, uploads := map[string][]byte{}, map[string]map[int][]byte{}
 	multipart := 0
-	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		if !strings.HasPrefix(r.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=keyid/") {
@@ -207,11 +216,15 @@ func fakeS3() (*httptest.Server, *int) {
 			}
 			w.Write(b)
 		case r.Method == http.MethodHead:
-			if _, ok := objects[key]; !ok {
+			b, ok := objects[key]
+			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
+			sum := md5.Sum(b)
 			w.Header().Set("x-amz-version-id", "v1")
+			w.Header().Set("ETag", fmt.Sprintf(`"%x"`, sum))
+			w.Header().Set("Content-Length", strconv.Itoa(len(b)))
 		case r.Method == http.MethodDelete:
 			// a versioned bucket: without the version only a delete marker
 			if q.Get("versionId") == "v1" {
@@ -219,7 +232,7 @@ func fakeS3() (*httptest.Server, *int) {
 			}
 			w.WriteHeader(http.StatusNoContent)
 		}
-	})), &multipart
+	}), &multipart
 }
 
 // TestB2Store runs the B2 target (Backblaze's S3 API) against a fake: a
@@ -507,7 +520,7 @@ func TestLocalSweepStaged(t *testing.T) {
 
 // sftpServer serves the SFTP subsystem of pkg/sftp over an in process SSH
 // server; with stall it completes the handshake and then answers nothing.
-func sftpServer(t *testing.T, stall bool) (string, ssh.PublicKey) {
+func sftpServer(t *testing.T, stall bool, handlers ...sftp.Handlers) (string, ssh.PublicKey) {
 	t.Helper()
 	_, priv, _ := ed25519.GenerateKey(rand.Reader)
 	signer, _ := ssh.NewSignerFromKey(priv)
@@ -547,7 +560,11 @@ func sftpServer(t *testing.T, stall bool) (string, ssh.PublicKey) {
 							req.Reply(ok, nil)
 							if ok {
 								go func() {
-									if srv, err := sftp.NewServer(ch); err == nil {
+									if len(handlers) > 0 {
+										srv := sftp.NewRequestServer(ch, handlers[0])
+										srv.Serve()
+										srv.Close()
+									} else if srv, err := sftp.NewServer(ch); err == nil {
 										srv.Serve()
 										srv.Close()
 									}
@@ -605,5 +622,197 @@ func TestLocalTargetProblem(t *testing.T) {
 		if got := s.localTargetProblem(dir) != nil; got != bad {
 			t.Errorf("%s: refused %v, want %v", dir, got, bad)
 		}
+	}
+}
+
+// peak records the most calls in flight at once.
+type peak struct{ cur, max atomic.Int32 }
+
+func (p *peak) enter() func() {
+	n := p.cur.Add(1)
+	for m := p.max.Load(); n > m && !p.max.CompareAndSwap(m, n); m = p.max.Load() {
+	}
+	time.Sleep(time.Millisecond)
+	return func() { p.cur.Add(-1) }
+}
+
+type peakWriterAt struct {
+	io.WriterAt
+	p *peak
+}
+
+func (w peakWriterAt) WriteAt(b []byte, off int64) (int, error) {
+	defer w.p.enter()()
+	return w.WriterAt.WriteAt(b, off)
+}
+
+type peakReaderAt struct {
+	io.ReaderAt
+	p *peak
+}
+
+func (r peakReaderAt) ReadAt(b []byte, off int64) (int, error) {
+	defer r.p.enter()()
+	return r.ReaderAt.ReadAt(b, off)
+}
+
+// peakFS is the in memory SFTP file system with writes and reads counted.
+type peakFS struct {
+	sftp.Handlers
+	writes, reads peak
+}
+
+func (f *peakFS) Filewrite(r *sftp.Request) (io.WriterAt, error) {
+	w, err := f.FilePut.Filewrite(r)
+	return peakWriterAt{w, &f.writes}, err
+}
+
+func (f *peakFS) Fileread(r *sftp.Request) (io.ReaderAt, error) {
+	rd, err := f.FileGet.Fileread(r)
+	return peakReaderAt{rd, &f.reads}, err
+}
+
+// M-12, M-13: an SFTP upload and download keep several requests in flight
+// instead of one 32 KiB packet per round trip.
+func TestSFTPConcurrentTransfer(t *testing.T) {
+	fs := &peakFS{Handlers: sftp.InMemHandler()}
+	h := fs.Handlers
+	h.FilePut, h.FileGet = fs, fs
+	addr, key := sftpServer(t, false, h)
+	cfg := &ssh.ClientConfig{User: "u", Auth: []ssh.AuthMethod{ssh.Password("p")}, HostKeyCallback: ssh.FixedHostKey(key), Timeout: 5 * time.Second}
+	st := &sftpStore{addr: addr, dir: "/b", cfg: cfg, dialer: (&net.Dialer{}).DialContext}
+	content := bytes.Repeat([]byte("0123456789"), 100000)
+	f := filepath.Join(t.TempDir(), "in")
+	os.WriteFile(f, content, 0o600)
+	ctx := context.Background()
+	if err := st.Put(ctx, "a.lbk", f); err != nil {
+		t.Fatal(err)
+	}
+	rc, err := st.Get(ctx, "a.lbk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got bytes.Buffer
+	_, err = io.Copy(struct{ io.Writer }{&got}, rc) // a hash, as verify reads archives: no ReadFrom
+	rc.Close()
+	if err != nil || !bytes.Equal(got.Bytes(), content) {
+		t.Fatalf("read back %d bytes: %v", got.Len(), err)
+	}
+	if w, r := fs.writes.max.Load(), fs.reads.max.Load(); w < 2 || r < 2 {
+		t.Fatalf("requests in flight: %d writes, %d reads", w, r)
+	}
+}
+
+// dropFirst serves the first request matching match but cuts the
+// connection before the answer, as a network failure after the target did
+// the work.
+func dropFirst(h http.Handler, match func(*http.Request) bool) (http.Handler, *atomic.Int32) {
+	var n atomic.Int32
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !match(r) {
+			h.ServeHTTP(w, r)
+			return
+		}
+		if n.Add(1) > 1 {
+			h.ServeHTTP(w, r)
+			return
+		}
+		h.ServeHTTP(httptest.NewRecorder(), r)
+		conn, _, err := w.(http.Hijacker).Hijack()
+		if err == nil {
+			conn.Close()
+		}
+	}), &n
+}
+
+// M-14, L-31: a PUT, a multipart completion or a WebDAV MOVE whose answer
+// is lost succeeds once the object is in place, without sending the PUT or
+// the completion again; an initiate (POST) is not repeated after a 502.
+func TestStoreLostAnswer(t *testing.T) {
+	fastStore(t)
+	inner, _ := fakeS3Handler()
+	for _, c := range []struct {
+		name  string
+		size  int
+		match func(*http.Request) bool
+	}{
+		{"put", 300, func(r *http.Request) bool { return r.Method == http.MethodPut }},
+		{"complete", 3500, func(r *http.Request) bool { return r.Method == http.MethodPost && r.URL.Query().Has("uploadId") }},
+	} {
+		h, n := dropFirst(inner, c.match)
+		srv := httptest.NewTLSServer(h)
+		defer srv.Close()
+		defer func(n int64) { s3PartSize = n }(s3PartSize)
+		s3PartSize = 1000
+		st := &s3Store{endpoint: srv.URL, region: "eu", bucket: "bucket", key: "keyid", secret: "s", pathStyle: true,
+			lockMode: "COMPLIANCE", lockDays: 1, client: srv.Client(), now: time.Now}
+		roundTrip(t, st, "limdm-"+c.name+".lbk", bytes.Repeat([]byte("x"), c.size))
+		// roundTrip's probe PUTs once more (put); the completion ran once
+		if want := map[string]int32{"put": 2, "complete": 1}[c.name]; n.Load() != want {
+			t.Fatalf("%s: %d requests, want %d", c.name, n.Load(), want)
+		}
+	}
+
+	var posts atomic.Int32
+	bad := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		posts.Add(1)
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	defer bad.Close()
+	st := &s3Store{endpoint: bad.URL, region: "eu", bucket: "bucket", key: "keyid", secret: "s", pathStyle: true, client: bad.Client(), now: time.Now}
+	if r, err := st.do(context.Background(), http.MethodPost, st.objectURL("a", url.Values{"uploads": {""}}), nil, 0, emptySHA256, nil); err == nil {
+		r.Body.Close()
+		t.Fatal("initiate succeeded")
+	}
+	if posts.Load() != 1 {
+		t.Fatalf("initiate sent %d times after a 502", posts.Load())
+	}
+
+	srv, fs := davServer(t, "tok", nil)
+	h, moves := dropFirst(srv.Config.Handler, func(r *http.Request) bool { return r.Method == "MOVE" })
+	srv.Config.Handler = h
+	dav := &davStore{base: srv.URL + "/dav", secret: "tok", client: srv.Client()}
+	f := filepath.Join(t.TempDir(), "in")
+	os.WriteFile(f, []byte("archive"), 0o600)
+	if err := dav.Put(context.Background(), "limdm-a.lbk", f); err != nil {
+		t.Fatalf("MOVE with a lost answer: %v", err)
+	}
+	if fi, err := fs.Stat(context.Background(), "/dav/limdm-a.lbk"); err != nil || fi.Size() != 7 || moves.Load() != 1 {
+		t.Fatalf("archive %v %v, %d MOVEs", fi, err, moves.Load())
+	}
+}
+
+// L-10: a local target reached through a symbolic link into the CA
+// directory is refused like the CA directory itself.
+func TestLocalTargetSymlink(t *testing.T) {
+	ca, other := t.TempDir(), t.TempDir()
+	link := filepath.Join(other, "link")
+	if err := os.Symlink(ca, link); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{cfg: Config{CADir: ca}}
+	for dir, bad := range map[string]bool{link: true, filepath.Join(link, "new", "sub"): true, filepath.Join(other, "backups"): false} {
+		if got := s.localTargetProblem(dir) != nil; got != bad {
+			t.Errorf("%s: refused %v, want %v", dir, got, bad)
+		}
+	}
+}
+
+// L-32: a local Put syncs the directories it created up to the deepest one
+// that existed, so their entries survive a crash.
+func TestLocalPutSyncsNewDirs(t *testing.T) {
+	var synced []string
+	old := syncDir
+	t.Cleanup(func() { syncDir = old })
+	syncDir = func(dir string) error { synced = append(synced, dir); return old(dir) }
+	root := t.TempDir()
+	dir := filepath.Join(root, "target")
+	f := filepath.Join(t.TempDir(), "in")
+	os.WriteFile(f, []byte("archive"), 0o600)
+	if err := (localStore{dir: dir}).Put(context.Background(), "x/a.lbk", f); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{filepath.Join(dir, "x"), dir, root}; !slices.Equal(synced, want) {
+		t.Fatalf("synced %v, want %v", synced, want)
 	}
 }

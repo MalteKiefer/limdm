@@ -17,6 +17,7 @@ export function commandType(a: Pick<Approval, 'action' | 'payload'>): string {
 export function risk(a: Pick<Approval, 'action' | 'payload'>): Risk {
   switch (a.action) {
     case 'remote_shell':
+    case 'backup.config': // new backup recipients or targets decide who can read every archive
       return 3
     case 'command':
       return commandType(a) === 'wipe' ? 3 : 2

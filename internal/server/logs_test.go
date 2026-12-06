@@ -6,7 +6,9 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -531,4 +533,30 @@ func TestLogs(t *testing.T) {
 		t.Fatal("data key opened without its key encryption key")
 	}
 	get(tenant2, "/api/v1/logs/status", 403)
+}
+
+// writeToBody is a store body that only streams through WriteTo, as SFTP
+// does with reads in flight; a plain Read fails.
+type writeToBody struct{ b []byte }
+
+func (w writeToBody) Read([]byte) (int, error) { return 0, errors.New("sequential read") }
+func (w writeToBody) WriteTo(dst io.Writer) (int64, error) {
+	n, err := dst.Write(w.b)
+	return int64(n), err
+}
+func (w writeToBody) Close() error { return nil }
+
+type writeToStore struct{ blobStore }
+
+func (writeToStore) Get(context.Context, string) (io.ReadCloser, error) {
+	return writeToBody{[]byte("object")}, nil
+}
+
+// M-13: a log restore keeps the WriteTo of the body.
+func TestRestoreObjectUsesWriteTo(t *testing.T) {
+	sum := sha256.Sum256([]byte("object"))
+	_, err := (&Server{}).restoreObject(context.Background(), writeToStore{}, t.TempDir(), 1, logObject{Name: "o", SHA256: hex.EncodeToString(sum[:]), Size: 6})
+	if err == nil || strings.Contains(err.Error(), "sequential read") || strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("restore object: %v", err)
+	}
 }

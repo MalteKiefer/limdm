@@ -233,13 +233,44 @@ func writeFileSync(path string, data []byte, perm os.FileMode, excl bool) error 
 		return err
 	}
 	if excl {
-		if err := os.Link(tmp, path); err != nil {
+		err := linkFile(tmp, path)
+		if err != nil && !errors.Is(err, os.ErrExist) {
+			// SMB or FUSE without hard links: exclusive create, not atomic
+			return writeExcl(path, data, perm)
+		}
+		if err != nil {
 			return err
 		}
 		return syncDir(filepath.Dir(path))
 	}
 	return renameSync(tmp, path)
 }
+
+// writeExcl creates path only if it does not exist, for file systems
+// without hard links. A crash may leave it short; loadKeys then fails
+// instead of making a second key.
+func writeExcl(path string, data []byte, perm os.FileMode) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err == nil {
+		err = f.Sync()
+	}
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		os.Remove(path)
+		return err
+	}
+	return syncDir(filepath.Dir(path))
+}
+
+// linkFile is os.Link; tests replace it to act as a file system without
+// hard links.
+var linkFile = os.Link
 
 // renameSync renames and syncs the directory, so the new name survives a
 // power loss.
@@ -542,6 +573,9 @@ const restartNote = "Restart every server instance to apply the change."
 // (required with an HSM, where the key must exist with the label
 // limdm-<name>). For the session key it returns the new LIMDM_SESSION_KEY.
 func (s *Server) RotateKey(ctx context.Context, actor, kind, name string) (string, error) {
+	if err := refuseIncomplete(ctx, s.db); err != nil {
+		return "", err
+	}
 	switch kind {
 	case kindSession:
 		return s.rotateSession(ctx, actor)
@@ -613,6 +647,9 @@ func (s *Server) RotateKey(ctx context.Context, actor, kind, name string) (strin
 // key file is deleted. It refuses while devices still depend on the old
 // key, unless force (those devices have to enroll again).
 func (s *Server) FinishKey(ctx context.Context, actor, kind string, force bool) (string, error) {
+	if err := refuseIncomplete(ctx, s.db); err != nil {
+		return "", err
+	}
 	switch kind {
 	case kindSession:
 		return s.finishSession(ctx, actor)
@@ -705,8 +742,12 @@ func (s *Server) finishSession(ctx context.Context, actor string) (string, error
 		return "", fmt.Errorf("%d values are still sealed with an old session key: the server seals them again in the background after its restart", left)
 	}
 	// every archive made so far holds values sealed with an old key
-	var archives int
-	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM backups WHERE status = 'ok' AND deleted_at IS NULL`).Scan(&archives); err != nil {
+	rows, err := s.db.Query(ctx, `SELECT name FROM backups WHERE status = 'ok' AND deleted_at IS NULL ORDER BY id`)
+	if err != nil {
+		return "", err
+	}
+	archives, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		return "", err
 	}
 	if err := s.auditAction(ctx, actor, "keys.finish", kindSession, "every sealed value uses the first session key", nil); err != nil {
@@ -716,8 +757,9 @@ func (s *Server) finishSession(ctx context.Context, actor string) (string, error
 		Text: actor + " confirmed that no value depends on an old session key any more."})
 	msg := "Keep only the first key in LIMDM_SESSION_KEY, then " + strings.ToLower(restartNote[:1]) + restartNote[1:] +
 		" Then run limdm-server backup create -reason \"key rotation\", so an archive with the new key exists."
-	if archives > 0 {
-		msg += fmt.Sprintf(" %d retained backup archives need an old session key: keep every old key offline until the last of them expires; restore them with LIMDM_SESSION_KEY=NEW,OLD (https://docs.limdm.com/operations/key-rotation/).", archives)
+	if len(archives) > 0 {
+		msg += fmt.Sprintf(" %d retained backup archives need an old session key (%s): keep every old key offline until the last of them expires; restore them with LIMDM_SESSION_KEY=NEW,OLD (https://docs.limdm.com/operations/key-rotation/).",
+			len(archives), strings.Join(archives, ", "))
 	}
 	return msg, nil
 }

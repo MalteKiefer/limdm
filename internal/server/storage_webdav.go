@@ -39,6 +39,11 @@ func (d *davStore) url(name string) string {
 // body anew for every attempt (nil: none). A non 2xx answer returns the
 // closed response with the error; 404 wraps os.ErrNotExist.
 func (d *davStore) do(ctx context.Context, method, u string, body func() io.Reader, size int64, hdr http.Header) (*http.Response, error) {
+	return d.send(ctx, method, u, body, size, hdr, nil)
+}
+
+// send is do with the effect check of storeSend.
+func (d *davStore) send(ctx context.Context, method, u string, body func() io.Reader, size int64, hdr http.Header, done func(context.Context) bool) (*http.Response, error) {
 	resp, err := storeSend(ctx, d.client, func(ctx context.Context) (*http.Request, error) {
 		var r io.Reader
 		if body != nil && size > 0 {
@@ -61,7 +66,7 @@ func (d *davStore) do(ctx context.Context, method, u string, body func() io.Read
 			req.Header.Set("Authorization", "Bearer "+d.secret)
 		}
 		return req, nil
-	})
+	}, done)
 	if err != nil {
 		return nil, err
 	}
@@ -122,8 +127,10 @@ func (d *davStore) Put(ctx context.Context, name, file string) error {
 	resp, err := d.do(ctx, http.MethodPut, d.url(tmp), func() io.Reader { return io.NewSectionReader(f, 0, st.Size()) }, st.Size(), hdr)
 	if err == nil {
 		resp.Body.Close()
-		// Destination is an absolute URI (RFC 4918 10.3)
-		resp, err = d.do(ctx, "MOVE", d.url(tmp), nil, 0, http.Header{"Destination": {d.url(name)}, "Overwrite": {"F"}})
+		// Destination is an absolute URI (RFC 4918 10.3); a MOVE repeated
+		// after a lost answer finds no source (404) or the archive (412):
+		// the archive in place with its size is the success
+		resp, err = d.send(ctx, "MOVE", d.url(tmp), nil, 0, http.Header{"Destination": {d.url(name)}, "Overwrite": {"F"}}, d.stored(name, st.Size()))
 	}
 	if err != nil {
 		if r, derr := d.do(context.WithoutCancel(ctx), http.MethodDelete, d.url(tmp), nil, 0, nil); derr == nil {
@@ -132,6 +139,18 @@ func (d *davStore) Put(ctx context.Context, name, file string) error {
 		return err
 	}
 	return resp.Body.Close()
+}
+
+// stored checks that name holds size bytes.
+func (d *davStore) stored(name string, size int64) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		resp, err := d.do(ctx, http.MethodHead, d.url(name), nil, 0, nil)
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.ContentLength == size
+	}
 }
 
 func (d *davStore) Get(ctx context.Context, name string) (io.ReadCloser, error) {

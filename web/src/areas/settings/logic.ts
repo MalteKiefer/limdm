@@ -157,3 +157,31 @@ export function absDir(p: string) {
 
 /** The largest offset in minutes the server takes for an interval of every hours. */
 export const maxOffset = (every: number) => Math.min(every * 60, 24 * 60) - 1
+
+/** The server ends a run after 6 hours (backupRunLimit); a running row older than that was cut off by a stop or crash. */
+export const RUN_LIMIT_MS = 6 * 3_600_000
+
+/** A backup run that is still in progress: running and younger than the run limit. */
+export const runActive = (r: { status: string; started_at: string }, now = Date.now()) => r.status === 'running' && now - Date.parse(r.started_at) < RUN_LIMIT_MS
+
+/** What a verification changes on a run: the console polls until this differs from the value at the request. */
+export const verifyMark = (r: { verified_at?: string | null; verify_error?: string | null }) => `${r.verified_at ?? ''}|${r.verify_error ?? ''}`
+
+// Backup target rules of the server (storage.go validate), so the form refuses what the server would.
+/** S3 endpoint: an https URL without credentials, query or path (a single "/" is fine). */
+export const s3Endpoint = (s: string) => /^https:\/\/[^/@\s?#]+\/?$/.test(s)
+/** WebDAV endpoint: an https folder URL without credentials or query. */
+export const davEndpoint = (s: string) => /^https:\/\/[^/@\s?#]+(\/[^\s?#]*)?$/.test(s)
+export const s3Bucket = (s: string, pathStyle: boolean) => /^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(s) && !s.includes('..') && (pathStyle || !s.includes('.'))
+export const b2Region = (s: string) => /^[a-z]{2}-[a-z]+-[0-9]{3}$/.test(s)
+export const b2Bucket = (s: string) => /^[A-Za-z0-9-]{6,50}$/.test(s)
+/** S3 and B2 object prefix. */
+export const objectPrefix = (s: string) => /^[A-Za-z0-9._/-]{0,200}$/.test(s) && !s.includes('..')
+
+/** A verification requested in this page (checking: run id to its mark and time at the request) that has no result yet.
+ * Past the run limit it counts as ended: a verify cut off by a restart or an early error writes no result. */
+export type Checking = Record<number, { mark: string; at: number }>
+export const verifyPending = (r: { id: number; verified_at?: string | null; verify_error?: string | null }, checking: Checking, now = Date.now()) => {
+  const c = checking[r.id]
+  return !!c && c.mark === verifyMark(r) && now - c.at < RUN_LIMIT_MS
+}

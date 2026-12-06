@@ -960,12 +960,14 @@ func (s *Server) restoreObject(ctx context.Context, st blobStore, dir string, te
 		return 0, err
 	}
 	defer f.Close()
-	sum, size, err := hashReader(io.TeeReader(rc, f))
+	// io.Copy keeps the body's WriteTo (SFTP: reads in flight, M-13)
+	h := sha256.New()
+	size, err := io.Copy(io.MultiWriter(h, f), rc)
 	rc.Close()
 	if err != nil {
 		return 0, err
 	}
-	if sum != o.SHA256 || size != o.Size {
+	if hex.EncodeToString(h.Sum(nil)) != o.SHA256 || size != o.Size {
 		return 0, errors.New("checksum mismatch: the object was changed or damaged")
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {

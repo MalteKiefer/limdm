@@ -89,6 +89,19 @@ func (s *Server) packageStore(ctx context.Context) (blobStore, string, error) {
 	return localStore{dir: artifactDir()}, "local", nil
 }
 
+// packageStorePaused refuses writes to an S3 package store while outbound
+// jobs are paused after a restore: the bucket is shared with production.
+func (s *Server) packageStorePaused(ctx context.Context) error {
+	c, err := s.packageConfig(ctx)
+	if err != nil {
+		return err
+	}
+	if c.S3 != nil && s.outboundPaused(ctx) {
+		return errPausedRun
+	}
+	return nil
+}
+
 func artifactObject(tenant int64, sha string) string {
 	return fmt.Sprintf("t%d/sha256/%s/%s", tenant, sha[:2], sha)
 }
@@ -217,6 +230,9 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 	if err != nil {
 		return false, err
 	}
+	if err := s.packageStorePaused(ctx); err != nil {
+		return false, err
+	}
 	quota := fmt.Sprintf("The package quota of this tenant (%d MiB, %d files) would be exceeded.", cfg.QuotaMB, cfg.QuotaCount)
 	var usedBytes, count int64
 	if err := s.db.QueryRow(ctx, `SELECT coalesce(sum(size), 0), count(*) FROM artifacts WHERE tenant_id=$1`, tenant).Scan(&usedBytes, &count); err != nil {
@@ -281,6 +297,10 @@ func (s *Server) dropUnapprovedUpload(ctx context.Context, tx pgx.Tx, id int64, 
 		return nil, err
 	}
 	return func() {
+		if err := s.packageStorePaused(context.WithoutCancel(ctx)); err != nil {
+			s.log.Warn("package file kept: outbound jobs are paused", "sha256", sha)
+			return
+		}
 		if st, _, err := s.packageStore(context.WithoutCancel(ctx)); err == nil {
 			if err := st.Delete(context.WithoutCancel(ctx), artifactObject(tenant, sha)); err != nil {
 				s.log.Error("delete package file", "sha256", sha, "err", err)
@@ -292,6 +312,9 @@ func (s *Server) dropUnapprovedUpload(ctx context.Context, tx pgx.Tx, id int64, 
 // deletePackage removes an upload of the session's tenant that no library
 // item references, with its audit entry, then its file.
 func (s *Server) deletePackage(ctx context.Context, sess session, id int64) error {
+	if err := s.packageStorePaused(ctx); err != nil {
+		return err
+	}
 	tcond, targs := tenantCond(sess, "tenant_id", 1)
 	var tenant int64
 	var sha, name string

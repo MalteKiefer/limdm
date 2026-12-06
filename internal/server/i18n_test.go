@@ -22,7 +22,10 @@ var notifyTexts = []string{"Open in LiMDM", "Agent update failed", "App requeste
 	"Backup failed", "Command failed", "Console role changed", "Device enrolled", "Device user disabled", "Key rotation finished",
 	"Key rotation started", "Key rotation", "Log archive failed", "Log store refuses new lines", "Network CRL token rotated",
 	"Recovery key viewed", "Report ready", "Script sent", "Stored backup damaged or missing", "Test notification", "Wipe sent",
-	"Lost mode sent", "A new device joined the fleet."}
+	"Lost mode sent", "A new device joined the fleet.", "Outbound jobs resumed",
+	"No backup configuration change during the pause. Notices raised during the pause were discarded; check the audit log.",
+	"Notices raised during the pause were discarded; check the audit log for backup configuration changes.",
+	"Notices raised during the pause were discarded; backup configuration changes since the pause"}
 
 // problemArg is the position of the message in the problem helpers.
 var problemArg = map[string]int{"problem": 2, "problemField": 3, "retryLater": 2, "deny": 3}
@@ -85,6 +88,32 @@ func literalProblems(t *testing.T) map[string]string {
 					}
 				}
 			case *ast.CompositeLit:
+				// notice titles and texts: localNotice translates a literal
+				// as a whole, a built one by the literal part before ": "
+				if id, ok := n.Type.(*ast.Ident); ok && id.Name == "notice" {
+					for _, e := range n.Elts {
+						kv, ok := e.(*ast.KeyValueExpr)
+						if k, _ := kv.Key.(*ast.Ident); !ok || k == nil || (k.Name != "Title" && k.Name != "Text") {
+							continue
+						}
+						v := kv.Value
+						whole := true
+						for {
+							b, ok := v.(*ast.BinaryExpr)
+							if !ok {
+								break
+							}
+							v, whole = b.X, false
+						}
+						if s, ok := lit(v); ok {
+							head, _, cut := strings.Cut(s, ": ")
+							if !cut && !whole {
+								continue // a text built from parts without a fixed head is data
+							}
+							out[head] = fset.Position(n.Pos()).String()
+						}
+					}
+				}
 				if id, ok := n.Type.(*ast.Ident); ok && (id.Name == "userError" || id.Name == "fieldError") {
 					for _, e := range n.Elts {
 						if kv, ok := e.(*ast.KeyValueExpr); ok {

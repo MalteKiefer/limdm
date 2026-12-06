@@ -219,7 +219,7 @@ func TestBackupFourEyes(t *testing.T) {
 func TestOutboundPause(t *testing.T) {
 	s, call := backupFixture(t)
 	ctx := context.Background()
-	if err := (*Server)(nil).pauseOutboundAfterRestore(ctx, s.db, "restore"); err != nil {
+	if err := pauseOutbound(ctx, s.db, "restore"); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := call(bkAdmin, "GET", "/api/v1/backup/state", ""); code != 200 || !strings.Contains(out, `"outbound_paused":true`) || !strings.Contains(out, `"paused_reason":"restore"`) {
@@ -238,7 +238,7 @@ func TestOutboundPause(t *testing.T) {
 	}
 	// a due schedule and changed keys: the tick waits for the resume and
 	// goes on to the weekly verify instead of failing
-	if _, err := s.db.Exec(ctx, `INSERT INTO backups(name, status, keys_hash, started_at) VALUES ('before', 'ok', 'old', now() - interval '3 days')`); err != nil {
+	if _, err := s.db.Exec(ctx, `INSERT INTO backups(name, status, keys_hash, started_at) VALUES ('before', 'ok', 'v2:old', now() - interval '3 days')`); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.backupTick(ctx, time.Now()); err != nil {
@@ -344,5 +344,213 @@ func TestBackupTick(t *testing.T) {
 	s.db.QueryRow(ctx, `UPDATE backups SET sha256='00000000000000000000' WHERE schedule='hourly' RETURNING id`).Scan(&id)
 	if err := s.verifyStored(ctx, id, "admin"); err == nil {
 		t.Fatal("checksum mismatch verified")
+	}
+}
+
+// Paused by limdm-server backup pause (a point in time copy, a drill
+// host): every outbound path refuses, notices are not marked as sent, and
+// the resume names the backup changes made during the pause.
+func TestOutboundPauseScope(t *testing.T) {
+	s, call := backupFixture(t)
+	ctx := context.Background()
+	if ok, err := s.PauseOutbound(ctx, "root", "pitr drill"); err != nil || !ok {
+		t.Fatalf("pause: %v %v", ok, err)
+	}
+	if ok, err := s.PauseOutbound(ctx, "root", "again"); err != nil || ok {
+		t.Fatalf("second pause: %v %v", ok, err)
+	}
+	// an older binary refuses the paused copy until the resume (R-OUT-3)
+	guard := func() (n int) {
+		s.db.QueryRow(ctx, `SELECT count(*) FROM pg_trigger WHERE tgname='limdm_restore_guard'`).Scan(&n)
+		return n
+	}
+	if guard() != 1 {
+		t.Fatal("pause without the old binary guard")
+	}
+	var audited int
+	s.db.QueryRow(ctx, `SELECT count(*) FROM audit_log WHERE action='backup.pause_outbound' AND actor='root'`).Scan(&audited)
+	if audited != 1 {
+		t.Fatalf("%d pause audit entries", audited)
+	}
+	if code, out := call(bkAdmin, "POST", "/api/v1/backup/targets/local/test", ""); code != 409 {
+		t.Fatalf("target test while paused: %d %s", code, out)
+	}
+	if err := s.testChannel(ctx, bkAdmin, 1); !errors.Is(err, errPausedRun) {
+		t.Fatalf("channel test while paused: %v", err)
+	}
+	if err := s.deliver(ctx, channel{Kind: "webhook"}, notice{Type: "test"}); !errors.Is(err, errPausedRun) {
+		t.Fatalf("delivery while paused: %v", err)
+	}
+	if _, err := s.runReport(ctx, 1, "admin@firma.de"); !errors.Is(err, errPausedRun) {
+		t.Fatalf("report run while paused: %v", err)
+	}
+	set := s.settings()
+	set.Logs.Archive, set.Logs.ArchiveTarget = true, "local"
+	s.rt.Store(&runtimeState{set: set, auth: &oidcAuth{}})
+	if code, out := call(bkAdmin, "POST", "/api/v1/logs/archive/run", ""); code != 409 {
+		t.Fatalf("log archive run while paused: %d %s", code, out)
+	}
+	if err := s.packageStorePaused(ctx); err != nil {
+		t.Fatalf("local package store refused: %v", err)
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('packages', '{"s3":{"name":"pkg","kind":"s3","endpoint":"https://s3.example.com","region":"x","bucket":"pkg","access_key":"a"}}')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.packageStorePaused(ctx); !errors.Is(err, errPausedRun) {
+		t.Fatalf("S3 package store written while paused: %v", err)
+	}
+	overdueNoticed.Delete("hourly")
+	s.backupOverdue("hourly", time.Now().Add(-48*time.Hour), time.Now())
+	if _, ok := overdueNoticed.Load("hourly"); ok {
+		t.Fatal("overdue notice dropped by the pause but marked as sent")
+	}
+	// a running row nobody holds the lock for is failed by the tick
+	if _, err := s.db.Exec(ctx, `INSERT INTO backups(name, status, started_at) VALUES ('stale', 'running', now())`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.backupTick(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var status string
+	s.db.QueryRow(ctx, `SELECT status FROM backups WHERE name='stale'`).Scan(&status)
+	if status != "failed" {
+		t.Fatalf("stale running row: %s", status)
+	}
+	// a change during the pause is named at the resume
+	body := `{"recipients":` + string(mustJSON(mustConfig(t, s).Recipients)) + `,"time_zone":"Europe/Berlin","keep":{"last":3}}`
+	if code, out := call(bkAdmin, "PUT", "/api/v1/backup", body); code != 204 {
+		t.Fatalf("save while paused: %d %s", code, out)
+	}
+	n := s.resumeNotice(ctx, "admin@firma.de")
+	if n.Type != "backup.config" || n.Severity != "critical" || !strings.Contains(n.Text, "backup.settings general") {
+		t.Fatalf("resume notice %+v", n)
+	}
+	if code, out := call(bkAdmin, "POST", "/api/v1/backup/resume-outbound", ""); code != 204 {
+		t.Fatalf("resume %d %s", code, out)
+	}
+	if guard() != 0 {
+		t.Fatal("old binary guard kept after the resume")
+	}
+	var detail string
+	s.db.QueryRow(ctx, `SELECT detail FROM audit_log WHERE action='backup.resume_outbound'`).Scan(&detail)
+	if !strings.Contains(detail, "syslog forwarding and S3 package store writes") {
+		t.Fatalf("resume detail names the old scope: %q", detail)
+	}
+	if code, out := call(bkAdmin, "POST", "/api/v1/backup/resume-outbound", ""); code != 409 {
+		t.Fatalf("resume when not paused: %d %s", code, out)
+	}
+	// an unreadable pause state is no "paused" 409
+	if _, err := s.db.Exec(ctx, `ALTER TABLE restore_state RENAME TO restore_state_x`); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := call(bkAdmin, "POST", "/api/v1/backup/run", ""); code != 503 {
+		t.Fatalf("run with an unreadable pause state: %d %s", code, out)
+	}
+}
+
+func mustConfig(t *testing.T, s *Server) BackupConfig {
+	t.Helper()
+	c, err := s.backupConfig(context.Background(), s.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+// PUT /api/v1/backup replaces recipients, time zone and keep: a body
+// without one of them is refused, not stored as empty.
+func TestBackupSaveNeedsEveryField(t *testing.T) {
+	s, call := backupFixture(t)
+	rec := string(mustJSON(mustConfig(t, s).Recipients))
+	for _, body := range []string{`{"time_zone":"","keep":{"last":3}}`, `{"recipients":` + rec + `,"keep":{"last":3}}`, `{"recipients":` + rec + `,"time_zone":""}`} {
+		if code, out := call(bkAdmin, "PUT", "/api/v1/backup", body); code != 422 {
+			t.Fatalf("%s: %d %s", body, code, out)
+		}
+	}
+	if c := mustConfig(t, s); len(c.Recipients) != 1 {
+		t.Fatal("recipients changed by a refused save")
+	}
+}
+
+// A replaced recipient shows as removed to the approver; losing the last
+// active schedule, off-site or locked target is a safeguard lost.
+func TestBackupRemovals(t *testing.T) {
+	s, call := backupFixture(t)
+	ctx := context.Background()
+	y, _ := age.GenerateX25519Identity()
+	body := `{"recipients":["` + y.Recipient().String() + `"],"time_zone":"","keep":{"last":3}}`
+	if code, out := call(bkAdmin, "PUT", "/api/v1/backup", body); code != 202 {
+		t.Fatalf("replace recipient: %d %s", code, out)
+	}
+	var payload string
+	if err := s.db.QueryRow(ctx, `SELECT payload::text FROM approvals WHERE action='backup.config' AND status='pending'`).Scan(&payload); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(payload, "removed recipient age1") {
+		t.Fatalf("removal not shown to the approver: %s", payload)
+	}
+	c := BackupConfig{Schedules: []BackupSchedule{{Name: "d"}}, Targets: []StoreTarget{{Kind: "local"}, {Kind: "s3", LockMode: "COMPLIANCE"}}}
+	if g := backupSafeguards(c); len(g) != 3 {
+		t.Fatalf("safeguards %v", g)
+	}
+	c.Schedules[0].Paused, c.Targets = true, c.Targets[:1]
+	if g := backupSafeguards(c); len(g) != 0 {
+		t.Fatalf("safeguards left %v", g)
+	}
+}
+
+// A keys hash of an older release is recorded in the new format without a
+// "key rotation" run.
+func TestKeysHashFormat(t *testing.T) {
+	s, _ := backupFixture(t)
+	ctx := context.Background()
+	if err := s.scheduleOp(ctx, bkAdmin, "hourly", "pause"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(ctx, `INSERT INTO backups(name, status, keys_hash, started_at) VALUES ('old', 'ok', 'abc123', now() - interval '3 days')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.backupTick(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	var runs int
+	var keys string
+	s.db.QueryRow(ctx, `SELECT (SELECT count(*) FROM backups WHERE reason='key rotation'), (SELECT keys_hash FROM backups WHERE name='old')`).Scan(&runs, &keys)
+	if want, _ := s.backupKeysHash(ctx, s.db); runs != 0 || keys != want {
+		t.Fatalf("format change: %d runs, hash %q", runs, keys)
+	}
+}
+
+// A verification that cannot reach a target keeps the archive in
+// retention; a missing archive takes it out.
+func TestVerifyTransferErrorKeepsArchive(t *testing.T) {
+	s, _ := backupFixture(t)
+	ctx := context.Background()
+	c := mustConfig(t, s)
+	c.Targets = append(c.Targets, StoreTarget{Name: "far", Kind: "s3", Endpoint: "https://s3.example.com", Region: "x", Bucket: "bkt", AccessKey: "a", SecretEnc: "sealed under a lost key"})
+	if err := s.saveBackupConfig(ctx, "admin@firma.de", c, "test"); err != nil {
+		t.Fatal(err)
+	}
+	var far, gone int64
+	if err := s.db.QueryRow(ctx, `INSERT INTO backups(name, status, size, sha256, targets, started_at) VALUES ('limdm-far', 'ok', 1, 'aa', '{far}', now()) RETURNING id`).Scan(&far); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.QueryRow(ctx, `INSERT INTO backups(name, status, size, sha256, targets, started_at) VALUES ('limdm-gone', 'ok', 1, 'aa', '{local}', now()) RETURNING id`).Scan(&gone); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []int64{far, gone} {
+		if err := s.verifyStored(ctx, id, "system"); err == nil {
+			t.Fatalf("%d verified", id)
+		}
+	}
+	stored, err := s.storedArchives(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := stored["limdm-far"]; !ok {
+		t.Fatal("unreachable target took the archive out of retention")
+	}
+	if _, ok := stored["limdm-gone"]; ok {
+		t.Fatal("missing archive kept in retention")
 	}
 }
