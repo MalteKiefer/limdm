@@ -4,9 +4,9 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## Unreleased
+## 0.49.0 (2026-12-06)
 
-Add software stepper, custom installs (uploaded packages and scripts), install hooks, params and secret params, reboots from hooks, the software manager role and the per tenant single admin risk opt out. In development on `feat/software-049`.
+Add software stepper, custom installs (uploaded packages and scripts), install hooks, params and secret params, reboots from hooks, the software manager role and the per tenant single admin risk opt out.
 
 ### Added
 - API contract (`internal/api/software.go`): source kinds `upload` and `script`, package names per family (debian, fedora, suse, arch, alpine, void), hooks (check, pre, install, post, uninstall), params as `PARAM_<NAME>`, secret param references, the `allow_reboot` flag, installer draft, preview, chunked upload and single admin risk shapes, the role `software`. Upload kind `xbps`. Inventory facts `image_based`, `init` and `libc`.

@@ -14,8 +14,8 @@ impact and steps to reproduce it. You will get an answer within five working day
 
 | Version | Security fixes |
 |---|---|
-| 0.48.x | yes |
-| older than 0.48 | no |
+| 0.49.x | yes |
+| older than 0.49 | no |
 
 Only the latest release line receives security fixes.
 
@@ -154,7 +154,7 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
   Grant tenant admin roles only where that is acceptable, or keep directory groups out of tenant
   catalogs.
 
-### Custom installs and hooks (0.49, in development)
+### Custom installs and hooks (0.49)
 
 Apps of kind upload or script and apps with any hook are root risk apps: they run code as root
 beyond the distribution's and Flathub's packages
