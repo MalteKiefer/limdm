@@ -284,7 +284,7 @@ func (s *Server) storeFile(ctx context.Context, sess session, up storedFile, rea
 	if err := softwareTenant(sess, tenant); err != nil {
 		return false, 0, err
 	}
-	if up.Shared && (tenant != defaultTenant || sess.TenantOnly() || kind == "file") {
+	if up.Shared && (tenant != defaultTenant || sess.TenantOnly() || sess.Role != api.RoleAdmin || kind == "file") {
 		return bad("Only global administrators share uploads, of the default tenant and not of kind file.")
 	}
 	st, store, err := s.packageStore(ctx)
@@ -396,6 +396,9 @@ func (s *Server) deletePackage(ctx context.Context, sess session, id int64) erro
 		if errors.Is(err, pgx.ErrNoRows) {
 			return &userError{http.StatusNotFound, "package not found"}
 		}
+		return err
+	}
+	if err := softwareTenant(sess, tenant); err != nil {
 		return err
 	}
 	if err := s.auditAction(withAuditTenant(ctx, tenant), sess.Email, "artifact.delete", sha, name, func(tx pgx.Tx) error {

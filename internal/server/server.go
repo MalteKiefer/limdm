@@ -1506,6 +1506,11 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		} else if ev != "" {
 			req.Events = append([]string{ev}, req.Events...)
 		}
+		// before the inventory is stored: it redacts Apps[].Error in place
+		if err := recordInstallStates(ctx, tx, id, st.Inventory.Apps); err != nil { // catalog.go
+			s.failAPI(w, err)
+			return
+		}
 		if _, err := tx.Exec(ctx, `UPDATE devices SET hostname=$2, inventory=$3, checks=$4, decl_status=$5, failing=$6, status_hash=$7, catalog_version=$8 WHERE id=$1`,
 			id, truncate(st.Inventory.Hostname, 255), jsonb(st.Inventory), jsonb(st.Checks), jsonb(st.Declarations), countFailing(st.Checks), truncate(req.StatusHash, 128),
 			truncate(st.CatalogVersion, 32)); err != nil {
@@ -1517,10 +1522,6 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := storeWorkloads(ctx, tx, id, st.Workloads); err != nil { // app_workloads.go
-			s.failAPI(w, err)
-			return
-		}
-		if err := recordInstallStates(ctx, tx, id, st.Inventory.Apps); err != nil { // catalog.go
 			s.failAPI(w, err)
 			return
 		}

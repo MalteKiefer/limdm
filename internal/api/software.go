@@ -202,19 +202,24 @@ type InstallerPreview struct {
 	NeedsApproval    bool              `json:"needs_approval"`
 	// SingleAdminRisk: the tenant accepted the single admin risk and the
 	// caller's change applies without a second admin (section 13).
-	SingleAdminRisk       bool           `json:"single_admin_risk,omitempty"`
-	Families              []FamilyFit    `json:"families"`
-	Targets               int            `json:"targets"`                 // devices that get the app
-	TargetsWithoutScripts int            `json:"targets_without_scripts"` // of those, without allow_scripts (root risk apps)
-	AgentTooOld           int            `json:"agent_too_old"`           // of those, before CatalogV2Since
-	Warnings              []LintWarning  `json:"warnings,omitempty"`
-	Secrets               []SecretStatus `json:"secrets,omitempty"`
+	SingleAdminRisk bool        `json:"single_admin_risk,omitempty"`
+	Families        []FamilyFit `json:"families"`
+	// Targets: reached devices that get the app (family offered, agent new
+	// enough, arch fits, scripts allowed for a root risk app).
+	Targets int `json:"targets"`
+	// TargetsWithoutScripts: reached devices without allow_scripts (root
+	// risk apps), whether or not they get the app otherwise.
+	TargetsWithoutScripts int `json:"targets_without_scripts"`
+	// AgentTooOld: reached devices with an agent before CatalogV2Since.
+	AgentTooOld int            `json:"agent_too_old"`
+	Warnings    []LintWarning  `json:"warnings,omitempty"`
+	Secrets     []SecretStatus `json:"secrets,omitempty"`
 }
 
 // FamilyFit is one row of the family matrix.
 type FamilyFit struct {
 	Family  string `json:"family"`
-	Devices int    `json:"devices"` // target devices of this family
+	Devices int    `json:"devices"` // devices of this family in the app's fleet, reached or not
 	Offered bool   `json:"offered"`
 	Reason  string `json:"reason,omitempty"` // FitNoName, ...; empty when offered
 }
@@ -501,6 +506,13 @@ func validateSource049(id string, s AppSource) error {
 	return nil
 }
 
+// hasScriptBody reports whether body holds more than its interpreter line
+// and whitespace.
+func hasScriptBody(body string) bool {
+	_, rest, _ := strings.Cut(body, "\n")
+	return strings.TrimSpace(rest) != ""
+}
+
 // validateHook checks one hook body and its limits (C10, C12, C1).
 func validateHook(h *Hook, phase string) error {
 	switch {
@@ -510,6 +522,8 @@ func validateHook(h *Hook, phase string) error {
 		return errors.New("UTF-8 text starting with an interpreter line such as #!/bin/sh")
 	case strings.TrimSpace(strings.SplitN(h.Body, "\n", 2)[0]) == "#!":
 		return errors.New("the first line names the interpreter, for example #!/bin/sh")
+	case !hasScriptBody(h.Body): // an empty check exits 0: the app would count as installed
+		return errors.New("the script needs commands after the interpreter line")
 	case h.TimeoutMinutes < 0 || h.TimeoutMinutes > MaxHookTimeout:
 		return fmt.Errorf("timeout 1 to %d minutes", MaxHookTimeout)
 	case phase == HookCheck && h.TimeoutMinutes > 1:

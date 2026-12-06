@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -321,6 +322,109 @@ func TestGlobalSoftwareManager(t *testing.T) {
 	}
 	if code, out := gsm(http.MethodPost, fmt.Sprintf("/api/v1/approvals/%d/approve", f.approvalID(out)), `{}`); code == http.StatusOK || !strings.Contains(out, "default tenant only") {
 		t.Fatalf("decided a tenant request: %d %s", code, out)
+	}
+	globalSoftwareManagerTenants(t, f, gsm)
+}
+
+// globalSoftwareManagerTenants: a global software manager neither reads
+// nor changes another tenant's catalogs, apps, requests and uploads, nor
+// anything shared (it reaches every tenant), on every route; a global
+// admin still does (hacker H1).
+func globalSoftwareManagerTenants(t *testing.T, f *sw049, gsm func(method, path, body string) (int, string)) {
+	shared, code, out := f.catalog(f.root, `{"name":"Everyone","shared":true,"targets":{"all_devices":true},"entries":[]}`)
+	if shared == 0 {
+		t.Fatalf("shared catalog: %d %s", code, out)
+	}
+	f.app("sapp", 1, true)
+	f.app("t2a", 2, false)
+	f.device("dev2", 2, nil, `[]`)
+	f.exec(`INSERT INTO catalog_requests(device_id, app, app_name, username, note, status) VALUES ('dev2', 't2a', 'T2A', 'ann', '', 'pending')`)
+	req := f.id(`SELECT id FROM catalog_requests WHERE device_id='dev2'`)
+	f.exec(`INSERT INTO artifacts(tenant_id, sha256, name, kind, filename, size, store, uploaded_by, approved_by) VALUES (2, $1, 't2pkg', 'script', 't.sh', 10, 'local', 'x', 'y')`, strings.Repeat("cd", 32))
+	pkg := f.id(`SELECT id FROM artifacts WHERE name='t2pkg'`)
+	oldClient := flathubClient
+	t.Cleanup(func() { flathubClient = oldClient })
+	flathubPause.Store(0)
+	flathubClient = &http.Client{Transport: releaseTransport(func(r *http.Request) (*http.Response, error) {
+		body := []byte(`{}`)
+		if strings.HasSuffix(r.URL.Path, "/appstream/org.test.New") {
+			body = []byte(`{"id":"org.test.New","name":"New"}`)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Body: io.NopCloser(bytes.NewReader(body)), Header: http.Header{}}, nil
+	})}
+	refused := func(what string, code int, out string) {
+		t.Helper()
+		if code < 400 || code == http.StatusNotFound && what != "read" {
+			t.Fatalf("%s: %d %s", what, code, out)
+		}
+	}
+	sharedPath, t2Path := fmt.Sprintf("/api/v1/software/catalogs/%d", shared), fmt.Sprintf("/api/v1/software/catalogs/%d", f.cat2)
+	flatpak := `{"kind":"flatpak","flatpak":"org.test.gsm"}`
+	for _, c := range []struct{ what, method, path, body string }{
+		{"create shared catalog", http.MethodPost, "/api/v1/software/catalogs", `{"name":"Mine","shared":true,"targets":{"all_devices":true},"entries":[]}`},
+		{"change shared catalog", http.MethodPut, sharedPath, `{"name":"Everyone","shared":true,"targets":{"all_devices":true},"entries":[{"app":"sapp","mode":"required"}]}`},
+		{"delete shared catalog", http.MethodDelete, sharedPath, ""},
+		{"change tenant catalog", http.MethodPut, t2Path, `{"name":"Office","targets":{"all_devices":true},"entries":[]}`},
+		{"delete tenant catalog", http.MethodDelete, t2Path, ""},
+		{"app into shared catalog", http.MethodPost, "/api/v1/software/installers", f.draft("gsmapp", flatpak, fmt.Sprintf(`{"catalog_id":%d,"mode":"required"}`, shared), "")},
+		{"shared new app", http.MethodPost, "/api/v1/software/installers", f.draft("gsmapp", flatpak, "", `,"shared":true`)},
+		{"change shared app", http.MethodPut, "/api/v1/software/installers/sapp", f.draft("sapp", `{"kind":"flatpak","flatpak":"org.test.sapp"}`, "", "")},
+		{"change shared app (apps)", http.MethodPut, "/api/v1/software/apps/sapp", `{"id":"sapp","name":"sapp","sources":[{"kind":"flatpak","flatpak":"org.test.sapp"}]}`},
+		{"delete shared app", http.MethodDelete, "/api/v1/software/apps/sapp", ""},
+		{"change tenant app", http.MethodPut, "/api/v1/software/installers/t2a", f.draft("t2a", `{"kind":"flatpak","flatpak":"org.test.t2a"}`, "", "")},
+		{"delete tenant app", http.MethodDelete, "/api/v1/software/apps/t2a", ""},
+		{"flathub into shared catalog", http.MethodPost, "/api/v1/software/flathub", fmt.Sprintf(`{"id":"org.test.New","catalog":%d}`, shared)},
+		{"flathub into tenant catalog", http.MethodPost, "/api/v1/software/flathub", fmt.Sprintf(`{"id":"org.test.New","catalog":%d}`, f.cat2)},
+		{"deny tenant request", http.MethodPost, fmt.Sprintf("/api/v1/software/requests/%d/deny", req), `{}`},
+		{"approve tenant request", http.MethodPost, fmt.Sprintf("/api/v1/software/requests/%d/approve", req), `{}`},
+		{"delete tenant package", http.MethodDelete, fmt.Sprintf("/api/v1/packages/%d", pkg), ""},
+	} {
+		code, out := gsm(c.method, c.path, c.body)
+		refused(c.what, code, out)
+	}
+	if n := f.id(`SELECT count(*) FROM catalogs WHERE name='Mine' OR shared AND id <> ` + fmt.Sprint(shared)); n != 0 {
+		t.Fatal("shared catalog created")
+	}
+	if n := f.id(`SELECT count(*) FROM catalog_entries WHERE catalog_id=` + fmt.Sprint(shared)); n != 0 {
+		t.Fatal("entry written into the shared catalog")
+	}
+	if n := f.id(`SELECT count(*) FROM catalog_apps WHERE slug IN ('gsmapp', 'sapp', 't2a')`); n != 2 {
+		t.Fatalf("apps: %d", n)
+	}
+	if n := f.id(`SELECT count(*) FROM catalog_apps WHERE sources @> '[{"flatpak":"org.test.New"}]'`); n != 0 {
+		t.Fatal("Flathub app added")
+	}
+	if n := f.id(`SELECT count(*) FROM catalog_requests WHERE status='pending'`); n != 1 {
+		t.Fatal("tenant request decided")
+	}
+	// reads: the default tenant only
+	for _, path := range []string{"/api/v1/software/catalogs", "/api/v1/software/catalog", "/api/v1/software/requests", "/api/v1/packages"} {
+		code, out := gsm(http.MethodGet, path, "")
+		if code != http.StatusOK || strings.Contains(out, `"Office"`) || strings.Contains(out, "t2a") || strings.Contains(out, "dev2") || strings.Contains(out, "t2pkg") {
+			t.Fatalf("read %s: %d %s", path, code, out)
+		}
+	}
+	if code, out := gsm(http.MethodGet, t2Path, ""); code != http.StatusNotFound {
+		t.Fatalf("read tenant catalog: %d %s", code, out)
+	}
+	// a global admin still manages shared and tenant objects
+	if code, out := f.root(http.MethodGet, t2Path, ""); code != http.StatusOK {
+		t.Fatalf("admin read: %d %s", code, out)
+	}
+	if code, out := f.root(http.MethodPut, sharedPath, `{"name":"Everyone","shared":true,"targets":{"all_devices":true},"entries":[{"app":"sapp","mode":"available"}]}`); code != http.StatusOK {
+		t.Fatalf("admin shared catalog: %d %s", code, out)
+	}
+	if code, out := f.root(http.MethodPost, fmt.Sprintf("/api/v1/software/requests/%d/deny", req), `{}`); code >= 300 {
+		t.Fatalf("admin deny: %d %s", code, out)
+	}
+	if code, out := f.root(http.MethodDelete, "/api/v1/software/apps/t2a", ""); code != http.StatusNoContent {
+		t.Fatalf("admin delete tenant app: %d %s", code, out)
+	}
+	if code, out := f.root(http.MethodDelete, "/api/v1/software/apps/sapp", ""); code != http.StatusNoContent {
+		t.Fatalf("admin delete shared app: %d %s", code, out)
+	}
+	if code, out := f.root(http.MethodDelete, sharedPath, ""); code != http.StatusNoContent {
+		t.Fatalf("admin delete shared catalog: %d %s", code, out)
 	}
 }
 

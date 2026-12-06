@@ -314,8 +314,10 @@ type installerPlan struct {
 	icon     []byte // a new uploaded icon, validated
 	noIcon   bool   // remove the icon
 	rootRisk bool
-	single   bool // applies under the tenant's accepted single admin risk
-	need     bool
+	// storedRisk: a software manager changes a stored root risk app
+	storedRisk bool
+	single     bool // applies under the tenant's accepted single admin risk
+	need       bool
 }
 
 // planInstaller checks a draft as sess in tx: app, tenant, uploads,
@@ -376,8 +378,14 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 		if d.App.Tenant != 0 && d.App.Tenant != stored[0].Tenant {
 			return nil, errAppTenant
 		}
+		if stored[0].Shared && sess.Role != api.RoleAdmin { // it reaches every tenant
+			return nil, errAppShared
+		}
 		app.Tenant, app.Enabled = stored[0].Tenant, stored[0].Enabled
 		p.base = appHash(stored[0])
+		// a software manager taking the root risk out of an app would then
+		// remove it, running its approved uninstall hook, without a second person
+		p.storedRisk = sess.Role == api.RoleSoftware && api.RootRisk(stored[0].CatalogApp)
 		if err := checkAppChange(ctx, tx, *app); err != nil {
 			return nil, err
 		}
@@ -394,7 +402,7 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 			return nil, err
 		}
 	}
-	if app.Shared && (app.Tenant != defaultTenant || sess.TenantOnly()) {
+	if app.Shared && (app.Tenant != defaultTenant || sess.TenantOnly() || sess.Role != api.RoleAdmin) {
 		return nil, errAppShared
 	}
 	var err error
@@ -447,8 +455,8 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 	if p.single, err = singleAdminApplies(ctx, tx, sess, app.Tenant); err != nil {
 		return nil, err
 	}
-	p.single = p.single && p.rootRisk
-	p.need = p.rootRisk && !p.single
+	p.single = p.single && (p.rootRisk || p.storedRisk)
+	p.need = (p.rootRisk || p.storedRisk) && !p.single
 	if !p.need {
 		four, err := s.fourEyesApp(ctx, tx, app.CatalogApp, sess.Role)
 		if err != nil {
@@ -821,7 +829,12 @@ func (s *Server) previewInstaller(ctx context.Context, sess session, d api.Insta
 	for _, e := range d.Entries {
 		cats = append(cats, e.CatalogID)
 	}
-	if err := s.previewTargets(ctx, tx, sess, app, cats, &out); err != nil {
+	// the devices that may get the app: its tenant's, every tenant's when shared
+	tenant, shared := cmpOr(cmpOr(sess.Tenant, d.App.Tenant), defaultTenant), d.App.Shared
+	if p != nil {
+		tenant, shared = p.app.Tenant, p.app.Shared
+	}
+	if err := s.previewTargets(ctx, tx, sess, app, tenant, shared, cats, &out); err != nil {
 		return out, err
 	}
 	out.Warnings = lintApp(app, out.Families)
@@ -841,11 +854,13 @@ type previewDevice struct {
 	ImageBased, Scripts                 bool
 }
 
-// previewTargets counts the devices of the caller's tenant the catalogs
-// reach, per family. ponytail: blueprint targets match the device's own
+// previewTargets counts the devices of the app's tenant (every tenant's
+// for a shared app) that the caller sees: per family all of them
+// (FamilyFit.Devices), and those the catalogs reach (out.Targets: the
+// ones that get the app). ponytail: blueprint targets match the device's own
 // blueprint and its parents; a blueprint from a directory group mapping is
 // not counted (resolveCatalogs is per device, too slow for a whole fleet).
-func (s *Server) previewTargets(ctx context.Context, tx pgx.Tx, sess session, app api.CatalogApp, cats []int64, out *api.InstallerPreview) error {
+func (s *Server) previewTargets(ctx context.Context, tx pgx.Tx, sess session, app api.CatalogApp, tenant int64, shared bool, cats []int64, out *api.InstallerPreview) error {
 	cond, args := sharedCond(sess, "c", 1)
 	catalogs, err := loadCatalogs(ctx, tx, `WHERE c.id = ANY($1) AND `+cond, append([]any{cats}, args...)...)
 	if err != nil {
@@ -868,10 +883,11 @@ func (s *Server) previewTargets(ctx context.Context, tx pgx.Tx, sess session, ap
 	}
 	rows.Close()
 	_ = tx.QueryRow(ctx, `SELECT id FROM blueprints WHERE name='default' AND tenant_id=1`).Scan(&def)
-	tcond, targs := tenantCond(sess, "tenant_id", 0)
+	tcond, targs := tenantCond(sess, "tenant_id", 2)
 	rows, err = tx.Query(ctx, `SELECT id, agent_version, coalesce(inventory->>'os_id', ''), coalesce(inventory->>'os_like', ''),
 		coalesce(inventory->>'arch', ''), coalesce(inventory->>'libc', ''), tags, blueprint_id, coalesce((inventory->>'image_based')::boolean, false),
-		coalesce((inventory->>'allow_scripts')::boolean, false) FROM devices WHERE NOT retired AND `+tcond, targs...)
+		coalesce((inventory->>'allow_scripts')::boolean, false) FROM devices WHERE NOT retired AND (tenant_id = $1 OR $2) AND `+tcond,
+		append([]any{tenant, shared}, targs...)...)
 	if err != nil {
 		return err
 	}
@@ -885,7 +901,15 @@ func (s *Server) previewTargets(ctx context.Context, tx pgx.Tx, sess session, ap
 		fit := familyOffer(app, f)
 		fits[f] = &fit
 	}
+	// per family: targeted devices, those that can take the app, and why
+	// the last one could not
+	targeted, taking, why := map[string]int{}, map[string]int{}, map[string]string{}
 	for _, dv := range devices {
+		family := deviceFamily(dv.OSID, dv.OSLike)
+		fit := fits[family]
+		if fit != nil {
+			fit.Devices++
+		}
 		bp := def
 		if dv.Blueprint != nil {
 			bp = *dv.Blueprint
@@ -901,33 +925,38 @@ func (s *Server) previewTargets(ctx context.Context, tx pgx.Tx, sess session, ap
 		}) {
 			continue
 		}
-		out.Targets++
 		old := needV2 && !versionAtLeast(dv.Agent, api.CatalogV2Since)
 		if old {
 			out.AgentTooOld++
 		}
-		if out.RootRisk && !dv.Scripts {
+		noScripts := out.RootRisk && !dv.Scripts
+		if noScripts {
 			out.TargetsWithoutScripts++
 		}
-		fit := fits[deviceFamily(dv.OSID, dv.OSLike)]
-		if fit == nil {
+		if fit == nil || !fit.Offered { // the family gets nothing (familyOffer)
 			continue
 		}
-		fit.Devices++
+		targeted[family]++
 		switch {
 		case old:
-			fit.Reason = api.FitAgentOld
+			why[family] = api.FitAgentOld
 		case dv.ImageBased && !slices.ContainsFunc(app.Sources, func(s api.AppSource) bool { return s.Kind == api.AppKindFlatpak }):
-			fit.Reason = api.FitImageBased
-		case fit.Offered && !archFits(app, fit.Family, dv.Arch, dv.Libc):
-			fit.Reason = api.FitArch
+			why[family] = api.FitImageBased
+		case !archFits(app, family, dv.Arch, dv.Libc):
+			why[family] = api.FitArch
 		default:
-			continue
+			taking[family]++
+			if !noScripts {
+				out.Targets++
+			}
 		}
-		fit.Offered = false
 	}
 	for _, f := range api.Families {
-		out.Families = append(out.Families, *fits[f])
+		fit := fits[f]
+		if targeted[f] > 0 && taking[f] == 0 { // no targeted device of the family can take it
+			fit.Offered, fit.Reason = false, why[f]
+		}
+		out.Families = append(out.Families, *fit)
 	}
 	return nil
 }

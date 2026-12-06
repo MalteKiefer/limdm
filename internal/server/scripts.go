@@ -38,27 +38,34 @@ func storeScriptResults(ctx context.Context, tx pgx.Tx, id string, req api.Check
 	if len(results) > 100 {
 		results = results[len(results)-100:]
 	}
-	apps := map[string][]api.AppSource{}
+	type deviceApp struct {
+		srcs   []api.AppSource
+		tenant int64 // the device's, 0 when the device may not run the app
+	}
+	apps := map[string]deviceApp{}
 	for _, r := range results {
 		var cmd *int64
 		if r.CommandID != 0 {
 			cmd = &r.CommandID
 		}
 		if app, phase, ok := strings.Cut(r.Name, ":"); ok && r.CommandID == 0 && slices.Contains(api.HookPhases, phase) {
-			srcs, seen := apps[app]
+			da, seen := apps[app]
 			if !seen {
 				var err error
-				if srcs, err = appSources(ctx, tx, app); err != nil {
+				if da.srcs, da.tenant, err = appSources(ctx, tx, id, app); err != nil {
 					return err
 				}
-				apps[app] = srcs
+				apps[app] = da
 			}
-			vals := paramValues(srcs)
+			vals := paramValues(da.srcs)
 			r.Stdout, r.Stderr = redactValues(r.Stdout, vals), redactValues(r.Stderr, vals)
-			// one audit entry per hook run: what ran (the signed body's hash), never its output
-			if err := audit(ctx, tx, "device:"+id, "catalog.hook_run", truncate(app, 120), fmt.Sprintf("device=%s app=%s phase=%s body_sha256=%s exit=%d",
-				id, truncate(app, 120), phase, hookBodySHA(srcs, phase), r.ExitCode)); err != nil {
-				return err
+			// one audit entry per hook run of an app the device may run: what
+			// ran (the signed body's hash), never its output, in the device's tenant
+			if da.tenant != 0 {
+				if err := audit(withAuditTenant(ctx, da.tenant), tx, "device:"+id, "catalog.hook_run", truncate(app, 120), fmt.Sprintf("device=%s app=%s phase=%s body_sha256=%s exit=%d",
+					id, truncate(app, 120), phase, hookBodySHA(da.srcs, phase), r.ExitCode)); err != nil {
+					return err
+				}
 			}
 		}
 		// a command result only for this device's own script commands
@@ -77,18 +84,23 @@ func storeScriptResults(ctx context.Context, tx pgx.Tx, id string, req api.Check
 	return err
 }
 
-// appSources are the stored (signed) sources of a catalog app, nil when unknown.
-func appSources(ctx context.Context, q querier, app string) ([]api.AppSource, error) {
+// appSources are the stored (signed) sources of a catalog app the device
+// may run (one of its tenant or a shared one of the default tenant) and
+// the device's tenant; nil and 0 when there is none: a device never reads
+// another tenant's app.
+func appSources(ctx context.Context, q querier, device, app string) ([]api.AppSource, int64, error) {
 	var raw []byte
-	err := q.QueryRow(ctx, `SELECT sources FROM catalog_apps WHERE slug=$1`, app).Scan(&raw)
+	var tenant int64
+	err := q.QueryRow(ctx, `SELECT a.sources, d.tenant_id FROM catalog_apps a JOIN devices d ON d.id=$2
+		WHERE a.slug=$1 AND (a.tenant_id = d.tenant_id OR a.tenant_id = 1 AND a.shared)`, app, device).Scan(&raw, &tenant)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil, 0, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	var sources []api.AppSource
-	return sources, json.Unmarshal(raw, &sources)
+	return sources, tenant, json.Unmarshal(raw, &sources)
 }
 
 // hookBodySHA is the SHA-256 of the first hook body of phase among the
@@ -103,10 +115,11 @@ func hookBodySHA(srcs []api.AppSource, phase string) string {
 	return "unknown"
 }
 
-// appParamValues are the plain param values of a catalog app with 8 or
-// more characters: a hook run's output and errors are stored without them (C9).
-func appParamValues(ctx context.Context, q querier, app string) ([]string, error) {
-	srcs, err := appSources(ctx, q, app)
+// appParamValues are the plain param values of a catalog app the device
+// may run with 8 or more characters: a hook run's output and errors are
+// stored without them (C9).
+func appParamValues(ctx context.Context, q querier, device, app string) ([]string, error) {
+	srcs, _, err := appSources(ctx, q, device, app)
 	return paramValues(srcs), err
 }
 

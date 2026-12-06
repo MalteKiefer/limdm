@@ -463,13 +463,14 @@ func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []a
 // recordInstallStates stores the agent's result of an "approve and install"
 // request from the catalog states of a check in: installed, or
 // install_failed with the error. An installed request stays installed. A
-// per user state (User set) lands only on that user's latest request.
+// per user state (User set) lands only on that user's latest request. It
+// redacts the errors in apps itself: call it before storing the inventory.
 func recordInstallStates(ctx context.Context, tx pgx.Tx, deviceID string, apps []api.AppState) error {
 	if len(apps) == 0 {
 		return nil
 	}
-	// errors may quote a hook's output: stored without the app's param values (C9)
-	apps = slices.Clone(apps)
+	// errors may quote a hook's output: stored without the app's param
+	// values (C9), redacted in place so the stored inventory has them too
 	vals := map[string][]string{}
 	for i, a := range apps {
 		if a.Error == "" {
@@ -478,7 +479,7 @@ func recordInstallStates(ctx context.Context, tx pgx.Tx, deviceID string, apps [
 		v, seen := vals[a.ID]
 		if !seen {
 			var err error
-			if v, err = appParamValues(ctx, tx, a.ID); err != nil {
+			if v, err = appParamValues(ctx, tx, deviceID, a.ID); err != nil {
 				return err
 			}
 			vals[a.ID] = v

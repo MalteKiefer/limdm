@@ -433,6 +433,7 @@ var (
 	errImportGlobal       = &userError{http.StatusForbidden, "the fleet import spans every tenant: only global administrators import"}
 	errCatalogTenant      = &userError{http.StatusBadRequest, "the tenant of a catalog cannot change"}
 	errCatalogShared      = &userError{http.StatusBadRequest, "only global administrators share catalogs, and only those of the default tenant"}
+	errCatalogSharedAdmin = &userError{http.StatusForbidden, "a shared catalog reaches every tenant: only global administrators change it"}
 	errCatalogSharedReach = &userError{http.StatusBadRequest, "a shared catalog targets all devices, shared blueprints and tags only"}
 	errCatalogSharedApps  = &userError{http.StatusBadRequest, "a shared catalog holds shared apps only"}
 	errCatalogApps        = &userError{http.StatusBadRequest, "a catalog holds apps of its tenant and shared apps only"}
@@ -565,7 +566,7 @@ func tenantGroupCond(n int) string {
 // the database, as sess (old is the stored catalog, nil for a new one).
 func checkCatalog(ctx context.Context, tx pgx.Tx, sess session, tenant int64, in *catalogInput, old *softwareCatalog) error {
 	t := in.Targets
-	if in.Shared && (tenant != defaultTenant || sess.TenantOnly()) {
+	if in.Shared && (tenant != defaultTenant || sess.TenantOnly() || sess.Role != api.RoleAdmin) {
 		return errCatalogShared
 	}
 	count := func(q string, args ...any) (int, error) {
@@ -1038,7 +1039,9 @@ func cmpOr(v, def int64) int64 {
 }
 
 // visibleCatalog finds a catalog sess may read (404 otherwise) and must
-// own (403 for shared catalogs of tenant 1). It locks the row for the
+// own (403 for shared catalogs of tenant 1, and for any shared catalog
+// unless sess is an admin; 403 outside the default tenant for a global
+// software manager). It locks the row for the
 // transaction and refuses a stale If-Match in ctx (412).
 func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (softwareCatalog, error) {
 	// lock first, so the catalog read below is the one this transaction changes
@@ -1055,6 +1058,12 @@ func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (sof
 	}
 	if sess.Tenant != 0 && list[0].Tenant != sess.Tenant {
 		return softwareCatalog{}, errCatalogGlobal
+	}
+	if list[0].Shared && sess.Role != api.RoleAdmin { // it reaches every tenant
+		return softwareCatalog{}, errCatalogSharedAdmin
+	}
+	if err := softwareTenant(sess, list[0].Tenant); err != nil {
+		return softwareCatalog{}, err
 	}
 	if !ifMatchOK(ctx, list[0].UpdatedAt) { // an editor that read an older state
 		return softwareCatalog{}, errCatalogChanged
@@ -1176,7 +1185,23 @@ func (s *Server) appConfigCatalogRoutes(m *http.ServeMux) {
 
 // catalogAPI serves the tenant aware software routes: accounts bound to a
 // tenant act in their tenant, device scoped ones are refused.
-func (s *Server) catalogAPI(h apiHandlerFunc) apiHandlerFunc { return unscopedAPI(h) }
+// catalogAPI serves the software routes to unscoped callers. A global
+// software manager manages the default tenant only (softwareTenant): it
+// reads as that tenant, so it never sees another tenant's catalogs, apps,
+// requests or uploads.
+func (s *Server) catalogAPI(h apiHandlerFunc) apiHandlerFunc {
+	return unscopedAPI(func(w http.ResponseWriter, r *http.Request, c apiCaller) {
+		if sess := c.sess(); r.Method == http.MethodGet && sess.Role == api.RoleSoftware && sess.Tenant == 0 {
+			if c.Sess != nil {
+				sess.Tenant, sess.Super = defaultTenant, false
+				c.Sess = &sess
+			} else {
+				c.Tenant = defaultTenant
+			}
+		}
+		h(w, r, c)
+	})
+}
 
 func (s *Server) apiCatalogs(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	sess := c.sess()

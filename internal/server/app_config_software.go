@@ -40,7 +40,7 @@ func (s *Server) appConfigSoftwareRoutes(m *http.ServeMux) {
 	m.HandleFunc("POST /api/v1/software/remotes/{name}/{op}", s.need("admin", s.softwareAPI(s.apiRemoteOp)))
 	m.HandleFunc("GET /api/v1/software/settings", s.need("audit", s.softwareAPI(s.apiSoftwareSettings)))
 	m.HandleFunc("PUT /api/v1/software/settings", s.need("admin", s.softwareAPI(s.apiSoftwareSettingsSave)))
-	m.HandleFunc("GET /api/v1/packages", s.need("software_read", unscopedAPI(s.apiPackages)))
+	m.HandleFunc("GET /api/v1/packages", s.need("software_read", s.catalogAPI(s.apiPackages)))
 	m.HandleFunc("POST /api/v1/packages", s.need("software", unscopedAPI(s.apiPackageUpload)))
 	m.HandleFunc("DELETE /api/v1/packages/{id}", s.need("software", unscopedAPI(s.apiPackageDelete)))
 	m.HandleFunc("PUT /api/v1/packages/settings", s.need("admin", unscopedAPI(s.asGlobal(s.apiPackageSettings))))

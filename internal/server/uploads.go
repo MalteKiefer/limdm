@@ -97,7 +97,7 @@ func (s *Server) openUpload(ctx context.Context, sess session, in api.UploadOpen
 		return out, invalid("filename", errors.New("filename: up to 200 characters"))
 	case utf8.RuneCountInString(in.Reason) > 500:
 		return out, invalid("reason", errors.New("reason: up to 500 characters"))
-	case in.Shared && (ownerTenant(ctx) != defaultTenant || sess.TenantOnly()):
+	case in.Shared && (ownerTenant(ctx) != defaultTenant || sess.TenantOnly() || sess.Role != api.RoleAdmin):
 		return out, invalid("shared", errors.New("only global administrators share uploads, of the default tenant"))
 	}
 	if err := s.packageStorePaused(ctx); err != nil {
