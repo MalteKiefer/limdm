@@ -206,8 +206,9 @@ func TestHookEnvAndToken(t *testing.T) {
 	if strings.Contains(string(pre), "LIMDM_LEAK_TEST") || strings.Contains(string(pre), pkgRunEnv) {
 		t.Errorf("agent environment or token leaked into pre:\n%s", pre)
 	}
-	if !strings.Contains(string(inst), pkgRunEnv+"=") || !strings.Contains(string(post), pkgRunEnv+"=") {
-		t.Error("install and PkgManager hooks get a token")
+	// A8: only a hook flagged PkgManager gets a token, the install script not
+	if strings.Contains(string(inst), pkgRunEnv+"=") || !strings.Contains(string(post), pkgRunEnv+"=") {
+		t.Error("only PkgManager hooks get a token")
 	}
 	if ents, _ := os.ReadDir(hookWorkRoot); len(ents) != 0 {
 		t.Errorf("work dirs left: %v", ents)
@@ -317,7 +318,7 @@ func TestFitRefsAndPackages(t *testing.T) {
 	if got := a.fitRefs(src); len(got) != 1 || got[0].PkgName != "tool" {
 		t.Fatalf("fits %v", got)
 	}
-	if n := a.removalNames(src); len(n) != 1 || n[0] != "tool" {
+	if n := a.removalNames("x", src); len(n) != 1 || n[0] != "tool" {
 		t.Fatalf("names %v", n)
 	}
 	if !artifactFits("xbps", "void") || artifactFits("xbps", "debian") || artifactFits("unknown", "debian") || !artifactFits("script", "debian") {

@@ -59,7 +59,7 @@ func (a *Agent) runitRebootDue(now, at time.Time, d api.RebootDefer) {
 	}
 	a.evMu.Unlock()
 	if same {
-		a.event("reboot scheduled at %s after updates", next.Format("15:04"))
+		a.rebootEvent(next)
 		a.announceReboot(next, 0, d)
 	}
 }

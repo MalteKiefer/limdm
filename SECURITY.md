@@ -168,10 +168,17 @@ Release gate of 0.49:
   agent drops root risk apps from an unsigned catalog or one without a sequence number, and
   runs them only with `allow_scripts`. On request is refused for them; hooks on per user
   catalogs are refused.
-- Hooks run in a transient systemd unit, or with their process group killed after every exit on
-  OpenRC and runit, so no child outlives them. They get an allowlisted environment, a fresh
-  0700 work directory and no package manager token unless the signed `pkg_manager` flag says
-  so (then under the agent's package lock, at most 15 minutes).
+- Hooks run in a transient systemd unit (stopped within 10 seconds), or on OpenRC and runit in
+  a cgroup v2 group of their own below the agent's, killed after every exit, so no child
+  outlives them; a process that survives the kill fails the run. Without cgroup v2 the process
+  group is killed instead, which a child that starts its own session escapes (a known limit).
+  A self update without systemd waits while hooks run. Hooks get an allowlisted environment, a
+  fresh 0700 work directory and no package manager token unless the signed `pkg_manager` flag
+  says so (then under the agent's package lock, at most 15 minutes); the install script of a
+  custom script app needs the flag too.
+- An uploaded package must have the package name its app declares (refused before the install
+  otherwise); the agent removes an upload only by the names the package files had, and an
+  upload without a name and without an uninstall script is never reported as removed.
 - Uploads are checked by magic bytes, and rpm, apk and gzip deb metadata is parsed on the
   server with bounded readers. The agent checks every package with the native tools before the
   install and refuses an architecture or C library mismatch and any package that obsoletes,
@@ -239,7 +246,10 @@ Server and agent details:
   Formats the server cannot parse (pacman, xbps) are checked on the device only.
 - Permission checks compare roles explicitly, never by rank.
 - On the device a hook's environment file (params and secret values) lives on tmpfs under
-  `/run/limdm/hooks` (0600) only until the hook's shell has read it.
+  `/run/limdm/hooks/<run>` (0600) only until the hook's shell has read it; its output stays in
+  the same run directory until it is reported, never on disk. Run directories a crash or
+  restart left behind are removed at the agent's start while no hook unit runs. Secret values
+  are masked in the output, also the end of one that the output limit cut at its start.
 - The uninstall hook runs only from the copy of the app the agent stored when its install
   succeeded, never from a later catalog.
 - dnf lists the agent as protected while its removal is not released. Limits of the agent's
