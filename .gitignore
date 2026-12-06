@@ -42,3 +42,6 @@ __pycache__/
 
 # local session handover notes, never committed
 /HANDOVER.md
+
+# graphify knowledge graph (local)
+graphify-out/
