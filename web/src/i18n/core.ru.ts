@@ -232,5 +232,5 @@ export default {
   'severity.medium': 'средняя',
   'severity.high': 'высокая',
   'severity.critical': 'критическая',
-  'role.software': 'Software manager',
+  'role.software': 'Менеджер ПО',
 } satisfies Record<keyof typeof de, Msg>
