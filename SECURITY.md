@@ -14,8 +14,8 @@ impact and steps to reproduce it. You will get an answer within five working day
 
 | Version | Security fixes |
 |---|---|
-| 0.47.x | yes |
-| older than 0.47 | no |
+| 0.48.x | yes |
+| older than 0.48 | no |
 
 Only the latest release line receives security fixes.
 
