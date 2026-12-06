@@ -121,7 +121,7 @@ test('add and delete a notification channel', async ({ page }) => {
 })
 
 test('a backup schedule shows its next runs before saving', async ({ page }) => {
-  const dir = mkdtempSync(join(tmpdir(), 'limdm-e2e-backup-'))
+  const dir = mkdtempSync(join(tmpdir(), 'e2e-backup-')) // not limdm-*: the server empties those at start
   const target = `disk${stamp()}`
   await page.goto('/app/settings?s=backup')
   await page.getByRole('button', { name: 'Ziel hinzufügen' }).click()
