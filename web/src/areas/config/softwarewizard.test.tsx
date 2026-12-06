@@ -245,7 +245,7 @@ describe('add software stepper', () => {
   it('offers the existing app on a 409 in the short flow', async () => {
     draft('flathub', zoom, [{ catalog_id: 7, mode: 'available' }])
     search.value = { step: 'review' }
-    route = (url, method) => (url.endsWith('/software/installers') && method === 'POST' ? json({ error: 'an app with this ID exists' }, 409) : url.includes('/preview') ? json(previewBody) : undefined)
+    route = (url, method) => (url.endsWith('/software/installers') && method === 'POST' ? json({ error: 'an app with this ID exists' }, 409) : url.includes('/preview') ? json(previewBody) : url.endsWith('/software/catalog') ? json({ items: [{ id: 'zoom', name: 'Zoom' }] }) : undefined)
     wrap(<SoftwareWizard />)
     await act(() => new Promise((r) => setTimeout(r, 20)))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -256,7 +256,7 @@ describe('add software stepper', () => {
   it('takes a package ID conflict back to the editable ID field', async () => {
     draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox' } }, [{ catalog_id: 7, mode: 'available' }])
     search.value = { step: 'review' }
-    route = (url, method) => (url.endsWith('/software/installers') && method === 'POST' ? json({ error: 'an app with this ID exists' }, 409) : url.includes('/preview') ? json(previewBody) : undefined)
+    route = (url, method) => (url.endsWith('/software/installers') && method === 'POST' ? json({ error: 'an app with this ID exists' }, 409) : url.includes('/preview') ? json(previewBody) : url.endsWith('/software/catalog') ? json({ items: [{ id: 'fx', name: 'Firefox' }] }) : undefined)
     wrap(<SoftwareWizard />)
     await act(() => new Promise((r) => setTimeout(r, 20)))
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -269,6 +269,38 @@ describe('add software stepper', () => {
     expect(screen.getByText('Another app already uses this ID. Enter a different ID or open the existing app.')).toBeTruthy()
     fireEvent.change(id, { target: { value: 'fx-esr' } })
     expect(screen.queryByText('Another app already uses this ID. Enter a different ID or open the existing app.')).toBeNull()
+    // R3 novice 2: the conflict banner and its link go with the old ID
+    expect(screen.queryByRole('link', { name: 'Open the existing app' })).toBeNull()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+  // R3 novice 3: an app of another tenant the session cannot open gets no link, only the hint at the ID field
+  it('offers no link to an existing app outside the app list', async () => {
+    draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox' } }, [{ catalog_id: 7, mode: 'available' }])
+    search.value = { step: 'review' }
+    route = (url, method) => (url.endsWith('/software/installers') && method === 'POST' ? json({ error: 'an app with this ID exists' }, 409) : url.includes('/preview') ? json(previewBody) : undefined)
+    wrap(<SoftwareWizard />)
+    await act(() => new Promise((r) => setTimeout(r, 20)))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('heading', { name: 'Where does it come from?' })).toBeTruthy()
+    expect(screen.getByRole('alert')).toBeTruthy()
+    expect(screen.queryByRole('link', { name: 'Open the existing app' })).toBeNull()
+    expect(screen.getByText('Another app already uses this ID. Enter a different ID or open the existing app.')).toBeTruthy()
+  })
+  // R2-M5 and R3 novice 5: the preview names a taken ID before Save; Change opens the ID field with the reason
+  it('shows the preview ID conflict at the ID field after Change', async () => {
+    draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox' } }, [{ catalog_id: 7, mode: 'available' }])
+    search.value = { step: 'review' }
+    route = (url) => (url.includes('/preview') ? json({ ...previewBody, first_invalid_step: 'name', errors: { 'app.id': 'An app with this ID exists already.' } }) : undefined)
+    wrap(<SoftwareWizard />)
+    const box = await screen.findByRole('region', { name: 'This still needs a change' })
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(screen.getByRole('alert').textContent).toContain('The check found problems')
+    fireEvent.click(within(box).getByRole('button', { name: 'Change' }))
+    expect(screen.getByRole('heading', { name: 'Where does it come from?' })).toBeTruthy()
+    const id = screen.getByLabelText(/^ID/) as HTMLInputElement
+    expect(id.getAttribute('aria-invalid')).toBe('true')
+    expect(id.closest('details')!.open).toBe(true)
+    expect(screen.getByText('An app with this ID exists already.')).toBeTruthy()
   })
 
   // F8
@@ -321,6 +353,14 @@ describe('add software stepper', () => {
   })
 
   // F13, F14
+  // R3 novice 6: the review column counts the fleet, not the reached devices
+  it('heads the family table of the review with devices in fleet', async () => {
+    draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox' } }, [{ catalog_id: 7, mode: 'available' }])
+    search.value = { step: 'review' }
+    route = (url) => (url.includes('/preview') ? json({ ...previewBody, targets: 1, families: [{ family: 'debian', devices: 3, offered: true }] }) : undefined)
+    wrap(<SoftwareWizard />)
+    expect(await screen.findByRole('columnheader', { name: 'Devices in fleet' })).toBeTruthy()
+  })
   it('shows the families of the fleet and hides the rest under Show all families', async () => {
     // M8: the source step asks for the preview itself, without entries and without passing targets first
     draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox-esr', fedora: 'firefox' } })

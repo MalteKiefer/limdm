@@ -111,6 +111,8 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
   const [step, setStepRaw] = useState(() => (canWrite ? clampStep(steps, search.step, initial.card, initial.form, initial.entries) : steps.length - 1))
   const cur: StepId = steps[Math.min(step, steps.length - 1)]
   const save = useSaveInstaller()
+  // the app list the console already has: "Open the existing app" only for an app the session can open
+  const lib = useCatalog()
   const dirty = !done && JSON.stringify({ card, f, entries }) !== JSON.stringify({ card: initial.card, f: initial.form, entries: initial.entries })
 
   const set = (u: Partial<Form> | ((f: Form) => Partial<Form>)) =>
@@ -164,10 +166,11 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
   const errorKey: MessageKey | undefined = problem?.msg ?? (newSecretMissing ? 'config.sw.err.secretValue' : reviewBlocked ? 'config.sw.err.server' : undefined)
   const needsConfirm = (preview.data?.warnings ?? []).some((w) => w.code === 'secret_name')
   // the field error under the input, once Next showed the reason
-  const errOf = (field: string) => (showError && problem?.field === field ? t(problem.msg) : field === 'id' && idTaken ? t('config.sw.err.idTaken') : undefined)
+  const errOf = (field: string) => (showError && problem?.field === field ? t(problem.msg) : field !== 'id' ? undefined : idTaken ? t('config.sw.err.idTaken') : serverErrors['app.id'])
   const onId = () => {
     setIdTouched(true)
     setIdTaken(false)
+    setSaveErr(undefined)
   }
 
   if (cats.error) return <ErrorState error={cats.error} onRetry={() => void cats.refetch()} />
@@ -268,7 +271,7 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
               saveErr ? (
                 <>
                   {saveErr.text}
-                  {saveErr.exists && (
+                  {saveErr.exists && lib.data?.items.some((a) => a.id === f.id) && (
                     <>
                       {' '}
                       <Link to="/config/software/$id" params={{ id: f.id }} className="font-medium underline">

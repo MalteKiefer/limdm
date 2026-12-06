@@ -51,8 +51,8 @@ const nameRe = /^[A-Z][A-Z0-9_]{0,63}$/
 const reserved = (n: string) => /^(LIMDM_|PARAM_)/i.test(n)
 const lines = (s: string) => s.split('\n').length
 
-/** A hook body counts when it holds more than its shebang. */
-export const hookSet = (h?: Hook) => !!h && h.body.replace(/^#!.*\n?/, '').trim() !== ''
+/** A hook body counts when it holds a command: a non blank line that is not a comment (the shebang is one too). */
+export const hookSet = (h?: Hook) => !!h && h.body.split('\n').some((l) => l.trim() !== '' && !l.trim().startsWith('#'))
 
 export type Problem = { field: string; msg: MessageKey }
 
