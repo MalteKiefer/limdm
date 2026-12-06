@@ -189,7 +189,9 @@ Script risk, which remains:
 - A hook is root code an admin wrote. `allow_scripts` keeps it off devices that did not opt
   in; it does not protect a device against the admins of its tenant. The controls are the
   second admin, the signature over the exact text, and the audit entry `catalog.hook_run` of
-  every run (device, app, phase, body SHA-256 from the signed app, exit code; no output).
+  every run (device, app, phase, body SHA-256 from the signed app, exit code; no output, no
+  param or secret values), written in the device's tenant and only for an app of that tenant
+  or a shared app; a device cannot write entries for another tenant's apps.
 - Lint warnings (`eval`, unquoted variables, `systemctl` on OpenRC or runit) are hints, not a
   control. `LIMDM_HOSTNAME` is device controlled; hooks must quote every variable.
 - Hooks must be safe to run again: a run can stop half way and is repeated, up to 3 tries per
@@ -203,10 +205,12 @@ Params:
 - Plain params reach hooks only as `PARAM_<NAME>` (names starting with `LIMDM_` or `PARAM_` are
   refused), so they cannot set `LD_PRELOAD`, `GCONV_PATH` or proxy variables. They are visible
   to admins, approvers and in results and are not confidential. The server removes param
-  values of 8 or more characters from script results before storing them; a secret looking
-  name only warns.
+  values of 8 or more characters before it stores what a device reports: hook output in
+  script results, hook failures, and the install errors of apps (in requests and in the
+  device inventory). A secret looking name only warns.
 - Secret params are sealed with the session key, write only in the console, never in events,
-  logs, audit details, script results, previews, approvals or the signed catalog. The signed
+  logs, audit details (`catalog.hook_run` holds the hook body's SHA-256, never values), script
+  results, previews, approvals or the signed catalog. The signed
   app carries only their name and version; the agent fetches the values over its mTLS
   connection for one hook run (only for an app in its catalog and with `allow_scripts` on,
   audited without values), refuses a version that differs from the signed one, keeps them in
@@ -228,18 +232,26 @@ Hook reboots:
   in 24 hours.
 
 Software manager role (`software`):
-- Manages catalogs, apps, uploads, hooks, params and secret params of its tenant. It never runs
-  device commands, remote shells or scripts, never reads the audit log, never manages users,
-  settings, tenants or Flatpak remotes, and approves only `catalog.*` and `software.*`
-  requests of another person, never its own. A root risk change by a software manager needs
-  an admin or another software manager.
+- Manages catalogs, apps, uploads, hooks, params and secret params of its tenant; a global
+  software manager (no tenant) acts in the default tenant only. Shared catalogs and shared
+  apps reach every tenant and are global admin only: a software manager neither creates,
+  edits nor deletes them and saves no app into a shared catalog. It never runs device
+  commands, remote shells or scripts, never reads the audit log, never manages users,
+  settings, tenants or Flatpak remotes, and approves only `catalog.*`, `software.*` and
+  `artifact.upload` requests of another person in its tenant, never its own. A root risk
+  change by a software manager needs an admin or another software manager.
+- Removals by a software manager: lowering or removing a Required entry of a root risk app
+  that uninstalls (an uninstall script or package names) needs approval, also with four eyes
+  off; deleting a catalog or an app with such an entry is refused ("An admin removes this").
+  A change that strips root risk from a stored root risk app (for example drops its hooks)
+  needs approval too, so the app cannot first lose its approval and then be removed.
 - An app with a vendor repository saved by a software manager always needs approval, also with
   four eyes off: a repository runs its packages' scripts as root on every device. Admins keep
   the four eyes setting for such apps, as before 0.49.
 
 Single admin risk (deliberate deviation):
-- A global admin can accept the single admin risk for one tenant (off by default, a reason is
-  required, audited as `tenant.single_admin_risk` with old and new state). A root risk change
+- A global admin can accept the single admin risk for one tenant (off by default, not with an
+  API token, a reason is required, audited as `tenant.single_admin_risk` with old and new state). A root risk change
   by an admin of that tenant then applies without a second admin, with FourEyes on or off;
   every such apply is audited as `catalog.single_admin_apply` with the SHA-256 of the signed
   app (evidence export: see the known limits below). It never covers a software manager's
@@ -260,9 +272,12 @@ Server and agent details:
   restart left behind are removed at the agent's start while no hook unit runs. Secret values
   are masked in the output, also the end of one that the output limit cut at its start.
 - The uninstall hook runs only from the copy of the app the agent stored when its install
-  succeeded, never from a later catalog. When its secret params are gone (deleted or rotated
-  after the removal) the agent skips the hook, removes the package and reports "removed
-  <app>, its uninstall script was skipped: the secret params of this app are not available".
+  succeeded, never from a later catalog. The server serves secret params only for an app in
+  the device's catalog, so the uninstall script of an app with secret params is always
+  skipped when the app is unassigned from the device or deleted (and when its secret params
+  were deleted or rotated): the agent removes the package and reports "removed <app>, its
+  uninstall script was skipped: the secret params of this app are not available". Cleanup
+  that needs a secret is done by hand (see the known limits below).
 - Before an uploaded package installs, the agent refuses one that is, conflicts with (apk
   `depend = !name` included) or replaces the agent or a package the system needs: the C
   library, the package manager, init, the base layout, the kernels and the boot loader.
@@ -277,6 +292,9 @@ Known limits of 0.49:
   yet, and the compliance report does not list the tenants that accepted the single admin
   risk yet. Both are in the audit log; export them from there.
 - rpm uploads built for `x86_64_v2` or `x86_64_v3` are not supported; build for `x86_64`.
+- An app with secret params that leaves a device's catalog is removed without its uninstall
+  script, since the device gets no secret params for it any more. Serving secret params for
+  the uninstall phase is planned.
 
 Console:
 - The console never keeps hook bodies, params or secret values in browser storage; only the
