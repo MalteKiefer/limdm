@@ -48,6 +48,71 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - Agent: a self update on OpenRC and runit waits while hooks run. Hook reboots say which app they finish, are recorded only once scheduled, keep a declared `reboot_max_defers` of 0, and ignored reboot requests leave an event. Flatpak bundle uploads install with `--reinstall` under the Flatpak lock, uploaded files get their SELinux label, and package uploads on image based systems are skipped with a clear error.
 - Console: the software page opens on Apps; the Packages tab is called Files; the "From Flathub" dialog is gone (the stepper searches Flathub); remotes and store settings show only to global admins and auditors.
 
+### Fixed
+- Server: the installer draft takes the app as the console sends it (icon, shared, tenant for global admins only); a tenant session never sets another tenant.
+- Server: the installer preview runs in a transaction that always rolls back, so previews of existing apps, of upload drafts and of an ID that exists already answer instead of failing.
+- Server: a global admin's draft for a shared catalog creates a shared app; a tenant session never creates one.
+- Server: an app with a vendor repository saved by a software manager always needs approval, also with four eyes off; admins keep the four eyes setting.
+- Server: the Flathub search returns apps already in the library (marked `in_catalog`, first) instead of hiding them.
+- Server: every hook run is audited as `catalog.hook_run` (device, app, phase, body SHA-256, exit code; no output).
+- Server: audit details of installer saves and catalog saves start with the app's SHA-256, entries and secret versions, so truncation never drops the hash.
+- Server: chunk uploads read the body outside the transaction, refuse a body longer than its range, answer 409 to a parallel write of the same range, and complete hashes exactly the declared size.
+- Server: uploads by a software manager can be approved by another software manager or an admin.
+- Server: a software manager no longer removes a Required app with an uninstall hook or package names fleet wide without approval; deleting such a catalog or app answers 403 "an admin removes this".
+- Server: a software manager without a tenant acts only in the default tenant.
+- Server: sealed secret values in an approval are cleared on reject, expiry and apply, and pending installer approvals are resealed on session key rotation.
+- Server: a hook with the package manager flag is capped at 15 minutes in every phase, the install script included.
+- Server: the single upload path checks the content like chunked uploads (kind, agent named packages, families, arch, metadata).
+- Server: upload refusals carry a `code` (`windows`, `macos`, `unknown`, `no_name`, `agent_conflict`, `gzip_not_apk`, `not_utf8`).
+- Server: the musl architecture is spelled `<arch>-musl` everywhere and compared against the device's C library.
+- Server: plain param values are removed from hook failures and install states too.
+- Server: single admin applies audit the SHA-256 of every root risk app; API tokens do not count as a second admin.
+- Console: Flathub path e2e test, saving into the shared Standard catalog of a fresh install and previewing an existing script app.
+- Console: users without write access see the stepper read only, without its buttons, and no "Advanced: run scripts" link.
+- Console: preview errors show on the review step with a Change link, and saving waits until they are fixed.
+- Console: a quick Next no longer jumps back; only a `?step=` link at load lands on the first invalid step.
+- Console: an app already in the library shows first in the Flathub search ("{name} is already in your library. Change who gets it"); a 409 offers "Open the existing app".
+- Console: software installs with scripts rank as high risk in the inbox and have their own action label.
+- Console: the approvals banner says that software with scripts or uploaded files always needs a second admin.
+- Console: after submitting for approval the stepper says "It appears under Apps once approved."
+- Console: the card legend reads "Or choose where it comes from", the search "Search Flathub" with "for example Zoom".
+- Console: the step bar shows only "What" until a card is chosen.
+- Console: choosing a card keeps the URL in step.
+- Console: the guide link opens in a new tab.
+- Console: package rows only for families with devices, the others under "Show all families".
+- Console: the package name help gives an example ("for example Debian: firefox-esr").
+- Console: the review sentence names the reached devices neutrally, says "after approval" when one is needed and "No device is reached yet." when nobody is reached.
+- Console: one plain words help line for Flatpak ID, exit code and interpreter.
+- Console: German step names "Zusätzliche Anweisungen" and "Quelle".
+- Console: leaving the stepper with unsaved input asks first, also through router navigation.
+- Console: the resume hint shows only after a network error or an aborted upload.
+- Console: upload refusals are translated from their code.
+- Console: file pickers show a focus ring.
+- Console: accessible names for choosing an app and removing uploads, hooks and variables.
+- Console: field errors show at the field in text inputs and the hook editor.
+- Console: the software manager role opens on the Software tab and sees only the tabs it can read.
+- Console: approval texts for software changes reworded.
+- Console: the mode notes per option are gone; the info box says it once.
+- Console: "device" everywhere in the stepper, single admin risk and audit log wording, root banner "Paste only scripts you have read and understood.", a "New catalog" link when there is no catalog, the review summary announced to screen readers.
+- Console: deleting a catalog names the uninstall of Required apps with an uninstall hook.
+- Agent: no self update on OpenRC and runit while a hook runs.
+- Agent: uploaded packages are removed by the name the agent read from the package; a mismatch with the declared name refuses the install, and without a name and an uninstall hook the agent reports "remove by hand" instead of "removed".
+- Agent: `<arch>-musl` uploads fit musl devices only; the C library is read from the interpreter of `/bin/sh`.
+- Agent: an uninstall hook whose secrets are gone is skipped ("its uninstall script was skipped: the secret params of this app are not available") and the package is removed; an app no longer listed stops after its last try.
+- Agent: failed downloads, secret fetches, a busy package manager and a busy hook unit retry without counting as a failure; a failed preflight counts as final at once.
+- Agent: hooks are not started again while a unit of the same app still runs after an agent restart.
+- Agent: hook output lives on tmpfs under `/run/limdm/hooks`; stale run directories are removed at start; redaction also masks a secret cut at the start of the kept tail.
+- Agent: only hooks with the package manager flag take the package lock.
+- Agent: on OpenRC and runit with cgroup v2 each hook run gets its own cgroup, killed after the run; a survivor fails the run. Without cgroup v2 the process group kill stays.
+- Agent: hook reboots say "to finish installing" the app, are recorded only when planned, are reported when ignored, keep a deferral limit of 0 and stop the unit within 10 seconds.
+- Agent: Flatpak bundles reinstall under the Flatpak lock, written files get their SELinux label, package uploads are skipped on image based systems with a clear error.
+- Agent: an apk that declares `!limdm-agent` counts as removing the agent and is refused.
+- Agent: more protected packages (musl, busybox, apk-tools, zypper, kernels, grub2, shim, init and base packages).
+- Agent: xbps dependency globs like `glibc-[0-9]*` are read by name.
+- Agent: 32 bit hosts report `i686` and the real ARM architecture for xbps.
+- Docs: SECURITY.md names the cgroup kill and its fallback, the 15 minute cap, the run audit, the evidence export and compliance listing gaps, hook output on tmpfs, the advisory package manager flag, vendor repositories of software managers, removal by the read name, skipped uninstall scripts and unsupported `x86_64_v2`/`x86_64_v3` rpms.
+- Docs: the Add software guide follows the real stepper (4 or 6 steps, empty package rows, no promised features that do not exist), quotes console and agent texts exactly, lists the accepted upload kinds and asks for version aware check scripts.
+
 ### Security
 - Root risk apps (an upload, a custom script or any hook) always need a second admin, also with four eyes off; a tenant with one admin needs a global admin. The approval binds the app, its catalog entries and the SHA-256 of the signed app.
 - A global admin can accept the single admin risk for one tenant: off by default, reason required, audited as `tenant.single_admin_risk`, every apply audited as `catalog.single_admin_apply`, shown as a banner. It never covers a software manager. SECURITY.md lists it as a deliberate deviation from ISO 27001 A.5.3.
