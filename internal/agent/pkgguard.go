@@ -297,6 +297,7 @@ func pkgGuardAll() []string {
 // writable /usr and no dnf or apt installs: polkit stops users there, a
 // sudo rpm-ostree install is only detected (pkghistory.go).
 func (a *Agent) applyPkgGuard(on bool) {
+	a.applyDnfProtected(!uninstallAllowed(time.Now())) // not tied to the store lock
 	if !on || ostreeBooted() {
 		var errs []error
 		for _, p := range append(pkgGuardAll(), pkgGuardState) {

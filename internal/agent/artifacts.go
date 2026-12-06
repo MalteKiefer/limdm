@@ -25,7 +25,8 @@ const (
 	artifactDone = stateDir + "/artifacts-done.json"
 )
 
-// artifactFits says whether a package kind installs on a family.
+// artifactFits says whether a kind installs on a family: a package kind
+// only on its own family, an unknown kind nowhere.
 func artifactFits(kind, family string) bool {
 	switch kind {
 	case "deb":
@@ -36,8 +37,12 @@ func artifactFits(kind, family string) bool {
 		return family == "alpine"
 	case "rpm":
 		return family == "fedora" || family == "suse"
+	case "xbps":
+		return family == "void"
+	case "flatpak", "script", "file":
+		return true
 	}
-	return true
+	return false
 }
 
 func artifactKey(a api.Artifact) string { return a.SHA256 + ":" + a.Path }
@@ -113,7 +118,9 @@ func (a *Agent) applyArtifacts(list []api.Artifact) error {
 		}
 		if err := a.installArtifact(art); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", art.Name, err))
-			fails[key] = artifactFail{N: f.N + 1, At: time.Now().UTC(), Err: truncate(err.Error(), 300)}
+			if !errors.Is(err, errPkgLocked) { // a held lock is no failed attempt
+				fails[key] = artifactFail{N: f.N + 1, At: time.Now().UTC(), Err: truncate(err.Error(), 300)}
+			}
 			continue
 		}
 		delete(fails, key)
@@ -181,6 +188,8 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 		file += ".apk"
 	case "pacman":
 		file += ".pkg.tar"
+	case "xbps":
+		file += ".xbps"
 	case "flatpak":
 		file += ".flatpak"
 	}
@@ -190,17 +199,8 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 	defer os.Remove(file)
 	var err error
 	switch art.Kind {
-	case "deb", "rpm", "apk", "pacman":
-		// one package manager call at a time (catalog installs run in the
-		// background); apt through aptGet: no removals, the Proxmox VE guard
-		cmd := localInstall(a.host.family, file)
-		a.host.pkgMu.Lock()
-		if cmd[0] == "apt-get" {
-			_, err = aptGet(30*time.Minute, cmd[1:]...)
-		} else { // sh -c dnf (rpm), sh -c xbps: the store lock's guards let it pass
-			_, err = runPkgRun(30*time.Minute, cmd[0], cmd[1:]...)
-		}
-		a.host.pkgMu.Unlock()
+	case "deb", "rpm", "apk", "pacman", "xbps": // preflight, install, self protection
+		_, err = a.installLocalPackage(art.Kind, file)
 	case "flatpak":
 		_, err = run(30*time.Minute, "flatpak", "install", "--system", "--noninteractive", "--bundle", file)
 	case "script": // the interpreter its shebang names, like script commands

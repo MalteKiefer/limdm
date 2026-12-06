@@ -179,6 +179,13 @@ beyond the distribution's and Flathub's packages. The release gate of 0.49:
   its tenant. It never runs device commands or scripts, never manages users or settings, and
   never approves its own change.
 - Unsigned apk and openSUSE rpm uploads rely on the SHA-256 pin plus four eyes.
+- Agent self protection for uploaded packages: the agent reads every package's own metadata on
+  the device before the install and refuses one that names `limdm-agent` (as its name, in
+  Conflicts, Breaks, Replaces, Obsoletes or Provides), names a package the system needs, or
+  does not fit the architecture or C library. dnf lists the agent as protected while its
+  removal is not released. After every install the agent checks that its package and binary
+  are unchanged and restores the package manager guards. Limits: a package script runs as root
+  and can still harm the device; the check after the install detects, it does not prevent.
 
 ## Store lock
 

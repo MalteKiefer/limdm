@@ -12,6 +12,11 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - API contract (`internal/api/software.go`): source kinds `upload` and `script`, package names per family (debian, fedora, suse, arch, alpine, void), hooks (check, pre, install, post, uninstall), params as `PARAM_<NAME>`, secret param references, the `allow_reboot` flag, installer draft, preview, chunked upload and single admin risk shapes, the role `software`. Upload kind `xbps`. Inventory facts `image_based`, `init` and `libc`.
 - Database: upload metadata (families, arch, parsed metadata, shared), chunked upload sessions, hook failures per device, app and phase, sealed secret params, the single admin risk columns of tenants; migration 17 allows the role `software` for console accounts, local accounts and API tokens.
 - OpenAPI: installer, preview, chunked upload, secret status and single admin risk operations; role enums with `software`.
+- Agent, uploaded packages: Void Linux `.xbps` uploads install through a temporary local repository under their own pkgver and architecture. Before every install of an uploaded deb, rpm, apk, pacman or xbps package the agent reads the package's metadata with the native tools (`dpkg-deb`, `rpm -qp`, `bsdtar` for `.PKGINFO`, the apk control segment, `xbps-rindex`) and refuses a wrong architecture or C library (glibc or musl), a source rpm, an invalid name, and any package that is, conflicts with, breaks, replaces, obsoletes or provides `limdm-agent` (or replaces a package the system needs). A deb install refreshes stale package lists first.
+- Agent: on dnf systems the agent lists itself in `/etc/dnf/protected.d/limdm.conf` while its removal is not released, so dnf refuses any transaction that would remove it.
+
+### Changed
+- Agent, uploaded packages: an unknown package kind no longer counts as fitting every family. After the install the agent checks that its own package and binary are unchanged (tamper event otherwise), restores the package manager guards and restores SELinux labels of the package's files where pacman, apk or xbps leave them unset. A package manager lock held past its wait (apt `DPkg::Lock::Timeout`, pacman, zypper, apk, xbps) is retried on the next check in and no longer counts as a failed attempt.
 
 ## 0.48.0 (2026-12-06)
 
