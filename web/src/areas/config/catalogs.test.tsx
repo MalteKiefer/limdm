@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import { setPrefs } from '../../lib/prefs'
 import { deleteCatalog, saveCatalog, useRefresh } from './api'
-import { AddApp, CatalogPick, reloadOnConflict, toCatalogInput, useNames } from './catalogs'
+import { AddApp, CatalogPick, reloadOnConflict, toCatalogInput, uninstallOnDelete, useNames } from './catalogs'
 
 vi.mock('@tanstack/react-router', async (orig) => ({ ...(await orig<object>()), useNavigate: () => vi.fn() }))
 
@@ -49,6 +49,25 @@ describe('catalog editor', () => {
       ['PUT', '"abc"'],
       ['DELETE', '"abc"'],
     ])
+  })
+})
+
+describe('catalog delete', () => {
+  it('names the Required apps whose uninstall script runs', () => {
+    const apps: Record<string, { name: string; sources: { uninstall?: unknown }[] }> = {
+      tool: { name: 'Tool', sources: [{ uninstall: { body: '#!/bin/sh\n' } }] },
+      gimp: { name: 'GIMP', sources: [{}] },
+      vpn: { name: 'VPN', sources: [{ uninstall: { body: '#!/bin/sh\n' } }] },
+    }
+    const names = uninstallOnDelete(
+      [
+        { app: 'tool', mode: 'required' },
+        { app: 'gimp', mode: 'required' },
+        { app: 'vpn', mode: 'available' },
+      ],
+      (id) => apps[id],
+    )
+    expect(names).toEqual(['Tool'])
   })
 })
 

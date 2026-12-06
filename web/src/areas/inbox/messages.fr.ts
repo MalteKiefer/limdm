@@ -103,4 +103,6 @@ export default {
   'inbox.palette.approvals': 'Approbations en attente',
   'inbox.palette.failed': 'Commandes en échec',
   'inbox.action.catalog.assign': 'Attribution de catalogue',
+  'inbox.action.software.install': 'Installer un logiciel avec scripts',
+  'inbox.secondAdmin': 'Un logiciel avec scripts ou fichiers téléversés demande toujours un second administrateur, même avec les quatre yeux désactivés.',
 } satisfies Record<keyof typeof de, Msg>

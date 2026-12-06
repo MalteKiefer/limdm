@@ -174,8 +174,10 @@ export type WizardStep = { id: string; title: string; content: ReactNode; valid?
  * the step is invalid; with it, Next stays clickable and calls onInvalid,
  * which focuses the first invalid field, and error says why under the step.
  * onJump makes finished steps clickable. The pill row scrolls on a phone.
+ * pills shows only the first steps and a muted ellipsis, while the later
+ * steps still depend on a choice.
  */
-export function Wizard({ steps, step, onStep, onFinish, finishLabel, busy, error, onJump, onInvalid }: { steps: WizardStep[]; step: number; onStep: (n: number) => void; onFinish: () => void; finishLabel?: string; busy?: boolean; error?: ReactNode; onJump?: (n: number) => void; onInvalid?: () => void }) {
+export function Wizard({ steps, step, onStep, onFinish, finishLabel, busy, error, onJump, onInvalid, pills }: { steps: WizardStep[]; step: number; onStep: (n: number) => void; onFinish: () => void; finishLabel?: string; busy?: boolean; error?: ReactNode; onJump?: (n: number) => void; onInvalid?: () => void; pills?: number }) {
   const t = useT()
   const cur = steps[step]
   const last = step === steps.length - 1
@@ -184,7 +186,7 @@ export function Wizard({ steps, step, onStep, onFinish, finishLabel, busy, error
     <div className="flex flex-col gap-[var(--gap)]">
       <nav aria-label={t('wizard.steps')} className="overflow-x-auto">
         <ol className="flex w-max gap-2">
-          {steps.map((s, i) => {
+          {steps.slice(0, pills).map((s, i) => {
             const cls = cx('flex items-center gap-2 rounded-full px-3 py-1 text-meta whitespace-nowrap', i === step ? 'bg-accent text-on-accent' : i < step ? 'bg-accent-soft text-on-accent-soft' : 'bg-surface-2 text-muted')
             const label = (
               <>
@@ -203,6 +205,11 @@ export function Wizard({ steps, step, onStep, onFinish, finishLabel, busy, error
               </li>
             )
           })}
+          {pills != null && pills < steps.length && (
+            <li aria-hidden className="px-1 py-1 text-meta text-muted">
+              …
+            </li>
+          )}
         </ol>
       </nav>
       <section aria-label={t('wizard.step', { n: step + 1, total: steps.length })}>{cur.content}</section>

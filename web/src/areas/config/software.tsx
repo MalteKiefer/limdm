@@ -18,7 +18,7 @@ import { ago, fmt } from '../../i18n/format'
 import { cx } from '../../lib/cx'
 import { useTenantName, useTenants } from '../../app/tenants'
 import { useCatalog, useCatalogs, useRemotes, useRequests, useSoftware, useStoreSettings, type AppRequest, type CatalogApp, type CatalogAppInput, type Remote } from './api'
-import { CatalogPick, CatalogsView, modeTone, useCanEdit, useCatalogAdmin, useGlobal } from './catalogs'
+import { canEditApp, CatalogPick, CatalogsView, modeTone, useCanEdit, useCatalogAdmin, useGlobal } from './catalogs'
 import { SingleAdminBanner, SoftwareWizard } from './softwarewizard'
 import { rootRisk } from './swlogic'
 
@@ -699,7 +699,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
   const tenants = useTenants()
   const isNew = !app
   // a tenant 1 app is edited by global sessions only; tenant apps by their tenant
-  const admin = useCatalogAdmin() && (isNew || (me.tenant ? app.tenant_id === me.tenant.id : true))
+  const admin = useCatalogAdmin() && (isNew || canEditApp(me, app))
   const sw = useSoftware()
   const remotes = useRemotes()
   const initial = useMemo(() => toForm(app), [app])

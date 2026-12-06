@@ -102,6 +102,8 @@ export const de = {
   'inbox.palette.approvals': 'Offene Freigaben',
   'inbox.palette.failed': 'Fehlgeschlagene Befehle',
   'inbox.action.catalog.assign': 'Katalogzuordnung',
+  'inbox.action.software.install': 'Software mit Skripten installieren',
+  'inbox.secondAdmin': 'Software mit Skripten oder hochgeladenen Dateien braucht immer einen zweiten Admin, auch wenn Vier Augen aus ist.',
 } satisfies Catalog
 
 export const en: Record<keyof typeof de, Msg> = {
@@ -205,4 +207,6 @@ export const en: Record<keyof typeof de, Msg> = {
   'inbox.palette.approvals': 'Pending approvals',
   'inbox.palette.failed': 'Failed commands',
   'inbox.action.catalog.assign': 'Catalog assignment',
+  'inbox.action.software.install': 'Install software with scripts',
+  'inbox.secondAdmin': 'Software with scripts or uploaded files always needs a second admin, also with four eyes off.',
 }

@@ -3,6 +3,9 @@
 // every hook body expanded, the SHA-256 of bodies and uploads, params,
 // secret versions (never values), the package manager and reboot flags and
 // the catalog entries. The approver must not approve blind (C16).
+// The diff text itself (app:, source 1 flatpak:, hook bodies) is a technical
+// view and stays English in every console language on purpose: field names
+// match the API and the signed app, and two approvers compare the same text.
 import { useEffect, useState } from 'react'
 import { DiffViewer } from '../../components/diff'
 import { LoadingState } from '../../components/states'

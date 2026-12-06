@@ -5,6 +5,7 @@ import type { CatalogInput } from './api'
 import { assignedSources, catalogBody, catalogDirty, catalogNeedsApproval, emptyTargets, hasUserTargets, pickable, readableCatalog, targetSummary, toCatalogInput } from './catalogs'
 import { fromForm, toForm } from './software'
 import { isTree, move, newIf, treeItems, treeProblems } from './tree'
+import { configTabs } from './pages'
 
 const fields = { tag: ['has', 'not_has'], desktop: ['present', 'absent', 'contains'] }
 
@@ -151,5 +152,15 @@ describe('etag', () => {
   it('matches the catalog tag: decimal Unix microseconds (catalogETag)', () => {
     expect(catalogEtagOf('2026-03-04T05:06:07.123456+01:00')).toBe('"1772597167123456"')
     expect(catalogEtagOf(undefined)).toBeUndefined()
+  })
+})
+
+describe('config tabs', () => {
+  it('opens Software for software managers and hides what a role cannot read', () => {
+    expect(configTabs(undefined, 'software', true)).toEqual({ tabs: ['blueprints', 'library', 'software', 'packages'], def: 'software', tab: 'software' })
+    expect(configTabs('blueprints', 'software', true).tab).toBe('blueprints')
+    expect(configTabs(undefined, 'admin', true).tab).toBe('blueprints')
+    // helpdesk: no software pages, a deep link falls back
+    expect(configTabs('software', 'helpdesk', false)).toEqual({ tabs: ['blueprints', 'library'], def: 'blueprints', tab: 'blueprints' })
   })
 })
