@@ -1748,6 +1748,7 @@ var itCatalog = map[string]string{
 	"the fleet import spans every tenant: only global administrators import":          "l'importazione dalla flotta riguarda tutti i tenant: importano solo gli amministratori globali",
 	"the tenant of a catalog cannot change":                                           "il tenant di un catalogo non può cambiare",
 	"only global administrators share catalogs, and only those of the default tenant": "solo gli amministratori globali condividono cataloghi, e solo quelli del tenant predefinito",
+	"a shared catalog reaches every tenant: only global administrators change it":     "un catalogo condiviso raggiunge ogni tenant: solo gli amministratori globali lo modificano",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "un catalogo condiviso si rivolge solo a tutti i dispositivi, ai blueprint condivisi e ai tag",
 	"a shared catalog holds shared apps only":                                         "un catalogo condiviso contiene solo app condivise",
 	"a catalog holds apps of its tenant and shared apps only":                         "un catalogo contiene solo le app del suo tenant e le app condivise",

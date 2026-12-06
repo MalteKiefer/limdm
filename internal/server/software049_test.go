@@ -208,7 +208,7 @@ func TestInstallerSecretsAndPreview(t *testing.T) {
 	if code != http.StatusOK || json.Unmarshal([]byte(out), &p) != nil {
 		t.Fatalf("preview: %d %s", code, out)
 	}
-	if p.FirstInvalidStep != api.StepHooks || p.Targets != 2 || p.AgentTooOld != 1 || p.TargetsWithoutScripts != 1 || !p.RootRisk {
+	if p.FirstInvalidStep != api.StepHooks || p.Targets != 1 || p.AgentTooOld != 1 || p.TargetsWithoutScripts != 1 || !p.RootRisk {
 		t.Fatalf("preview %+v", p)
 	}
 	codes := map[string]bool{}

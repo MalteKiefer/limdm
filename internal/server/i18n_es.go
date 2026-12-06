@@ -1748,6 +1748,7 @@ var esCatalog = map[string]string{
 	"the fleet import spans every tenant: only global administrators import":          "la importación de la flota abarca todos los inquilinos: solo importan los administradores globales",
 	"the tenant of a catalog cannot change":                                           "el inquilino de un catálogo no puede cambiar",
 	"only global administrators share catalogs, and only those of the default tenant": "solo los administradores globales comparten catálogos, y solo los del inquilino predeterminado",
+	"a shared catalog reaches every tenant: only global administrators change it":     "un catálogo compartido llega a todos los inquilinos: solo los administradores globales lo cambian",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "un catálogo compartido solo se dirige a todos los dispositivos, blueprints compartidos y etiquetas",
 	"a shared catalog holds shared apps only":                                         "un catálogo compartido solo contiene aplicaciones compartidas",
 	"a catalog holds apps of its tenant and shared apps only":                         "un catálogo solo contiene aplicaciones de su inquilino y aplicaciones compartidas",

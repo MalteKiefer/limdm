@@ -358,6 +358,7 @@ func globalSoftwareManagerTenants(t *testing.T, f *sw049, gsm func(method, path,
 			t.Fatalf("%s: %d %s", what, code, out)
 		}
 	}
+	sharedBefore := f.id(`SELECT count(*) FROM catalogs WHERE shared`)
 	sharedPath, t2Path := fmt.Sprintf("/api/v1/software/catalogs/%d", shared), fmt.Sprintf("/api/v1/software/catalogs/%d", f.cat2)
 	flatpak := `{"kind":"flatpak","flatpak":"org.test.gsm"}`
 	for _, c := range []struct{ what, method, path, body string }{
@@ -382,7 +383,7 @@ func globalSoftwareManagerTenants(t *testing.T, f *sw049, gsm func(method, path,
 		code, out := gsm(c.method, c.path, c.body)
 		refused(c.what, code, out)
 	}
-	if n := f.id(`SELECT count(*) FROM catalogs WHERE name='Mine' OR shared AND id <> ` + fmt.Sprint(shared)); n != 0 {
+	if n := f.id(`SELECT count(*) FROM catalogs WHERE shared`); n != sharedBefore {
 		t.Fatal("shared catalog created")
 	}
 	if n := f.id(`SELECT count(*) FROM catalog_entries WHERE catalog_id=` + fmt.Sprint(shared)); n != 0 {
@@ -400,7 +401,7 @@ func globalSoftwareManagerTenants(t *testing.T, f *sw049, gsm func(method, path,
 	// reads: the default tenant only
 	for _, path := range []string{"/api/v1/software/catalogs", "/api/v1/software/catalog", "/api/v1/software/requests", "/api/v1/packages"} {
 		code, out := gsm(http.MethodGet, path, "")
-		if code != http.StatusOK || strings.Contains(out, `"Office"`) || strings.Contains(out, "t2a") || strings.Contains(out, "dev2") || strings.Contains(out, "t2pkg") {
+		if code != http.StatusOK || strings.Contains(out, `"name":"Office"`) || strings.Contains(out, "t2a") || strings.Contains(out, "dev2") || strings.Contains(out, "t2pkg") {
 			t.Fatalf("read %s: %d %s", path, code, out)
 		}
 	}

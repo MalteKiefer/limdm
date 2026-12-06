@@ -1359,6 +1359,7 @@ var deCatalog = map[string]string{
 	"the fleet import spans every tenant: only global administrators import":          "Die Übernahme aus der Flotte umfasst alle Mandanten: nur globale Administratoren übernehmen",
 	"the tenant of a catalog cannot change":                                           "Der Mandant eines Katalogs kann nicht geändert werden",
 	"only global administrators share catalogs, and only those of the default tenant": "Nur globale Administratoren teilen Kataloge, und nur die des Standardmandanten",
+	"a shared catalog reaches every tenant: only global administrators change it":     "Ein geteilter Katalog erreicht jeden Mandanten: Nur globale Administratoren ändern ihn",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "Ein geteilter Katalog richtet sich nur an alle Geräte, geteilte Blueprints und Tags",
 	"a shared catalog holds shared apps only":                                         "Ein geteilter Katalog enthält nur geteilte Apps",
 	"a catalog holds apps of its tenant and shared apps only":                         "Ein Katalog enthält nur Apps seines Mandanten und geteilte Apps",

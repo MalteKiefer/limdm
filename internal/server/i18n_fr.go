@@ -1748,6 +1748,7 @@ var frCatalog = map[string]string{
 	"the fleet import spans every tenant: only global administrators import":          "la reprise depuis la flotte couvre tous les locataires : seuls les administrateurs globaux l'effectuent",
 	"the tenant of a catalog cannot change":                                           "le locataire d'un catalogue ne peut pas changer",
 	"only global administrators share catalogs, and only those of the default tenant": "seuls les administrateurs globaux partagent des catalogues, et seulement ceux du locataire par défaut",
+	"a shared catalog reaches every tenant: only global administrators change it":     "un catalogue partagé atteint tous les locataires : seuls les administrateurs globaux le modifient",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "un catalogue partagé cible uniquement tous les appareils, les blueprints partagés et les tags",
 	"a shared catalog holds shared apps only":                                         "un catalogue partagé ne contient que des applications partagées",
 	"a catalog holds apps of its tenant and shared apps only":                         "un catalogue ne contient que les applications de son locataire et les applications partagées",

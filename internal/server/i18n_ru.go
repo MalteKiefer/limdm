@@ -1748,6 +1748,7 @@ var ruCatalog = map[string]string{
 	"the fleet import spans every tenant: only global administrators import":          "перенос из парка охватывает всех арендаторов: переносят только глобальные администраторы",
 	"the tenant of a catalog cannot change":                                           "арендатора каталога изменить нельзя",
 	"only global administrators share catalogs, and only those of the default tenant": "делиться каталогами могут только глобальные администраторы и только каталогами арендатора по умолчанию",
+	"a shared catalog reaches every tenant: only global administrators change it":     "общий каталог охватывает всех арендаторов: изменять его могут только глобальные администраторы",
 	"a shared catalog targets all devices, shared blueprints and tags only":           "общий каталог назначается только всем устройствам, общим блупринтам и тегам",
 	"a shared catalog holds shared apps only":                                         "общий каталог содержит только общие приложения",
 	"a catalog holds apps of its tenant and shared apps only":                         "каталог содержит только приложения своего арендатора и общие приложения",
