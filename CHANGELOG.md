@@ -4,7 +4,9 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## Unreleased
+## 0.47.0 (2026-12-06)
+
+Backup and restore become dependable for disaster recovery: archives of older releases restore, outbound jobs pause after every restore, backup settings need four eyes approval. The store lock now also covers firmware and package managers, and installs outside LiMDM are reported.
 
 ### Upgrade notes
 - Every server instance must run this release before it starts against a restored database. A restore marks the database so that 0.46 and older refuse to start on it; a restore made with 0.46 or older does not pause the outbound jobs. `backup pause` sets the mark too, and the resume of the outbound jobs removes it. An instance still on a 0.46 package is upgraded with `LIMDM_SKIP_UPGRADE_BACKUP=1` while the mark is set: its backup before the upgrade runs the old binary. While 0.46 and this release run side by side, a 0.46 instance may run one extra key rotation backup.
