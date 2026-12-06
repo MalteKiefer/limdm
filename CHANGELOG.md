@@ -29,6 +29,7 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - Console: approvals of software changes show the app as plain text against the last approved version, every script expanded with its SHA-256, params, secret versions and catalog entries.
 - Console: the role software manager in users, API tokens, group mappings and help; software managers see and edit the software pages of their tenant.
 - Console: tenant setting "Accept single admin risk" (global admins, reason required) and a banner on the software pages while it is on.
+- Docs: admin guide for the Add software stepper, custom installs per distribution with the PKGBUILD path, hooks, variables and secret variables, hook reboots, init systems, SELinux and troubleshooting; the software manager role and the single admin risk opt out.
 
 ### Changed
 - **Breaking** for API clients: apps with uploads, scripts or any hook need a second person in every mode, also with four eyes off; adding them to a catalog or changing their mode or the catalog's reach too. They cannot be offered on request or go to catalogs with user or group targets.
@@ -40,6 +41,12 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - Agent: the store lock guards also accept a run's own token while it lasts (`/run/limdm/pkg-run.d`). An unknown upload kind never counts as fitting or installed.
 - Agent, uploaded packages: an unknown package kind no longer counts as fitting every family. After the install the agent checks that its own package and binary are unchanged (tamper event otherwise), restores the package manager guards and restores SELinux labels of the package's files where pacman, apk or xbps leave them unset. A package manager lock held past its wait (apt `DPkg::Lock::Timeout`, pacman, zypper, apk, xbps) is retried on the next check in and no longer counts as a failed attempt.
 - Console: the software page opens on Apps; the Packages tab is called Files; the "From Flathub" dialog is gone (the stepper searches Flathub); remotes and store settings show only to global admins and auditors.
+
+### Security
+- Root risk apps (an upload, a custom script or any hook) always need a second admin, also with four eyes off; a tenant with one admin needs a global admin. The approval binds the app, its catalog entries and the SHA-256 of the signed app.
+- A global admin can accept the single admin risk for one tenant: off by default, reason required, audited as `tenant.single_admin_risk`, every apply audited as `catalog.single_admin_apply`, shown as a banner. It never covers a software manager. SECURITY.md lists it as a deliberate deviation from ISO 27001 A.5.3.
+- Unsigned `.apk` and openSUSE `.rpm` uploads are installed for that one file only, after the SHA-256 pin from the signed catalog and a second admin's approval.
+- Hooks get variables only as `PARAM_<NAME>`, an allowlisted environment, no package manager token by default and no surviving child processes. Secret params are sealed, write only and fetched per run over mTLS.
 
 ## 0.48.0 (2026-12-06)
 
