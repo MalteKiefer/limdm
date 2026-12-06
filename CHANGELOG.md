@@ -12,6 +12,13 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - API contract (`internal/api/software.go`): source kinds `upload` and `script`, package names per family (debian, fedora, suse, arch, alpine, void), hooks (check, pre, install, post, uninstall), params as `PARAM_<NAME>`, secret param references, the `allow_reboot` flag, installer draft, preview, chunked upload and single admin risk shapes, the role `software`. Upload kind `xbps`. Inventory facts `image_based`, `init` and `libc`.
 - Database: upload metadata (families, arch, parsed metadata, shared), chunked upload sessions, hook failures per device, app and phase, sealed secret params, the single admin risk columns of tenants; migration 17 allows the role `software` for console accounts, local accounts and API tokens.
 - OpenAPI: installer, preview, chunked upload, secret status and single admin risk operations; role enums with `software`.
+- Docs: admin guide for the Add software stepper, custom installs per distribution with the PKGBUILD path, hooks, variables and secret variables, hook reboots, init systems, SELinux and troubleshooting; the software manager role and the single admin risk opt out.
+
+### Security
+- Root risk apps (an upload, a custom script or any hook) always need a second admin, also with four eyes off; a tenant with one admin needs a global admin. The approval binds the app, its catalog entries and the SHA-256 of the signed app.
+- A global admin can accept the single admin risk for one tenant: off by default, reason required, audited as `tenant.single_admin_risk`, every apply audited as `catalog.single_admin_apply`, shown as a banner. It never covers a software manager. SECURITY.md lists it as a deliberate deviation from ISO 27001 A.5.3.
+- Unsigned `.apk` and openSUSE `.rpm` uploads are installed for that one file only, after the SHA-256 pin from the signed catalog and a second admin's approval.
+- Hooks get variables only as `PARAM_<NAME>`, an allowlisted environment, no package manager token by default and no surviving child processes. Secret params are sealed, write only and fetched per run over mTLS.
 
 ## 0.48.0 (2026-12-06)
 

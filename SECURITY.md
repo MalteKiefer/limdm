@@ -157,28 +157,81 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
 ### Custom installs and hooks (0.49, in development)
 
 Apps of kind upload or script and apps with any hook are root risk apps: they run code as root
-beyond the distribution's and Flathub's packages. The release gate of 0.49:
-- Root risk apps always need a second admin, also with four eyes off. A global admin can accept
-  the single admin risk for one tenant (off by default, needs a reason, audited as
-  `tenant.single_admin_risk`, shown in the console); a tenant admin's own change then applies
-  without a second admin and every such apply is audited. It never covers a software manager.
-- The approval binds the app, its catalog entries and the SHA-256 of the signed app; any change
-  reopens it. The agent drops root risk apps from an unsigned catalog or one without a sequence
-  number, and runs their hooks only with `allow_scripts`.
-- Hooks get an allowlisted environment, no package manager token unless the signed
-  `pkg_manager` flag says so, a fresh work directory, and no process outlives them.
-- Plain params are visible to admins, approvers and in results; they are not confidential.
-  Secret params are sealed with the session key, write only in the console, never in events,
-  logs, audit details, script results or the signed catalog. The signed app carries only their
-  name and version; the agent fetches the values over its mTLS connection for one hook run and
-  refuses a version that differs from the signed one. Whoever controls the server can read
-  them, as with every sealed setting.
+beyond the distribution's and Flathub's packages
+([Hooks and variables](https://docs.limdm.com/console/software/hooks/)).
+
+Release gate of 0.49:
+- Root risk apps always need a second admin, also with four eyes off. In a tenant with a single
+  admin a global admin approves, unless the single admin risk is accepted (below).
+- The approval binds the app, its catalog entries and the SHA-256 of the signed app; the hash is
+  checked again at apply, and any change, also adding the app to a catalog, reopens it. The
+  agent drops root risk apps from an unsigned catalog or one without a sequence number, and
+  runs them only with `allow_scripts`. On request is refused for them; hooks on per user
+  catalogs are refused.
+- Hooks run in a transient systemd unit, or with their process group killed after every exit on
+  OpenRC and runit, so no child outlives them. They get an allowlisted environment, a fresh
+  0700 work directory and no package manager token unless the signed `pkg_manager` flag says
+  so (then under the agent's package lock, at most 15 minutes).
+- Uploads are checked by magic bytes, and rpm, apk and gzip deb metadata is parsed on the
+  server with bounded readers. The agent checks every package with the native tools before the
+  install and refuses an architecture or C library mismatch and any package that obsoletes,
+  conflicts with, replaces or provides limdm-agent; afterwards it checks that limdm-agent is
+  still installed and restores its package manager guard.
+
+Script risk, which remains:
+- A hook is root code an admin wrote. `allow_scripts` keeps it off devices that did not opt
+  in; it does not protect a device against the admins of its tenant. The controls are the
+  second admin, the signature over the exact text, and the audit entry of every run (device,
+  app, phase, body SHA-256, approver, exit code), exported with the evidence.
+- Lint warnings (`eval`, unquoted variables, `systemctl` on OpenRC or runit) are hints, not a
+  control. `LIMDM_HOSTNAME` is device controlled; hooks must quote every variable.
+- Hooks must be safe to run again: a run can stop half way and is repeated, up to 3 tries per
+  app and phase.
+
+Params:
+- Plain params reach hooks only as `PARAM_<NAME>` (names starting with `LIMDM_` or `PARAM_` are
+  refused), so they cannot set `LD_PRELOAD`, `GCONV_PATH` or proxy variables. They are visible
+  to admins, approvers and in results and are not confidential. The server removes param
+  values of 8 or more characters from script results before storing them; a secret looking
+  name only warns.
+- Secret params are sealed with the session key, write only in the console, never in events,
+  logs, audit details, script results, previews, approvals or the signed catalog. The signed
+  app carries only their name and version; the agent fetches the values over its mTLS
+  connection for one hook run (only for an app in its catalog and with `allow_scripts` on,
+  audited without values), refuses a version that differs from the signed one, keeps them in
+  memory and removes them from the output. Limits: whoever controls the server or holds the
+  session key can read them, a hook can leak a value on purpose, and the output filter
+  catches exact matches only.
+
+Unsigned packages:
+- `.apk` and openSUSE `.rpm` uploads are usually not signed with a key the device trusts. The
+  agent installs them with `apk add --allow-untrusted` or `zypper --allow-unsigned-rpm` for
+  that one local file only, after checking the SHA-256 and size the signed catalog names. The
+  SHA-256 pin plus the second admin's approval replace the package signature. Repositories
+  stay signed: unsigned repositories are still refused.
+
+Hook reboots:
 - A hook asks for a reboot only by writing `LIMDM_REBOOT_FILE`, honored only for a source with
-  the signed `allow_reboot` flag, with notice and deferral, at most once per device in 24 hours.
-- The software manager role manages catalogs, apps, uploads, hooks, params and secret params of
-  its tenant. It never runs device commands or scripts, never manages users or settings, and
-  never approves its own change.
-- Unsigned apk and openSUSE rpm uploads rely on the SHA-256 pin plus four eyes.
+  the signed `allow_reboot` flag and after the whole sequence succeeded, with the device's
+  notice and deferral (default 15 minutes, 3 deferrals of 60 minutes), at most once per device
+  in 24 hours.
+
+Software manager role (`software`):
+- Manages catalogs, apps, uploads, hooks, params and secret params of its tenant. It never runs
+  device commands, remote shells or scripts, never reads the audit log, never manages users,
+  settings, tenants or Flatpak remotes, and approves only `catalog.*` and `software.*`
+  requests of another person, never its own. A root risk change by a software manager needs
+  an admin or another software manager.
+
+Single admin risk (deliberate deviation):
+- A global admin can accept the single admin risk for one tenant (off by default, a reason is
+  required, audited as `tenant.single_admin_risk` with old and new state). A root risk change
+  by an admin of that tenant then applies without a second admin, with FourEyes on or off;
+  every such apply is audited as `catalog.single_admin_apply` with the SHA-256 of the signed
+  app and exported with the evidence. It never covers a software manager's change. The
+  console shows a banner on the tenant's software pages.
+- This deviates from separation of duties (ISO 27001 A.5.3, BSI OPS.1.1.6) for that tenant;
+  the compliance report lists the tenants that accepted it.
 
 ## Store lock
 
