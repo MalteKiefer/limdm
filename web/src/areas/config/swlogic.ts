@@ -205,6 +205,15 @@ export async function sendChunks(file: Blob, s: Session, put: PutChunk, onProgre
 /** sessionStorage key of an open upload session: the same file picked again resumes it. */
 export const resumeKey = (f: { name: string; size: number; lastModified: number }) => `limdm.upload.${f.name}.${f.size}.${f.lastModified}`
 
+/** Upload refusal codes of the server (problem body field code) the console explains in its own words. */
+export const refuseCodes = ['windows', 'macos', 'unknown', 'no_name', 'agent_conflict', 'gzip_not_apk', 'not_utf8'] as const
+
+/** The message of a refused upload, or none: then the server's own text is shown. */
+export function refuseKey(e: unknown): MessageKey | undefined {
+  const code = (e as { problem?: { code?: unknown } } | null)?.problem?.code
+  return refuseCodes.includes(code as (typeof refuseCodes)[number]) ? (`config.sw.refuse.${code as string}` as MessageKey) : undefined
+}
+
 /** Families a kind may serve; rpm and zstd packages need the admin to pick. */
 export function kindFamilies(kind: string): string[] {
   switch (kind) {

@@ -50,6 +50,9 @@ export function useCatalogAdmin() {
   return (useCan('admin') || me.role === 'software') && !me.scope_tags.length && !me.scope_groups.length
 }
 
+/** Whether a catalog admin may change an app: a tenant 1 app from global sessions only, a tenant app from its tenant (the server checks again). */
+export const canEditApp = (me: { tenant?: { id: number } | null }, app: { tenant_id?: number }) => (me.tenant ? app.tenant_id === me.tenant.id : true)
+
 /** Sessions outside a tenant view: remotes, settings, import, shared rows. */
 export function useGlobal() {
   const me = useMe()
@@ -61,6 +64,14 @@ export function useCanEdit() {
   const me = useMe()
   const admin = useCatalogAdmin()
   return (c: Pick<SoftwareCatalog, 'tenant_id' | 'targets'>) => admin && !c.targets.redacted && (!me.tenant || c.tenant_id === me.tenant.id)
+}
+
+/** Required apps of a catalog the agent removes with their uninstall script when the catalog goes (owner decision 5). */
+export function uninstallOnDelete(entries: { app: string; mode: string }[], appOf: (id: string) => { name: string; sources: { uninstall?: unknown }[] } | undefined): string[] {
+  return entries.flatMap((e) => {
+    const a = appOf(e.app)
+    return e.mode === 'required' && a?.sources.some((s) => !!s.uninstall) ? [a.name] : []
+  })
 }
 
 export const emptyTargets = (): CatalogInput['targets'] => ({ all_devices: false, devices: [], blueprints: [], tags: [], groups: [], users: [] })
@@ -293,6 +304,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   const setTargets = (p: Partial<CatalogInput['targets']>) => setV({ ...v, targets: { ...v.targets, ...p } })
   const allApps = apps.data?.items ?? []
   const appOf = (id: string) => allApps.find((a) => a.id === id)
+  const uninstalled = uninstallOnDelete(cat?.entries ?? [], appOf)
   // a shared catalog takes tenant 1 shared apps only; others their tenant's and shared ones
   const offer = allApps.filter((a) => !v.entries.some((e) => e.app === a.id) && (a.shared || (!v.shared && (a.tenant_id ?? 1) === v.tenant_id)))
   // what a save sends; label, warnings and dirty state follow it
@@ -567,7 +579,12 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
         open={drop}
         onClose={() => setDrop(false)}
         title={t('config.cat.deleteTitle', { name: cat?.name ?? '' })}
-        body={t('config.cat.deleteBody')}
+        body={
+          <>
+            {t('config.cat.deleteBody')}
+            {uninstalled.length > 0 && <span className="mt-2 block font-medium text-bad">{t('config.cat.deleteUninstall', { names: uninstalled.join(', ') })}</span>}
+          </>
+        }
         confirm={t('config.remove')}
         danger
         busy={del.isPending}

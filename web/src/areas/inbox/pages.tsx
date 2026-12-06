@@ -20,7 +20,7 @@ import { assignedSources, readableCatalog, toCatalogInput, useNames } from '../c
 import { AppApprovalPayload, isAppPayload } from '../config/appdiff'
 import { useCatalog, useCatalogs, type CatalogInput } from '../config/api'
 import { useApprovals, useAttention, useAuditStatus, useDecide, useFailedCommands, useLibraryItem, useOpenRequests } from './api'
-import { actionLabel, byRisk, commandType, isMuted, mute, nextAfter, risk, type Approval, type Risk } from './risk'
+import { actionLabel, alwaysSecondAdmin, byRisk, commandType, isMuted, mute, nextAfter, risk, type Approval, type Risk } from './risk'
 
 type Group = 'all' | 'approvals' | 'requests' | 'warnings' | 'commands'
 type Search = { group?: Group; item?: string; hist?: string; muted?: string }
@@ -215,7 +215,11 @@ export function InboxPage() {
   return (
     <div>
       <PageHeader title={t('inbox.title')} sub={t('inbox.sub')} />
-      {!me.four_eyes && <p className="mb-3 rounded-lg bg-surface-2 p-3 text-body text-muted">{t('inbox.fourEyesOff')}</p>}
+      {!me.four_eyes && (
+        <p className="mb-3 rounded-lg bg-surface-2 p-3 text-body text-muted">
+          {t('inbox.fourEyesOff')} {alwaysSecondAdmin(approvals.data ?? []) && t('inbox.secondAdmin')}
+        </p>
+      )}
       <SplitView list={list} detail={detail || undefined} />
       <Modal
         open={!!creds}

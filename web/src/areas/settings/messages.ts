@@ -779,7 +779,7 @@ export const de = {
   'settings.help.impactText.wipe': 'Löscht alle Daten endgültig.',
   'settings.users.roleHelp.software': 'Software Manager: Kataloge, Apps, hochgeladene Dateien, Skripte und Variablen des eigenen Mandanten; gibt Softwareänderungen anderer frei, nie die eigenen. Keine Gerätebefehle, Nutzer oder Einstellungen.',
   'settings.tokens.roleHelp.software': 'Verwaltet Software, Kataloge und Uploads des Mandanten.',
-  'settings.tenants.singleRisk': 'Einzeladmin Risiko akzeptieren',
+  'settings.tenants.singleRisk': 'Risiko eines einzelnen Admins akzeptieren',
   'settings.tenants.singleRiskHelp': 'Software mit Skripten oder hochgeladenen Dateien braucht sonst einen zweiten Admin. Eingeschaltet gelten Änderungen von Admins dieses Mandanten sofort; jede wird im Audit Log festgehalten. Änderungen von Software Managern brauchen weiter eine Freigabe. Bewusste Abweichung von ISO 27001 A.5.3.',
   'settings.tenants.singleRiskOn': 'Akzeptiert von {by} am {at}.',
   'settings.tenants.singleRiskGlobal': 'Nur ein globaler Admin kann das ändern.',

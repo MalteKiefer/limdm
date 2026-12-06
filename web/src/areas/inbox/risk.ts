@@ -18,6 +18,7 @@ export function risk(a: Pick<Approval, 'action' | 'payload'>): Risk {
   switch (a.action) {
     case 'remote_shell':
     case 'backup.config': // new backup recipients or targets decide who can read every archive
+    case 'software.install': // scripts or uploaded packages run as root on every target
       return 3
     case 'command':
       return commandType(a) === 'wipe' ? 3 : 2
@@ -33,6 +34,9 @@ export function risk(a: Pick<Approval, 'action' | 'payload'>): Risk {
       return 1
   }
 }
+
+/** Approvals that need a second admin even with four eyes off: software with scripts or uploaded files (C7). */
+export const alwaysSecondAdmin = (list: Pick<Approval, 'action'>[]) => list.some((a) => a.action === 'software.install' || a.action === 'artifact.upload')
 
 export type InboxItem = { id: string; risk: Risk; at: string; expires?: string }
 
