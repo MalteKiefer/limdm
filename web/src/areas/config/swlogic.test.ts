@@ -70,13 +70,22 @@ describe('steps', () => {
     const f = (p: Partial<ReturnType<typeof toForm>>) => ({ ...toForm(), ...p })
     expect(stepProblem('hooks', 'script', f({ hooks: { pre: { body: 'echo' } } }), [])?.msg).toBe('config.sw.err.shebang')
     expect(stepProblem('hooks', 'script', f({ hooks: { pre: { body: shebang + 'x'.repeat(33 << 10) } } }), [])?.msg).toBe('config.sw.err.bodySize')
-    expect(stepProblem('hooks', 'script', f({ hooks: { pre: { body: shebang, pkg_manager: true, timeout_minutes: 30 } } }), [])?.msg).toBe('config.sw.err.timeout')
+    expect(stepProblem('hooks', 'script', f({ hooks: { pre: { body: shebang + 'true', pkg_manager: true, timeout_minutes: 30 } } }), [])?.msg).toBe('config.sw.err.timeout')
     expect(stepProblem('hooks', 'script', f({ params: [{ name: 'PARAM_X', value: '' }] }), [])?.msg).toBe('config.sw.err.paramReserved')
     expect(stepProblem('hooks', 'script', f({ params: [{ name: 'limdm_x', value: '' }] }), [])?.msg).toBe('config.sw.err.paramName')
     expect(stepProblem('hooks', 'script', f({ params: [{ name: 'TOKEN', value: '' }], secrets: [{ name: 'TOKEN', version: 1 }] }), [])?.msg).toBe('config.sw.err.paramDup')
     expect(stepProblem('hooks', 'script', f({ params: [{ name: 'VERSION', value: '1' }] }), [])).toBeUndefined()
     expect(stepProblem('source', 'script', f({ hooks: { install: { body: shebang } } }), [])?.msg).toBe('config.sw.err.install')
     expect(stepProblem('source', 'upload', f({ uploads: [{ ...upload, families: [] }] }), [])?.msg).toBe('config.sw.err.uploadFamilies')
+  })
+  // H2: a hook with only the interpreter line would exit 0 and mark the app installed
+  it('refuses a hook that is only the interpreter line', () => {
+    const f = (p: Partial<ReturnType<typeof toForm>>) => ({ ...toForm(), id: 't', name: 'T', ...p })
+    for (const body of ['#!/bin/sh', shebang, '#!/bin/sh\n  \n'])
+      for (const h of ['check', 'pre', 'install', 'post', 'uninstall'])
+        expect(stepProblem('hooks', 'package', f({ hooks: { [h]: { body } } }), [])).toEqual({ field: `hook-${h}`, msg: 'config.sw.err.hookEmpty' })
+    expect(stepProblem('source', 'script', f({ hooks: { install: { body: shebang + 'make install' }, check: { body: shebang } } }), [])).toEqual({ field: 'hook-check', msg: 'config.sw.err.hookEmpty' })
+    expect(stepProblem('hooks', 'package', f({ hooks: { check: { body: shebang + 'test -x /usr/bin/t' } } }), [])).toBeUndefined()
   })
   it('normalizes param names and ids', () => {
     expect(normName('app version')).toBe('APP_VERSION')

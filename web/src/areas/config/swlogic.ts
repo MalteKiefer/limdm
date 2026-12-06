@@ -71,6 +71,7 @@ export function stepProblem(step: StepId, card: Card | undefined, f: Form, entri
       if (card === 'upload' && !f.uploads.length) return { field: 'uploads', msg: 'config.sw.err.uploads' }
       if (card === 'upload' && f.uploads.some((u) => !u.families.length)) return { field: 'uploads', msg: 'config.sw.err.uploadFamilies' }
       if (card === 'script' && !hookSet(f.hooks.install)) return { field: 'hook-install', msg: 'config.sw.err.install' }
+      if (card === 'script' && f.hooks.check && !hookSet(f.hooks.check)) return { field: 'hook-check', msg: 'config.sw.err.hookEmpty' }
       return undefined
     case 'name':
       if (!f.name.trim()) return { field: 'name', msg: 'config.sw.err.name' }
@@ -84,6 +85,8 @@ export function stepProblem(step: StepId, card: Card | undefined, f: Form, entri
         if (!hook) continue
         if (new TextEncoder().encode(hook.body).length > maxHookBody) return { field: `hook-${h}`, msg: 'config.sw.err.bodySize' }
         if (!hook.body.startsWith('#!')) return { field: `hook-${h}`, msg: 'config.sw.err.shebang' }
+        // only the interpreter line: a check would exit 0 and mark the app installed (validateHook refuses it too)
+        if (!hookSet(hook)) return { field: `hook-${h}`, msg: 'config.sw.err.hookEmpty' }
         const max = hook.pkg_manager ? maxPkgManagerTimeout : maxHookTimeout
         if (h !== 'check' && hook.timeout_minutes != null && (hook.timeout_minutes < 0 || hook.timeout_minutes > max)) return { field: `hook-${h}`, msg: 'config.sw.err.timeout' }
       }

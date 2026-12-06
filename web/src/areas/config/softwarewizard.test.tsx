@@ -21,8 +21,8 @@ vi.mock('@tanstack/react-router', async (orig) => ({
     blocker.opts = opts
     return blocker.value
   },
-  Link: ({ children, params, className }: { children: ReactNode; params?: { id?: string }; className?: string }) => (
-    <a href={params?.id ? `#${params.id}` : '#'} className={className}>
+  Link: ({ children, params, search, className }: { children: ReactNode; params?: { id?: string }; search?: object; className?: string }) => (
+    <a href={params?.id ? `#${params.id}` : '#'} data-search={search ? JSON.stringify(search) : undefined} className={className}>
       {children}
     </a>
   ),
@@ -112,6 +112,31 @@ describe('add software stepper', () => {
     expect(screen.queryByRole('button', { name: /Next|Save|Submit/ })).toBeNull()
     expect(screen.queryByRole('button', { name: 'Change' })).toBeNull()
   })
+  // H1: a global software manager writes tenant 1 only and never shared catalogs or apps
+  it('keeps a global software manager out of shared and other tenant rows', () => {
+    const globalSw = { ...admin, tenant: null, multi_tenant: true }
+    const cats = [
+      { ...cat, id: 1, name: 'Standard', tenant_id: 1, shared: true },
+      { ...cat, id: 2, name: 'Tenant one', tenant_id: 1 },
+      { ...cat, id: 3, name: 'Tenant two', tenant_id: 2 },
+    ]
+    const app = (p: object) => ({ ...zoom, tenant_id: 1, summary: '', sources: [{ kind: 'flatpak', flatpak: 'us.zoom.Zoom' }], ...p })
+    for (const a of [app({ shared: true }), app({ tenant_id: 2 })]) {
+      const { unmount } = wrap(<SoftwareWizard app={a as never} />, globalSw, cats)
+      expect(screen.getByText('Read only: you may not change this software.')).toBeTruthy()
+      unmount()
+    }
+    draft('flathub', zoom)
+    search.value = { step: 'targets' }
+    const { unmount } = wrap(<SoftwareWizard />, globalSw, cats)
+    expect(screen.getByRole('combobox', { name: /Tenant one/ })).toBeTruthy()
+    expect(screen.queryByRole('combobox', { name: /Standard/ })).toBeNull()
+    expect(screen.queryByRole('combobox', { name: /Tenant two/ })).toBeNull()
+    unmount()
+    // a global admin still writes the shared ones
+    wrap(<SoftwareWizard />, { ...globalSw, role: 'admin', permissions: ['read', 'admin'] }, cats)
+    expect(screen.getByRole('combobox', { name: /Standard/ })).toBeTruthy()
+  })
   it('shows another tenant app read only to a software manager', () => {
     const app = { ...zoom, tenant_id: 3, summary: '', sources: [{ kind: 'flatpak', flatpak: 'us.zoom.Zoom' }] }
     wrap(<SoftwareWizard app={app as never} />)
@@ -154,6 +179,16 @@ describe('add software stepper', () => {
     wrap(<SoftwareWizard />)
     expect(await screen.findByText('No device is reached yet.')).toBeTruthy()
   })
+  // M4: the sentence counts reached devices; the skip lines say who skips it
+  it('names reached devices and the ones that skip it', async () => {
+    draft('upload', { id: 'tool', name: 'Tool', uploads: [upload] }, [{ catalog_id: 7, mode: 'required' }])
+    search.value = { step: 'review' }
+    route = (url) => (url.includes('/preview') ? json({ ...previewBody, root_risk: true, targets: 1, targets_without_scripts: 1, agent_too_old: 2 }) : undefined)
+    wrap(<SoftwareWizard />)
+    expect(await screen.findByText('Tool reaches 1 device.')).toBeTruthy()
+    expect(screen.getByText('1 device does not allow scripts and skips the software.')).toBeTruthy()
+    expect(screen.getByText('2 devices skip the software: their agent is older than 0.49.')).toBeTruthy()
+  })
 
   // F4
   it('does not bounce back after a quick Next, only a deep link is clamped', async () => {
@@ -191,6 +226,8 @@ describe('add software stepper', () => {
     fireEvent.submit(screen.getByLabelText('Search Flathub').closest('form')!)
     const link = await screen.findByRole('link', { name: 'Change who gets it' })
     expect(link.getAttribute('href')).toBe('#zoom')
+    // M6: the stepper on the targets step, not the technical editor
+    expect(JSON.parse(link.getAttribute('data-search')!)).toEqual({ wizard: '1', step: 'targets' })
     await waitFor(() => expect(screen.getByText('Zoom is already in your library.')).toBeTruthy())
     const items = screen.getAllByRole('listitem').filter((li) => li.closest('ul')?.className.includes('overflow-y-auto'))
     expect(items[0].textContent).toContain('Zoom')
@@ -214,6 +251,24 @@ describe('add software stepper', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }))
     const open = await screen.findByRole('link', { name: 'Open the existing app' })
     expect(open.getAttribute('href')).toBe('#zoom')
+  })
+  // M7
+  it('takes a package ID conflict back to the editable ID field', async () => {
+    draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox' } }, [{ catalog_id: 7, mode: 'available' }])
+    search.value = { step: 'review' }
+    route = (url, method) => (url.endsWith('/software/installers') && method === 'POST' ? json({ error: 'an app with this ID exists' }, 409) : url.includes('/preview') ? json(previewBody) : undefined)
+    wrap(<SoftwareWizard />)
+    await act(() => new Promise((r) => setTimeout(r, 20)))
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(await screen.findByRole('heading', { name: 'Where does it come from?' })).toBeTruthy()
+    expect(screen.getByRole('link', { name: 'Open the existing app' }).getAttribute('href')).toBe('#fx')
+    const id = screen.getByLabelText(/^ID/) as HTMLInputElement
+    expect(id.readOnly).toBe(false)
+    expect(id.getAttribute('aria-invalid')).toBe('true')
+    expect(id.closest('details')!.open).toBe(true)
+    expect(screen.getByText('Another app already uses this ID. Enter a different ID or open the existing app.')).toBeTruthy()
+    fireEvent.change(id, { target: { value: 'fx-esr' } })
+    expect(screen.queryByText('Another app already uses this ID. Enter a different ID or open the existing app.')).toBeNull()
   })
 
   // F8
@@ -267,13 +322,12 @@ describe('add software stepper', () => {
 
   // F13, F14
   it('shows the families of the fleet and hides the rest under Show all families', async () => {
-    draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox-esr', fedora: 'firefox' } }, [{ catalog_id: 7, mode: 'available' }])
-    search.value = { step: 'targets' }
-    route = (url) => (url.includes('/preview') ? json({ ...previewBody, targets: 3, families: [{ family: 'debian', devices: 3, offered: true }] }) : undefined)
+    // M8: the source step asks for the preview itself, without entries and without passing targets first
+    draft('package', { id: 'fx', name: 'Firefox', packages: { debian: 'firefox-esr', fedora: 'firefox' } })
+    search.value = { step: 'source' }
+    route = (url) => (url.includes('/preview') ? json({ ...previewBody, families: [{ family: 'debian', devices: 3, offered: true }] }) : undefined)
     wrap(<SoftwareWizard />)
-    await act(() => new Promise((r) => setTimeout(r, 20)))
-    fireEvent.click(screen.getByRole('button', { name: /Source/ }))
-    const debian = screen.getByLabelText(/Debian and Ubuntu, 3 devices/)
+    const debian = await screen.findByLabelText(/Debian and Ubuntu, 3 devices/)
     expect(debian.closest('details')).toBeNull()
     const all = screen.getByText('Show all families').closest('details')!
     expect(within(all).getByLabelText(/Fedora/)).toBeTruthy()

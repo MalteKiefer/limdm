@@ -761,7 +761,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
                   </>
                 )}
               </Field>
-              {isNew && tenantName && (
+              {isNew && tenantName && me.role !== 'software' && (
                 <Field label={t('tenant.label')}>
                   {({ id }) => (
                     <select id={id} className="field" value={f.tenant ?? 1} onChange={(e) => set({ tenant: Number(e.target.value), shared: Number(e.target.value) === 1 && f.shared })}>
@@ -835,7 +835,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
               <span className="font-medium">{t('config.inCatalogLabel')}</span>
               <Switch checked={f.enabled} onChange={(v) => set({ enabled: v })} label={t('config.inCatalogLabel')} />
             </label>
-            {global && (f.tenant ?? app?.tenant_id ?? me.tenant?.id ?? 1) === 1 && (
+            {global && me.role === 'admin' && (f.tenant ?? app?.tenant_id ?? me.tenant?.id ?? 1) === 1 && (
               <label className="mb-4 flex items-center justify-between gap-4 text-body">
                 <span>
                   <span className="font-medium">{t('config.cat.shared')}</span>

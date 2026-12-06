@@ -106,6 +106,7 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
   const [showError, setShowError] = useState(false)
   const [done, setDone] = useState<InstallerSaved>()
   const [saveErr, setSaveErr] = useState<{ text: string; exists?: boolean }>()
+  const [idTaken, setIdTaken] = useState(false) // 409 on a new app: shown at the ID field until it changes
   const steps = stepsFor(card, withHooks)
   const [step, setStepRaw] = useState(() => (canWrite ? clampStep(steps, search.step, initial.card, initial.form, initial.entries) : steps.length - 1))
   const cur: StepId = steps[Math.min(step, steps.length - 1)]
@@ -141,7 +142,8 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
     const h = setTimeout(() => setDebounced(draft), 400)
     return () => clearTimeout(h)
   }, [draft])
-  const wantPreview = canWrite && !!card && steps.indexOf(cur) >= Math.max(1, steps.indexOf('targets'))
+  // the source step of packages and uploads shows the fleet's families from the preview
+  const wantPreview = canWrite && !!card && (steps.indexOf(cur) >= Math.max(1, steps.indexOf('targets')) || (cur === 'source' && (card === 'package' || card === 'upload')))
   const preview = useQuery({ queryKey: ['config', 'software', 'preview', app?.id, debounced], enabled: wantPreview, placeholderData: keepPreviousData, retry: false, queryFn: () => previewInstaller(debounced) })
   // a deep link past an invalid step lands on the first invalid one the server names (once, adjusted while rendering)
   const [clamped, setClamped] = useState(false)
@@ -162,7 +164,11 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
   const errorKey: MessageKey | undefined = problem?.msg ?? (newSecretMissing ? 'config.sw.err.secretValue' : reviewBlocked ? 'config.sw.err.server' : undefined)
   const needsConfirm = (preview.data?.warnings ?? []).some((w) => w.code === 'secret_name')
   // the field error under the input, once Next showed the reason
-  const errOf = (field: string) => (showError && problem?.field === field ? t(problem.msg) : undefined)
+  const errOf = (field: string) => (showError && problem?.field === field ? t(problem.msg) : field === 'id' && idTaken ? t('config.sw.err.idTaken') : undefined)
+  const onId = () => {
+    setIdTouched(true)
+    setIdTaken(false)
+  }
 
   if (cats.error) return <ErrorState error={cats.error} onRetry={() => void cats.refetch()} />
   if (!cats.data) return <LoadingState rows={6} />
@@ -178,11 +184,13 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
           setDone(r)
         },
         onError: (e) => {
-          // 409: an app with this ID exists; the short flows offer to open it instead
-          setSaveErr({ text: errorText(e), exists: e instanceof ApiError && e.status === 409 && !app && (card === 'flathub' || card === 'package') })
-          const field = e instanceof ApiError ? (e.problem as { field?: string }).field : undefined
+          // 409: an app with this ID exists; back to the ID field (Advanced details) with a link to the existing app
+          const taken = e instanceof ApiError && e.status === 409 && !app
+          const field = taken ? 'app.id' : e instanceof ApiError ? (e.problem as { field?: string }).field : undefined
           const at = field ? steps.indexOf(stepOfField(field, card)) : -1
           if (at >= 0 && at < step) go(at)
+          setIdTaken(taken)
+          setSaveErr({ text: errorText(e), exists: taken })
         },
       },
     )
@@ -230,8 +238,8 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
         }}
       />
     ),
-    source: <SourceStep card={card} f={f} set={set} preview={preview.data} errOf={errOf} />,
-    name: <NameStep f={f} set={set} isNew={!app} onId={() => setIdTouched(true)} onIcon={setIcon} icon={!!icon} errOf={errOf} />,
+    source: <SourceStep card={card} f={f} set={set} preview={preview.data} errOf={errOf} isNew={!app} onId={onId} />,
+    name: <NameStep f={f} set={set} isNew={!app} onId={onId} onIcon={setIcon} icon={!!icon} errOf={errOf} />,
     targets: <TargetsStep editable={editable} entries={entries} setEntries={setEntries} risk={risk} />,
     hooks: <HooksStep card={card} f={f} set={set} appId={app?.id} secretValues={secretValues} setSecretValues={setSecretValues} preview={preview.data} serverErrors={serverErrors} errOf={errOf} />,
     review,
@@ -419,7 +427,7 @@ function WhatStep({ card, onCard, onFlathub }: { card?: CardId; onCard: (c: Card
                 <div className="truncate text-meta text-muted">{h.app_id ? t('config.sw.inLibrary', { name: h.name }) : h.summary}</div>
               </div>
               {h.app_id ? (
-                <Link to="/config/software/$id" params={{ id: h.app_id }} className="btn">
+                <Link to="/config/software/$id" params={{ id: h.app_id }} search={{ wizard: '1', step: 'targets' }} className="btn">
                   {t('config.sw.changeWho')}
                 </Link>
               ) : (
@@ -469,7 +477,7 @@ function TextIn({ id, label, value, onChange, help, mono, required, error }: { i
 
 type ErrOf = (field: string) => string | undefined
 
-function SourceStep({ card, f, set, preview, errOf }: { card?: CardId; f: Form; set: SetForm; preview?: InstallerPreview; errOf: ErrOf }) {
+function SourceStep({ card, f, set, preview, errOf, isNew, onId }: { card?: CardId; f: Form; set: SetForm; preview?: InstallerPreview; errOf: ErrOf; isNew: boolean; onId: () => void }) {
   const t = useT()
   const [same, setSame] = useState(() => new Set(Object.values(f.packages)).size <= 1)
   const devices = (fam: string) => preview?.families.find((x) => x.family === fam)?.devices ?? 0
@@ -558,9 +566,11 @@ function SourceStep({ card, f, set, preview, errOf }: { card?: CardId; f: Form; 
         <>
           <p className="text-meta text-muted">{t('config.sw.scriptHelp')}</p>
           <HookEditor phase="install" hook={f.hooks.install} onChange={(h) => set({ hooks: { ...f.hooks, install: h } })} required error={errOf('hook-install')} />
-          <HookEditor phase="check" hook={f.hooks.check} onChange={(h) => set({ hooks: { ...f.hooks, check: h } })} />
+          <HookEditor phase="check" hook={f.hooks.check} onChange={(h) => set({ hooks: { ...f.hooks, check: h } })} error={errOf('hook-check')} />
         </>
       )}
+      {/* the short flows have no name step: the ID lives here (a 409 lands here too) */}
+      {(card === 'flathub' || card === 'package') && <Advanced f={f} set={set} isNew={isNew} onId={onId} errOf={errOf} />}
     </div>
   )
 }
@@ -715,6 +725,7 @@ function UploadStep({ f, set, error }: { f: Form; set: SetForm; error?: string }
 
 function NameStep({ f, set, isNew, onId, onIcon, icon, errOf }: { f: Form; set: SetForm; isNew: boolean; onId: () => void; onIcon: (b64: string) => void; icon: boolean; errOf: ErrOf }) {
   const t = useT()
+  const me = useMe()
   const global = useGlobal()
   const tenantName = useTenantName()
   const tenants = useTenants()
@@ -745,51 +756,61 @@ function NameStep({ f, set, isNew, onId, onIcon, icon, errOf }: { f: Form; set: 
         />
       </label>
       {icon && <p className="text-meta text-ok">{t('config.iconChosen')}</p>}
-      <details className="rounded-lg border border-line p-3" open={(!/^[a-z0-9][a-z0-9-]{0,47}$/.test(f.id) && !!f.name) || !!errOf('id')}>
-        <summary className="cursor-pointer font-medium">{t('config.sw.advanced')}</summary>
-        <div className="mt-3 grid gap-4 md:grid-cols-2">
-          <Field label={t('config.appId')} help={t('config.appIdHelp')} htmlFor="sw-id" error={errOf('id')}>
-            {({ id, describedBy, invalid }) => (
-              <input
-                id={id}
-                aria-describedby={describedBy}
-                aria-invalid={invalid || undefined}
-                className="field font-mono"
-                readOnly={!isNew}
-                value={f.id}
-                onChange={(e) => {
-                  onId()
-                  set({ id: e.target.value })
-                }}
-              />
+      <Advanced f={f} set={set} isNew={isNew} onId={onId} errOf={errOf}>
+        <TextIn id="detect" label={t('config.detect')} help={t('config.detectHelp')} value={f.detect} onChange={(v) => set({ detect: v })} mono />
+        {isNew && tenantName && me.role !== 'software' && (
+          <Field label={t('tenant.label')}>
+            {({ id }) => (
+              <select id={id} className="field" value={f.tenant ?? 1} onChange={(e) => set({ tenant: Number(e.target.value), shared: Number(e.target.value) === 1 && f.shared })}>
+                {(tenants.data ?? [{ id: 1, name: tenantName(1) }]).map((x) => (
+                  <option key={x.id} value={x.id}>
+                    {x.name}
+                  </option>
+                ))}
+              </select>
             )}
           </Field>
-          <TextIn id="detect" label={t('config.detect')} help={t('config.detectHelp')} value={f.detect} onChange={(v) => set({ detect: v })} mono />
-          {isNew && tenantName && (
-            <Field label={t('tenant.label')}>
-              {({ id }) => (
-                <select id={id} className="field" value={f.tenant ?? 1} onChange={(e) => set({ tenant: Number(e.target.value), shared: Number(e.target.value) === 1 && f.shared })}>
-                  {(tenants.data ?? [{ id: 1, name: tenantName(1) }]).map((x) => (
-                    <option key={x.id} value={x.id}>
-                      {x.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-            </Field>
-          )}
-          {global && (f.tenant ?? 1) === 1 && (
-            <label className="flex items-center justify-between gap-4 text-body">
-              <span>
-                <span className="font-medium">{t('config.cat.shared')}</span>
-                <span className="block text-meta text-muted">{t('config.sharedAppHelp')}</span>
-              </span>
-              <Switch checked={f.shared} onChange={(v) => set({ shared: v })} label={t('config.cat.shared')} />
-            </label>
-          )}
-        </div>
-      </details>
+        )}
+        {global && me.role === 'admin' && (f.tenant ?? 1) === 1 && (
+          <label className="flex items-center justify-between gap-4 text-body">
+            <span>
+              <span className="font-medium">{t('config.cat.shared')}</span>
+              <span className="block text-meta text-muted">{t('config.sharedAppHelp')}</span>
+            </span>
+            <Switch checked={f.shared} onChange={(v) => set({ shared: v })} label={t('config.cat.shared')} />
+          </label>
+        )}
+      </Advanced>
     </div>
+  )
+}
+
+/** Advanced details with the app ID: open while the ID is invalid or taken (409). */
+function Advanced({ f, set, isNew, onId, errOf, children }: { f: Form; set: SetForm; isNew: boolean; onId: () => void; errOf: ErrOf; children?: ReactNode }) {
+  const t = useT()
+  return (
+    <details className="rounded-lg border border-line p-3" open={(!/^[a-z0-9][a-z0-9-]{0,47}$/.test(f.id) && !!f.name) || !!errOf('id')}>
+      <summary className="cursor-pointer font-medium">{t('config.sw.advanced')}</summary>
+      <div className="mt-3 grid gap-4 md:grid-cols-2">
+        <Field label={t('config.appId')} help={t('config.appIdHelp')} htmlFor="sw-id" error={errOf('id')}>
+          {({ id, describedBy, invalid }) => (
+            <input
+              id={id}
+              aria-describedby={describedBy}
+              aria-invalid={invalid || undefined}
+              className="field font-mono"
+              readOnly={!isNew}
+              value={f.id}
+              onChange={(e) => {
+                onId()
+                set({ id: e.target.value })
+              }}
+            />
+          )}
+        </Field>
+        {children}
+      </div>
+    </details>
   )
 }
 
