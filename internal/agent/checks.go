@@ -38,7 +38,7 @@ type check struct {
 // CatalogVersion identifies the check catalog and its framework mapping. It
 // is reported with every result; raise it whenever a check, its level or a
 // reference changes, so evidence can be tied to the mapping it was made with.
-const CatalogVersion = "2026.12.5"
+const CatalogVersion = "2026.12.6"
 
 // cisBenchmark is the benchmark edition the CIS recommendation numbers refer
 // to. The titles are shared by the Debian and RHEL family benchmarks, whose
@@ -300,6 +300,9 @@ var catalog = []check{
 	{ID: "accounts.admins", Title: "Admin rights only for centrally approved users", Level: 1,
 		Refs: refs(l(bsiIAM, bsiClient, bsiAdminAuth), l("A.5.15", "A.5.18", "A.8.2")),
 		Run:  runAdmins},
+	{ID: "store.sudo", Title: "No sudo for users while the store lock is on", Level: 1,
+		Refs: refs(l(bsiIAM, bsiClient, bsiAdminAuth), l("A.5.15", "A.8.2", "A.8.19")),
+		Run:  runStoreSudo},
 	{ID: "accounts.pwquality", Title: "Password quality (minimum length 14)", Level: 1,
 		Refs: refs(l(bsiIAM, bsiPasswords), l("A.5.17"), "5.3.3.2.2 Ensure minimum password length is configured", "5.3.3.2.3 Ensure password complexity is configured"),
 		Run:  runPWQuality, Fix: fixPWQuality},
@@ -1464,6 +1467,16 @@ func runAdmins(a *Agent) (string, string) {
 			allowed[u.Username] = true
 		}
 	}
+	if extra := a.unapprovedAdmins(allowed); len(extra) > 0 {
+		return fail, "unapproved admins: " + strings.Join(extra, ", ")
+	}
+	return pass, ""
+}
+
+// unapprovedAdmins lists the accounts with a route to root that allowed
+// does not name: sudo admins, other sudoers groups and %#gid, doas, docker
+// and the other root equivalent groups.
+func (a *Agent) unapprovedAdmins(allowed map[string]bool) []string {
 	sudoers := sudoersText(sudoersWalk(sudoersMains()...))
 	var extra []string
 	for _, m := range sudoAdmins(readFile("/etc/passwd"), readFile("/etc/group"), sudoers, a.host.adminGroup()) {
@@ -1471,17 +1484,55 @@ func runAdmins(a *Agent) (string, string) {
 			extra = append(extra, m)
 		}
 	}
-	// every other route to root: other sudoers groups and %#gid, doas,
-	// docker and the other root equivalent groups
 	for _, m := range peopleAccounts() {
 		if !allowed[m] && !slices.Contains(extra, m) && privileged(m) != "" {
 			extra = append(extra, m)
 		}
 	}
-	if len(extra) > 0 {
+	return extra
+}
+
+// runStoreSudo: root bypasses the store lock (sudo dnf, sudo apt), so with
+// the lock on only admins LiMDM manages may reach root.
+func runStoreSudo(a *Agent) (string, string) {
+	if c := a.state.Catalog; c == nil || !c.StoresReadOnly {
+		return na, "store lock off"
+	}
+	if extra := a.unapprovedAdmins(lockAdmins(a.users, a.pol.Extra.LocalUsers, a.pol.Extra.Sudo, groupMembers)); len(extra) > 0 {
 		return fail, "unapproved admins: " + strings.Join(extra, ", ")
 	}
 	return pass, ""
+}
+
+// lockAdmins are the admins LiMDM manages: central login users with admin
+// rights, declared local users in an admin group and the principals of
+// declared sudo rules (members of a %group principal included).
+func lockAdmins(users []api.User, local []api.LocalUser, sudo *api.Sudo, members func(string) []string) map[string]bool {
+	out := map[string]bool{}
+	for _, u := range users {
+		if u.Admin {
+			out[u.Username] = true
+		}
+	}
+	for _, u := range local {
+		if !u.Locked && slices.ContainsFunc(u.Groups, func(g string) bool { return slices.Contains(adminGroups, g) }) {
+			out[u.Name] = true
+		}
+	}
+	if sudo != nil {
+		for _, r := range sudo.Rules {
+			for _, p := range r.Principals {
+				if g, ok := strings.CutPrefix(p, "%"); ok {
+					for _, m := range members(g) {
+						out[m] = true
+					}
+				} else {
+					out[p] = true
+				}
+			}
+		}
+	}
+	return out
 }
 
 // sudoAdmins lists the accounts sudo makes admins: members of the host's

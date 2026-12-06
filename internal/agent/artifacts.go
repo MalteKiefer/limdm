@@ -197,8 +197,8 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 		a.host.pkgMu.Lock()
 		if cmd[0] == "apt-get" {
 			_, err = aptGet(30*time.Minute, cmd[1:]...)
-		} else {
-			_, err = run(30*time.Minute, cmd[0], cmd[1:]...)
+		} else { // sh -c dnf (rpm), sh -c xbps: the store lock's guards let it pass
+			_, err = runPkgRun(30*time.Minute, cmd[0], cmd[1:]...)
 		}
 		a.host.pkgMu.Unlock()
 	case "flatpak":
@@ -210,7 +210,7 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 			n, _ := f.Read(head)
 			f.Close()
 			argv := append(scriptInterpreter(string(head[:n])), file)
-			_, err = run(30*time.Minute, argv[0], argv[1:]...)
+			_, err = runPkgRun(30*time.Minute, argv[0], argv[1:]...) // like IT's scripts: its installs pass the store lock
 		}
 	case "file":
 		// like managed files: no symlink in the path (a user writable

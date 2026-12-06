@@ -259,6 +259,7 @@ export default {
   'compliance.fix.accounts.empty_passwords': 'El agente lo corrige: esas cuentas se bloquean.',
   'compliance.fix.accounts.uid0': 'Sin corrección automática: eliminar otras cuentas con UID 0.',
   'compliance.fix.accounts.admins': 'Sin corrección automática: el inicio de sesión central sincroniza a sus propias personas; los demás miembros del grupo de administradores se notifican.',
+  'compliance.fix.store.sudo': 'Sin corrección automática: con el bloqueo de tiendas activo, root puede retirar los guardianes o llamar a rpm y dpkg directamente. Retire los derechos sudo, wheel y sudoers de los usuarios que LiMDM no gestiona como administradores.',
   'compliance.fix.accounts.pwquality': 'El agente lo corrige.',
   'compliance.fix.auth.sso': 'El agente lo corrige (PAM); n. a. sin inicio de sesión de escritorio declarado.',
   'compliance.fix.time.sync': 'El agente lo corrige.',

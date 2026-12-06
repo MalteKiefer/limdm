@@ -115,6 +115,51 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
   Grant tenant admin roles only where that is acceptable, or keep directory groups out of tenant
   catalogs.
 
+## Store lock
+
+The store lock (`stores_read_only`) keeps users without root from installing software outside
+the catalog ([Store policy](https://docs.limdm.com/console/software/policy/#store-lock)). Its limits:
+
+- The polkit rule denies the store, PackageKit, Flatpak, rpm-ostree and fwupd actions to
+  every user except root. Firmware then comes only through IT. polkit 0.105 reads the `.pkla`
+  file instead, which cannot exempt root; the agent runs package managers without polkit.
+  polkit always allows root: `sudo rpm-ostree install` and `sudo snap install` pass it.
+- Root is not bound by polkit, so `sudo dnf` or `sudo apt` would pass. Package manager
+  guards (apt `DPkg::Pre-Invoke`, pacman hook and dnf5 actions file calling
+  `/usr/libexec/limdm/pkg-guard`, a dnf 4 plugin making the same check itself) refuse
+  transactions whose `LIMDM_PKG_RUN` token does not match `/run/limdm/pkg-run` (mode 0600,
+  root only, one token while agent runs last). Transient units get the token from a 0600
+  file, not from the command line; the guard accepts it only from processes of root. The
+  dnf5 guard needs `libdnf5-plugin-actions` 5.2 with `raise_error`, otherwise dnf5 is
+  detection only. zypper and xbps have no abortable hook and are detection only; on Void,
+  detection needs socklog. The guards stop mistakes and casual use, not root: root can remove
+  or change them, skip them with one flag (`dnf --noplugins`, `apt -o DPkg::Pre-Invoke::=`,
+  `pacman --hookdir`), read the token while an agent run lasts, call `rpm` or `dpkg`
+  directly or copy binaries in.
+- The distribution's automatic update units (`apt-daily-upgrade.service`, `dnf-automatic`,
+  `dnf5-automatic`) pass the guards by their control group, so devices without an OS update
+  rule keep their security updates. Root could start a transaction in such a unit; root can
+  remove the guards as well.
+- Detection reads the package history after the fact. A transaction counts as the agent's
+  only inside an agent run window, without a user in the record and without a sudo call of
+  the tool in the window; every other one is reported with the user the history or the sudo
+  log names and counts as a tamper attempt on the server. A root login without sudo during an
+  agent run is not told apart from the agent. What no history records (`rpm -i`, history or
+  log switched off) shows as a package new or changed in the inventory, without a user; on
+  ostree, packages layered with rpm-ostree are compared. A removed or changed guard is
+  restored and reported the same way. Root can edit the history and the agent's state before
+  the agent reads them. Packages are not rolled back.
+- Not covered at all: `sudo snap install`, system Flatpak installs from an added remote,
+  apk on Alpine, and installs in user space (toolbox and distrobox containers, AppImage, user
+  Flatpak outside the catalog filter, pip and binaries in the home directory). Mounting
+  `/home` with `noexec` or application allowlisting are the controls for those.
+- While IT allowed the uninstall in the console the guards are off, so the agent's removal
+  passes; detection keeps running.
+- The support shell from the console is bound by the lock like any root shell: a package
+  install there is refused or reported. IT installs through the catalog or IT scripts.
+- The compliance check `store.sudo` lists local accounts with a route to root that LiMDM
+  does not manage. Keep it passing: the lock holds only against users without root.
+
 ## WireGuard hub
 
 Optional (`LIMDM_WG_ENDPOINT`), on host installs (deb, rpm, tarball) with the drop in

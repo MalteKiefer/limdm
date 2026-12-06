@@ -1949,6 +1949,12 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 			}
 			continue
 		}
+		if storeLockTamper(msg) { // also an event: the console shows it in the reader's language
+			tamper = append(tamper, truncate(msg, 500))
+			if err := audit(ctx, tx, "device:"+id, "agent.tamper", id, truncate(ev, 2000)); err != nil {
+				return nil, err
+			}
+		}
 		evAt, evText = append(evAt, at), append(evText, truncate(msg, 2000))
 	}
 	if len(evText) > 0 {
@@ -1978,6 +1984,17 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 	}
 	return &webhookEvent{Type: "device.tamper", DeviceID: id, Hostname: host, Detail: truncate(strings.Join(tamper, "; "), 2000),
 		Console: s.cfg.PublicURL + "/devices/" + id}, nil
+}
+
+// storeLockTamper reports the store lock events that count as a tamper
+// attempt: a package transaction outside LiMDM (sudo dnf, sudo apt) and a
+// removed or changed package manager guard.
+func storeLockTamper(msg string) bool {
+	if !strings.HasPrefix(msg, "package transaction outside LiMDM by ") && !strings.HasPrefix(msg, "store lock guard ") {
+		return false
+	}
+	k, _ := api.ParseEvent(msg)
+	return k == "store_pkg_outside" || k == "store_guard_removed"
 }
 
 // deliverCommands hands out pending commands. They are delivered until a

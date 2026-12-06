@@ -280,6 +280,12 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		return err
 	}
 	install := localInstall(a.host.family, pkg)
+	// the installation outlives this call (and the agent): the token stays
+	// for an hour, the guards run before the package's scripts restart the
+	// agent; the new agent keeps it while the update unit runs (adoptPkgRun)
+	tok, endRun := beginPkgRun()
+	noted := notePkgRun()
+	time.AfterFunc(time.Hour, func() { endRun(); noted() })
 	if !systemd() { // OpenRC, runit: a detached process outlives the agent's restart
 		// its output goes to updateInstallLog, attached to a failure report
 		logf, err := os.OpenFile(updateInstallLog, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -290,6 +296,7 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		defer logf.Close() // the child keeps its own descriptor
 		cmd := exec.CommandContext(context.WithoutCancel(ctx), install[0], install[1:]...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Env = append(os.Environ(), pkgRunEnv+"="+tok)
 		cmd.Stdout, cmd.Stderr = logf, logf
 		if err := cmd.Start(); err != nil {
 			os.Remove(updateMarker)
@@ -300,7 +307,7 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		return nil
 	}
 	args := append([]string{"--unit=limdm-agent-update-" + strconv.FormatInt(time.Now().Unix(), 10), "--collect", "--quiet",
-		"--setenv=DEBIAN_FRONTEND=noninteractive"}, install...)
+		"--setenv=DEBIAN_FRONTEND=noninteractive", "--property=EnvironmentFile=" + pkgRunEnvPath}, install...)
 	if out, err := sh("systemd-run", args...); err != nil {
 		os.Remove(updateMarker)
 		return fmt.Errorf("start installation: %s", lastLines(out, 2))

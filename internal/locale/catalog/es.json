@@ -63,6 +63,7 @@
  "Action needed": "Acción necesaria",
  "active": "activo",
  "Admin rights only for centrally approved users": "Derechos de administrador solo para usuarios aprobados centralmente",
+ "No sudo for users while the store lock is on": "Sin sudo para usuarios con el bloqueo de tiendas activo",
  "after %d hours without the server": [
   "después de %d hora sin el servidor",
   "después de %d horas sin el servidor"

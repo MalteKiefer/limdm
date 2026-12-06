@@ -345,7 +345,7 @@ export default {
   'config.setRestrict': 'Только приложения каталога',
   'config.setRestrictHelp': 'Репозитории с «Только каталог» предлагают только приложения из каталога.',
   'config.setReadOnly': 'Магазины только для чтения',
-  'config.setReadOnlyHelp': 'GNOME Software и KDE Discover не могут устанавливать.',
+  'config.setReadOnlyHelp': 'GNOME Software, KDE Discover и другие магазины не могут устанавливать. Защита в dnf, apt и pacman отклоняет и установки через sudo, fwupd запрещён пользователям (прошивки только через ИТ). Подробности: документация политики ПО, раздел блокировки магазинов.',
   'config.setManaged': 'Только управляемые репозитории',
   'config.setManagedHelp': 'Любой другой репозиторий Flatpak отключается.',
   'config.settingsSaved': 'Параметры сохранены и активны',

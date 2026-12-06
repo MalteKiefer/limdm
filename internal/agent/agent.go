@@ -993,6 +993,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go heartbeat(ctx)       // heartbeat.go, systemd restarts a frozen or hung agent
 	go a.netWatch(ctx)      // netwatch.go, resume and network changes
 	a.enforceOffline(false) // before anything else: the device may have been off for a long time
+	adoptPkgRun(ctx)        // pkgguard.go: the previous process's package run token
 	quick := false
 	for {
 		if a.retired.Load() {
@@ -1118,6 +1119,7 @@ func (a *Agent) collectStatus(ctx context.Context) api.Status {
 	inv.WireGuardKeys = wireguardKeys(a.pol.Extra.Network)
 	inv.HostnameInfo = a.hostnameInfo(a.pol.Privacy)
 	a.applyCatalog(inv.Flatpaks)
+	a.scanPkgHistory() // package transactions outside the agent (store lock, pkghistory.go)
 	inv.Apps = append(a.catalogStates(inv.Flatpaks), a.userCatalogStates(inv.Flatpaks)...)
 	a.lastFlatpaks = inv.Flatpaks
 	a.lastSystem = DesktopSystem{OS: osLabel(inv.OSName, inv.OSVersion), Kernel: inv.Kernel, Arch: inv.Arch,
@@ -1483,7 +1485,9 @@ func (a *Agent) execute(c api.Command) api.CommandResult {
 	case "wipe":
 		out, err = a.wipe()
 	case "allow_uninstall":
-		out, err = allowUninstall(c)
+		if out, err = allowUninstall(c); err == nil {
+			a.applyPkgGuard(false) // the removal must not wait for the next cycle
+		}
 	case "message":
 		out, err = a.showMessage(c.Payload)
 	case "software_remove":
