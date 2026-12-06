@@ -2,7 +2,9 @@ package api
 
 import (
 	"fmt"
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -237,8 +239,8 @@ func (a CatalogApp) Validate() error {
 				return fmt.Errorf("app %s: invalid remote %q", a.ID, s.Remote)
 			}
 		case "package":
-			if s.Debian == "" && s.Fedora == "" {
-				return fmt.Errorf("app %s: a package source needs a Debian or Fedora package", a.ID)
+			if s.Debian == "" && s.Fedora == "" && !slices.ContainsFunc(slices.Collect(maps.Values(s.Packages)), func(v string) bool { return v != "" }) {
+				return fmt.Errorf("app %s: a package source needs a package name", a.ID)
 			}
 			if s.Debian != "" && !pkgListRe.MatchString(s.Debian) || s.Fedora != "" && !rpmListRe.MatchString(s.Fedora) {
 				return fmt.Errorf("app %s: invalid package list %q %q", a.ID, s.Debian, s.Fedora)
@@ -253,8 +255,12 @@ func (a CatalogApp) Validate() error {
 				}
 				fams[r.Family] = true
 			}
+		case AppKindUpload, AppKindScript:
 		default:
-			return fmt.Errorf("app %s: source kind is flatpak or package", a.ID)
+			return fmt.Errorf("app %s: source kind is flatpak, package, upload or script", a.ID)
+		}
+		if err := validateSource049(a.ID, s); err != nil {
+			return err
 		}
 	}
 	for _, d := range a.Detect {

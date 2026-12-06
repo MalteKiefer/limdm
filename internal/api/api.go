@@ -899,6 +899,10 @@ type Inventory struct {
 	ImageBased bool   `json:"image_based,omitempty"`
 	Init       string `json:"init,omitempty"`
 	Libc       string `json:"libc,omitempty"`
+	// AllowScripts mirrors the device's allow_scripts: the server counts
+	// root risk targets without it and serves secret params only with it.
+	// Agents 0.49 and later.
+	AllowScripts bool `json:"allow_scripts,omitempty"`
 }
 
 // WipeInfo is how a wipe erases the device, best first: luks (the LUKS

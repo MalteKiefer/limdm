@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // Four eyes approval: with the setting on, wipe, lost mode, scripts,
@@ -77,6 +79,11 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 		var c settingsApproval
 		_ = json.Unmarshal(b, &c)
 		detail = fmt.Sprintf("section=%s weakens=%s", c.Section, strings.Join(c.Weakens, ","))
+	}
+	if action == installAction { // sealed secret values stay in the payload only
+		var c installApproval
+		_ = json.Unmarshal(b, &c)
+		detail = installDetail(c.App, c.Entries, c.Sealed, "")
 	}
 	if action == "backup.config" { // the configuration holds sealed target secrets
 		var c backupApproval
@@ -248,7 +255,7 @@ func globalRequest(a approval) bool {
 	switch a.Action {
 	case "settings.save", "backup.config":
 		return true
-	case "catalog.save", "catalog.assign": // tenant 1 apps and catalogs are global
+	case "catalog.save", "catalog.assign", installAction: // tenant 1 apps and catalogs are global
 		var p struct {
 			Tenant int64 `json:"tenant"`
 		}
@@ -270,7 +277,7 @@ func globalRequest(a approval) bool {
 // object in (0 global) is tenant, the one a was filed in (0 global).
 func payloadInTenant(a approval, tenant int64) bool {
 	switch a.Action {
-	case "catalog.save", "catalog.assign": // tenant 1 rows are filed globally
+	case "catalog.save", "catalog.assign", installAction: // tenant 1 rows are filed globally
 		var p struct {
 			Tenant int64 `json:"tenant"`
 		}
@@ -307,6 +314,8 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 		}
 	case "device.retire":
 		device = true
+	case "catalog.save", "catalog.assign", installAction: // software managers file these too
+		need = api.RoleSoftware
 	}
 	var req session
 	if id, ok := tokenActorID(a.RequestedBy); ok {
@@ -324,7 +333,7 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 			return errApproval("the requester can no longer make this request")
 		}
 	}
-	allowed := roleRank[req.Role] >= roleRank[need]
+	allowed := roleCovers(req.Role, need)
 	if need == "workload" {
 		allowed = s.mayControlWorkloads(req.Role)
 	}
@@ -335,6 +344,13 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 		return errApproval("the device is no longer in the requester's scope")
 	}
 	return nil
+}
+
+// softwareDecides reports the requests a software manager may decide:
+// catalog and software changes (section 14 of the 0.49 design), never its
+// own (sameActor) and never other actions.
+func softwareDecides(action string) bool {
+	return strings.HasPrefix(action, "catalog.") || strings.HasPrefix(action, "software.")
 }
 
 // tokenActorID is the token id of an actor "api:name#id".
@@ -379,6 +395,8 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			return errApproval("this request has expired")
 		case s.sameActor(ctx, tx, a.RequestedBy, sess.Email):
 			return errApproval("you cannot decide your own request")
+		case sess.Role == api.RoleSoftware && !softwareDecides(a.Action):
+			return errApproval("a software manager decides software requests only")
 		case sess.Tenant != 0 && (globalRequest(a) || (a.Action == "user.update" || a.Action == "user.reset") && !s.userInTenant(ctx, sess, a.Target)):
 			// stored under tenant 1 (or the tenant its name matched), but
 			// approving it acts for every tenant
@@ -498,6 +516,10 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				}
 			case "catalog.assign": // catalogs.go
 				if err := s.applyCatalogAssignApproval(ctx, tx, a, sess.Email); err != nil {
+					return err
+				}
+			case installAction: // installers.go
+				if err := s.applyInstallApproval(ctx, tx, a, sess.Email); err != nil {
 					return err
 				}
 			case "settings.save": // applied under the settings locks; on a refusal the request stays pending

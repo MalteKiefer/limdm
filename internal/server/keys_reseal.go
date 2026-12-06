@@ -29,7 +29,7 @@ func (s *Server) reseal(ctx context.Context, dry bool) (int, error) {
 	total := 0
 	var errs []error
 	for _, step := range []func(context.Context, bool) (int, error){
-		s.resealSettings, s.resealStores, s.resealChannels, s.resealRecovery, s.resealItems, s.resealItemVersions, s.resealTOTP,
+		s.resealSettings, s.resealStores, s.resealChannels, s.resealRecovery, s.resealItems, s.resealItemVersions, s.resealTOTP, s.resealSecrets,
 	} {
 		n, err := step(ctx, dry)
 		total += n

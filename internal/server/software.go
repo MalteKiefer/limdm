@@ -32,6 +32,7 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 	if err := validateApp(app.CatalogApp); err != nil {
 		return false, invalid("app", err)
 	}
+	var base string // the stored app this change starts from (S3)
 	if isNew {
 		if sess.Tenant != 0 && app.Tenant != 0 && app.Tenant != sess.Tenant {
 			return false, errAppTenant
@@ -62,6 +63,11 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 		if err := checkAppChange(ctx, tx, app); err != nil {
 			return false, err
 		}
+		stored, err := s.catalogApps(ctx, tx, `WHERE slug=$1`, app.ID)
+		if err != nil || len(stored) == 0 {
+			return false, cmpErr(err, errAppExists)
+		}
+		base = appHash(stored[0])
 		_ = tx.Rollback(ctx) // read only
 	}
 	if app.Shared && (app.Tenant != defaultTenant || sess.TenantOnly()) {
@@ -71,9 +77,20 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 	if err != nil {
 		return false, err
 	}
+	single := false
+	if need && api.RootRisk(app.CatalogApp) { // the tenant's accepted single admin risk (section 13)
+		if single, err = singleAdminApplies(ctx, s.db, sess, app.Tenant); err != nil {
+			return false, err
+		}
+		if single {
+			if need, err = s.fourEyesApp(ctx, s.db, app.CatalogApp); err != nil {
+				return false, err
+			}
+		}
+	}
 	if need { // four eyes (foureyes.go)
 		_, err := s.requestApproval(ctx, approvalSession(sess, app.Tenant), "catalog.save", app.ID,
-			catalogApproval{App: app, New: isNew, Icon: icon, RemoveIcon: removeIcon, Tenant: app.Tenant}, "")
+			catalogApproval{App: app, New: isNew, Icon: icon, RemoveIcon: removeIcon, Tenant: app.Tenant, Base: base}, "")
 		return err == nil, err
 	}
 	src, _ := json.Marshal(app.Sources)
@@ -86,6 +103,9 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 		err := s.writeCatalogApp(ctx, tx, app, isNew)
 		if err == nil {
 			err = setCatalogIcon(ctx, tx, app.ID, icon, removeIcon)
+		}
+		if err == nil && single {
+			err = auditSingleAdmin(ctx, tx, sess, app.Tenant, app.ID, appHash(app))
 		}
 		return err
 	})
@@ -111,11 +131,12 @@ func validateApp(a api.CatalogApp) error {
 // or group targets holds it.
 func checkAppChange(ctx context.Context, tx pgx.Tx, app catalogRow) error {
 	var tenant int64
-	var others, userLevel int
+	var others, userLevel, onRequest int
 	err := tx.QueryRow(ctx, `SELECT a.tenant_id,
 			(SELECT count(*) FROM catalog_entries e JOIN catalogs c ON c.id = e.catalog_id WHERE e.app = a.slug AND (c.shared OR c.tenant_id <> a.tenant_id))::int,
-			(SELECT count(*) FROM catalog_entries e JOIN catalogs c ON c.id = e.catalog_id WHERE e.app = a.slug AND (cardinality(c.users) > 0 OR cardinality(c.groups) > 0))::int
-		FROM catalog_apps a WHERE a.slug = $1 FOR UPDATE OF a`, app.ID).Scan(&tenant, &others, &userLevel)
+			(SELECT count(*) FROM catalog_entries e JOIN catalogs c ON c.id = e.catalog_id WHERE e.app = a.slug AND (cardinality(c.users) > 0 OR cardinality(c.groups) > 0))::int,
+			(SELECT count(*) FROM catalog_entries e WHERE e.app = a.slug AND e.mode = 'request')::int
+		FROM catalog_apps a WHERE a.slug = $1 FOR UPDATE OF a`, app.ID).Scan(&tenant, &others, &userLevel, &onRequest)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return errAppExists
@@ -127,6 +148,10 @@ func checkAppChange(ctx context.Context, tx pgx.Tx, app catalogRow) error {
 		return errAppUnshare
 	case userLevel > 0 && !slices.ContainsFunc(app.Sources, func(s api.AppSource) bool { return s.Kind == "flatpak" }):
 		return errAppLastFlatpak
+	case userLevel > 0 && api.RootRisk(app.CatalogApp):
+		return errRootRiskUsers
+	case onRequest > 0 && api.RootRisk(app.CatalogApp):
+		return errRootRiskRequest
 	}
 	return nil
 }
@@ -143,6 +168,14 @@ func setCatalogIcon(ctx context.Context, tx pgx.Tx, id string, icon []byte, remo
 }
 
 var errAppExists = errors.New("app exists or is unknown")
+
+// cmpErr is err, or def when err is nil.
+func cmpErr(err, def error) error {
+	if err != nil {
+		return err
+	}
+	return def
+}
 
 var (
 	errRequestOtherRemote  = &userError{http.StatusConflict, "The catalog has this Flatpak from another remote; change the catalog app or deny the request."}
@@ -268,7 +301,10 @@ func (s *Server) addEntry(ctx context.Context, tx pgx.Tx, sess session, c *softw
 	if err := checkEntries(ctx, tx, c.Tenant, c.Shared, c.Targets, []string{app}); err != nil {
 		return err
 	}
-	need, err := s.catalogNeedsApproval(ctx, tx, c, in)
+	if err := rootRiskEntries(ctx, tx, c.Targets, in.Entries); err != nil {
+		return err
+	}
+	need, single, err := s.catalogNeedsApproval(ctx, tx, sess, c.Tenant, c, in)
 	if err != nil {
 		return err
 	}
@@ -279,7 +315,9 @@ func (s *Server) addEntry(ctx context.Context, tx pgx.Tx, sess session, c *softw
 		}
 		return needsAssign{p}
 	}
-	_, err = s.writeCatalog(ctx, tx, c.ID, c.Tenant, in)
+	if _, err = s.writeCatalog(ctx, tx, c.ID, c.Tenant, in); err == nil && single {
+		err = auditSingleAdmin(ctx, tx, sess, c.Tenant, c.Name, fmt.Sprintf("catalog #%d", c.ID))
+	}
 	return err
 }
 

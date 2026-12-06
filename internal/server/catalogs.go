@@ -268,13 +268,39 @@ func catalogHash(c *api.Catalog) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// forAgent leaves out the user sections for agents that do not handle them
-// and hashes what they get, so an upgrade of the agent brings them at once.
+// forAgent leaves out the user sections for agents that do not handle them,
+// and apps using 0.49 source fields for agents before api.CatalogV2Since
+// (they decode an app without those fields, so its signature would fail
+// and a hook would never run under the agent's checks), and hashes what
+// they get, so an upgrade of the agent brings them at once.
 func forAgent(c *api.Catalog, agentVersion string) {
+	changed := false
 	if len(c.Users) > 0 && !userCatalogsOK(agentVersion) {
-		c.Users = nil
+		c.Users, changed = nil, true
+	}
+	if !versionAtLeast(agentVersion, api.CatalogV2Since) {
+		old := func(a api.CatalogApp) bool { return uses049(a) }
+		n := len(c.Apps)
+		c.Apps = slices.DeleteFunc(c.Apps, old)
+		changed = changed || n != len(c.Apps)
+		for i := range c.Users {
+			n := len(c.Users[i].Apps)
+			c.Users[i].Apps = slices.DeleteFunc(c.Users[i].Apps, old)
+			changed = changed || n != len(c.Users[i].Apps)
+		}
+	}
+	if changed {
 		c.Hash = catalogHash(c)
 	}
+}
+
+// uses049 reports an app with a source field of 0.49 (api/software.go).
+func uses049(a api.CatalogApp) bool {
+	return slices.ContainsFunc(a.Sources, func(s api.AppSource) bool {
+		return s.Kind != api.AppKindFlatpak && s.Kind != api.AppKindPackage || len(s.Packages) > 0 || len(s.Uploads) > 0 ||
+			s.Install != nil || s.Check != nil || s.Pre != nil || s.Post != nil || s.Uninstall != nil ||
+			len(s.Params) > 0 || len(s.Secrets) > 0 || s.AllowReboot
+	})
 }
 
 // userCatalogsOK reports whether an agent handles user sections. Only the
@@ -589,7 +615,10 @@ func checkCatalog(ctx context.Context, tx pgx.Tx, sess session, tenant int64, in
 	for i, e := range in.Entries {
 		apps[i] = e.App
 	}
-	return checkEntries(ctx, tx, tenant, in.Shared, t, apps)
+	if err := checkEntries(ctx, tx, tenant, in.Shared, t, apps); err != nil {
+		return err
+	}
+	return rootRiskEntries(ctx, tx, t, in.Entries)
 }
 
 // checkEntries checks apps for a catalog of tenant: apps of the tenant or
@@ -613,10 +642,44 @@ func checkEntries(ctx context.Context, tx pgx.Tx, tenant int64, shared bool, t c
 	return nil
 }
 
-// catalogNeedsApproval: adding or raising an entry to required, adding an
-// app with a vendor repository, or changing the targets of a catalog that
-// then holds either, waits for a second admin (four eyes).
-func (s *Server) catalogNeedsApproval(ctx context.Context, q querier, old *softwareCatalog, in catalogInput) (bool, error) {
+// catalogNeedsApproval: adding a root risk app or changing its mode, or
+// changing the reach of a catalog holding one, waits for a second admin in
+// every mode (S3), unless the tenant accepted the single admin risk and sess
+// is its admin (single). With four eyes on so does adding or raising an
+// entry to required, adding an app with a vendor repository, or changing
+// the targets of a catalog that then holds either.
+func (s *Server) catalogNeedsApproval(ctx context.Context, q querier, sess session, tenant int64, old *softwareCatalog, in catalogInput) (need, single bool, err error) {
+	before := map[string]string{}
+	if old != nil {
+		for _, e := range old.Entries {
+			before[e.App] = e.Mode
+		}
+	}
+	apps := make([]string, 0, len(in.Entries))
+	for _, e := range in.Entries {
+		apps = append(apps, e.App)
+	}
+	risky, err := s.rootRiskApps(ctx, q, apps)
+	if err != nil {
+		return false, false, err
+	}
+	reach := old == nil || old.Shared != in.Shared || !old.Targets.equal(in.Targets)
+	root := slices.ContainsFunc(in.Entries, func(e catalogEntry) bool {
+		mode, had := before[e.App]
+		return risky[e.App] && (!had || mode != e.Mode || reach)
+	})
+	four, err := s.fourEyesCatalog(ctx, q, old, in)
+	if err != nil || !root {
+		return four, false, err
+	}
+	if single, err = singleAdminApplies(ctx, q, sess, tenant); err != nil || !single {
+		return true, false, err
+	}
+	return four, true, nil
+}
+
+// fourEyesCatalog is what four eyes (when on) asks of a catalog change.
+func (s *Server) fourEyesCatalog(ctx context.Context, q querier, old *softwareCatalog, in catalogInput) (bool, error) {
 	if !s.settings().FourEyes {
 		return false, nil
 	}
@@ -798,13 +861,10 @@ func (s *Server) boundApps(ctx context.Context, q querier, in catalogInput) ([]b
 	}
 	out := []boundApp{}
 	for _, a := range apps {
-		if !required[a.ID] && !hasRepos(a.CatalogApp) {
+		if !required[a.ID] && !hasRepos(a.CatalogApp) && !api.RootRisk(a.CatalogApp) {
 			continue
 		}
-		d := a.CatalogApp
-		d.Mode, d.Seq = "", 0
-		sum := sha256.Sum256(append(api.CatalogAppSigned(d), fmt.Sprint(a.Enabled)...))
-		out = append(out, boundApp{App: a.ID, Name: a.Name, Sources: a.Sources, Hash: hex.EncodeToString(sum[:])})
+		out = append(out, boundApp{App: a.ID, Name: a.Name, Sources: a.Sources, Hash: appHash(a)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].App < out[j].App })
 	return out, nil
@@ -867,7 +927,7 @@ func (s *Server) saveSoftwareCatalog(ctx context.Context, sess session, id int64
 		if err := checkCatalog(ctx, tx, sess, tenant, &in, old); err != nil {
 			return "", "", "", "", err
 		}
-		need, err := s.catalogNeedsApproval(ctx, tx, old, in)
+		need, single, err := s.catalogNeedsApproval(ctx, tx, sess, tenant, old, in)
 		if err != nil {
 			return "", "", "", "", err
 		}
@@ -884,6 +944,11 @@ func (s *Server) saveSoftwareCatalog(ctx context.Context, sess session, id int64
 		in.Tenant = tenant
 		if saved, err = s.writeCatalog(ctx, tx, id, tenant, in); err != nil {
 			return "", "", "", "", err
+		}
+		if single {
+			if err := auditSingleAdmin(ctx, tx, sess, tenant, in.Name, fmt.Sprintf("catalog #%d", saved)); err != nil {
+				return "", "", "", "", err
+			}
 		}
 		return sess.Email, "catalog.assign", in.Name, catalogDetail(saved, in), nil
 	})
@@ -1024,12 +1089,12 @@ func (s *Server) applyCatalogAssignApproval(ctx context.Context, tx pgx.Tx, a ap
 // ---- console API ----
 
 func (s *Server) appConfigCatalogRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/software/catalogs", s.need("audit", s.catalogAPI(s.apiCatalogs)))
-	m.HandleFunc("GET /api/v1/software/catalogs/{id}", s.need("audit", s.catalogAPI(s.apiCatalogGet)))
-	m.HandleFunc("POST /api/v1/software/catalogs", s.need("admin", s.catalogAPI(s.apiCatalogSave)))
-	m.HandleFunc("PUT /api/v1/software/catalogs/{id}", s.need("admin", s.catalogAPI(s.apiCatalogSave)))
-	m.HandleFunc("DELETE /api/v1/software/catalogs/{id}", s.need("admin", s.catalogAPI(s.apiCatalogDelete)))
-	m.HandleFunc("GET /api/v1/software/groups", s.need("audit", s.catalogAPI(s.apiCatalogGroups)))
+	m.HandleFunc("GET /api/v1/software/catalogs", s.need("software_read", s.catalogAPI(s.apiCatalogs)))
+	m.HandleFunc("GET /api/v1/software/catalogs/{id}", s.need("software_read", s.catalogAPI(s.apiCatalogGet)))
+	m.HandleFunc("POST /api/v1/software/catalogs", s.need("software", s.catalogAPI(s.apiCatalogSave)))
+	m.HandleFunc("PUT /api/v1/software/catalogs/{id}", s.need("software", s.catalogAPI(s.apiCatalogSave)))
+	m.HandleFunc("DELETE /api/v1/software/catalogs/{id}", s.need("software", s.catalogAPI(s.apiCatalogDelete)))
+	m.HandleFunc("GET /api/v1/software/groups", s.need("software_read", s.catalogAPI(s.apiCatalogGroups)))
 }
 
 // catalogAPI serves the tenant aware software routes: accounts bound to a

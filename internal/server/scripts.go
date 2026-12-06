@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -35,10 +36,22 @@ func storeScriptResults(ctx context.Context, tx pgx.Tx, id string, req api.Check
 	if len(results) > 100 {
 		results = results[len(results)-100:]
 	}
+	params := map[string][]string{}
 	for _, r := range results {
 		var cmd *int64
 		if r.CommandID != 0 {
 			cmd = &r.CommandID
+		}
+		if app, phase, ok := strings.Cut(r.Name, ":"); ok && r.CommandID == 0 && slices.Contains(api.HookPhases, phase) {
+			vals, seen := params[app]
+			if !seen {
+				var err error
+				if vals, err = appParamValues(ctx, tx, app); err != nil {
+					return err
+				}
+				params[app] = vals
+			}
+			r.Stdout, r.Stderr = redactValues(r.Stdout, vals), redactValues(r.Stderr, vals)
 		}
 		// a command result only for this device's own script commands
 		if _, err := tx.Exec(ctx, `INSERT INTO script_results(device_id, command_id, name, exit_code, stdout, stderr, started_at, ended_at)
@@ -54,6 +67,42 @@ func storeScriptResults(ctx context.Context, tx pgx.Tx, id string, req api.Check
 	_, err := tx.Exec(ctx, `DELETE FROM script_results WHERE device_id=$1 AND id NOT IN
 		(SELECT id FROM script_results WHERE device_id=$1 ORDER BY id DESC LIMIT $2)`, id, scriptResultsKept)
 	return err
+}
+
+// appParamValues are the plain param values of a catalog app with 8 or
+// more characters: a hook run's output is stored without them (C9).
+func appParamValues(ctx context.Context, tx pgx.Tx, app string) ([]string, error) {
+	var raw []byte
+	err := tx.QueryRow(ctx, `SELECT sources FROM catalog_apps WHERE slug=$1`, app).Scan(&raw)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var sources []api.AppSource
+	if err := json.Unmarshal(raw, &sources); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, src := range sources {
+		for _, v := range src.Params {
+			if len(v) >= 8 {
+				out = append(out, v)
+			}
+		}
+	}
+	// longest first, so a value inside another is not left half
+	slices.SortFunc(out, func(a, b string) int { return len(b) - len(a) })
+	return out, nil
+}
+
+// redactValues replaces every value in s.
+func redactValues(s string, vals []string) string {
+	for _, v := range vals {
+		s = strings.ReplaceAll(s, v, "[redacted]")
+	}
+	return s
 }
 
 // scriptCommandPayload builds the payload of a script command from the

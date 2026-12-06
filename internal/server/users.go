@@ -18,9 +18,10 @@ import (
 
 // Console users: OIDC identities (by email) and local accounts (password +
 // TOTP). Roles: admin (everything), helpdesk (view, device commands except
-// scripts) and auditor (read only).
+// scripts), auditor (read only) and software (catalogs, apps and uploads of
+// its tenant, api.RoleSoftware).
 
-var roles = []string{"admin", "helpdesk", "auditor"}
+var roles = api.ConsoleRoles
 
 // seedConsoleUsers adds the bootstrap OIDC users from the environment and
 // disables seeded users that were removed from it, so taking someone out of

@@ -148,7 +148,7 @@ func artifactMagic(kind string, head []byte) bool {
 		return bytes.HasPrefix(head, []byte{0xed, 0xab, 0xee, 0xdb})
 	case "apk":
 		return bytes.HasPrefix(head, []byte{0x1f, 0x8b})
-	case "pacman": // zstd or xz
+	case "pacman", "xbps": // zstd or xz
 		return bytes.HasPrefix(head, []byte{0x28, 0xb5, 0x2f, 0xfd}) || bytes.HasPrefix(head, []byte{0xfd, '7', 'z', 'X', 'Z', 0})
 	case "flatpak": // a GVariant single file bundle; checked by flatpak on the device
 		return len(head) > 0
@@ -201,7 +201,11 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 	case utf8.RuneCountInString(reason) > 500: // before anything is stored (requestApproval)
 		return false, &fieldError{"reason", "reason: up to 500 characters"}
 	}
-	tmp, err := os.CreateTemp("", "limdm-upload-*")
+	dir, err := spoolDir()
+	if err != nil {
+		return false, err
+	}
+	tmp, err := os.CreateTemp(dir, "upload-*")
 	if err != nil {
 		return false, err
 	}
@@ -224,41 +228,77 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 	if !artifactMagic(kind, head) {
 		return bad("The file content does not match the chosen kind.")
 	}
-	sha := hex.EncodeToString(h.Sum(nil))
+	pending, _, err := s.storeFile(ctx, sess, storedFile{Name: name, Version: version, Kind: kind, Filename: filename, Path: tmp.Name(), Size: size,
+		SHA256: hex.EncodeToString(h.Sum(nil)), Arch: "any"}, reason)
+	return pending, err
+}
+
+// storedFile is an upload in the spool, hashed and checked, ready for
+// the package store.
+type storedFile struct {
+	Name, Version, Kind, Filename, Path string
+	Size                                int64
+	SHA256, Arch                        string
+	Families                            []string
+	Meta                                pkgMeta
+	Shared                              bool
+}
+
+// storeFile puts a spooled upload into the package store for the tenant a
+// request acts for, under quota, with its row and audit entry; with four
+// eyes on it waits for another admin (pending). It returns the row's ID.
+func (s *Server) storeFile(ctx context.Context, sess session, up storedFile, reason string) (bool, int64, error) {
+	bad := func(msg string) (bool, int64, error) {
+		return false, 0, &userError{http.StatusUnprocessableEntity, msg}
+	}
+	cfg, err := s.packageConfig(ctx)
+	if err != nil {
+		return false, 0, err
+	}
+	sha, size, kind := up.SHA256, up.Size, up.Kind
 	tenant := ownerTenant(ctx)
+	if up.Shared && (tenant != defaultTenant || sess.TenantOnly() || kind == "file") {
+		return bad("Only global administrators share uploads, of the default tenant and not of kind file.")
+	}
 	st, store, err := s.packageStore(ctx)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if err := s.packageStorePaused(ctx); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	quota := fmt.Sprintf("The package quota of this tenant (%d MiB, %d files) would be exceeded.", cfg.QuotaMB, cfg.QuotaCount)
 	var usedBytes, count int64
 	if err := s.db.QueryRow(ctx, `SELECT coalesce(sum(size), 0), count(*) FROM artifacts WHERE tenant_id=$1`, tenant).Scan(&usedBytes, &count); err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if usedBytes+size > int64(cfg.QuotaMB)<<20 || count+1 > int64(cfg.QuotaCount) {
 		return bad(quota)
 	}
 	var exists string
 	if err := s.db.QueryRow(ctx, `SELECT name FROM artifacts WHERE tenant_id=$1 AND sha256=$2`, tenant, sha).Scan(&exists); err == nil {
-		return false, &userError{http.StatusConflict, "This file was uploaded already as " + exists + "."}
+		return false, 0, &userError{http.StatusConflict, "This file was uploaded already as " + exists + "."}
 	}
-	if err := st.Put(ctx, artifactObject(tenant, sha), tmp.Name()); err != nil {
-		return false, fmt.Errorf("package store: %w", err)
+	if err := st.Put(ctx, artifactObject(tenant, sha), up.Path); err != nil {
+		return false, 0, fmt.Errorf("package store: %w", err)
 	}
 	var approver *string
 	if !s.settings().FourEyes {
 		approver = &sess.Email
 	}
-	filename = filepath.Base(filename)
-	detail := fmt.Sprintf("%s %s kind=%s size=%d sha256=%s file=%q", name, version, kind, size, sha, truncate(filename, 200))
+	filename := filepath.Base(up.Filename)
+	detail := fmt.Sprintf("%s %s kind=%s size=%d sha256=%s file=%q", up.Name, up.Version, kind, size, sha, truncate(filename, 200))
+	if up.Meta.Checked {
+		detail += fmt.Sprintf(" pkgname=%s arch=%s", up.Meta.PkgName, up.Arch)
+	}
+	meta, _ := json.Marshal(up.Meta)
+	var id int64
 	errQuota := errors.New("quota")
 	err = s.auditAction(withAuditTenant(ctx, tenant), sess.Email, "artifact.upload", sha, detail, func(tx pgx.Tx) error {
 		// the check above runs before the slow store write; parallel
 		// uploads of a tenant are counted again here, one at a time
-		// (two key lock space, apart from the cluster locks)
+		// (two key lock space, apart from the cluster locks); open chunked
+		// uploads of others reserve their size (uploads.go)
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7371, $1::int)`, tenant); err != nil {
 			return err
 		}
@@ -268,18 +308,25 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 		if usedBytes+size > int64(cfg.QuotaMB)<<20 || count+1 > int64(cfg.QuotaCount) {
 			return errQuota
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO artifacts(tenant_id, sha256, name, version, kind, filename, size, store, uploaded_by, approved_by)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, tenant, sha, name, version, kind, truncate(filename, 200), size, store, sess.Email, approver)
-		return err
+		return tx.QueryRow(ctx, `INSERT INTO artifacts(tenant_id, sha256, name, version, kind, filename, size, store, uploaded_by, approved_by, families, arch, meta, shared)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING id`, tenant, sha, up.Name, up.Version, kind, truncate(filename, 200), size, store,
+			sess.Email, approver, append([]string{}, up.Families...), cmpStr(up.Arch, "any"), meta, up.Shared).Scan(&id)
 	})
 	if errors.Is(err, errQuota) {
 		return bad(quota)
 	}
 	if err != nil || approver != nil {
-		return false, err
+		return false, id, err
 	}
-	_, err = s.requestApproval(ctx, sess, "artifact.upload", sha, map[string]any{"tenant": tenant, "name": name, "kind": kind}, reason)
-	return err == nil, err
+	_, err = s.requestApproval(ctx, sess, "artifact.upload", sha, map[string]any{"tenant": tenant, "name": up.Name, "kind": kind}, reason)
+	return err == nil, id, err
+}
+
+func cmpStr(v, def string) string {
+	if v == "" {
+		return def
+	}
+	return v
 }
 
 // dropUnapprovedUpload deletes the upload of a rejected or expired
@@ -338,6 +385,15 @@ func (s *Server) deletePackage(ctx context.Context, sess session, id int64) erro
 		}
 		if len(users) > 0 {
 			return &userError{http.StatusConflict, "Still used by: " + strings.Join(users, ", ") + ". Remove it from these library items first."}
+		}
+		// catalog apps of any tenant (shared uploads) that name it
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(a.name), '{}') FROM catalog_apps a WHERE EXISTS (SELECT 1 FROM jsonb_array_elements(a.sources) src
+			WHERE coalesce(src->'uploads', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('sha256', $1::text)))
+			AND (a.tenant_id = $2 OR $2 = 1)`, sha, tenant).Scan(&users); err != nil {
+			return err
+		}
+		if len(users) > 0 {
+			return &userError{http.StatusConflict, "Still used by the apps: " + strings.Join(users, ", ") + ". Remove it from these apps first."}
 		}
 		_, err := tx.Exec(ctx, `DELETE FROM artifacts WHERE id=$1`, id)
 		return err
@@ -418,6 +474,30 @@ func checkArtifactRefs(ctx context.Context, q querier, it *api.LibraryItem) erro
 	return nil
 }
 
+// catalogNamesUpload reports whether a device level app of the device's
+// catalog, with a verified signature, names the upload sha.
+func (s *Server) catalogNamesUpload(ctx context.Context, tx pgx.Tx, device string, chain []blueprintRec, sha string) (bool, error) {
+	res, err := s.resolveCatalogs(ctx, tx, device, chain, false)
+	if err != nil || len(res.Device) == 0 {
+		return false, err
+	}
+	slugs := make([]string, 0, len(res.Device))
+	for a := range res.Device {
+		slugs = append(slugs, a)
+	}
+	apps, err := s.catalogApps(ctx, tx, `WHERE slug = ANY($1) AND EXISTS (SELECT 1 FROM jsonb_array_elements(sources) src
+		WHERE coalesce(src->'uploads', '[]'::jsonb) @> jsonb_build_array(jsonb_build_object('sha256', $2::text)))`, slugs, sha)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range apps {
+		if _, ok := entryApp(a, res.Device[a.ID]); ok {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // agentArtifact serves an upload to a device whose resolved declarations
 // reference it (mTLS, deviceAuth). Local files support ranges.
 func (s *Server) agentArtifact(w http.ResponseWriter, r *http.Request) {
@@ -452,6 +532,12 @@ func (s *Server) agentArtifact(w http.ResponseWriter, r *http.Request) {
 	if declared {
 		err = tx.QueryRow(ctx, `SELECT tenant_id, size, store FROM artifacts WHERE sha256=$1 AND approved_by IS NOT NULL
 			AND tenant_id IN (1, (SELECT tenant_id FROM devices WHERE id=$2)) ORDER BY tenant_id DESC LIMIT 1`, sha, device).Scan(&tenant, &size, &store)
+	} else if declared, err = s.catalogNamesUpload(ctx, tx, device, res.Chain, sha); declared && err == nil {
+		// an app's upload: the device's tenant, or a shared tenant 1 package
+		// that is not a plain file (M7)
+		err = tx.QueryRow(ctx, `SELECT tenant_id, size, store FROM artifacts WHERE sha256=$1 AND approved_by IS NOT NULL
+			AND (tenant_id = (SELECT tenant_id FROM devices WHERE id=$2) OR tenant_id = 1 AND shared AND kind <> 'file')
+			ORDER BY tenant_id DESC LIMIT 1`, sha, device).Scan(&tenant, &size, &store)
 	}
 	if !declared || err != nil {
 		http.NotFound(w, r)
