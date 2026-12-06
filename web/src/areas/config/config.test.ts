@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { validate, type JSONSchema } from '../../components/schemaform'
 import { catalogEtagOf, etagOf } from './api'
 import type { CatalogInput } from './api'
-import { assignedSources, catalogBody, catalogDirty, catalogNeedsApproval, emptyTargets, hasUserTargets, pickable, readableCatalog, targetSummary, toCatalogInput } from './catalogs'
+import { assignedSources, canEditApp, canEditCatalog, catalogBody, catalogDirty, catalogNeedsApproval, emptyTargets, hasUserTargets, pickable, readableCatalog, targetSummary, toCatalogInput } from './catalogs'
 import { fromForm, toForm } from './software'
 import { isTree, move, newIf, treeItems, treeProblems } from './tree'
 import { configTabs } from './pages'
@@ -102,6 +102,28 @@ describe('software catalogs', () => {
     expect(catalogDirty(shared, body)).toBe(false)
     expect(catalogDirty(shared, catalogBody({ ...draft, name: 'Other' }))).toBe(true)
     expect(catalogDirty(shared, catalogBody(shared))).toBe(false)
+  })
+  // H1: mirrors softwareTenant and the RoleAdmin check of the server for every write the console offers
+  it('lets a global software manager write tenant 1 only and shared rows never', () => {
+    const sw = { role: 'software', tenant: null }
+    const adm = { role: 'admin', tenant: null }
+    const swT2 = { role: 'software', tenant: { id: 2 } }
+    const c = (tenant_id: number, shared = false, redacted = false) => ({ tenant_id, shared, targets: redacted ? { redacted: true } : {} })
+    expect(canEditCatalog(sw, c(1))).toBe(true)
+    expect(canEditCatalog(sw, c(1, true))).toBe(false)
+    expect(canEditCatalog(sw, c(2))).toBe(false)
+    expect(canEditCatalog(adm, c(1, true))).toBe(true)
+    expect(canEditCatalog(adm, c(2))).toBe(true)
+    expect(canEditCatalog(swT2, c(2))).toBe(true)
+    expect(canEditCatalog(swT2, c(1, true))).toBe(false)
+    expect(canEditCatalog(adm, c(1, true, true))).toBe(false)
+    expect(canEditApp(sw, { tenant_id: 1 })).toBe(true)
+    expect(canEditApp(sw, { tenant_id: 1, shared: true })).toBe(false)
+    expect(canEditApp(sw, { tenant_id: 2 })).toBe(false)
+    expect(canEditApp(adm, { tenant_id: 1, shared: true })).toBe(true)
+    expect(canEditApp(adm, { tenant_id: 2 })).toBe(true)
+    expect(canEditApp(swT2, { tenant_id: 2 })).toBe(true)
+    expect(canEditApp(swT2, { tenant_id: 1, shared: true })).toBe(false)
   })
   it('offers only editable catalogs that reach the device', () => {
     const c = (id: number, tenant_id: number, shared = false) => ({ id, tenant_id, shared, targets: {} })

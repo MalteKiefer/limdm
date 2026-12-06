@@ -50,8 +50,13 @@ export function useCatalogAdmin() {
   return (useCan('admin') || me.role === 'software') && !me.scope_tags.length && !me.scope_groups.length
 }
 
-/** Whether a catalog admin may change an app: a tenant 1 app from global sessions only, a tenant app from its tenant (the server checks again). */
-export const canEditApp = (me: { tenant?: { id: number } | null }, app: { tenant_id?: number }) => (me.tenant ? app.tenant_id === me.tenant.id : true)
+type Writer = { role: string; tenant?: { id: number } | null }
+
+/** Whether a global software manager may touch a row of this tenant: tenant 1 only (softwareTenant on the server). */
+const softwareTenantOK = (me: Writer, tenant?: number) => me.role !== 'software' || !!me.tenant || (tenant ?? 1) === 1
+
+/** Whether a catalog admin may change an app: a tenant 1 app from global sessions only, a tenant app from its tenant, a shared app from admins only (the server checks again). */
+export const canEditApp = (me: Writer, app: { tenant_id?: number; shared?: boolean }) => (me.tenant ? app.tenant_id === me.tenant.id : softwareTenantOK(me, app.tenant_id)) && (!app.shared || me.role === 'admin')
 
 /** Sessions outside a tenant view: remotes, settings, import, shared rows. */
 export function useGlobal() {
@@ -59,11 +64,15 @@ export function useGlobal() {
   return (me.super || !me.tenant) && !me.scope_tags.length && !me.scope_groups.length
 }
 
-/** Whether the session may change a catalog: its own tenant's, every one for global sessions (the server checks again). */
+/** Whether a catalog admin may change a catalog: its own tenant's, every one for global admins, tenant 1 for global software managers, a shared one for admins only (the server checks again). */
+export const canEditCatalog = (me: Writer, c: Pick<SoftwareCatalog, 'tenant_id' | 'targets' | 'shared'>) =>
+  !c.targets.redacted && (me.tenant ? c.tenant_id === me.tenant.id : softwareTenantOK(me, c.tenant_id)) && (!c.shared || me.role === 'admin')
+
+/** canEditCatalog for the signed in session. */
 export function useCanEdit() {
   const me = useMe()
   const admin = useCatalogAdmin()
-  return (c: Pick<SoftwareCatalog, 'tenant_id' | 'targets'>) => admin && !c.targets.redacted && (!me.tenant || c.tenant_id === me.tenant.id)
+  return (c: Pick<SoftwareCatalog, 'tenant_id' | 'targets' | 'shared'>) => admin && canEditCatalog(me, c)
 }
 
 /** Required apps of a catalog the agent removes with their uninstall script when the catalog goes (owner decision 5). */
@@ -377,7 +386,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
               <Field label={t('config.description')}>
                 {({ id }) => <textarea id={id} className="field" rows={2} maxLength={1000} value={v.description} onChange={(e) => set({ description: e.target.value })} />}
               </Field>
-              {global && v.tenant_id === 1 && (
+              {global && me.role === 'admin' && v.tenant_id === 1 && (
                 <label className="flex items-center justify-between gap-4 text-body">
                   <span>
                     <span className="font-medium">{t('config.cat.shared')}</span>

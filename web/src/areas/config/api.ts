@@ -218,7 +218,6 @@ export function useSoftware() {
     deleteApp: m((id: string) => unwrap(api.DELETE('/api/v1/software/apps/{id}', { params: { path: { id } } }))),
     importFleet: m(({ flatpaks, catalog }: { flatpaks: string[]; catalog?: number }) => unwrap(api.POST('/api/v1/software/import', { body: { flatpaks, catalog } }))),
     refreshMeta: m(() => unwrap(api.POST('/api/v1/software/refresh'))),
-    addFlathub: m(({ id, mode, catalog }: { id: string; mode: Mode; catalog: number }) => check(api.POST('/api/v1/software/flathub', { body: { id, mode, catalog } }))),
     decide: m(({ id, op, install, catalog }: { id: number; op: 'approve' | 'approve-all' | 'deny'; install?: boolean; catalog?: number }) => decideRequest(id, op, install, catalog)),
     saveRemote: m((r: Remote) => unwrap(api.PUT('/api/v1/software/remotes/{name}', { params: { path: { name: r.name } }, body: r }))),
     remoteOp: m(({ name, op }: { name: string; op: 'allow' | 'block' | 'filter' | 'unmanage' }) => unwrap(api.POST('/api/v1/software/remotes/{name}/{op}', { params: { path: { name, op } } }))),
