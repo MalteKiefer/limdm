@@ -35,6 +35,9 @@ mullvad-vpn-2026.7_1 update x86_64 https://void.creations.works 400152968 126032
 )
 
 func TestVoidDetection(t *testing.T) {
+	old := unameMachine
+	unameMachine = func() string { return "armv7l" }
+	t.Cleanup(func() { unameMachine = old })
 	for osr, want := range map[string]string{
 		voidOSRelease:                     "void",
 		"ID=void\nPRETTY_NAME=Void Linux": "void", // musl images have the same os-release
@@ -51,7 +54,8 @@ func TestVoidDetection(t *testing.T) {
 		goarch string
 		musl   bool
 		want   string
-	}{{"amd64", false, "x86_64"}, {"amd64", true, "x86_64-musl"}, {"arm64", false, "aarch64"}, {"arm64", true, "aarch64-musl"}} {
+	}{{"amd64", false, "x86_64"}, {"amd64", true, "x86_64-musl"}, {"arm64", false, "aarch64"}, {"arm64", true, "aarch64-musl"},
+		{"386", false, "i686"}, {"arm", false, "armv7l"}, {"arm", true, "armv7l-musl"}} {
 		if got := xbpsArchOf(c.goarch, c.musl); got != c.want {
 			t.Errorf("%s %v: %s", c.goarch, c.musl, got)
 		}
@@ -132,12 +136,14 @@ func TestXbpsTransactionAndProtection(t *testing.T) {
 			t.Errorf("%s %v: %v", c.name, c.args, got)
 		}
 	}
-	for _, n := range []string{"xbps", "base-system", "runit-void", "socklog-void", "linux6.18", "linux"} {
+	for _, n := range []string{"xbps", "base-system", "runit-void", "socklog-void", "linux6.18", "linux",
+		"musl", "busybox", "apk-tools", "alpine-base", "zypper", "libzypp", "kernel-default", "kernel-default-base", "kernel-longterm",
+		"grub2", "grub2-x86_64-efi", "shim", "linux-image-6.8.0-45-generic", "linux-image-amd64", "systemd-sysv", "init", "base-files", "libc-bin", "filesystem", "base"} {
 		if !protectedPackage(n) {
 			t.Errorf("%s not protected", n)
 		}
 	}
-	for _, n := range []string{"linux6.18-headers", "linux-firmware-amd", "nano"} {
+	for _, n := range []string{"linux6.18-headers", "linux-firmware-amd", "nano", "grub2theme", "kernel-firmware", "base-devel", "initscripts"} {
 		if protectedPackage(n) {
 			t.Errorf("%s protected", n)
 		}

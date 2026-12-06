@@ -242,6 +242,9 @@ Server and agent details:
   `/run/limdm/hooks` (0600) only until the hook's shell has read it.
 - The uninstall hook runs only from the copy of the app the agent stored when its install
   succeeded, never from a later catalog.
+- Before an uploaded package installs, the agent refuses one that is, conflicts with (apk
+  `depend = !name` included) or replaces the agent or a package the system needs: the C
+  library, the package manager, init, the base layout, the kernels and the boot loader.
 - dnf lists the agent as protected while its removal is not released. Limits of the agent's
   self protection: a package script runs as root and can still harm the device; the check
   after the install detects, it does not prevent.
