@@ -19,6 +19,7 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - Server: the software manager role: access levels `software` and `software_read`, token scope `software` (tokens scoped to `admin` or `audit` keep their software access), approvals of catalog and software requests of others in its tenant only.
 - Server: `GET` and `PUT /api/v1/tenants/{id}/single-admin-risk`; only global admins switch it, with a reason.
 - Server: hook failures per device, app and phase from the agent's app states; hook output stored without plain param values of 8 or more characters.
+- Agent: custom installs and hooks. Apps that run code as root come only from a catalog signed with the pinned command key and a sequence number, never from a user's section, and run only with `allow_scripts`. Order check, pre, install, post; success counts only after post, failures count per app and phase (3 tries). Each hook runs from a fresh 0700 directory under `/var/lib/limdm/work` with an allowlisted environment (built in `LIMDM_` variables, params and secret params as `PARAM_<NAME>`, the agent's proxy); with systemd in a transient unit, on OpenRC and runit its process group is killed after every exit. Only the install script and hooks with `pkg_manager` get a package run token of their own, under the package lock. Secret params are fetched per run over mTLS, checked against the signed version and removed from the output. The uninstall hook runs from the copy stored at the install; a Required app that leaves the catalog is removed. A hook reboot needs `allow_reboot` and is planned with notice and deferral, at most once a day. The inventory reports `image_based`, `init` and `libc`; image based devices install Flatpak sources only. Package names per family (`packages`) replace the legacy fallback when set.
 
 ### Changed
 - **Breaking** for API clients: apps with uploads, scripts or any hook need a second person in every mode, also with four eyes off; adding them to a catalog or changing their mode or the catalog's reach too. They cannot be offered on request or go to catalogs with user or group targets.
@@ -27,6 +28,7 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - Uploads of a single request go through the spool directory instead of the system temp directory.
 - Permission checks no longer compare role ranks: a role covers another only explicitly, so the software manager and the helpdesk never act for each other.
 - Deleting an upload refuses while a catalog app names it.
+- Agent: the store lock guards also accept a run's own token while it lasts (`/run/limdm/pkg-run.d`). An unknown upload kind never counts as fitting or installed.
 
 ## 0.48.0 (2026-12-06)
 

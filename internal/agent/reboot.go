@@ -100,6 +100,9 @@ func (a *Agent) announceReboot(at time.Time, left int, d api.RebootDefer) {
 // MaxDefers times; the declaration bounds both. who is the local user.
 func (a *Agent) deferReboot(who string, now time.Time) (time.Time, error) {
 	d := rebootDefaults(a.policy().Updates.RebootDefer)
+	if hd := a.hookRebootDefer(); hd != nil { // a hook asked for it (hooks.go)
+		d = *hd
+	}
 	a.evMu.Lock()
 	at, n := a.state.RebootAt, a.state.RebootDefers
 	if at.IsZero() || now.After(at) {

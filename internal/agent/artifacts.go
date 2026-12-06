@@ -25,9 +25,14 @@ const (
 	artifactDone = stateDir + "/artifacts-done.json"
 )
 
-// artifactFits says whether a package kind installs on a family.
+// artifactFits says whether a kind installs on a family; an unknown
+// package kind never does.
 func artifactFits(kind, family string) bool {
 	switch kind {
+	case "flatpak", "script", "file":
+		return true
+	case "xbps":
+		return family == "void"
 	case "deb":
 		return family == "debian"
 	case "pacman":
@@ -37,7 +42,7 @@ func artifactFits(kind, family string) bool {
 	case "rpm":
 		return family == "fedora" || family == "suse"
 	}
-	return true
+	return false
 }
 
 func artifactKey(a api.Artifact) string { return a.SHA256 + ":" + a.Path }
@@ -221,6 +226,8 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 		if content, err = os.ReadFile(file); err == nil {
 			_, err = writeNoFollow(art.Path, content, os.FileMode(art.FileMode()), 0, 0)
 		}
+	default: // downloaded but never installed must not count as installed
+		err = fmt.Errorf("this agent cannot install kind %s", art.Kind)
 	}
 	return err
 }

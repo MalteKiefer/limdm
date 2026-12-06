@@ -156,6 +156,7 @@ type State struct {
 	ArtifactFails       map[string]artifactFail   `json:"artifact_fails,omitempty"`    // failed uploaded packages, scripts and files (applyArtifacts)
 	ArtifactApplied     map[string]string         `json:"artifact_applied,omitempty"`  // artifactID -> SHA-256 installed last
 	ClockSkew           time.Duration             `json:"clock_skew,omitempty"`        // server clock minus device clock at the last check in
+	Hooks               *hookState                `json:"hooks,omitempty"`             // custom installs and install hooks (hooks.go); guarded by evMu
 }
 
 type Agent struct {
