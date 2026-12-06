@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -574,4 +575,93 @@ func visibleCond(ctx context.Context, alias string, n int) (string, []any) {
 // tenantDevices limits devices d to the tenant a request acts for.
 func tenantDevices(ctx context.Context, n int) (string, []any) {
 	return tenantCond(session{Tenant: ctxTenant(ctx)}, "d.tenant_id", n)
+}
+
+// ---- single admin risk (section 13 of the 0.49 design) ----
+
+func (s *Server) tenantRiskRoutes(m *http.ServeMux) {
+	m.HandleFunc("GET /api/v1/tenants/{id}/single-admin-risk", s.need("software_read", s.apiSingleAdminRisk))
+	m.HandleFunc("PUT /api/v1/tenants/{id}/single-admin-risk", s.need("admin", unscopedAPI(s.apiSingleAdminRiskSave)))
+}
+
+var errRiskTenant = &userError{http.StatusNotFound, "tenant not found"}
+
+// singleAdminRisk reads a tenant's opt out; tenant accounts read their own.
+func (s *Server) singleAdminRisk(ctx context.Context, sess session, id int64) (api.SingleAdminRisk, error) {
+	var out api.SingleAdminRisk
+	if sess.TenantOnly() && sess.Tenant != id {
+		return out, errRiskTenant
+	}
+	err := s.db.QueryRow(ctx, `SELECT single_admin_risk, single_admin_risk_reason, single_admin_risk_by, single_admin_risk_at FROM tenants WHERE id=$1`, id).
+		Scan(&out.Accepted, &out.Reason, &out.By, &out.At)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, errRiskTenant
+	}
+	return out, err
+}
+
+// saveSingleAdminRisk switches a tenant's opt out; only a global admin, and
+// switching on needs a reason. Audited with the old and new state.
+func (s *Server) saveSingleAdminRisk(ctx context.Context, sess session, id int64, in api.SingleAdminRisk) (api.SingleAdminRisk, error) {
+	in.Reason = strings.TrimSpace(in.Reason)
+	switch {
+	case sess.Role != api.RoleAdmin || sess.TenantOnly() || deviceScoped(sess):
+		return api.SingleAdminRisk{}, &userError{http.StatusForbidden, "only global administrators accept the single admin risk"}
+	case in.Accepted && in.Reason == "":
+		return api.SingleAdminRisk{}, invalid("reason", errors.New("reason: say why this tenant accepts the risk"))
+	case utf8.RuneCountInString(in.Reason) > 500 || strings.ContainsFunc(in.Reason, unicode.IsControl):
+		return api.SingleAdminRisk{}, invalid("reason", errors.New("reason: up to 500 characters on one line"))
+	}
+	if !in.Accepted {
+		in.Reason = ""
+	}
+	err := s.auditActionFn(withAuditTenant(ctx, id), func(tx pgx.Tx) (string, string, string, string, error) {
+		var old bool
+		err := tx.QueryRow(ctx, `SELECT single_admin_risk FROM tenants WHERE id=$1 FOR UPDATE`, id).Scan(&old)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return "", "", "", "", errRiskTenant
+		}
+		if err != nil {
+			return "", "", "", "", err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE tenants SET single_admin_risk=$2, single_admin_risk_reason=$3, single_admin_risk_by=$4, single_admin_risk_at=now() WHERE id=$1`,
+			id, in.Accepted, in.Reason, sess.Email); err != nil {
+			return "", "", "", "", err
+		}
+		return sess.Email, "tenant.single_admin_risk", strconv.FormatInt(id, 10), fmt.Sprintf("accepted %t -> %t reason=%q", old, in.Accepted, in.Reason), nil
+	})
+	if err != nil {
+		return api.SingleAdminRisk{}, err
+	}
+	return s.singleAdminRisk(ctx, sess, id)
+}
+
+func (s *Server) apiSingleAdminRisk(w http.ResponseWriter, r *http.Request, c apiCaller) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	out, err := s.singleAdminRisk(r.Context(), c.sess(), id)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	writeJSON(w, out)
+}
+
+func (s *Server) apiSingleAdminRiskSave(w http.ResponseWriter, r *http.Request, c apiCaller) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var in api.SingleAdminRisk
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	out, err := s.saveSingleAdminRisk(r.Context(), c.sess(), id, in)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	writeJSON(w, out)
 }

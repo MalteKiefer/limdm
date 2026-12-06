@@ -206,8 +206,9 @@ func ValidateScriptParams(params map[string]string, timeout int) error {
 	size := 0
 	for k, v := range params {
 		up := strings.ToUpper(k)
-		if !scriptParamRe.MatchString(k) || slices.Contains(reservedEnvVars, up) || strings.HasPrefix(up, "LD_") || strings.HasPrefix(up, "LC_") || strings.HasPrefix(up, "DYLD_") {
-			return fmt.Errorf("parameter %q: letters, digits and underscore, not a reserved variable (PATH, LD_*, BASH_ENV …)", k)
+		if !scriptParamRe.MatchString(k) || slices.Contains(reservedEnvVars, up) || strings.HasPrefix(up, "LD_") || strings.HasPrefix(up, "LC_") || strings.HasPrefix(up, "DYLD_") ||
+			strings.HasPrefix(up, "LIMDM_") || strings.HasPrefix(up, ParamPrefix) {
+			return fmt.Errorf("parameter %q: letters, digits and underscore, not a reserved variable (PATH, LD_*, BASH_ENV, LIMDM_*, PARAM_* …)", k)
 		}
 		if strings.ContainsRune(v, 0) || len(v) > 4096 {
 			return fmt.Errorf("parameter %s: up to 4096 characters, no NUL", k)

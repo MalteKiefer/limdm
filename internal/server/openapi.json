@@ -15901,7 +15901,8 @@
                 "commands",
                 "library",
                 "audit",
-                "admin"
+                "admin",
+                "software"
               ]
             },
             "description": "limits the token; empty: everything its role allows"
@@ -19723,6 +19724,10 @@
           },
           "reason": {
             "type": "string"
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "other tenants' apps may name the upload: global sessions, tenant 1, never kind file"
           }
         },
         "required": [

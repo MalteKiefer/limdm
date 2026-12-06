@@ -1,6 +1,14 @@
 package api
 
-import "time"
+import (
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
 
 // Custom installs, install hooks, params, secret params and hook reboots
 // (0.49). The design is .claude/software/design.md; this file is the
@@ -246,6 +254,9 @@ type UploadOpen struct {
 	Filename string `json:"filename"`
 	Size     int64  `json:"size"`
 	Reason   string `json:"reason,omitempty"`
+	// Shared lets other tenants' apps name the upload: global sessions,
+	// tenant 1, never kind file.
+	Shared bool `json:"shared,omitempty"`
 }
 
 // UploadSession answers UploadOpen and a refused chunk (409 with Received
@@ -322,3 +333,175 @@ const (
 
 // ConsoleRoles are the roles of console accounts.
 var ConsoleRoles = []string{RoleAdmin, RoleHelpdesk, RoleAuditor, RoleSoftware}
+
+// ---- validation of the 0.49 source fields (CatalogApp.Validate) ----
+
+var (
+	archRe      = regexp.MustCompile(`^(any|[a-z0-9_]{1,20})$`)
+	uploadPkgRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._@-]{0,127}$`)
+	pkgVerRe    = regexp.MustCompile(`^[A-Za-z0-9._+:~-]{1,64}$`)
+)
+
+// kindFamilies are the families an upload kind installs on.
+var kindFamilies = map[string][]string{
+	"deb": {"debian"}, "rpm": {"fedora", "suse"}, "apk": {"alpine"}, "pacman": {"arch"}, "xbps": {"void"},
+}
+
+// UploadKindFamilies are the families an upload of kind may name; nil for
+// kinds a source of kind upload cannot hold (flatpak, script, file).
+func UploadKindFamilies(kind string) []string { return kindFamilies[kind] }
+
+// HookOf returns the hook of a source for a phase, or nil.
+func (s AppSource) HookOf(phase string) *Hook {
+	switch phase {
+	case HookCheck:
+		return s.Check
+	case HookPre:
+		return s.Pre
+	case HookInstall:
+		return s.Install
+	case HookPost:
+		return s.Post
+	case HookUninstall:
+		return s.Uninstall
+	}
+	return nil
+}
+
+// HookTimeout is the effective timeout of a hook of phase in minutes
+// (check: MaxCheckSeconds rounded up to one minute).
+func HookTimeout(phase string, h *Hook) int {
+	switch {
+	case phase == HookCheck:
+		return 1
+	case h.TimeoutMinutes > 0:
+		return h.TimeoutMinutes
+	case phase == HookInstall:
+		return DefaultInstallTimeout
+	}
+	return DefaultHookTimeout
+}
+
+// validateSource049 checks the 0.49 fields of a source (Validate). The
+// server and the agent both run it: an app from an older server or one
+// changed in its database never reaches a hook runner unchecked.
+func validateSource049(id string, s AppSource) error {
+	bad := func(format string, args ...any) error {
+		return fmt.Errorf("app %s: "+format, append([]any{id}, args...)...)
+	}
+	if s.Kind != AppKindPackage && len(s.Packages) > 0 {
+		return bad("package names per family belong to a source of kind package")
+	}
+	if s.Kind != AppKindUpload && len(s.Uploads) > 0 {
+		return bad("uploads belong to a source of kind upload")
+	}
+	if s.Kind != AppKindScript && s.Install != nil {
+		return bad("an install script belongs to a source of kind script")
+	}
+	for fam, names := range s.Packages {
+		if !slices.Contains(Families, fam) {
+			return bad("unknown family %q (%s)", fam, strings.Join(Families, ", "))
+		}
+		re := pkgListRe
+		if fam == "fedora" || fam == "suse" {
+			re = rpmListRe
+		}
+		if names != "" && (!re.MatchString(names) || len(names) > 512) {
+			return bad("invalid package list %q for %s", names, fam)
+		}
+	}
+	switch s.Kind {
+	case AppKindUpload:
+		if len(s.Uploads) == 0 || len(s.Uploads) > MaxAppUploads {
+			return bad("a source of kind upload holds 1 to %d uploads", MaxAppUploads)
+		}
+		seen := map[string]bool{}
+		for _, u := range s.Uploads {
+			fams := kindFamilies[u.Kind]
+			switch {
+			case !sha256Re.MatchString(u.SHA256) || seen[u.SHA256]:
+				return bad("upload %q: a SHA-256, each upload once", u.SHA256)
+			case fams == nil:
+				return bad("upload %s: kind deb, rpm, apk, pacman or xbps", u.SHA256[:12])
+			case !archRe.MatchString(u.Arch):
+				return bad("upload %s: arch like x86_64 or aarch64, any for noarch", u.SHA256[:12])
+			case u.Size <= 0:
+				return bad("upload %s: size as uploaded", u.SHA256[:12])
+			case len(u.Families) == 0 && len(fams) > 1:
+				return bad("upload %s: choose the families (%s)", u.SHA256[:12], strings.Join(fams, ", "))
+			case u.PkgName != "" && !uploadPkgRe.MatchString(u.PkgName), u.Version != "" && !pkgVerRe.MatchString(u.Version):
+				return bad("upload %s: invalid package name or version", u.SHA256[:12])
+			}
+			seen[u.SHA256] = true
+			for _, f := range u.Families {
+				if !slices.Contains(fams, f) {
+					return bad("upload %s: a %s file installs on %s only", u.SHA256[:12], u.Kind, strings.Join(fams, ", "))
+				}
+			}
+		}
+	case AppKindScript:
+		if s.Install == nil {
+			return bad("a source of kind script needs an install script")
+		}
+	}
+	total := 0
+	for _, phase := range HookPhases {
+		h := s.HookOf(phase)
+		if h == nil {
+			continue
+		}
+		if err := validateHook(h, phase); err != nil {
+			return bad("%s: %v", phase, err)
+		}
+		if phase != HookUninstall {
+			total += HookTimeout(phase, h)
+		}
+	}
+	if total > MaxAppHookMinutes {
+		return bad("the scripts of one install run up to %d minutes together", MaxAppHookMinutes)
+	}
+	if err := ValidateScriptParams(s.Params, 0); err != nil {
+		return bad("params: %v", err)
+	}
+	secrets := map[string]string{}
+	for _, sec := range s.Secrets {
+		if _, dup := secrets[sec.Name]; dup || sec.Version < 1 {
+			return bad("secret %q: each name once, version from 1", sec.Name)
+		}
+		if _, dup := s.Params[sec.Name]; dup {
+			return bad("%q is a param and a secret; names are unique across both", sec.Name)
+		}
+		secrets[sec.Name] = ""
+	}
+	if err := ValidateScriptParams(secrets, 0); err != nil {
+		return bad("secrets: %v", err)
+	}
+	if len(s.Params)+len(s.Secrets) > 50 {
+		return bad("at most 50 params and secrets")
+	}
+	if (len(s.Params) > 0 || len(s.Secrets) > 0 || s.AllowReboot) && !RootRisk(CatalogApp{Sources: []AppSource{s}}) {
+		return bad("params, secrets and reboots need a script")
+	}
+	return nil
+}
+
+// validateHook checks one hook body and its limits (C10, C12, C1).
+func validateHook(h *Hook, phase string) error {
+	switch {
+	case len(h.Body) > MaxHookBody:
+		return fmt.Errorf("up to %d KiB", MaxHookBody>>10)
+	case !strings.HasPrefix(h.Body, "#!"), !utf8.ValidString(h.Body), strings.ContainsRune(h.Body, 0):
+		return errors.New("UTF-8 text starting with an interpreter line such as #!/bin/sh")
+	case strings.TrimSpace(strings.SplitN(h.Body, "\n", 2)[0]) == "#!":
+		return errors.New("the first line names the interpreter, for example #!/bin/sh")
+	case h.TimeoutMinutes < 0 || h.TimeoutMinutes > MaxHookTimeout:
+		return fmt.Errorf("timeout 1 to %d minutes", MaxHookTimeout)
+	case phase == HookCheck && h.TimeoutMinutes > 1:
+		return fmt.Errorf("the check runs up to %d seconds", MaxCheckSeconds)
+	case phase == HookCheck && h.PkgManager:
+		return errors.New("the check cannot use the package manager")
+	case h.PkgManager && phase != HookInstall && HookTimeout(phase, h) > MaxPkgManagerTimeout:
+		return fmt.Errorf("a script that uses the package manager runs up to %d minutes", MaxPkgManagerTimeout)
+	}
+	return nil
+}

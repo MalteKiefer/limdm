@@ -37,7 +37,7 @@ import (
 var openAPIDoc []byte
 
 // apiRoles are the roles a token can carry; metrics tokens only read /metrics.
-var apiRoles = []string{"admin", "helpdesk", "auditor", "metrics"}
+var apiRoles = []string{api.RoleAdmin, api.RoleHelpdesk, api.RoleAuditor, api.RoleSoftware, api.RoleMetrics}
 
 // apiFail answers an API request with the error's status, or 500.
 func (s *Server) apiFail(w http.ResponseWriter, err error) {
@@ -131,7 +131,7 @@ func (s *Server) tokenOwnerRefusal(ctx context.Context, createdBy, role string, 
 		rest, ok := strings.CutPrefix(createdBy, "api:")
 		if !ok {
 			owner, _ := s.account(ctx, createdBy)
-			if owner == "" || roleRank[owner] < roleRank[role] {
+			if owner == "" || !roleCovers(owner, role) {
 				return "the token's creator no longer has this role"
 			}
 			sess := session{Email: createdBy, Role: owner}
@@ -269,6 +269,8 @@ func routeScope(r *http.Request, level string) string {
 	case strings.HasPrefix(path, "/api/v1/approvals"), strings.HasPrefix(path, "/api/v1/exceptions"),
 		strings.HasPrefix(path, "/api/v1/tokens"), strings.HasPrefix(path, "/api/v1/tenants"):
 		return "admin"
+	case level == "software", level == "software_read": // catalogs, apps, installers and uploads
+		return "software"
 	case level == "audit":
 		return "audit"
 	case level == "helpdesk":
@@ -280,6 +282,12 @@ func routeScope(r *http.Request, level string) string {
 		return "library"
 	}
 	return "admin"
+}
+
+// legacyScope keeps tokens made before the software scope working: the
+// software routes took the admin scope for writes and audit for reads.
+func legacyScope(scopes []string, level, sc string) bool {
+	return sc == "software" && (level == "software" && slices.Contains(scopes, "admin") || level == "software_read" && slices.Contains(scopes, "audit"))
 }
 
 // auditRead tells whether a read through the API goes to the audit log
@@ -303,7 +311,9 @@ type apiHandlerFunc func(w http.ResponseWriter, r *http.Request, c apiCaller)
 // allows tells whether the caller's role passes an access level: read
 // (every API role), self (changes to the caller's own data, as saved
 // views), audit (admin and auditor, as the console's audit page), helpdesk
-// (admin and helpdesk writes, as device commands), admin (admin writes).
+// (admin and helpdesk writes, as device commands), software (admin and
+// software manager writes to catalogs, apps and uploads), software_read
+// (admin, auditor and software manager), admin (admin writes).
 func (c apiCaller) allows(level string) bool {
 	switch level {
 	case "read":
@@ -314,6 +324,10 @@ func (c apiCaller) allows(level string) bool {
 		return c.Role == "admin" || c.Role == "auditor"
 	case "helpdesk":
 		return !c.ReadOnly && (c.Role == "admin" || c.Role == "helpdesk")
+	case "software":
+		return !c.ReadOnly && (c.Role == api.RoleAdmin || c.Role == api.RoleSoftware)
+	case "software_read":
+		return c.Role == api.RoleAdmin || c.Role == api.RoleAuditor || c.Role == api.RoleSoftware
 	case "admin":
 		return !c.ReadOnly && c.Role == "admin"
 	}
@@ -324,6 +338,7 @@ func (c apiCaller) allows(level string) bool {
 // route (can); routeScope decides for routes.
 var levelScopes = map[string][]string{
 	"read": {"read"}, "self": {"read"}, "audit": {"audit"}, "helpdesk": {"commands"}, "admin": {"library", "admin"},
+	"software": {"software", "admin"}, "software_read": {"software", "audit"},
 }
 
 // adminScope tells whether the caller is an admin holding the admin scope
@@ -369,7 +384,7 @@ func (s *Server) need(level string, h apiHandlerFunc) http.HandlerFunc {
 			s.deny(w, r, c, "the token's role cannot do this")
 			return
 		}
-		if sc := routeScope(r, level); len(c.Scopes) > 0 && !slices.Contains(c.Scopes, sc) {
+		if sc := routeScope(r, level); len(c.Scopes) > 0 && !slices.Contains(c.Scopes, sc) && !legacyScope(c.Scopes, level, sc) {
 			s.deny(w, r, c, "the token's scopes do not include "+sc)
 			return
 		}
@@ -463,7 +478,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 		}
 		// 1 MiB; package uploads (admins only) more, with longer deadlines
 		limit := int64(1 << 20)
-		if c.allows("admin") {
+		if c.allows("software") {
 			limit = s.apiBodyLimit(pw, r)
 		}
 		r.Body = http.MaxBytesReader(pw, r.Body, limit)
@@ -480,7 +495,7 @@ func (s *Server) apiRoutes(mux *http.ServeMux) {
 // exceptions, tokens and tenants. commands opens every route of the helpdesk
 // level: besides device commands also remote shells, recovery keys and
 // diagnostics bundles.
-var tokenScopes = []string{"read", "commands", "library", "audit", "admin"}
+var tokenScopes = []string{"read", "commands", "library", "audit", "admin", "software"}
 
 // tokenSpec is a new API token, from the console form or the admin API.
 type tokenSpec struct {

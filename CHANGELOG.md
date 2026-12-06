@@ -12,6 +12,21 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - API contract (`internal/api/software.go`): source kinds `upload` and `script`, package names per family (debian, fedora, suse, arch, alpine, void), hooks (check, pre, install, post, uninstall), params as `PARAM_<NAME>`, secret param references, the `allow_reboot` flag, installer draft, preview, chunked upload and single admin risk shapes, the role `software`. Upload kind `xbps`. Inventory facts `image_based`, `init` and `libc`.
 - Database: upload metadata (families, arch, parsed metadata, shared), chunked upload sessions, hook failures per device, app and phase, sealed secret params, the single admin risk columns of tenants; migration 17 allows the role `software` for console accounts, local accounts and API tokens.
 - OpenAPI: installer, preview, chunked upload, secret status and single admin risk operations; role enums with `software`.
+- Server: validation of every 0.49 source field (kinds, package names per family, uploads with arch and families, hook bodies with an interpreter line, timeouts, the 60 minute budget per app, params and secrets with reserved `LIMDM_` and `PARAM_` names, unique across both).
+- Server: `POST /api/v1/software/installers`, `PUT /api/v1/software/installers/{id}` and `POST /api/v1/software/installers/preview` save an app with its catalog entries in one go, or file one approval (`software.install`) that binds app, entries and the SHA-256 of the signed app. The preview names the first invalid step, the family matrix with reasons, target counts, targets without allow scripts, agents too old and lint hints.
+- Server: chunked uploads (`/api/v1/packages/uploads`): sessions with a declared size reserved against the quota, at most three open per tenant, chunks of 16 MiB in order with resume, a spool directory (0700, files 0600, `LIMDM_SPOOL_DIR`) with a free space check, sessions older than a day dropped. Complete hashes the file, decides the kind from its content and reads rpm, apk and gzip deb metadata (pure Go, bounded, fuzz tested).
+- Server: secret params sealed with the session key, written only by an installer save, resealed on session key rotation; `GET /api/v1/software/apps/{id}/secrets` shows names, versions and who set them; agents fetch values with `POST /api/v1/catalog/secrets` (mTLS) for an app of their catalog while they report allow scripts, each fetch audited without values.
+- Server: the software manager role: access levels `software` and `software_read`, token scope `software` (tokens scoped to `admin` or `audit` keep their software access), approvals of catalog and software requests of others in its tenant only.
+- Server: `GET` and `PUT /api/v1/tenants/{id}/single-admin-risk`; only global admins switch it, with a reason.
+- Server: hook failures per device, app and phase from the agent's app states; hook output stored without plain param values of 8 or more characters.
+
+### Changed
+- **Breaking** for API clients: apps with uploads, scripts or any hook need a second person in every mode, also with four eyes off; adding them to a catalog or changing their mode or the catalog's reach too. They cannot be offered on request or go to catalogs with user or group targets.
+- Agents before 0.49 no longer get apps that use a 0.49 source field (their signature would not verify there).
+- Recurring script params refuse names starting with `LIMDM_` or `PARAM_`.
+- Uploads of a single request go through the spool directory instead of the system temp directory.
+- Permission checks no longer compare role ranks: a role covers another only explicitly, so the software manager and the helpdesk never act for each other.
+- Deleting an upload refuses while a catalog app names it.
 
 ## 0.48.0 (2026-12-06)
 

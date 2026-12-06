@@ -179,6 +179,18 @@ beyond the distribution's and Flathub's packages. The release gate of 0.49:
   its tenant. It never runs device commands or scripts, never manages users or settings, and
   never approves its own change.
 - Unsigned apk and openSUSE rpm uploads rely on the SHA-256 pin plus four eyes.
+- The server reads rpm, apk and gzip deb metadata of uploads with bounded, fuzz tested parsers and
+  refuses packages whose name, Obsoletes, Conflicts, Replaces or Provides name the agent. Other
+  formats are checked on the device only.
+- An app names uploads of its own tenant, or shared uploads of the default tenant that are not
+  of kind file; a device downloads an app's upload only while a signed app of its catalog names it.
+- The server stores hook output without the plain param values of 8 or more characters (exact
+  matches only). Secret values are served only to a device that reports allow scripts on.
+- A software manager approves catalog and software requests of others in its tenant, nothing else.
+  Permission checks compare roles explicitly, never by rank.
+- The single admin risk is a deliberate deviation from ISO 27001 A.5.3 for that tenant: every
+  change applied under it is audited as `catalog.single_admin_apply` with the SHA-256 of the
+  signed app (or the catalog) and the accepted reason.
 
 ## Store lock
 

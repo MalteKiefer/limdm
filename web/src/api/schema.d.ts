@@ -3961,7 +3961,7 @@ export interface components {
             /** @description device tags, helpdesk and auditor tokens only */
             scope_tags?: string[];
             /** @description limits the token; empty: everything its role allows */
-            scopes?: ("read" | "commands" | "library" | "audit" | "admin")[];
+            scopes?: ("read" | "commands" | "library" | "audit" | "admin" | "software")[];
         };
         Tenant: {
             id?: number;
@@ -4985,6 +4985,8 @@ export interface components {
             filename: string;
             size: number;
             reason?: string;
+            /** @description other tenants' apps may name the upload: global sessions, tenant 1, never kind file */
+            shared?: boolean;
         };
         UploadSession: {
             id: string;

@@ -1471,6 +1471,7 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
     reason     TEXT NOT NULL DEFAULT '',
     created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
 CREATE INDEX IF NOT EXISTS upload_sessions_tenant ON upload_sessions(tenant_id);
 -- Failed hook runs per device, app and phase as the agent reports them
 -- (api.AppState Phase and Failures); a success of the app clears its rows.
@@ -1500,3 +1501,4 @@ CREATE TABLE IF NOT EXISTS catalog_app_secrets (
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk BOOLEAN NOT NULL DEFAULT false;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_at TIMESTAMPTZ;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_reason TEXT NOT NULL DEFAULT '';
