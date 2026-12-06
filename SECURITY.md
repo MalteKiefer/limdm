@@ -233,10 +233,11 @@ Hook reboots:
 
 Software manager role (`software`):
 - Manages catalogs, apps, uploads, hooks, params and secret params of its tenant; a global
-  software manager (no tenant) acts in the default tenant only and cannot switch the tenant
-  view (only global admins do; a session switched before a demotion acts globally again).
-  It lists and opens only requests of the default tenant. Shared catalogs, shared apps and
-  shared uploads reach every tenant and are global admin only: a software manager neither
+  software manager (no tenant) manages software in the default tenant only and cannot switch
+  the tenant view (only global admins do; a session switched before a demotion acts globally
+  again). It lists and opens only requests of the default tenant. Known property: like every
+  global account it reads the fleet of all tenants (device list and device detail). Shared
+  catalogs, shared apps and shared uploads reach every tenant and are global admin only: a software manager neither
   creates, edits nor deletes them, saves no app into a shared catalog and opens no shared
   upload. It never runs device commands, remote shells or scripts, never reads the audit
   log, never manages users, settings, tenants or Flatpak remotes, and approves only
