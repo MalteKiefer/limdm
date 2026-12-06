@@ -196,6 +196,13 @@ beyond the distribution's and Flathub's packages. The release gate of 0.49:
   secret values from the output it reports; a hook that transforms a value can still leak it.
 - The uninstall hook runs only from the copy of the app the agent stored when its install
   succeeded, never from a later catalog.
+- Agent self protection for uploaded packages: the agent reads every package's own metadata on
+  the device before the install and refuses one that names `limdm-agent` (as its name, in
+  Conflicts, Breaks, Replaces, Obsoletes or Provides), names a package the system needs, or
+  does not fit the architecture or C library. dnf lists the agent as protected while its
+  removal is not released. After every install the agent checks that its package and binary
+  are unchanged and restores the package manager guards. Limits: a package script runs as root
+  and can still harm the device; the check after the install detects, it does not prevent.
 
 ## Store lock
 
