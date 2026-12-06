@@ -4,7 +4,7 @@ import { appText } from './appdiff'
 import { de, en } from './messages'
 import { fromForm, toForm } from './software'
 import { stepOfField } from './softwarewizard'
-import { clampStep, forStorage, fromStorage, kindFamilies, normName, rootRisk, sendChunks, shebang, slug, stepProblem, stepsFor, toDraft, type Session } from './swlogic'
+import { clampStep, forStorage, fromStorage, hookSet, kindFamilies, normName, rootRisk, sendChunks, shebang, slug, stepProblem, stepsFor, toDraft, type Session } from './swlogic'
 
 const app = (sources: Parameters<typeof fromForm>[0]['extraSources']) => ({ id: 'x', name: 'X', sources, enabled: true, has_icon: false, updated_at: '', installs: 0, tenant_id: 1, shared: false, catalogs: [] })
 const upload = { sha256: 'a'.repeat(64), kind: 'rpm' as const, arch: 'x86_64', size: 10, families: ['fedora'], pkgname: 'tool', version: '1.0' }
@@ -86,6 +86,16 @@ describe('steps', () => {
         expect(stepProblem('hooks', 'package', f({ hooks: { [h]: { body } } }), [])).toEqual({ field: `hook-${h}`, msg: 'config.sw.err.hookEmpty' })
     expect(stepProblem('source', 'script', f({ hooks: { install: { body: shebang + 'make install' }, check: { body: shebang } } }), [])).toEqual({ field: 'hook-check', msg: 'config.sw.err.hookEmpty' })
     expect(stepProblem('hooks', 'package', f({ hooks: { check: { body: shebang + 'test -x /usr/bin/t' } } }), [])).toBeUndefined()
+  })
+  // R3: a body of only comments and blank lines does nothing on the device either
+  it('refuses a hook that holds only comments', () => {
+    expect(hookSet({ body: '#!/bin/sh\n# todo' })).toBe(false)
+    expect(hookSet({ body: '#!/bin/sh\n\n   # later\n\t\n' })).toBe(false)
+    expect(hookSet({ body: '# only a note' })).toBe(false)
+    expect(hookSet({ body: '#!/bin/sh\n# check\ntest -x /usr/bin/t' })).toBe(true)
+    expect(hookSet({ body: '  exit 1' })).toBe(true)
+    const f = { ...toForm(), id: 't', name: 'T', hooks: { check: { body: '#!/bin/sh\n# todo\n' } } }
+    expect(stepProblem('hooks', 'package', f, [])).toEqual({ field: 'hook-check', msg: 'config.sw.err.hookEmpty' })
   })
   it('normalizes param names and ids', () => {
     expect(normName('app version')).toBe('APP_VERSION')
