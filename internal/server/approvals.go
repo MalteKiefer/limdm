@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // Four eyes approval: with the setting on, wipe, lost mode, scripts,
@@ -78,6 +80,16 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 		_ = json.Unmarshal(b, &c)
 		detail = fmt.Sprintf("section=%s weakens=%s", c.Section, strings.Join(c.Weakens, ","))
 	}
+	if action == "catalog.save" { // the hash first: a long definition is cut, never the hash
+		var c catalogApproval
+		_ = json.Unmarshal(b, &c)
+		detail = truncate("sha256="+appHash(c.App)+" "+string(b), 2000)
+	}
+	if action == installAction { // sealed secret values stay in the payload only
+		var c installApproval
+		_ = json.Unmarshal(b, &c)
+		detail = installDetail(c.App, c.Entries, c.Sealed, "")
+	}
 	if action == "backup.config" { // the configuration holds sealed target secrets
 		var c backupApproval
 		_ = json.Unmarshal(b, &c)
@@ -127,7 +139,7 @@ func (s *Server) expireApprovals(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `UPDATE approvals SET status='expired'
+	rows, err := tx.Query(ctx, `UPDATE approvals SET status='expired', payload = CASE WHEN action = 'software.install' THEN payload - 'sealed' ELSE payload END
 		WHERE (status = 'pending' OR status = 'approved' AND action IN ('recovery.view', 'remote_shell')) AND expires_at < now()
 		RETURNING id, action, target, requested_by, tenant_id`)
 	if err != nil {
@@ -248,7 +260,7 @@ func globalRequest(a approval) bool {
 	switch a.Action {
 	case "settings.save", "backup.config":
 		return true
-	case "catalog.save", "catalog.assign": // tenant 1 apps and catalogs are global
+	case "catalog.save", "catalog.assign", installAction: // tenant 1 apps and catalogs are global
 		var p struct {
 			Tenant int64 `json:"tenant"`
 		}
@@ -270,7 +282,7 @@ func globalRequest(a approval) bool {
 // object in (0 global) is tenant, the one a was filed in (0 global).
 func payloadInTenant(a approval, tenant int64) bool {
 	switch a.Action {
-	case "catalog.save", "catalog.assign": // tenant 1 rows are filed globally
+	case "catalog.save", "catalog.assign", installAction: // tenant 1 rows are filed globally
 		var p struct {
 			Tenant int64 `json:"tenant"`
 		}
@@ -292,7 +304,8 @@ func payloadInTenant(a approval, tenant int64) bool {
 // the approved action runs as the requester, who must still be allowed to
 // ask for it now (an enabled account or valid token with the role it
 // needs) and still see the device it is about. tenant is the request's.
-func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64) error {
+// It returns the requester as it is now.
+func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64) (session, error) {
 	need, device := "admin", false
 	switch a.Action {
 	case "recovery.view", "remote_shell":
@@ -307,34 +320,87 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 		}
 	case "device.retire":
 		device = true
+	case "catalog.save", "catalog.assign", installAction, "artifact.upload": // software managers file these too
+		need = api.RoleSoftware
 	}
 	var req session
 	if id, ok := tokenActorID(a.RequestedBy); ok {
 		c, refusal, err := s.tokenCaller(ctx, "k.id=$1", id)
 		if err != nil {
-			return err
+			return req, err
 		}
 		if refusal != "" || c.ReadOnly {
-			return errApproval("the requester can no longer make this request")
+			return req, errApproval("the requester can no longer make this request")
 		}
 		req = c.sess()
 	} else {
 		var err error
 		if req, err = s.accountSession(ctx, a.RequestedBy, tenant); err != nil {
-			return errApproval("the requester can no longer make this request")
+			return req, errApproval("the requester can no longer make this request")
 		}
 	}
-	allowed := roleRank[req.Role] >= roleRank[need]
+	allowed := roleCovers(req.Role, need)
 	if need == "workload" {
 		allowed = s.mayControlWorkloads(req.Role)
 	}
 	switch {
 	case !allowed:
-		return errApproval("the requester can no longer make this request")
+		return req, errApproval("the requester can no longer make this request")
 	case device && !s.inScope(ctx, req, a.Target):
-		return errApproval("the device is no longer in the requester's scope")
+		return req, errApproval("the device is no longer in the requester's scope")
 	}
-	return nil
+	return req, nil
+}
+
+// sharedRequest reports a software request about something shared (it
+// reaches every tenant): a shared catalog, app or upload, as filed or as
+// stored now.
+func sharedRequest(ctx context.Context, tx pgx.Tx, a approval) (bool, error) {
+	var p struct {
+		Catalog struct {
+			Shared bool `json:"shared"`
+		} `json:"catalog"`
+		ID  int64 `json:"id"`
+		App struct {
+			ID     string `json:"id"`
+			Shared bool   `json:"shared"`
+		} `json:"app"`
+		Entries []struct {
+			CatalogID int64 `json:"catalog_id"`
+		} `json:"entries"`
+		Tenant int64 `json:"tenant"`
+	}
+	if err := json.Unmarshal(a.Payload, &p); err != nil {
+		return false, err
+	}
+	var q string
+	var args []any
+	switch a.Action {
+	case "catalog.assign":
+		q, args = `SELECT $1 OR EXISTS(SELECT 1 FROM catalogs WHERE id=$2 AND shared)`, []any{p.Catalog.Shared, p.ID}
+	case "catalog.save", installAction:
+		cats := make([]int64, 0, len(p.Entries))
+		for _, e := range p.Entries {
+			cats = append(cats, e.CatalogID)
+		}
+		q, args = `SELECT $1 OR EXISTS(SELECT 1 FROM catalog_apps WHERE slug=$2 AND shared) OR EXISTS(SELECT 1 FROM catalogs WHERE id = ANY($3) AND shared)`,
+			[]any{p.App.Shared, p.App.ID, cats}
+	case "artifact.upload":
+		q, args = `SELECT EXISTS(SELECT 1 FROM artifacts WHERE tenant_id=$1 AND sha256=$2 AND shared)`, []any{p.Tenant, a.Target}
+	default:
+		return false, nil
+	}
+	var shared bool
+	err := tx.QueryRow(ctx, q, args...).Scan(&shared)
+	return shared, err
+}
+
+// softwareDecides reports the requests a software manager may decide:
+// catalog and software changes and uploads (section 14 of the 0.49
+// design), never its
+// own (sameActor) and never other actions.
+func softwareDecides(action string) bool {
+	return strings.HasPrefix(action, "catalog.") || strings.HasPrefix(action, "software.") || action == "artifact.upload"
 }
 
 // tokenActorID is the token id of an actor "api:name#id".
@@ -364,6 +430,9 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 		var a approval
 		var tenant *int64
 		tcond, targs := tenantCond(sess, "tenant_id", 1)
+		if sess.Role == api.RoleSoftware && !sess.TenantOnly() { // as approvalCond: requests of other tenants are not found
+			tcond += " AND (tenant_id = 1 OR tenant_id IS NULL)"
+		}
 		err = tx.QueryRow(ctx, `SELECT id, action, target, payload, reason, requested_by, status, decided_by, decided_at, created_at, expires_at, tenant_id
 			FROM approvals WHERE id=$1 AND `+tcond+` FOR UPDATE`, append([]any{id}, targs...)...).Scan(&a.ID, &a.Action, &a.Target, &a.Payload, &a.Reason, &a.RequestedBy, &a.Status,
 			&a.DecidedBy, &a.DecidedAt, &a.CreatedAt, &a.ExpiresAt, &tenant)
@@ -379,6 +448,10 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			return errApproval("this request has expired")
 		case s.sameActor(ctx, tx, a.RequestedBy, sess.Email):
 			return errApproval("you cannot decide your own request")
+		case sess.Role == api.RoleSoftware && !softwareDecides(a.Action):
+			return errApproval("a software manager decides software requests only")
+		case sess.Role == api.RoleSoftware && !sess.TenantOnly() && (derefTenant(tenant) > defaultTenant || !payloadInTenant(a, defaultTenant) && !payloadInTenant(a, 0)):
+			return errApproval("a global software manager decides requests of the default tenant only")
 		case sess.Tenant != 0 && (globalRequest(a) || (a.Action == "user.update" || a.Action == "user.reset") && !s.userInTenant(ctx, sess, a.Target)):
 			// stored under tenant 1 (or the tenant its name matched), but
 			// approving it acts for every tenant
@@ -388,8 +461,19 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			// whose admins decide it
 			return errApproval("this request names another tenant than the one it was filed in")
 		}
+		if sess.Role == api.RoleSoftware {
+			// shared objects reach every tenant: only an admin decides them
+			shared, err := sharedRequest(ctx, tx, a)
+			if err != nil {
+				return err
+			}
+			if shared {
+				return errApproval("a shared change is decided by an administrator")
+			}
+		}
+		var requester session
 		if op == "approve" {
-			if err := s.requesterRefusal(ctx, a, derefTenant(tenant)); err != nil {
+			if requester, err = s.requesterRefusal(ctx, a, derefTenant(tenant)); err != nil {
 				return err
 			}
 		}
@@ -497,7 +581,11 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 					return err
 				}
 			case "catalog.assign": // catalogs.go
-				if err := s.applyCatalogAssignApproval(ctx, tx, a, sess.Email); err != nil {
+				if err := s.applyCatalogAssignApproval(ctx, tx, a, sess.Email, requester.Role); err != nil {
+					return err
+				}
+			case installAction: // installers.go
+				if err := s.applyInstallApproval(ctx, tx, a, sess.Email); err != nil {
 					return err
 				}
 			case "settings.save": // applied under the settings locks; on a refusal the request stays pending
@@ -540,7 +628,9 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				return fmt.Errorf("unknown approval action %q", a.Action)
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE approvals SET status=$2, decided_by=$3, decided_at=now(), expires_at=$4, decision_reason=$5 WHERE id=$1`,
+		// sealed secret values of an installer request end with it: stored with the app or dropped
+		if _, err := tx.Exec(ctx, `UPDATE approvals SET status=$2, decided_by=$3, decided_at=now(), expires_at=$4, decision_reason=$5,
+			payload = CASE WHEN action = 'software.install' THEN payload - 'sealed' ELSE payload END WHERE id=$1`,
 			a.ID, status, sess.Email, expires, reason); err != nil {
 			return err
 		}

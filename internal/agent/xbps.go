@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/maltekiefer/limdm/internal/api"
+	"golang.org/x/sys/unix"
 )
 
 // Void Linux (glibc and musl): xbps packages, runit services, elogind.
@@ -163,8 +164,20 @@ func (h *host) xbpsArch() string {
 	return xbpsArchOf(runtime.GOARCH, len(musl) > 0)
 }
 
+// unameMachine is the kernel's machine name (uname -m: armv7l, armv6l).
+var unameMachine = func() string {
+	var u unix.Utsname
+	if unix.Uname(&u) != nil {
+		return ""
+	}
+	return unix.ByteSliceToString(u.Machine[:])
+}
+
 func xbpsArchOf(goarch string, musl bool) string {
-	a := map[string]string{"amd64": "x86_64", "arm64": "aarch64"}[goarch]
+	a := map[string]string{"amd64": "x86_64", "arm64": "aarch64", "386": "i686"}[goarch]
+	if goarch == "arm" { // GOARM does not tell armv6l from armv7l, the kernel does
+		a = unameMachine()
+	}
 	if a == "" {
 		a = goarch
 	}

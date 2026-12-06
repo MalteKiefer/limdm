@@ -817,6 +817,7 @@ func (s *Server) AgentHandler() http.Handler {
 	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(notWiped(s.agentPackage), false))
 	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(notWiped(s.deviceLimitAs("catalog-icons", 300, s.deviceCatalogIcon)), false))
 	mux.HandleFunc("GET /api/v1/artifacts/{sha}", s.deviceAuth(notWiped(s.deviceLimit(10, s.agentArtifact)), false)) // packages.go
+	mux.HandleFunc("POST /api/v1/catalog/secrets", s.deviceAuth(notWiped(s.deviceLimit(60, s.agentSecrets)), false)) // secrets.go
 	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(notWiped(s.deviceLimit(30, func(w http.ResponseWriter, r *http.Request) { s.flathubSearchJSON(w, r, -1) })), false))
 	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(notWiped(s.deviceLimit(300, s.flathubIcon)), false))
 	s.shellAgentRoutes(mux)
@@ -1505,6 +1506,11 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		} else if ev != "" {
 			req.Events = append([]string{ev}, req.Events...)
 		}
+		// before the inventory is stored: it redacts Apps[].Error in place
+		if err := recordInstallStates(ctx, tx, id, st.Inventory.Apps); err != nil { // catalog.go
+			s.failAPI(w, err)
+			return
+		}
 		if _, err := tx.Exec(ctx, `UPDATE devices SET hostname=$2, inventory=$3, checks=$4, decl_status=$5, failing=$6, status_hash=$7, catalog_version=$8 WHERE id=$1`,
 			id, truncate(st.Inventory.Hostname, 255), jsonb(st.Inventory), jsonb(st.Checks), jsonb(st.Declarations), countFailing(st.Checks), truncate(req.StatusHash, 128),
 			truncate(st.CatalogVersion, 32)); err != nil {
@@ -1516,10 +1522,6 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := storeWorkloads(ctx, tx, id, st.Workloads); err != nil { // app_workloads.go
-			s.failAPI(w, err)
-			return
-		}
-		if err := recordInstallStates(ctx, tx, id, st.Inventory.Apps); err != nil { // catalog.go
 			s.failAPI(w, err)
 			return
 		}
@@ -1973,10 +1975,17 @@ func problem(w http.ResponseWriter, status int, detail string) { problemField(w,
 // problemField is a problem; a 422 names the request field it is about in
 // errors (empty when it concerns the request as a whole).
 func problemField(w http.ResponseWriter, status int, field, detail string) {
+	problemCode(w, status, "", field, detail)
+}
+
+// problemCode is problemField with a code of its own (empty: the status's).
+func problemCode(w http.ResponseWriter, status int, code, field, detail string) {
 	if lang := w.Header().Get("Content-Language"); lang != "" && lang != "en" {
 		detail = friendlyError(lang, detail).Text // admin API: the caller's language (need)
 	}
-	code := problemCodes[status]
+	if code == "" {
+		code = problemCodes[status]
+	}
 	if code == "" {
 		code = strconv.Itoa(status)
 	}

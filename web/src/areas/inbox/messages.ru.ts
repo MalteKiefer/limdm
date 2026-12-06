@@ -123,4 +123,6 @@ export default {
   'inbox.palette.approvals': 'Ожидающие одобрения',
   'inbox.palette.failed': 'Неудачные команды',
   'inbox.action.catalog.assign': 'Назначение каталога',
+  'inbox.action.software.install': 'Установка программы со скриптами',
+  'inbox.secondAdmin': 'Программам со скриптами или загруженными файлами всегда нужен второй администратор, даже если принцип четырёх глаз выключен.',
 } satisfies Record<keyof typeof de, Msg>

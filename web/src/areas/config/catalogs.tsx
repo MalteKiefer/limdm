@@ -44,11 +44,19 @@ export function reloadOnConflict(qc: QueryClient, e: unknown) {
   return true
 }
 
-/** Catalogs and software requests: catalog admins without device scope; tenant bound sessions allowed (catalogAPI). */
+/** Catalogs, apps, uploads and software requests: admins and software managers without device scope; tenant bound sessions allowed (catalogAPI). */
 export function useCatalogAdmin() {
   const me = useMe()
-  return useCan('admin') && !me.scope_tags.length && !me.scope_groups.length
+  return (useCan('admin') || me.role === 'software') && !me.scope_tags.length && !me.scope_groups.length
 }
+
+type Writer = { role: string; tenant?: { id: number } | null }
+
+/** Whether a global software manager may touch a row of this tenant: tenant 1 only (softwareTenant on the server). */
+const softwareTenantOK = (me: Writer, tenant?: number) => me.role !== 'software' || !!me.tenant || (tenant ?? 1) === 1
+
+/** Whether a catalog admin may change an app: a tenant 1 app from global sessions only, a tenant app from its tenant, a shared app from admins only (the server checks again). */
+export const canEditApp = (me: Writer, app: { tenant_id?: number; shared?: boolean }) => (me.tenant ? app.tenant_id === me.tenant.id : softwareTenantOK(me, app.tenant_id)) && (!app.shared || me.role === 'admin')
 
 /** Sessions outside a tenant view: remotes, settings, import, shared rows. */
 export function useGlobal() {
@@ -56,11 +64,23 @@ export function useGlobal() {
   return (me.super || !me.tenant) && !me.scope_tags.length && !me.scope_groups.length
 }
 
-/** Whether the session may change a catalog: its own tenant's, every one for global sessions (the server checks again). */
+/** Whether a catalog admin may change a catalog: its own tenant's, every one for global admins, tenant 1 for global software managers, a shared one for admins only (the server checks again). */
+export const canEditCatalog = (me: Writer, c: Pick<SoftwareCatalog, 'tenant_id' | 'targets' | 'shared'>) =>
+  !c.targets.redacted && (me.tenant ? c.tenant_id === me.tenant.id : softwareTenantOK(me, c.tenant_id)) && (!c.shared || me.role === 'admin')
+
+/** canEditCatalog for the signed in session. */
 export function useCanEdit() {
   const me = useMe()
   const admin = useCatalogAdmin()
-  return (c: Pick<SoftwareCatalog, 'tenant_id' | 'targets'>) => admin && !c.targets.redacted && (!me.tenant || c.tenant_id === me.tenant.id)
+  return (c: Pick<SoftwareCatalog, 'tenant_id' | 'targets' | 'shared'>) => admin && canEditCatalog(me, c)
+}
+
+/** Required apps of a catalog the agent removes with their uninstall script when the catalog goes (owner decision 5). */
+export function uninstallOnDelete(entries: { app: string; mode: string }[], appOf: (id: string) => { name: string; sources: { uninstall?: unknown }[] } | undefined): string[] {
+  return entries.flatMap((e) => {
+    const a = appOf(e.app)
+    return e.mode === 'required' && a?.sources.some((s) => !!s.uninstall) ? [a.name] : []
+  })
 }
 
 export const emptyTargets = (): CatalogInput['targets'] => ({ all_devices: false, devices: [], blueprints: [], tags: [], groups: [], users: [] })
@@ -293,6 +313,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   const setTargets = (p: Partial<CatalogInput['targets']>) => setV({ ...v, targets: { ...v.targets, ...p } })
   const allApps = apps.data?.items ?? []
   const appOf = (id: string) => allApps.find((a) => a.id === id)
+  const uninstalled = uninstallOnDelete(cat?.entries ?? [], appOf)
   // a shared catalog takes tenant 1 shared apps only; others their tenant's and shared ones
   const offer = allApps.filter((a) => !v.entries.some((e) => e.app === a.id) && (a.shared || (!v.shared && (a.tenant_id ?? 1) === v.tenant_id)))
   // what a save sends; label, warnings and dirty state follow it
@@ -302,7 +323,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   const notShared = body.shared ? body.entries.filter((e) => appOf(e.app) && !appOf(e.app)?.shared).map((e) => appOf(e.app)?.name ?? e.app) : []
   const approval = me.four_eyes && catalogNeedsApproval(cat && catalogBody(initial), body, (id) => hasVendorRepo(appOf(id)))
   const groupList = [...(groups.data ?? []), ...v.targets.groups.filter((g) => !groups.data?.some((x) => x.id === g)).map((id) => ({ id, name: `#${id}` }))]
-  const back = () => void nav({ to: '/config', search: { tab: 'software' } })
+  const back = () => void nav({ to: '/config', search: { tab: 'software', sub: 'catalogs' } })
   const hosts = (devs.data ?? []).filter((d) => d.tenant_id === v.tenant_id) // devices of the catalog's tenant only
   const addHost = () => {
     const d = hosts.find((x) => x.hostname.toLowerCase() === host.trim().toLowerCase())
@@ -348,7 +369,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
   )
   return (
     <form onSubmit={submit} className="pb-24" noValidate>
-      <Link to="/config" search={{ tab: 'software' }} className="mb-3 inline-flex items-center gap-1 text-body text-muted hover:text-fg">
+      <Link to="/config" search={{ tab: 'software', sub: 'catalogs' }} className="mb-3 inline-flex items-center gap-1 text-body text-muted hover:text-fg">
         <ArrowLeft size={14} aria-hidden /> {t('config.tabSoftware')}
       </Link>
       <PageHeader title={cat?.name ?? t('config.cat.new')} sub={cat && t('config.cat.entriesN', { count: cat.entries.length })} />
@@ -365,7 +386,7 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
               <Field label={t('config.description')}>
                 {({ id }) => <textarea id={id} className="field" rows={2} maxLength={1000} value={v.description} onChange={(e) => set({ description: e.target.value })} />}
               </Field>
-              {global && v.tenant_id === 1 && (
+              {global && me.role === 'admin' && v.tenant_id === 1 && (
                 <label className="flex items-center justify-between gap-4 text-body">
                   <span>
                     <span className="font-medium">{t('config.cat.shared')}</span>
@@ -567,7 +588,12 @@ function CatalogEditor({ cat }: { cat?: SoftwareCatalog }) {
         open={drop}
         onClose={() => setDrop(false)}
         title={t('config.cat.deleteTitle', { name: cat?.name ?? '' })}
-        body={t('config.cat.deleteBody')}
+        body={
+          <>
+            {t('config.cat.deleteBody')}
+            {uninstalled.length > 0 && <span className="mt-2 block font-medium text-bad">{t('config.cat.deleteUninstall', { names: uninstalled.join(', ') })}</span>}
+          </>
+        }
         confirm={t('config.remove')}
         danger
         busy={del.isPending}

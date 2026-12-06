@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ApiError, getCsrfToken, unwrap, type Schemas } from '../../api/client'
 import type { JSONSchema } from '../../components/schemaform'
 import { currentLocale } from '../../i18n'
+import { resumeKey, sendChunks, type InstallerDraft, type PutChunk, type Session } from './swlogic'
 
 export type BlueprintRow = Schemas['ConfigBlueprint']
 export type LibraryRow = Schemas['ConfigLibraryItem']
@@ -217,7 +218,6 @@ export function useSoftware() {
     deleteApp: m((id: string) => unwrap(api.DELETE('/api/v1/software/apps/{id}', { params: { path: { id } } }))),
     importFleet: m(({ flatpaks, catalog }: { flatpaks: string[]; catalog?: number }) => unwrap(api.POST('/api/v1/software/import', { body: { flatpaks, catalog } }))),
     refreshMeta: m(() => unwrap(api.POST('/api/v1/software/refresh'))),
-    addFlathub: m(({ id, mode, catalog }: { id: string; mode: Mode; catalog: number }) => check(api.POST('/api/v1/software/flathub', { body: { id, mode, catalog } }))),
     decide: m(({ id, op, install, catalog }: { id: number; op: 'approve' | 'approve-all' | 'deny'; install?: boolean; catalog?: number }) => decideRequest(id, op, install, catalog)),
     saveRemote: m((r: Remote) => unwrap(api.PUT('/api/v1/software/remotes/{name}', { params: { path: { name: r.name } }, body: r }))),
     remoteOp: m(({ name, op }: { name: string; op: 'allow' | 'block' | 'filter' | 'unmanage' }) => unwrap(api.POST('/api/v1/software/remotes/{name}/{op}', { params: { path: { name, op } } }))),
@@ -244,29 +244,138 @@ export function usePackageActions() {
 }
 
 /**
- * Uploads a package with progress. XMLHttpRequest, because fetch reports no
+ * One request with upload progress. XMLHttpRequest, because fetch reports no
  * upload progress; same origin, session cookie and CSRF header as the client.
+ * Resolves with status and JSON body for 2xx and the statuses in ok.
  */
-export function uploadPackage(form: FormData, onProgress: (p: number) => void, signal?: AbortSignal): Promise<{ status: string }> {
+function xhr(method: string, url: string, body: XMLHttpRequestBodyInit, opts: { headers?: Record<string, string>; onProgress?: (p: number) => void; signal?: AbortSignal; ok?: number[] } = {}): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest()
-    x.open('POST', '/api/v1/packages')
+    x.open(method, url)
     x.withCredentials = true
     x.setRequestHeader('X-CSRF-Token', getCsrfToken())
-    x.upload.onprogress = (e) => e.lengthComputable && onProgress(e.loaded / e.total)
+    for (const [k, v] of Object.entries(opts.headers ?? {})) x.setRequestHeader(k, v)
+    if (opts.onProgress) x.upload.onprogress = (e) => e.lengthComputable && opts.onProgress!(e.loaded / e.total)
     x.onerror = () => reject(new ApiError(0, { detail: 'network' }, null))
     x.onabort = () => reject(new DOMException('aborted', 'AbortError'))
     x.onload = () => {
-      let body: unknown = {}
+      let data: unknown = {}
       try {
-        body = JSON.parse(x.responseText)
+        data = JSON.parse(x.responseText)
       } catch {
         // no JSON body
       }
-      if (x.status >= 200 && x.status < 300) resolve(body as { status: string })
-      else reject(new ApiError(x.status, (body as object) ?? {}, x.getResponseHeader('X-Request-ID')))
+      if ((x.status >= 200 && x.status < 300) || opts.ok?.includes(x.status)) resolve({ status: x.status, body: data })
+      else reject(new ApiError(x.status, (data as object) ?? {}, x.getResponseHeader('X-Request-ID')))
     }
-    signal?.addEventListener('abort', () => x.abort())
-    x.send(form)
+    opts.signal?.addEventListener('abort', () => x.abort())
+    x.send(body)
+  })
+}
+
+/** Uploads a package in one request with progress (files up to 512 MiB). */
+export function uploadPackage(form: FormData, onProgress: (p: number) => void, signal?: AbortSignal): Promise<{ status: string }> {
+  return xhr('POST', '/api/v1/packages', form, { onProgress, signal }).then((r) => r.body as { status: string })
+}
+
+export type UploadResult = Schemas['UploadResult']
+
+/**
+ * Uploads a package in chunks with resume: the session id stays in
+ * sessionStorage under the file's name, size and date, so picking the same
+ * file again after a reload or a broken connection continues where the
+ * server stopped (it answers a wrong offset with 409 and what it has).
+ */
+export async function uploadChunked(file: File, onProgress: (p: number) => void, signal?: AbortSignal, reason?: string): Promise<UploadResult> {
+  const key = resumeKey(file)
+  let s: Session | undefined
+  const stored = store.get(key)
+  if (stored) s = { id: stored, chunk: uploadChunk, received: 0, size: file.size }
+  else {
+    s = await unwrap(api.POST('/api/v1/packages/uploads', { body: { filename: file.name, size: file.size, ...(reason ? { reason } : {}) } }))
+    store.set(key, s.id)
+  }
+  const put: PutChunk = async (id, start, data, total) => {
+    const r = await xhr('PUT', `/api/v1/packages/uploads/${encodeURIComponent(id)}`, data, {
+      headers: { 'Content-Type': 'application/octet-stream', 'Content-Range': `bytes ${start}-${start + data.size - 1}/${total}` },
+      onProgress: (p) => onProgress((start + p * data.size) / total),
+      signal,
+      ok: [409],
+    })
+    const b = r.body as Partial<Session>
+    return { received: typeof b.received === 'number' ? b.received : start, conflict: r.status === 409 }
+  }
+  try {
+    await sendChunks(file, s, put, onProgress, signal)
+  } catch (e) {
+    // a session the server no longer knows (janitor, another user): start over once
+    if (stored && e instanceof ApiError && (e.status === 404 || e.status === 403)) {
+      store.del(key)
+      return uploadChunked(file, onProgress, signal, reason)
+    }
+    throw e
+  }
+  const r = await unwrap(api.POST('/api/v1/packages/uploads/{id}/complete', { params: { path: { id: s.id } } }))
+  store.del(key)
+  return r
+}
+
+const uploadChunk = 16 << 20
+/** sessionStorage, ignoring browsers that refuse it. */
+const store = {
+  get: (k: string) => {
+    try {
+      return sessionStorage.getItem(k)
+    } catch {
+      return null
+    }
+  },
+  set: (k: string, v: string) => {
+    try {
+      sessionStorage.setItem(k, v)
+    } catch {
+      // private mode: no resume after a reload
+    }
+  },
+  del: (k: string) => {
+    try {
+      sessionStorage.removeItem(k)
+    } catch {
+      // nothing stored
+    }
+  },
+}
+
+// ---- installers (add software stepper) ----
+
+export type InstallerPreview = Schemas['InstallerPreview']
+export type InstallerSaved = Schemas['InstallerSaved']
+export type SecretStatus = Schemas['SecretStatus']
+
+export const previewInstaller = (d: InstallerDraft) => unwrap(api.POST('/api/v1/software/installers/preview', { body: d }))
+
+export function useSaveInstaller() {
+  const refresh = useRefresh()
+  return useMutation({
+    mutationFn: async ({ id, draft }: { id?: string; draft: InstallerDraft }): Promise<InstallerSaved> =>
+      unwrap(id ? api.PUT('/api/v1/software/installers/{id}', { params: { path: { id } }, body: draft }) : api.POST('/api/v1/software/installers', { body: draft })),
+    onSuccess: refresh,
+  })
+}
+
+/** Secret params of an app: names, versions, who set them; never values. */
+export const useAppSecrets = (id: string | undefined) =>
+  useQuery({ queryKey: ['config', 'software', 'secrets', id], enabled: !!id, queryFn: () => unwrap(api.GET('/api/v1/software/apps/{id}/secrets', { params: { path: { id: id! } } })) })
+
+export type SingleAdminRisk = Schemas['SingleAdminRisk']
+/** A tenant's accepted single admin risk (section 13); readers without access get nothing. */
+export const useSingleAdminRisk = (tenant: number | undefined) =>
+  useQuery({ queryKey: ['config', 'software', 'single-admin-risk', tenant], enabled: tenant != null, retry: false, queryFn: () => unwrap(api.GET('/api/v1/tenants/{id}/single-admin-risk', { params: { path: { id: tenant! } } })) })
+
+export function useSaveSingleAdminRisk(tenant: number) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (b: SingleAdminRisk) => unwrap(api.PUT('/api/v1/tenants/{id}/single-admin-risk', { params: { path: { id: tenant } }, body: b })),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['config', 'software', 'single-admin-risk'] }),
   })
 }

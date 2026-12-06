@@ -149,7 +149,8 @@ type catalogApproval struct {
 	New        bool       `json:"new"`
 	Icon       []byte     `json:"icon,omitempty"` // an uploaded PNG, validated
 	RemoveIcon bool       `json:"remove_icon,omitempty"`
-	Tenant     int64      `json:"tenant"` // the app's
+	Tenant     int64      `json:"tenant"`         // the app's
+	Base       string     `json:"base,omitempty"` // appHash of the stored app when filed (0.49)
 }
 
 // hasRepos reports an app that adds a vendor repository.
@@ -157,11 +158,17 @@ func hasRepos(a api.CatalogApp) bool {
 	return slices.ContainsFunc(a.Sources, func(s api.AppSource) bool { return len(s.Repos) > 0 })
 }
 
-// appNeedsApproval: saving an app definition that adds a vendor repository,
-// that a catalog holds as required (it installs as root without a user
-// asking, and enabling it installs it everywhere), or that a pending
-// catalog request names, waits for a second admin.
-func (s *Server) appNeedsApproval(ctx context.Context, q querier, a api.CatalogApp) (bool, error) {
+// appNeedsApproval: saving a root risk app (api.RootRisk: uploads, scripts,
+// any hook) waits for a second admin in every mode, also with four eyes off
+// (S2). With four eyes on so does an app definition that adds a vendor
+// repository, that a catalog holds as required (it installs as root without
+// a user asking, and enabling it installs it everywhere), or that a pending
+// catalog request names. A vendor repository of a software manager's
+// change always waits: its packages install as root (role is the actor's).
+func (s *Server) appNeedsApproval(ctx context.Context, q querier, a api.CatalogApp, role string) (bool, error) {
+	if api.RootRisk(a) || role == api.RoleSoftware && hasRepos(a) {
+		return true, nil
+	}
 	if !s.settings().FourEyes {
 		return false, nil
 	}
@@ -224,7 +231,18 @@ func checkRepoNames(ctx context.Context, tx pgx.Tx, app catalogRow) error {
 // that no longer verify are removed first (dropBrokenEntries). The tenant
 // of an app never changes; shared only for tenant 1 (table check).
 func (s *Server) writeCatalogApp(ctx context.Context, tx pgx.Tx, app catalogRow, isNew bool) error {
+	return s.writeCatalogAppWith(ctx, tx, app, isNew, nil)
+}
+
+// writeCatalogAppWith is writeCatalogApp that also stores new secret
+// values (name to sealed value, the version is the source's SecretRef):
+// every upload the app names must be usable by its tenant
+// (checkAppUploads) and every secret it names stored with that version.
+func (s *Server) writeCatalogAppWith(ctx context.Context, tx pgx.Tx, app catalogRow, isNew bool, sealed map[string]string) error {
 	if err := checkRepoNames(ctx, tx, app); err != nil {
+		return err
+	}
+	if err := checkAppUploads(ctx, tx, app.Tenant, app.Shared, app.Sources); err != nil {
 		return err
 	}
 	src, _ := json.Marshal(app.Sources)
@@ -252,6 +270,9 @@ func (s *Server) writeCatalogApp(ctx context.Context, tx pgx.Tx, app catalogRow,
 	if err != nil {
 		return err
 	}
+	if err := writeSecrets(ctx, tx, app, sealed); err != nil {
+		return err
+	}
 	return s.signCatalogApp(ctx, tx, app.ID)
 }
 
@@ -268,23 +289,33 @@ func (s *Server) applyCatalogApproval(ctx context.Context, tx pgx.Tx, a approval
 	}
 	if !c.New {
 		if err := checkAppChange(ctx, tx, c.App); err != nil {
-			var ue *userError
-			if errors.As(err, &ue) {
-				return errApproval(ue.Msg)
-			}
+			return approvalErr(err)
+		}
+		// the approver decides on a change of the app as it was then
+		stored, err := s.catalogApps(ctx, tx, `WHERE slug=$1`, c.App.ID)
+		if err != nil {
 			return err
+		}
+		if c.Base != "" && (len(stored) == 0 || appHash(stored[0]) != c.Base) {
+			return errApproval("the app changed since the request; reject it and file it again")
 		}
 	}
 	if err := s.writeCatalogApp(ctx, tx, c.App, c.New); errors.Is(err, errAppExists) {
 		return errApproval("the app exists already or was deleted meanwhile")
 	} else if err != nil {
-		return err
+		return approvalErr(err)
 	}
 	if err := setCatalogIcon(ctx, tx, c.App.ID, c.Icon, c.RemoveIcon); err != nil {
 		return err
 	}
-	src, _ := json.Marshal(c.App.Sources)
-	return audit(withAuditTenant(ctx, c.Tenant), tx, a.RequestedBy, "catalog.save", c.App.ID, string(src)+fmt.Sprintf(" (approval #%d by %s)", a.ID, approver))
+	return audit(withAuditTenant(ctx, c.Tenant), tx, a.RequestedBy, "catalog.save", c.App.ID, appDetail(c.App, fmt.Sprintf(" (approval #%d by %s)", a.ID, approver)))
+}
+
+// appDetail is the audit detail of a catalog app save: its hash, the note,
+// then the sources (cut first when long).
+func appDetail(app catalogRow, note string) string {
+	src, _ := json.Marshal(app.Sources)
+	return truncate("sha256="+appHash(app)+note+" sources="+string(src), 4000)
 }
 
 // tokenApproval is the payload of an admin API token request. The token is

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // Admin API for what the console manages besides devices and the library:
@@ -28,8 +30,8 @@ func (s *Server) apiAdminRoutes(mux, m *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/docs", s.apiReference)
 	m.HandleFunc("GET /api/v1/approvals", s.need("read", s.apiApprovals))
 	m.HandleFunc("GET /api/v1/approvals/{id}", s.need("read", s.apiApprovalGet))
-	m.HandleFunc("POST /api/v1/approvals/{id}/approve", s.need("admin", s.apiApprovalDecide))
-	m.HandleFunc("POST /api/v1/approvals/{id}/reject", s.need("admin", s.apiApprovalDecide))
+	m.HandleFunc("POST /api/v1/approvals/{id}/approve", s.need("software", s.apiApprovalDecide)) // software managers: software requests only (decideApproval)
+	m.HandleFunc("POST /api/v1/approvals/{id}/reject", s.need("software", s.apiApprovalDecide))
 	m.HandleFunc("GET /api/v1/exceptions", s.need("read", s.apiExceptions))
 	m.HandleFunc("POST /api/v1/exceptions", s.need("admin", s.apiExceptionAdd))
 	m.HandleFunc("DELETE /api/v1/exceptions/{id}", s.need("admin", s.apiExceptionRevoke))
@@ -38,6 +40,7 @@ func (s *Server) apiAdminRoutes(mux, m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/v1/tokens/{id}", s.need("admin", s.apiTokenDelete))
 	m.HandleFunc("GET /api/v1/tenants", s.need("admin", s.superAPI(s.apiTenants)))
 	m.HandleFunc("POST /api/v1/tenants", s.need("admin", s.superAPI(s.apiTenantAdd)))
+	s.tenantRiskRoutes(m) // tenant.go
 }
 
 // ---- approvals ----
@@ -70,6 +73,14 @@ const apiApprovalCols = `id, action, target, payload, reason, requested_by, stat
 // weakens for callers without the admin scope: the settings it holds carry
 // webhook and feed URLs with credentials, which settingsView hides too.
 func redactApproval(c apiCaller, a *apiApproval) {
+	if a.Action == installAction { // new secret values: their names only (Secrets), never the sealed values
+		var p map[string]json.RawMessage
+		if json.Unmarshal(a.Payload, &p) == nil {
+			delete(p, "sealed")
+			a.Payload, _ = json.Marshal(p)
+		}
+		return
+	}
 	if a.Action == "backup.config" { // the configuration holds sealed target secrets: what changes is enough
 		var p backupApproval
 		_ = json.Unmarshal(a.Payload, &p)
@@ -92,6 +103,13 @@ func approvalCond(c apiCaller, n int) (string, []any) {
 	if c.Role == "helpdesk" {
 		cond += " AND requested_by = $" + strconv.Itoa(n+len(args)+1)
 		args = append(args, c.actor())
+	}
+	if c.Role == api.RoleSoftware { // the requests it may decide (softwareDecides) and its own
+		cond += " AND (action LIKE 'catalog.%' OR action LIKE 'software.%' OR action = 'artifact.upload' OR requested_by = $" + strconv.Itoa(n+len(args)+1) + ")"
+		args = append(args, c.actor())
+		if !c.sess().TenantOnly() { // a global software manager acts for the default tenant only (softwareTenant)
+			cond += " AND (tenant_id = 1 OR tenant_id IS NULL)"
+		}
 	}
 	return cond, args
 }

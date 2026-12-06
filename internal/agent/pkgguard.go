@@ -35,6 +35,7 @@ const (
 	storeLockMarker = "/etc/limdm/store-lock"
 	pkgRunPath      = "/run/limdm/pkg-run"
 	pkgRunEnvPath   = "/run/limdm/pkg-run.env" // EnvironmentFile of the transient units
+	pkgRunDir       = pkgRunPath + ".d"        // a file per own run token (beginOwnRun)
 	pkgAutoPath     = "/run/limdm/pkg-auto"    // a line per pass of an automatic update unit (Unix time)
 	pkgGuardPath    = "/usr/libexec/limdm/pkg-guard"
 	aptGuardPath    = "/etc/apt/apt.conf.d/50limdm-lock"
@@ -62,7 +63,7 @@ var (
 		if !systemd() {
 			return false // ponytail: OpenRC and runit detach the self update; its token goes at the restart
 		}
-		out, err := run(30*time.Second, "systemctl", "list-units", "--state=active", "--plain", "--no-legend", "limdm-pkg-*", "limdm-agent-update-*")
+		out, err := run(30*time.Second, "systemctl", "list-units", "--state=active", "--plain", "--no-legend", "limdm-pkg-*", "limdm-agent-update-*", "limdm-hook-*")
 		return err == nil && strings.TrimSpace(out) != ""
 	}
 )
@@ -112,6 +113,34 @@ func endPkgRun() func() {
 	})
 }
 
+// beginOwnRun gives one run its own token, valid while its file in
+// pkgRunDir exists: a package manager hook or the install script of a
+// custom install. Unlike the shared token, which lives while any run
+// overlaps, a child such a run leaves behind cannot use it once the run
+// ended. end removes it.
+func beginOwnRun() (tok string, end func()) {
+	b := make([]byte, 16)
+	_, _ = rand.Read(b)
+	tok = hex.EncodeToString(b)
+	f := filepath.Join(rp(pkgRunDir), tok)
+	_ = mkdirReadable(filepath.Dir(rp(pkgRunDir)))
+	_ = os.Mkdir(rp(pkgRunDir), 0o700)
+	_ = os.WriteFile(f, nil, 0o600) // a failed write leaves the guards closed
+	noted := notePkgRun()
+	return tok, sync.OnceFunc(func() { _ = os.Remove(f); noted() })
+}
+
+// dropOwnRuns removes the own run tokens created before t: those of an
+// earlier agent process.
+func dropOwnRuns(t time.Time) {
+	files, _ := filepath.Glob(filepath.Join(rp(pkgRunDir), "*"))
+	for _, f := range files {
+		if fi, err := os.Stat(f); err == nil && fi.ModTime().Before(t) {
+			_ = os.Remove(f)
+		}
+	}
+}
+
 // adoptPkgRun runs at the agent's start. A transaction unit or self update
 // of the previous agent process carries its token: the token stays until
 // those units end (a new one would break their next dpkg or pacman call),
@@ -119,20 +148,29 @@ func endPkgRun() func() {
 // stale token goes at once: it would let anyone who reads it pass.
 func adoptPkgRun(ctx context.Context) {
 	started := time.Now()
+	active := pkgUnitsActive()
 	b, err := os.ReadFile(rp(pkgRunPath))
-	if err != nil || len(b) == 0 || !pkgUnitsActive() {
+	shared := err == nil && len(b) > 0 && active
+	if !shared {
 		_ = os.Remove(rp(pkgRunPath))
 		_ = os.Remove(rp(pkgRunEnvPath))
+	}
+	if !active {
+		dropOwnRuns(started)
 		closeOpenRuns(started)
 		return
 	}
-	pkgRunTok.Lock()
-	if pkgRunTok.n == 0 {
-		pkgRunTok.token = strings.TrimSpace(string(b))
+	end := func() {}
+	if shared {
+		pkgRunTok.Lock()
+		if pkgRunTok.n == 0 {
+			pkgRunTok.token = strings.TrimSpace(string(b))
+		}
+		pkgRunTok.n++
+		pkgRunTok.Unlock()
+		end = endPkgRun()
 	}
-	pkgRunTok.n++
-	pkgRunTok.Unlock()
-	end := endPkgRun()
+	// a hook unit of the previous process keeps its own token until it ends
 	go func() {
 		t := time.NewTicker(pkgAdoptPoll)
 		defer t.Stop()
@@ -144,6 +182,7 @@ func adoptPkgRun(ctx context.Context) {
 			}
 		}
 		end()
+		dropOwnRuns(started)
 		closeOpenRuns(started)
 	}()
 }
@@ -183,18 +222,21 @@ if grep -qE '` + autoUnits + `' '` + cgroup + `' 2>/dev/null; then
 	exit 0
 fi
 tok=$(cat '` + tokenFile + `' 2>/dev/null)
-if [ -n "$tok" ]; then
-	[ "$` + pkgRunEnv + `" = "$tok" ] && exit 0
-	p=$PPID
-	i=0
-	while [ "$i" -lt 8 ] && [ -n "$p" ] && [ "$p" -gt 1 ]; do
-		if [ "$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "/proc/$p/status" 2>/dev/null)" = 0 ]; then
-			tr '\000' '\n' <"/proc/$p/environ" 2>/dev/null | grep -qxF "` + pkgRunEnv + `=$tok" && exit 0
-		fi
-		p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null)
-		i=$((i + 1))
-	done
-fi
+# the shared token, or a run's own token while its file exists
+ok() {
+	case $1 in '' | *[!0-9a-f]*) return 1 ;; esac
+	[ "$1" = "$tok" ] || [ -e '` + tokenFile + `.d/'"$1" ]
+}
+ok "$` + pkgRunEnv + `" && exit 0
+p=$PPID
+i=0
+while [ "$i" -lt 8 ] && [ -n "$p" ] && [ "$p" -gt 1 ]; do
+	if [ "$(sed -n 's/^Uid:[[:space:]]*\([0-9]*\).*/\1/p' "/proc/$p/status" 2>/dev/null)" = 0 ]; then
+		ok "$(tr '\000' '\n' <"/proc/$p/environ" 2>/dev/null | sed -n 's/^` + pkgRunEnv + `=//p' | head -n 1)" && exit 0
+	fi
+	p=$(sed -n 's/^PPid:[[:space:]]*//p' "/proc/$p/status" 2>/dev/null)
+	i=$((i + 1))
+done
 echo '` + pkgGuardMsg + `' >&2
 exit 1
 `
@@ -239,7 +281,8 @@ class LimdmLock(dnf.Plugin):
                 tok = f.read().strip()
         except OSError:
             tok = ""
-        if tok and os.environ.get("` + pkgRunEnv + `") == tok:
+        run = os.environ.get("` + pkgRunEnv + `", "")
+        if re.fullmatch("[0-9a-f]+", run) and (run == tok or os.path.exists("` + pkgRunDir + `/" + run)):
             return
         raise dnf.exceptions.Error("` + pkgGuardMsg + `")
 `
@@ -297,6 +340,7 @@ func pkgGuardAll() []string {
 // writable /usr and no dnf or apt installs: polkit stops users there, a
 // sudo rpm-ostree install is only detected (pkghistory.go).
 func (a *Agent) applyPkgGuard(on bool) {
+	a.applyDnfProtected(!uninstallAllowed(time.Now())) // not tied to the store lock
 	if !on || ostreeBooted() {
 		var errs []error
 		for _, p := range append(pkgGuardAll(), pkgGuardState) {

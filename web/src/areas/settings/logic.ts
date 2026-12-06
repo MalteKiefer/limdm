@@ -30,7 +30,7 @@ export function isNet(s: string) {
 /** The first entry of a network list that is no address or range, or undefined. */
 export const badNet = (text: string) => lines(text).find((x) => !isNet(x))
 
-export type RoleGroup = { group: string; role: 'admin' | 'helpdesk' | 'auditor'; tags?: string[] }
+export type RoleGroup = { group: string; role: 'admin' | 'helpdesk' | 'auditor' | 'software'; tags?: string[] }
 
 /** Reads "group; role; tag,tag" lines, as the server parses them. */
 export function parseRoleGroups(text: string): { groups: RoleGroup[]; error?: string } {
@@ -39,7 +39,7 @@ export function parseRoleGroups(text: string): { groups: RoleGroup[]; error?: st
     const line = raw.trim()
     if (!line) continue
     const f = line.split(';').map((x) => x.trim())
-    if (f.length < 2 || f.length > 3 || !f[0] || !['admin', 'helpdesk', 'auditor'].includes(f[1])) return { groups, error: line }
+    if (f.length < 2 || f.length > 3 || !f[0] || !['admin', 'helpdesk', 'auditor', 'software'].includes(f[1])) return { groups, error: line }
     const tags = f[2] ? f[2].split(',').map((x) => x.trim()).filter(Boolean) : []
     groups.push({ group: f[0], role: f[1] as RoleGroup['role'], ...(tags.length ? { tags } : {}) })
   }

@@ -129,6 +129,9 @@ func (s *Server) prune(ctx context.Context) error {
 	}); err != nil {
 		return err
 	}
+	if err := s.expireUploads(ctx); err != nil { // chunked uploads (uploads.go)
+		return err
+	}
 	return s.expireApprovals(ctx)
 }
 

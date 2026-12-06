@@ -243,6 +243,17 @@ var migrations = []struct {
 		_, err := tx.Exec(ctx, `ALTER TABLE catalog_apps ALTER COLUMN scope SET DEFAULT '{}'`)
 		return err
 	}},
+	// the software manager role (api.RoleSoftware) for console accounts and
+	// API tokens
+	{17, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `ALTER TABLE local_admins DROP CONSTRAINT IF EXISTS local_admins_role_check;
+			ALTER TABLE local_admins ADD CONSTRAINT local_admins_role_check CHECK (role IN ('admin', 'helpdesk', 'auditor', 'software'));
+			ALTER TABLE console_users DROP CONSTRAINT IF EXISTS console_users_role_check;
+			ALTER TABLE console_users ADD CONSTRAINT console_users_role_check CHECK (role IN ('admin', 'helpdesk', 'auditor', 'software'));
+			ALTER TABLE api_tokens DROP CONSTRAINT IF EXISTS api_tokens_role_check;
+			ALTER TABLE api_tokens ADD CONSTRAINT api_tokens_role_check CHECK (role IN ('admin', 'helpdesk', 'auditor', 'software', 'metrics'))`)
+		return err
+	}},
 }
 
 // baselineCatalogMeta (migration 14) marks texts nobody changed as

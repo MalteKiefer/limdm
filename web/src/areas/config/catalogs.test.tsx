@@ -5,8 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../../api/client'
 import { setPrefs } from '../../lib/prefs'
 import { deleteCatalog, saveCatalog, useRefresh } from './api'
-import { AddApp, CatalogPick, reloadOnConflict, toCatalogInput, useNames } from './catalogs'
-import { FlathubSearch } from './software'
+import { AddApp, CatalogPick, reloadOnConflict, toCatalogInput, uninstallOnDelete, useNames } from './catalogs'
 
 vi.mock('@tanstack/react-router', async (orig) => ({ ...(await orig<object>()), useNavigate: () => vi.fn() }))
 
@@ -53,6 +52,25 @@ describe('catalog editor', () => {
   })
 })
 
+describe('catalog delete', () => {
+  it('names the Required apps whose uninstall script runs', () => {
+    const apps: Record<string, { name: string; sources: { uninstall?: unknown }[] }> = {
+      tool: { name: 'Tool', sources: [{ uninstall: { body: '#!/bin/sh\n' } }] },
+      gimp: { name: 'GIMP', sources: [{}] },
+      vpn: { name: 'VPN', sources: [{ uninstall: { body: '#!/bin/sh\n' } }] },
+    }
+    const names = uninstallOnDelete(
+      [
+        { app: 'tool', mode: 'required' },
+        { app: 'gimp', mode: 'required' },
+        { app: 'vpn', mode: 'available' },
+      ],
+      (id) => apps[id],
+    )
+    expect(names).toEqual(['Tool'])
+  })
+})
+
 describe('catalog conflict', () => {
   it('loads the catalogs again on a 412 only, so Discard adopts the new version', () => {
     const qc = new QueryClient()
@@ -73,11 +91,6 @@ describe('catalog choice', () => {
   it('names the missing reach instead of missing rights', () => {
     wrap(<CatalogPick open title="Pick" tenant={1} reach={[]} onClose={() => {}} onPick={() => {}} />)
     expect(screen.getByText(/No catalog you may edit reaches this device/)).toBeTruthy()
-  })
-  it('preselects no catalog for a Flathub add', () => {
-    wrap(<FlathubSearch open onClose={() => {}} />)
-    const select = screen.getByRole('combobox', { name: 'Catalog' }) as HTMLSelectElement
-    expect(select.value).toBe('')
   })
 })
 

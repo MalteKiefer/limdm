@@ -268,13 +268,39 @@ func catalogHash(c *api.Catalog) string {
 	return hex.EncodeToString(sum[:16])
 }
 
-// forAgent leaves out the user sections for agents that do not handle them
-// and hashes what they get, so an upgrade of the agent brings them at once.
+// forAgent leaves out the user sections for agents that do not handle them,
+// and apps using 0.49 source fields for agents before api.CatalogV2Since
+// (they decode an app without those fields, so its signature would fail
+// and a hook would never run under the agent's checks), and hashes what
+// they get, so an upgrade of the agent brings them at once.
 func forAgent(c *api.Catalog, agentVersion string) {
+	changed := false
 	if len(c.Users) > 0 && !userCatalogsOK(agentVersion) {
-		c.Users = nil
+		c.Users, changed = nil, true
+	}
+	if !versionAtLeast(agentVersion, api.CatalogV2Since) {
+		old := func(a api.CatalogApp) bool { return uses049(a) }
+		n := len(c.Apps)
+		c.Apps = slices.DeleteFunc(c.Apps, old)
+		changed = changed || n != len(c.Apps)
+		for i := range c.Users {
+			n := len(c.Users[i].Apps)
+			c.Users[i].Apps = slices.DeleteFunc(c.Users[i].Apps, old)
+			changed = changed || n != len(c.Users[i].Apps)
+		}
+	}
+	if changed {
 		c.Hash = catalogHash(c)
 	}
+}
+
+// uses049 reports an app with a source field of 0.49 (api/software.go).
+func uses049(a api.CatalogApp) bool {
+	return slices.ContainsFunc(a.Sources, func(s api.AppSource) bool {
+		return s.Kind != api.AppKindFlatpak && s.Kind != api.AppKindPackage || len(s.Packages) > 0 || len(s.Uploads) > 0 ||
+			s.Install != nil || s.Check != nil || s.Pre != nil || s.Post != nil || s.Uninstall != nil ||
+			len(s.Params) > 0 || len(s.Secrets) > 0 || s.AllowReboot
+	})
 }
 
 // userCatalogsOK reports whether an agent handles user sections. Only the
@@ -407,6 +433,7 @@ var (
 	errImportGlobal       = &userError{http.StatusForbidden, "the fleet import spans every tenant: only global administrators import"}
 	errCatalogTenant      = &userError{http.StatusBadRequest, "the tenant of a catalog cannot change"}
 	errCatalogShared      = &userError{http.StatusBadRequest, "only global administrators share catalogs, and only those of the default tenant"}
+	errCatalogSharedAdmin = &userError{http.StatusForbidden, "a shared catalog reaches every tenant: only global administrators change it"}
 	errCatalogSharedReach = &userError{http.StatusBadRequest, "a shared catalog targets all devices, shared blueprints and tags only"}
 	errCatalogSharedApps  = &userError{http.StatusBadRequest, "a shared catalog holds shared apps only"}
 	errCatalogApps        = &userError{http.StatusBadRequest, "a catalog holds apps of its tenant and shared apps only"}
@@ -539,7 +566,7 @@ func tenantGroupCond(n int) string {
 // the database, as sess (old is the stored catalog, nil for a new one).
 func checkCatalog(ctx context.Context, tx pgx.Tx, sess session, tenant int64, in *catalogInput, old *softwareCatalog) error {
 	t := in.Targets
-	if in.Shared && (tenant != defaultTenant || sess.TenantOnly()) {
+	if in.Shared && (tenant != defaultTenant || sess.TenantOnly() || sess.Role != api.RoleAdmin) {
 		return errCatalogShared
 	}
 	count := func(q string, args ...any) (int, error) {
@@ -589,7 +616,10 @@ func checkCatalog(ctx context.Context, tx pgx.Tx, sess session, tenant int64, in
 	for i, e := range in.Entries {
 		apps[i] = e.App
 	}
-	return checkEntries(ctx, tx, tenant, in.Shared, t, apps)
+	if err := checkEntries(ctx, tx, tenant, in.Shared, t, apps); err != nil {
+		return err
+	}
+	return rootRiskEntries(ctx, tx, t, in.Entries)
 }
 
 // checkEntries checks apps for a catalog of tenant: apps of the tenant or
@@ -613,10 +643,101 @@ func checkEntries(ctx context.Context, tx pgx.Tx, tenant int64, shared bool, t c
 	return nil
 }
 
-// catalogNeedsApproval: adding or raising an entry to required, adding an
-// app with a vendor repository, or changing the targets of a catalog that
-// then holds either, waits for a second admin (four eyes).
-func (s *Server) catalogNeedsApproval(ctx context.Context, q querier, old *softwareCatalog, in catalogInput) (bool, error) {
+// catalogNeedsApproval: adding a root risk app or changing its mode, or
+// changing the reach of a catalog holding one, waits for a second admin in
+// every mode (S3), unless the tenant accepted the single admin risk and sess
+// is its admin (single). With four eyes on so does adding or raising an
+// entry to required, adding an app with a vendor repository, or changing
+// the targets of a catalog that then holds either.
+func (s *Server) catalogNeedsApproval(ctx context.Context, q querier, sess session, tenant int64, old *softwareCatalog, in catalogInput) (need, single bool, err error) {
+	before := map[string]string{}
+	if old != nil {
+		for _, e := range old.Entries {
+			before[e.App] = e.Mode
+		}
+	}
+	apps := make([]string, 0, len(in.Entries))
+	for _, e := range in.Entries {
+		apps = append(apps, e.App)
+	}
+	risky, err := s.rootRiskApps(ctx, q, apps)
+	if err != nil {
+		return false, false, err
+	}
+	if sess.Role == api.RoleSoftware { // a software manager's vendor repository counts as root risk
+		repos, err := appsWithRepos(ctx, q, apps)
+		if err != nil {
+			return false, false, err
+		}
+		for a := range repos {
+			risky[a] = true
+		}
+	}
+	reach := old == nil || old.Shared != in.Shared || !old.Targets.equal(in.Targets)
+	root := slices.ContainsFunc(in.Entries, func(e catalogEntry) bool {
+		mode, had := before[e.App]
+		return risky[e.App] && (!had || mode != e.Mode || reach)
+	})
+	if sess.Role == api.RoleSoftware && old != nil && !root { // lowering or removing a Required entry uninstalls it fleet wide
+		after := map[string]string{}
+		for _, e := range in.Entries {
+			after[e.App] = e.Mode
+		}
+		var lowered []string
+		for _, e := range old.Entries {
+			if e.Mode == api.AppRequired && after[e.App] != api.AppRequired {
+				lowered = append(lowered, e.App)
+			}
+		}
+		un, err := s.uninstallingApps(ctx, q, lowered)
+		if err != nil {
+			return false, false, err
+		}
+		root = slices.ContainsFunc(lowered, func(a string) bool { return un[a] })
+	}
+	four, err := s.fourEyesCatalog(ctx, q, old, in)
+	if err != nil || !root {
+		return four, false, err
+	}
+	if single, err = singleAdminApplies(ctx, q, sess, tenant); err != nil || !single {
+		return true, false, err
+	}
+	return four, true, nil
+}
+
+var errAdminRemoves = &userError{http.StatusForbidden, "An admin removes this: it uninstalls software with scripts or uploaded files from devices."}
+
+// uninstalls reports a root risk app whose removal from a Required entry
+// uninstalls it on devices: an uninstall hook or package names (owner
+// decision 5).
+func uninstalls(a api.CatalogApp) bool {
+	return api.RootRisk(a) && slices.ContainsFunc(a.Sources, func(s api.AppSource) bool {
+		return s.Uninstall != nil || len(s.Packages) > 0 || s.Debian != "" || s.Fedora != "" ||
+			slices.ContainsFunc(s.Uploads, func(u api.ArtifactRef) bool { return u.PkgName != "" })
+	})
+}
+
+// uninstallingApps reports which of the apps uninstalls (uninstalls).
+func (s *Server) uninstallingApps(ctx context.Context, q querier, apps []string) (map[string]bool, error) {
+	rows, err := s.catalogApps(ctx, q, `WHERE slug = ANY($1)`, apps)
+	out := map[string]bool{}
+	for _, a := range rows {
+		out[a.ID] = uninstalls(a.CatalogApp)
+	}
+	return out, err
+}
+
+// entryApps are the apps of entries.
+func entryApps(entries []catalogEntry) []string {
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.App
+	}
+	return out
+}
+
+// fourEyesCatalog is what four eyes (when on) asks of a catalog change.
+func (s *Server) fourEyesCatalog(ctx context.Context, q querier, old *softwareCatalog, in catalogInput) (bool, error) {
 	if !s.settings().FourEyes {
 		return false, nil
 	}
@@ -798,13 +919,10 @@ func (s *Server) boundApps(ctx context.Context, q querier, in catalogInput) ([]b
 	}
 	out := []boundApp{}
 	for _, a := range apps {
-		if !required[a.ID] && !hasRepos(a.CatalogApp) {
+		if !required[a.ID] && !hasRepos(a.CatalogApp) && !api.RootRisk(a.CatalogApp) {
 			continue
 		}
-		d := a.CatalogApp
-		d.Mode, d.Seq = "", 0
-		sum := sha256.Sum256(append(api.CatalogAppSigned(d), fmt.Sprint(a.Enabled)...))
-		out = append(out, boundApp{App: a.ID, Name: a.Name, Sources: a.Sources, Hash: hex.EncodeToString(sum[:])})
+		out = append(out, boundApp{App: a.ID, Name: a.Name, Sources: a.Sources, Hash: appHash(a)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].App < out[j].App })
 	return out, nil
@@ -864,10 +982,13 @@ func (s *Server) saveSoftwareCatalog(ctx context.Context, sess session, id int64
 		} else if sess.TenantOnly() && in.Tenant != 0 && in.Tenant != sess.Tenant {
 			return "", "", "", "", errCatalogTenant
 		}
+		if err := softwareTenant(sess, tenant); err != nil {
+			return "", "", "", "", err
+		}
 		if err := checkCatalog(ctx, tx, sess, tenant, &in, old); err != nil {
 			return "", "", "", "", err
 		}
-		need, err := s.catalogNeedsApproval(ctx, tx, old, in)
+		need, single, err := s.catalogNeedsApproval(ctx, tx, sess, tenant, old, in)
 		if err != nil {
 			return "", "", "", "", err
 		}
@@ -884,6 +1005,11 @@ func (s *Server) saveSoftwareCatalog(ctx context.Context, sess session, id int64
 		in.Tenant = tenant
 		if saved, err = s.writeCatalog(ctx, tx, id, tenant, in); err != nil {
 			return "", "", "", "", err
+		}
+		if single {
+			if err := s.auditSingleAdmin(ctx, tx, sess, tenant, in.Name, entryApps(in.Entries)); err != nil {
+				return "", "", "", "", err
+			}
 		}
 		return sess.Email, "catalog.assign", in.Name, catalogDetail(saved, in), nil
 	})
@@ -913,7 +1039,9 @@ func cmpOr(v, def int64) int64 {
 }
 
 // visibleCatalog finds a catalog sess may read (404 otherwise) and must
-// own (403 for shared catalogs of tenant 1). It locks the row for the
+// own (403 for shared catalogs of tenant 1, and for any shared catalog
+// unless sess is an admin; 403 outside the default tenant for a global
+// software manager). It locks the row for the
 // transaction and refuses a stale If-Match in ctx (412).
 func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (softwareCatalog, error) {
 	// lock first, so the catalog read below is the one this transaction changes
@@ -931,6 +1059,12 @@ func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (sof
 	if sess.Tenant != 0 && list[0].Tenant != sess.Tenant {
 		return softwareCatalog{}, errCatalogGlobal
 	}
+	if list[0].Shared && sess.Role != api.RoleAdmin { // it reaches every tenant
+		return softwareCatalog{}, errCatalogSharedAdmin
+	}
+	if err := softwareTenant(sess, list[0].Tenant); err != nil {
+		return softwareCatalog{}, err
+	}
 	if !ifMatchOK(ctx, list[0].UpdatedAt) { // an editor that read an older state
 		return softwareCatalog{}, errCatalogChanged
 	}
@@ -938,7 +1072,8 @@ func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (sof
 }
 
 // deleteSoftwareCatalog removes a catalog; its apps' remaining entries are
-// signed again (no four eyes: it only takes apps away).
+// signed again (no four eyes: it only takes apps away). A software manager
+// cannot remove a catalog whose removal uninstalls root risk apps.
 func (s *Server) deleteSoftwareCatalog(ctx context.Context, sess session, id int64) error {
 	ctx = s.auditIn(ctx, sess, `SELECT tenant_id FROM catalogs WHERE id=$1`, id)
 	return s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
@@ -946,9 +1081,25 @@ func (s *Server) deleteSoftwareCatalog(ctx context.Context, sess session, id int
 		if err != nil {
 			return "", "", "", "", err
 		}
+		if err := softwareTenant(sess, c.Tenant); err != nil {
+			return "", "", "", "", err
+		}
 		apps := map[string]bool{}
+		var required []string
 		for _, e := range c.Entries {
 			apps[e.App] = true
+			if e.Mode == api.AppRequired {
+				required = append(required, e.App)
+			}
+		}
+		if sess.Role == api.RoleSoftware { // it would uninstall them fleet wide without a second person
+			un, err := s.uninstallingApps(ctx, tx, required)
+			if err != nil {
+				return "", "", "", "", err
+			}
+			if slices.ContainsFunc(required, func(a string) bool { return un[a] }) {
+				return "", "", "", "", errAdminRemoves
+			}
 		}
 		if err := s.appsIntact(ctx, tx, apps, c.Tenant); err != nil {
 			return "", "", "", "", err
@@ -965,12 +1116,13 @@ func (s *Server) deleteSoftwareCatalog(ctx context.Context, sess session, id int
 
 // applyCatalogAssignApproval writes an approved catalog change, unless the
 // catalog changed since the request.
-func (s *Server) applyCatalogAssignApproval(ctx context.Context, tx pgx.Tx, a approval, approver string) error {
+// role is the requester's current role (requesterRefusal).
+func (s *Server) applyCatalogAssignApproval(ctx context.Context, tx pgx.Tx, a approval, approver, role string) error {
 	var p catalogAssignApproval
 	if err := json.Unmarshal(a.Payload, &p); err != nil {
 		return err
 	}
-	sess := session{Email: a.RequestedBy, Tenant: p.Tenant}
+	sess := session{Email: a.RequestedBy, Role: role, Tenant: p.Tenant}
 	if p.Global {
 		sess.Tenant = 0
 	}
@@ -1024,17 +1176,33 @@ func (s *Server) applyCatalogAssignApproval(ctx context.Context, tx pgx.Tx, a ap
 // ---- console API ----
 
 func (s *Server) appConfigCatalogRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/software/catalogs", s.need("audit", s.catalogAPI(s.apiCatalogs)))
-	m.HandleFunc("GET /api/v1/software/catalogs/{id}", s.need("audit", s.catalogAPI(s.apiCatalogGet)))
-	m.HandleFunc("POST /api/v1/software/catalogs", s.need("admin", s.catalogAPI(s.apiCatalogSave)))
-	m.HandleFunc("PUT /api/v1/software/catalogs/{id}", s.need("admin", s.catalogAPI(s.apiCatalogSave)))
-	m.HandleFunc("DELETE /api/v1/software/catalogs/{id}", s.need("admin", s.catalogAPI(s.apiCatalogDelete)))
-	m.HandleFunc("GET /api/v1/software/groups", s.need("audit", s.catalogAPI(s.apiCatalogGroups)))
+	m.HandleFunc("GET /api/v1/software/catalogs", s.need("software_read", s.catalogAPI(s.apiCatalogs)))
+	m.HandleFunc("GET /api/v1/software/catalogs/{id}", s.need("software_read", s.catalogAPI(s.apiCatalogGet)))
+	m.HandleFunc("POST /api/v1/software/catalogs", s.need("software", s.catalogAPI(s.apiCatalogSave)))
+	m.HandleFunc("PUT /api/v1/software/catalogs/{id}", s.need("software", s.catalogAPI(s.apiCatalogSave)))
+	m.HandleFunc("DELETE /api/v1/software/catalogs/{id}", s.need("software", s.catalogAPI(s.apiCatalogDelete)))
+	m.HandleFunc("GET /api/v1/software/groups", s.need("software_read", s.catalogAPI(s.apiCatalogGroups)))
 }
 
 // catalogAPI serves the tenant aware software routes: accounts bound to a
 // tenant act in their tenant, device scoped ones are refused.
-func (s *Server) catalogAPI(h apiHandlerFunc) apiHandlerFunc { return unscopedAPI(h) }
+// catalogAPI serves the software routes to unscoped callers. A global
+// software manager manages the default tenant only (softwareTenant): it
+// reads as that tenant, so it never sees another tenant's catalogs, apps,
+// requests or uploads.
+func (s *Server) catalogAPI(h apiHandlerFunc) apiHandlerFunc {
+	return unscopedAPI(func(w http.ResponseWriter, r *http.Request, c apiCaller) {
+		if sess := c.sess(); r.Method == http.MethodGet && sess.Role == api.RoleSoftware && sess.Tenant == 0 {
+			if c.Sess != nil {
+				sess.Tenant, sess.Super = defaultTenant, false
+				c.Sess = &sess
+			} else {
+				c.Tenant = defaultTenant
+			}
+		}
+		h(w, r, c)
+	})
+}
 
 func (s *Server) apiCatalogs(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	sess := c.sess()

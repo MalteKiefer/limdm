@@ -45,6 +45,8 @@ func errStatus(err error) (int, string) {
 	switch {
 	case errors.As(err, &ue):
 		return ue.Status, ue.Msg
+	case errors.As(err, new(uploadRefusal)):
+		return http.StatusUnprocessableEntity, err.Error()
 	case errors.As(err, new(*fieldError)):
 		return http.StatusUnprocessableEntity, err.Error()
 	case isUnique(err):

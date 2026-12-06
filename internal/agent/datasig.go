@@ -46,11 +46,34 @@ func (a *Agent) verifyCatalog(signed bool, c *api.Catalog) {
 		a.refused("software catalog of user "+u.Username, errors.New("not on the device user list"))
 		return true
 	})
-	if !signed || a.state.CommandKey == "" {
+	// device apps refused here are still assigned: removeGone keeps them
+	var dropped []string
+	defer func() { a.withHooks(func(h *hookState) { h.Refused = dropped }) }()
+	// S1: apps that run code as root only from a verifiable signature with
+	// a sequence number, and never in a user's section (hooks.go)
+	verifiable := signed && a.state.CommandKey != ""
+	risky := func(apps []api.CatalogApp, user bool) []api.CatalogApp {
+		return slices.DeleteFunc(apps, func(app api.CatalogApp) bool {
+			why := rootRiskRefusal(app, verifiable, user)
+			if why == "" {
+				return false
+			}
+			a.refused("catalog app "+app.ID, errors.New(why))
+			if !user {
+				dropped = append(dropped, app.ID)
+			}
+			return true
+		})
+	}
+	c.Apps = risky(c.Apps, false)
+	for i := range c.Users {
+		c.Users[i].Apps = risky(c.Users[i].Apps, true)
+	}
+	if !verifiable {
 		return
 	}
 	keys := a.commandKeys()
-	verify := func(apps []api.CatalogApp) []api.CatalogApp {
+	verify := func(apps []api.CatalogApp, user bool) []api.CatalogApp {
 		return slices.DeleteFunc(apps, func(app api.CatalogApp) bool {
 			err := errors.New("signature invalid")
 			if signedBy(keys, api.CatalogAppSigned(app), app.Signature) {
@@ -59,12 +82,15 @@ func (a *Agent) verifyCatalog(signed bool, c *api.Catalog) {
 				}
 			}
 			a.refused("catalog app "+app.ID, err)
+			if !user {
+				dropped = append(dropped, app.ID)
+			}
 			return true
 		})
 	}
-	c.Apps = verify(c.Apps)
+	c.Apps = verify(c.Apps, false)
 	for i := range c.Users {
-		c.Users[i].Apps = verify(c.Users[i].Apps)
+		c.Users[i].Apps = verify(c.Users[i].Apps, true)
 	}
 	c.Remotes = slices.DeleteFunc(c.Remotes, func(r api.CatalogRemote) bool {
 		err := errors.New("signature invalid")

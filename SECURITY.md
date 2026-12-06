@@ -154,6 +154,160 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
   Grant tenant admin roles only where that is acceptable, or keep directory groups out of tenant
   catalogs.
 
+### Custom installs and hooks (0.49, in development)
+
+Apps of kind upload or script and apps with any hook are root risk apps: they run code as root
+beyond the distribution's and Flathub's packages
+([Hooks and variables](https://docs.limdm.com/console/software/hooks/)).
+
+Release gate of 0.49:
+- Root risk apps always need a second admin, also with four eyes off. In a tenant with a single
+  admin a global admin approves, unless the single admin risk is accepted (below).
+- The approval binds the app, its catalog entries and the SHA-256 of the signed app; the hash is
+  checked again at apply, and any change, also adding the app to a catalog, reopens it. The
+  agent drops root risk apps from an unsigned catalog or one without a sequence number, and
+  runs them only with `allow_scripts`. On request is refused for them; hooks on per user
+  catalogs are refused.
+- Hooks run in a transient systemd unit (stopped within 10 seconds), or on OpenRC and runit in
+  a cgroup v2 group of their own below the agent's, killed (`cgroup.kill`) after every exit, so no child
+  outlives them; a process that survives the kill fails the run. Without cgroup v2 the process
+  group is killed instead, which a child that starts its own session escapes (a known limit).
+  A self update without systemd waits while hooks run. Hooks get an allowlisted environment, a
+  fresh 0700 work directory and no package manager token unless the signed `pkg_manager` flag
+  says so (then under the agent's package lock, at most 15 minutes in every phase, the install
+  script included); the install script of a custom script app needs the flag too.
+- An uploaded package must have the package name its app declares (refused before the install
+  otherwise); an upload is removed by the name the agent read from the package files, and an
+  upload without a name and without an uninstall script is never reported as removed.
+- Uploads are checked by magic bytes, and rpm, apk and gzip deb metadata is parsed on the
+  server with bounded readers. The agent checks every package with the native tools before the
+  install and refuses an architecture or C library mismatch and any package that obsoletes,
+  conflicts with, replaces or provides limdm-agent; afterwards it checks that limdm-agent is
+  still installed and restores its package manager guard.
+
+Script risk, which remains:
+- A hook is root code an admin wrote. `allow_scripts` keeps it off devices that did not opt
+  in; it does not protect a device against the admins of its tenant. The controls are the
+  second admin, the signature over the exact text, and the audit entry `catalog.hook_run` of
+  every run (device, app, phase, body SHA-256 from the signed app, exit code; no output, no
+  param or secret values), written in the device's tenant and only for an app of that tenant
+  or a shared app; a device cannot write entries for another tenant's apps.
+- Lint warnings (`eval`, unquoted variables, `systemctl` on OpenRC or runit) are hints, not a
+  control. `LIMDM_HOSTNAME` is device controlled; hooks must quote every variable.
+- Hooks must be safe to run again: a run can stop half way and is repeated, up to 3 tries per
+  app and phase.
+- The `pkg_manager` flag is advisory against the hook's own code. A hook runs as root and can
+  skip the package manager guard like any root process (see [Store lock](#store-lock)); the
+  flag keeps honest hooks from colliding with the agent's package runs, it does not confine a
+  hostile one. The control is the second admin who reads the hook.
+
+Params:
+- Plain params reach hooks only as `PARAM_<NAME>` (names starting with `LIMDM_` or `PARAM_` are
+  refused), so they cannot set `LD_PRELOAD`, `GCONV_PATH` or proxy variables. They are visible
+  to admins, approvers and in results and are not confidential. The server removes param
+  values of 8 or more characters before it stores what a device reports: hook output in
+  script results, hook failures, and the install errors of apps (in requests and in the
+  device inventory). A secret looking name only warns.
+- Secret params are sealed with the session key, write only in the console, never in events,
+  logs, audit details (`catalog.hook_run` holds the hook body's SHA-256, never values), script
+  results, previews, approvals or the signed catalog. The signed
+  app carries only their name and version; the agent fetches the values over its mTLS
+  connection for one hook run (only for an app in its catalog and with `allow_scripts` on,
+  audited without values), refuses a version that differs from the signed one, keeps them in
+  memory and removes them from the output. Limits: whoever controls the server or holds the
+  session key can read them, a hook can leak a value on purpose, and the output filter
+  catches exact matches only.
+
+Unsigned packages:
+- `.apk` and openSUSE `.rpm` uploads are usually not signed with a key the device trusts. The
+  agent installs them with `apk add --allow-untrusted` or `zypper --allow-unsigned-rpm` for
+  that one local file only, after checking the SHA-256 and size the signed catalog names. The
+  SHA-256 pin plus the second admin's approval replace the package signature. Repositories
+  stay signed: unsigned repositories are still refused.
+
+Hook reboots:
+- A hook asks for a reboot only by writing `LIMDM_REBOOT_FILE`, honored only for a source with
+  the signed `allow_reboot` flag and after the whole sequence succeeded, with the device's
+  notice and deferral (default 15 minutes, 3 deferrals of 60 minutes), at most once per device
+  in 24 hours.
+
+Software manager role (`software`):
+- Manages catalogs, apps, uploads, hooks, params and secret params of its tenant; a global
+  software manager (no tenant) manages software in the default tenant only and cannot switch
+  the tenant view (only global admins do; a session switched before a demotion acts globally
+  again). It lists and opens only requests of the default tenant. Known property: like every
+  global account it reads the fleet of all tenants (device list and device detail). Shared
+  catalogs, shared apps and shared uploads reach every tenant and are global admin only: a software manager neither
+  creates, edits nor deletes them, saves no app into a shared catalog and opens no shared
+  upload. It never runs device commands, remote shells or scripts, never reads the audit
+  log, never manages users, settings, tenants or Flatpak remotes, and approves only
+  `catalog.*`, `software.*` and `artifact.upload` requests of another person in its tenant,
+  never its own and never one about a shared catalog, app or upload (as filed or as stored).
+  A root risk change by a software manager needs an admin or another software manager. An
+  approved catalog change applies with the requester's role at approval time: a requester
+  demoted meanwhile no longer shares a catalog.
+- Removals by a software manager: lowering or removing a Required entry of a root risk app
+  that uninstalls (an uninstall script or package names) needs approval, also with four eyes
+  off; deleting a catalog or an app with such an entry is refused ("An admin removes this").
+  A change that strips root risk from a stored root risk app (for example drops its hooks)
+  needs approval too, so the app cannot first lose its approval and then be removed.
+- An app with a vendor repository saved by a software manager always needs approval, also with
+  four eyes off: a repository runs its packages' scripts as root on every device. Admins keep
+  the four eyes setting for such apps, as before 0.49.
+
+Single admin risk (deliberate deviation):
+- A global admin can accept the single admin risk for one tenant (off by default, not with an
+  API token, a reason is required, audited as `tenant.single_admin_risk` with old and new state). A root risk change
+  by an admin of that tenant then applies without a second admin, with FourEyes on or off;
+  every such apply is audited as `catalog.single_admin_apply` with the SHA-256 of the signed
+  app (evidence export: see the known limits below). It never covers a software manager's
+  change. The console shows a banner on the tenant's software pages.
+- This deviates from separation of duties (ISO 27001 A.5.3, BSI OPS.1.1.6) for that tenant;
+  the audit log holds who accepted it and when (compliance report listing: see the known
+  limits below).
+
+Server and agent details:
+- An app names uploads of its own tenant, or shared uploads of the default tenant that are not
+  of kind file; a device downloads an app's upload only while a signed app of its catalog names it.
+  Formats the server cannot parse (pacman, xbps) are checked on the device only.
+- Permission checks compare roles explicitly, never by rank.
+- On the device a hook's environment file (params and secret values) lives on tmpfs under
+  `/run/limdm/hooks/<run>` (0600) only until the hook's shell has read it; its output stays in
+  the same run directory (tmpfs under `/run/limdm/hooks` and never to persistent disk) until
+  it is reported. Run directories a crash or
+  restart left behind are removed at the agent's start while no hook unit runs. Secret values
+  are masked in the output, also the end of one that the output limit cut at its start.
+- The uninstall hook runs only from the copy of the app the agent stored when its install
+  succeeded, never from a later catalog. The server serves secret params only for an app in
+  the device's catalog, so the uninstall script of an app with secret params is always
+  skipped when the app is unassigned from the device or deleted (and when its secret params
+  were deleted or rotated): the agent removes the package and reports "removed <app>, its
+  uninstall script was skipped: the secret params of this app are not available". Cleanup
+  that needs a secret is done by hand (see the known limits below).
+- Before an uploaded package installs, the agent refuses one that is, conflicts with (apk
+  `depend = !name` included) or replaces the agent or a package the system needs: the C
+  library, the package manager, init, the base layout, the kernels and the boot loader.
+- dnf lists the agent as protected while its removal is not released. Limits of the agent's
+  self protection: a package script runs as root and can still harm the device; the check
+  after the install detects, it does not prevent.
+
+Known limits of 0.49:
+- Without cgroup v2 (OpenRC or runit on cgroup v1) the agent falls back to killing the hook's
+  process group. A child that starts its own session (`setsid`) escapes that kill.
+- The evidence export does not include `catalog.hook_run` and `catalog.single_admin_apply`
+  yet, and the compliance report does not list the tenants that accepted the single admin
+  risk yet. Both are in the audit log; export them from there.
+- rpm uploads built for `x86_64_v2` or `x86_64_v3` are not supported; build for `x86_64`.
+- An app with secret params that leaves a device's catalog is removed without its uninstall
+  script, since the device gets no secret params for it any more. Serving secret params for
+  the uninstall phase is planned.
+
+Console:
+- The console never keeps hook bodies, params or secret values in browser storage; only the
+  rest of an unsaved stepper draft stays in the tab's sessionStorage. Secret values are sent
+  only with the save, never with the preview, and the console has no way to read them back.
+  The approval view shows every hook body expanded and diffed against the stored app.
+
 ## Store lock
 
 The store lock (`stores_read_only`) keeps users without root from installing software outside

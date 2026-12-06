@@ -262,7 +262,7 @@ export function HelpPage() {
           </Card>
           <Card title={t('settings.help.roles')} id="roles">
             <dl className="flex flex-col gap-2.5">
-              {(['admin', 'helpdesk', 'auditor'] as const).map((r) => (
+              {(['admin', 'helpdesk', 'auditor', 'software'] as const).map((r) => (
                 <div key={r}>
                   <dt className="font-semibold">{t(`role.${r}` as MessageKey)}</dt>
                   <dd className="text-body text-fg-2">{t(`settings.users.roleHelp.${r}` as MessageKey)}</dd>

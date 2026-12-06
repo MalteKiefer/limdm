@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // Role scopes: helpdesk and auditor accounts can be limited to device tags
@@ -38,7 +40,7 @@ func parseRoleGroups(text string) ([]RoleGroup, error) {
 		}
 		g := RoleGroup{Group: strings.TrimSpace(f[0]), Role: strings.TrimSpace(f[1])}
 		if g.Group == "" || len(g.Group) > 200 || !slices.Contains(roles, g.Role) {
-			return nil, fmt.Errorf("role mapping %q: a group name and the role admin, helpdesk or auditor", strings.TrimSpace(line))
+			return nil, fmt.Errorf("role mapping %q: a group name and the role admin, helpdesk, auditor or software", strings.TrimSpace(line))
 		}
 		if len(f) == 3 {
 			tags, err := parseTags(f[2])
@@ -70,7 +72,25 @@ func roleGroupsText(list []RoleGroup) string {
 	return b.String()
 }
 
-var roleRank = map[string]int{"auditor": 1, "helpdesk": 2, "admin": 3}
+// roleRank orders roles for group mappings (the strongest wins); the
+// software manager ranks with the helpdesk. Permission checks never compare
+// ranks: roleCovers does.
+var roleRank = map[string]int{"auditor": 1, "helpdesk": 2, "software": 2, "admin": 3}
+
+// roleCovers reports whether an account of role have may act with role
+// need: the same role, admin for every role, any role for auditor reads and
+// metrics. A software manager never covers the helpdesk, nor the reverse.
+func roleCovers(have, need string) bool {
+	switch {
+	case have == "":
+		return false
+	case have == need, have == api.RoleAdmin, need == api.RoleMetrics:
+		return true
+	case need == api.RoleAuditor:
+		return have == api.RoleHelpdesk || have == api.RoleSoftware
+	}
+	return false
+}
 
 // mapRole picks the strongest role the groups grant and the tags it is
 // limited to; nil tags mean every device (one unlimited mapping is enough).

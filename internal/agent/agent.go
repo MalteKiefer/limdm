@@ -156,6 +156,7 @@ type State struct {
 	ArtifactFails       map[string]artifactFail   `json:"artifact_fails,omitempty"`    // failed uploaded packages, scripts and files (applyArtifacts)
 	ArtifactApplied     map[string]string         `json:"artifact_applied,omitempty"`  // artifactID -> SHA-256 installed last
 	ClockSkew           time.Duration             `json:"clock_skew,omitempty"`        // server clock minus device clock at the last check in
+	Hooks               *hookState                `json:"hooks,omitempty"`             // custom installs and install hooks (hooks.go); guarded by evMu
 }
 
 type Agent struct {
@@ -994,6 +995,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.netWatch(ctx)      // netwatch.go, resume and network changes
 	a.enforceOffline(false) // before anything else: the device may have been off for a long time
 	adoptPkgRun(ctx)        // pkgguard.go: the previous process's package run token
+	sweepHooks()            // hooks.go: work and output dirs of hook runs a restart left behind
 	quick := false
 	for {
 		if a.retired.Load() {

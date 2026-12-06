@@ -33,6 +33,8 @@ describe('settings logic', () => {
     expect(r.error).toBeUndefined()
     expect(r.groups).toEqual([{ group: 'it-admins', role: 'admin' }, { group: 'support', role: 'helpdesk', tags: ['berlin', 'munich'] }])
     expect(roleGroupsText(r.groups)).toBe('it-admins; admin\nsupport; helpdesk; berlin,munich')
+    expect(parseRoleGroups('apps; software').groups).toEqual([{ group: 'apps', role: 'software' }])
+    expect(parseRoleGroups('apps; metrics').error).toBe('apps; metrics')
     expect(parseRoleGroups('x; owner').error).toBe('x; owner')
   })
   it('checks syslog, PEM and times', () => {

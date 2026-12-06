@@ -214,6 +214,7 @@ type catalogRow struct {
 	LegacyMode string `json:"-"`
 	LegacySig  string `json:"-"`
 	AppSig     string `json:"-"` // the app without a mode (signCatalogApp)
+	secretBy   string // who set new secret values (writeSecrets)
 }
 
 const catalogCols = `slug, name, summary, category, sources, detect, enabled, tenant_id, shared, icon_hash <> '', icon_hash, updated_at, seq, mode, signature, app_signature`
@@ -462,10 +463,31 @@ func recordAppRequests(ctx context.Context, tx pgx.Tx, deviceID string, reqs []a
 // recordInstallStates stores the agent's result of an "approve and install"
 // request from the catalog states of a check in: installed, or
 // install_failed with the error. An installed request stays installed. A
-// per user state (User set) lands only on that user's latest request.
+// per user state (User set) lands only on that user's latest request. It
+// redacts the errors in apps itself: call it before storing the inventory.
 func recordInstallStates(ctx context.Context, tx pgx.Tx, deviceID string, apps []api.AppState) error {
 	if len(apps) == 0 {
 		return nil
+	}
+	// errors may quote a hook's output: stored without the app's param
+	// values (C9), redacted in place so the stored inventory has them too
+	vals := map[string][]string{}
+	for i, a := range apps {
+		if a.Error == "" {
+			continue
+		}
+		v, seen := vals[a.ID]
+		if !seen {
+			var err error
+			if v, err = appParamValues(ctx, tx, deviceID, a.ID); err != nil {
+				return err
+			}
+			vals[a.ID] = v
+		}
+		apps[i].Error = redactValues(a.Error, v)
+	}
+	if err := recordHookFailures(ctx, tx, deviceID, apps); err != nil {
+		return err
 	}
 	_, err := tx.Exec(ctx, `UPDATE catalog_requests q
 		SET install_state = CASE WHEN (s->>'installed')::boolean THEN 'installed' ELSE 'install_failed' END,
@@ -476,6 +498,19 @@ func recordInstallStates(ctx context.Context, tx pgx.Tx, deviceID string, apps [
 		  AND (coalesce(s->>'user', '') = '' OR q.username = s->>'user')
 		  AND q.id = (SELECT max(id) FROM catalog_requests WHERE device_id=$1 AND app=q.app
 			AND (coalesce(s->>'user', '') = '' OR username = s->>'user'))`, deviceID, jsonb(apps))
+	return err
+}
+
+// recordHookFailures keeps the failed hook phase per app as the agent
+// reports it (api.AppState Phase and Failures); an installed app clears its
+// rows. Only device level states (User empty): hooks never run per user.
+func recordHookFailures(ctx context.Context, tx pgx.Tx, deviceID string, apps []api.AppState) error {
+	_, err := tx.Exec(ctx, `WITH s AS (SELECT e AS v FROM jsonb_array_elements($2::jsonb) e WHERE coalesce(e->>'user', '') = ''),
+		del AS (DELETE FROM hook_failures h USING s WHERE h.device_id=$1 AND h.app = s.v->>'id' AND coalesce((s.v->>'installed')::boolean, false))
+		INSERT INTO hook_failures(device_id, app, phase, count, error)
+		SELECT $1, left(v->>'id', 64), v->>'phase', least(greatest(coalesce((v->>'failures')::int, 0), 0), 1000), left(coalesce(v->>'error', ''), 500) FROM s
+		WHERE v->>'phase' IN ('check', 'pre', 'install', 'post', 'uninstall') AND NOT coalesce((v->>'installed')::boolean, false)
+		ON CONFLICT (device_id, app, phase) DO UPDATE SET count=EXCLUDED.count, error=EXCLUDED.error, updated_at=now()`, deviceID, jsonb(apps))
 	return err
 }
 

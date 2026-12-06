@@ -197,4 +197,5 @@ export default {
   'severity.medium': 'media',
   'severity.high': 'alta',
   'severity.critical': 'crítica',
+  'role.software': 'Gestor de software',
 } satisfies Record<keyof typeof de, Msg>

@@ -23,24 +23,26 @@ import (
 
 func (s *Server) appConfigSoftwareRoutes(m *http.ServeMux) {
 	s.appConfigCatalogRoutes(m)
-	m.HandleFunc("GET /api/v1/software/catalog", s.need("audit", s.catalogAPI(s.apiCatalog)))
-	m.HandleFunc("POST /api/v1/software/apps", s.need("admin", s.catalogAPI(s.apiCatalogAppSave)))
-	m.HandleFunc("PUT /api/v1/software/apps/{id}", s.need("admin", s.catalogAPI(s.apiCatalogAppSave)))
-	m.HandleFunc("DELETE /api/v1/software/apps/{id}", s.need("admin", s.catalogAPI(s.apiCatalogAppDelete)))
+	s.appConfigInstallerRoutes(m) // installers.go
+	s.appConfigUploadRoutes(m)    // uploads.go
+	m.HandleFunc("GET /api/v1/software/catalog", s.need("software_read", s.catalogAPI(s.apiCatalog)))
+	m.HandleFunc("POST /api/v1/software/apps", s.need("software", s.catalogAPI(s.apiCatalogAppSave)))
+	m.HandleFunc("PUT /api/v1/software/apps/{id}", s.need("software", s.catalogAPI(s.apiCatalogAppSave)))
+	m.HandleFunc("DELETE /api/v1/software/apps/{id}", s.need("software", s.catalogAPI(s.apiCatalogAppDelete)))
 	m.HandleFunc("POST /api/v1/software/import", s.need("admin", s.softwareAPI(s.apiCatalogImport)))
 	m.HandleFunc("POST /api/v1/software/refresh", s.need("admin", s.softwareAPI(s.apiCatalogRefresh)))
-	m.HandleFunc("GET /api/v1/software/flathub/search", s.need("audit", s.catalogAPI(func(w http.ResponseWriter, r *http.Request, c apiCaller) { s.flathubSearchJSON(w, r, c.sess().Tenant) })))
-	m.HandleFunc("POST /api/v1/software/flathub", s.need("admin", s.catalogAPI(s.apiFlathubAdd)))
-	m.HandleFunc("GET /api/v1/software/requests", s.need("audit", s.catalogAPI(s.apiAppRequests)))
-	m.HandleFunc("POST /api/v1/software/requests/{id}/{op}", s.need("admin", s.catalogAPI(s.apiAppRequestDecide)))
+	m.HandleFunc("GET /api/v1/software/flathub/search", s.need("software_read", s.catalogAPI(func(w http.ResponseWriter, r *http.Request, c apiCaller) { s.flathubSearchJSON(w, r, c.sess().Tenant) })))
+	m.HandleFunc("POST /api/v1/software/flathub", s.need("software", s.catalogAPI(s.apiFlathubAdd)))
+	m.HandleFunc("GET /api/v1/software/requests", s.need("software_read", s.catalogAPI(s.apiAppRequests)))
+	m.HandleFunc("POST /api/v1/software/requests/{id}/{op}", s.need("software", s.catalogAPI(s.apiAppRequestDecide)))
 	m.HandleFunc("GET /api/v1/software/remotes", s.need("audit", s.softwareAPI(s.apiRemotes)))
 	m.HandleFunc("PUT /api/v1/software/remotes/{name}", s.need("admin", s.softwareAPI(s.apiRemoteSave)))
 	m.HandleFunc("POST /api/v1/software/remotes/{name}/{op}", s.need("admin", s.softwareAPI(s.apiRemoteOp)))
 	m.HandleFunc("GET /api/v1/software/settings", s.need("audit", s.softwareAPI(s.apiSoftwareSettings)))
 	m.HandleFunc("PUT /api/v1/software/settings", s.need("admin", s.softwareAPI(s.apiSoftwareSettingsSave)))
-	m.HandleFunc("GET /api/v1/packages", s.need("audit", unscopedAPI(s.apiPackages)))
-	m.HandleFunc("POST /api/v1/packages", s.need("admin", unscopedAPI(s.apiPackageUpload)))
-	m.HandleFunc("DELETE /api/v1/packages/{id}", s.need("admin", unscopedAPI(s.apiPackageDelete)))
+	m.HandleFunc("GET /api/v1/packages", s.need("software_read", s.catalogAPI(s.apiPackages)))
+	m.HandleFunc("POST /api/v1/packages", s.need("software", unscopedAPI(s.apiPackageUpload)))
+	m.HandleFunc("DELETE /api/v1/packages/{id}", s.need("software", unscopedAPI(s.apiPackageDelete)))
 	m.HandleFunc("PUT /api/v1/packages/settings", s.need("admin", unscopedAPI(s.asGlobal(s.apiPackageSettings))))
 }
 
@@ -80,6 +82,10 @@ func unscopedAPI(h apiHandlerFunc) apiHandlerFunc {
 // apiBodyLimit is the request size the admin API accepts: a package upload
 // gets the upload limit and more time, every other request 1 MiB.
 func (s *Server) apiBodyLimit(w http.ResponseWriter, r *http.Request) int64 {
+	if r.Method == http.MethodPut && strings.HasPrefix(r.URL.Path, "/api/v1/packages/uploads/") { // one chunk (uploads.go)
+		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Minute))
+		return api.UploadChunk
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/api/v1/packages" {
 		return 1 << 20
 	}

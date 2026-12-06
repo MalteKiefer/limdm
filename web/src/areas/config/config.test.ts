@@ -2,9 +2,10 @@ import { describe, expect, it } from 'vitest'
 import { validate, type JSONSchema } from '../../components/schemaform'
 import { catalogEtagOf, etagOf } from './api'
 import type { CatalogInput } from './api'
-import { assignedSources, catalogBody, catalogDirty, catalogNeedsApproval, emptyTargets, hasUserTargets, pickable, readableCatalog, targetSummary, toCatalogInput } from './catalogs'
+import { assignedSources, canEditApp, canEditCatalog, catalogBody, catalogDirty, catalogNeedsApproval, emptyTargets, hasUserTargets, pickable, readableCatalog, targetSummary, toCatalogInput } from './catalogs'
 import { fromForm, toForm } from './software'
 import { isTree, move, newIf, treeItems, treeProblems } from './tree'
+import { configTabs } from './pages'
 
 const fields = { tag: ['has', 'not_has'], desktop: ['present', 'absent', 'contains'] }
 
@@ -36,7 +37,7 @@ describe('blueprint map', () => {
 })
 
 describe('catalog app form', () => {
-  const base = { id: 'code', name: 'Code', summary: '', category: '', enabled: true, shared: false, flatpak: 'com.visualstudio.code', remote: 'flathub', debian: 'code', fedora: '', prefer: 'package' as const, detect: 'code-insiders  code-oss', repoName: '', debUrl: 'https://packages.microsoft.com/repos/code', debSuite: 'stable', debComponents: 'main', debKey: 'KEY', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [] }
+  const base = { id: 'code', name: 'Code', summary: '', category: '', enabled: true, shared: false, flatpak: 'com.visualstudio.code', remote: 'flathub', debian: 'code', fedora: '', prefer: 'package' as const, detect: 'code-insiders  code-oss', repoName: '', debUrl: 'https://packages.microsoft.com/repos/code', debSuite: 'stable', debComponents: 'main', debKey: 'KEY', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [], packages: {}, uploads: [], hooks: {}, params: [], secrets: [], allowReboot: false }
   it('maps sources: packages first, vendor repo named after the app', () => {
     const app = fromForm(base)
     expect(app.sources.map((s) => s.kind)).toEqual(['package', 'flatpak'])
@@ -102,6 +103,28 @@ describe('software catalogs', () => {
     expect(catalogDirty(shared, catalogBody({ ...draft, name: 'Other' }))).toBe(true)
     expect(catalogDirty(shared, catalogBody(shared))).toBe(false)
   })
+  // H1: mirrors softwareTenant and the RoleAdmin check of the server for every write the console offers
+  it('lets a global software manager write tenant 1 only and shared rows never', () => {
+    const sw = { role: 'software', tenant: null }
+    const adm = { role: 'admin', tenant: null }
+    const swT2 = { role: 'software', tenant: { id: 2 } }
+    const c = (tenant_id: number, shared = false, redacted = false) => ({ tenant_id, shared, targets: redacted ? { redacted: true } : {} })
+    expect(canEditCatalog(sw, c(1))).toBe(true)
+    expect(canEditCatalog(sw, c(1, true))).toBe(false)
+    expect(canEditCatalog(sw, c(2))).toBe(false)
+    expect(canEditCatalog(adm, c(1, true))).toBe(true)
+    expect(canEditCatalog(adm, c(2))).toBe(true)
+    expect(canEditCatalog(swT2, c(2))).toBe(true)
+    expect(canEditCatalog(swT2, c(1, true))).toBe(false)
+    expect(canEditCatalog(adm, c(1, true, true))).toBe(false)
+    expect(canEditApp(sw, { tenant_id: 1 })).toBe(true)
+    expect(canEditApp(sw, { tenant_id: 1, shared: true })).toBe(false)
+    expect(canEditApp(sw, { tenant_id: 2 })).toBe(false)
+    expect(canEditApp(adm, { tenant_id: 1, shared: true })).toBe(true)
+    expect(canEditApp(adm, { tenant_id: 2 })).toBe(true)
+    expect(canEditApp(swT2, { tenant_id: 2 })).toBe(true)
+    expect(canEditApp(swT2, { tenant_id: 1, shared: true })).toBe(false)
+  })
   it('offers only editable catalogs that reach the device', () => {
     const c = (id: number, tenant_id: number, shared = false) => ({ id, tenant_id, shared, targets: {} })
     const cats = [c(1, 1, true), c(2, 2), c(3, 3), c(4, 2)]
@@ -151,5 +174,15 @@ describe('etag', () => {
   it('matches the catalog tag: decimal Unix microseconds (catalogETag)', () => {
     expect(catalogEtagOf('2026-03-04T05:06:07.123456+01:00')).toBe('"1772597167123456"')
     expect(catalogEtagOf(undefined)).toBeUndefined()
+  })
+})
+
+describe('config tabs', () => {
+  it('opens Software for software managers and hides what a role cannot read', () => {
+    expect(configTabs(undefined, 'software', true)).toEqual({ tabs: ['blueprints', 'library', 'software', 'packages'], def: 'software', tab: 'software' })
+    expect(configTabs('blueprints', 'software', true).tab).toBe('blueprints')
+    expect(configTabs(undefined, 'admin', true).tab).toBe('blueprints')
+    // helpdesk: no software pages, a deep link falls back
+    expect(configTabs('software', 'helpdesk', false)).toEqual({ tabs: ['blueprints', 'library'], def: 'blueprints', tab: 'blueprints' })
   })
 })

@@ -3,11 +3,9 @@
 // Flatpak remotes (allowed, blocked, catalog only) and the store settings.
 // The app editor is its own page (/config/software/$id); modes and targets
 // live in the catalogs.
-import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
-import { AppWindow, ArrowLeft, Check, Download, Inbox, Plus, RefreshCw, Search, ShieldBan, ShieldCheck, Trash2, X } from 'lucide-react'
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { AppWindow, ArrowLeft, Check, Inbox, Plus, RefreshCw, Search, ShieldBan, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { ApiError } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
 import { Field } from '../../components/form'
 import { RequestApp, requestTitle } from '../../components/requestapp'
@@ -19,10 +17,16 @@ import { useT, type MessageKey } from '../../i18n'
 import { ago, fmt } from '../../i18n/format'
 import { cx } from '../../lib/cx'
 import { useTenantName, useTenants } from '../../app/tenants'
-import { searchFlathub, useCatalog, useCatalogs, useRemotes, useRequests, useSoftware, useStoreSettings, type AppRequest, type CatalogApp, type CatalogAppInput, type Mode, type Remote } from './api'
-import { CatalogPick, CatalogsView, modeTone, useCanEdit, useCatalogAdmin, useGlobal } from './catalogs'
+import { useCatalog, useCatalogs, useRemotes, useRequests, useSoftware, useStoreSettings, type AppRequest, type CatalogApp, type CatalogAppInput, type Remote } from './api'
+import { canEditApp, CatalogPick, CatalogsView, modeTone, useCanEdit, useCatalogAdmin, useGlobal } from './catalogs'
+import { SingleAdminBanner, SoftwareWizard } from './softwarewizard'
+import { rootRisk } from './swlogic'
 
 type Sub = 'catalogs' | 'apps' | 'requests' | 'remotes' | 'settings'
+
+/** A source in one short line for the apps list. */
+const sourceLabel = (s: Source) =>
+  s.kind === 'flatpak' ? (s.flatpak ?? '') : s.kind === 'upload' ? (s.uploads ?? []).map((u) => u.pkgname || u.kind).join(' / ') : s.kind === 'script' ? 'script' : [...new Set([s.debian, s.fedora, ...Object.values(s.packages ?? {})].filter(Boolean))].join(' / ')
 
 const iconURL = (a: { id: string; icon_hash?: string }) => `/software/icons/${encodeURIComponent(a.id)}?v=${a.icon_hash ?? ''}`
 
@@ -30,20 +34,24 @@ export function SoftwareTab({ sub, setSub, q, setQ }: { sub?: string; setSub: (s
   const t = useT()
   const cat = useCatalog()
   const global = useGlobal()
-  const subs: Sub[] = ['apps', 'requests', ...(global ? (['remotes', 'settings'] as const) : [])]
-  const cur = (subs.includes(sub as Sub) ? sub : 'catalogs') as Sub
+  // remotes and store settings stay with global admins and auditors (software managers do not see them)
+  const audit = useCan('audit')
+  const globalViews = global && audit
+  const subs: Sub[] = ['catalogs', 'requests', ...(globalViews ? (['remotes', 'settings'] as const) : [])]
+  const cur = (subs.includes(sub as Sub) ? sub : 'apps') as Sub
   const pending = cat.data?.pending_requests ?? 0
   return (
     <div className="flex flex-col gap-[var(--gap)]">
+      <SingleAdminBanner />
       <Segmented
         label={t('config.softwareViews')}
         value={cur}
-        onChange={(v) => setSub(v === 'catalogs' ? undefined : v)}
+        onChange={(v) => setSub(v === 'apps' ? undefined : v)}
         options={[
-          { value: 'catalogs', label: t('config.swCatalogs') },
           { value: 'apps', label: t('config.swApps') },
+          { value: 'catalogs', label: t('config.swCatalogs') },
           { value: 'requests', label: pending ? t('config.swRequestsN', { count: pending }) : t('config.swRequests') },
-          ...(global
+          ...(globalViews
             ? [
                 { value: 'remotes' as Sub, label: t('config.swRemotes') },
                 { value: 'settings' as Sub, label: t('config.swSettings') },
@@ -67,7 +75,6 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
   const tenantName = useTenantName()
   const cat = useCatalog()
   const sw = useSoftware()
-  const [flathub, setFlathub] = useState(false)
   const [take, setTake] = useState<string[]>([])
   const cats = useCatalogs()
   const canEdit = useCanEdit()
@@ -104,11 +111,8 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
                 <RefreshCw size={14} aria-hidden className={cx(sw.refreshMeta.isPending && 'animate-spin')} /> {t(sw.refreshMeta.isPending ? 'config.refreshingMeta' : 'config.refreshMeta')}
               </button>
             )}
-            <button type="button" className="btn" onClick={() => setFlathub(true)}>
-              <Download size={14} aria-hidden /> {t('config.fromFlathub')}
-            </button>
             <Link to="/config/software/$id" params={{ id: 'new' }} className="btn btn-primary">
-              <Plus size={14} aria-hidden /> {t('config.addApp')}
+              <Plus size={14} aria-hidden /> {t('config.sw.add')}
             </Link>
           </span>
         )}
@@ -153,6 +157,11 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
                           <span className="ml-1">{t('config.paused')}</span>
                         </Badge>
                       )}
+                      {rootRisk(a.sources) && (
+                        <Badge tone="warn">
+                          <span className="ml-1">{t('config.sw.scriptsBadge')}</span>
+                        </Badge>
+                      )}
                       <div className="text-meta text-muted">{a.summary || a.category}</div>
                     </td>
                     <td>
@@ -166,7 +175,7 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
                       </span>
                     </td>
                     {tenantName && <td className="text-meta">{tenantName(a.tenant_id)}</td>}
-                    <td className="font-mono text-meta text-muted">{a.sources.map((s) => (s.kind === 'flatpak' ? s.flatpak : [s.debian, s.fedora].filter(Boolean).join(' / '))).join(', ')}</td>
+                    <td className="font-mono text-meta text-muted">{a.sources.map(sourceLabel).join(', ')}</td>
                     <td className="num">
                       {a.installs ? (
                         <Link to="/devices" search={{ q: `app:${a.id}` }} className="hover:text-accent">
@@ -229,91 +238,7 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
           )}
         </Card>
       )}
-      <FlathubSearch open={flathub} onClose={() => setFlathub(false)} />
     </>
-  )
-}
-
-/** Flathub search through the server; adding takes name, summary, category and icon over. */
-export function FlathubSearch({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const t = useT()
-  const nav = useNavigate()
-  const sw = useSoftware()
-  const [draft, setDraft] = useState('')
-  const [q, setQ] = useState('')
-  const [mode, setMode] = useState<Mode>('available')
-  const cats = useCatalogs()
-  const canEdit = useCanEdit()
-  const editable = (cats.data ?? []).filter(canEdit)
-  // no preselection: a required app must not land in the alphabetically first catalog
-  const [target, setCatalog] = useState<number>()
-  const hits = useQuery({ queryKey: ['config', 'flathub', q], enabled: q.length >= 2, queryFn: () => searchFlathub(q), staleTime: 60_000 })
-  return (
-    <Modal open={open} onClose={onClose} title={t('config.fromFlathub')} description={t('config.flathubSub')} wide>
-      <form
-        className="mb-3 flex flex-wrap gap-2"
-        onSubmit={(e) => {
-          e.preventDefault()
-          setQ(draft.trim())
-        }}
-      >
-        <input type="search" className="field min-w-0 flex-1" minLength={2} maxLength={80} placeholder={t('config.flathubPlaceholder')} aria-label={t('config.fromFlathub')} value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
-        <select className="field w-auto" aria-label={t('config.mode')} value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
-          {(['available', 'request', 'required'] as const).map((m) => (
-            <option key={m} value={m}>
-              {t(`config.modeLong.${m}` as MessageKey)}
-            </option>
-          ))}
-        </select>
-        <select className="field w-auto" aria-label={t('config.swCatalog')} value={target ?? ''} onChange={(e) => setCatalog(Number(e.target.value) || undefined)}>
-          <option value="">{t(editable.length ? 'config.cat.pickNone' : 'config.cat.noEditable')}</option>
-          {editable.map((c) => (
-            <option key={c.id} value={c.id}>
-              {c.name}
-            </option>
-          ))}
-        </select>
-        <button className="btn btn-primary">{t('config.search')}</button>
-      </form>
-      {hits.isFetching && <LoadingState rows={3} />}
-      {hits.error && <ErrorState error={hits.error} />}
-      {hits.data && !hits.data.length && <EmptyState title={t('config.flathubNone')} />}
-      <ul className="flex max-h-[50vh] flex-col divide-y divide-line overflow-y-auto">
-        {(hits.data ?? []).map((h) => (
-          <li key={h.id} className="flex items-center gap-3 py-2">
-            {h.icon ? <img src={`/software/flathub/icon?u=${encodeURIComponent(h.icon)}`} alt="" width={32} height={32} className="rounded" /> : <AppWindow size={28} className="text-muted" aria-hidden />}
-            <div className="min-w-0 flex-1">
-              <div className="font-medium">{h.name}</div>
-              <div className="truncate text-meta text-muted">{h.summary}</div>
-              <div className="font-mono text-micro text-muted">{h.id}</div>
-            </div>
-            <button
-              type="button"
-              className="btn"
-              disabled={sw.addFlathub.isPending || !target}
-              onClick={() =>
-                sw.addFlathub.mutate(
-                  { id: h.id, mode, catalog: target! },
-                  {
-                    onSuccess: (r) => {
-                      onClose()
-                      if (r.pending) toast(t('config.pendingToast', { name: h.name }))
-                      else {
-                        toast(t('config.savedToast', { name: h.name }))
-                        if (r.id) void nav({ to: '/config/software/$id', params: { id: String(r.id) } })
-                      }
-                    },
-                    onError: (e) => toast(e instanceof ApiError && e.status === 409 ? t('config.inCatalog') : errorText(e), 'error'),
-                  },
-                )
-              }
-            >
-              <Plus size={14} aria-hidden /> {t('config.addToCatalog')}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </Modal>
   )
 }
 
@@ -641,24 +566,62 @@ export type Form = {
   rpmBase?: Repo
   extraRepos: Repo[]
   extraSources: Source[]
+  // 0.49: names per family, uploaded package files, hooks (install only for
+  // kind script), params and secret param references, hook reboots
+  packages: Record<string, string>
+  uploads: ArtifactRef[]
+  hooks: Partial<Record<HookPhase, Hook>>
+  params: { name: string; value: string }[]
+  secrets: SecretRef[]
+  allowReboot: boolean
 }
 
-type Source = CatalogApp['sources'][number]
+export type Source = CatalogApp['sources'][number]
 type Repo = NonNullable<Source['repos']>[number]
+export type Hook = NonNullable<Source['pre']>
+export type ArtifactRef = NonNullable<Source['uploads']>[number]
+export type SecretRef = NonNullable<Source['secrets']>[number]
+export const hookPhases = ['check', 'pre', 'install', 'post', 'uninstall'] as const
+export type HookPhase = (typeof hookPhases)[number]
+
+/** Whether a source carries hooks, params, secrets or the reboot flag. */
+const hasExtras = (s: Source) => hookPhases.some((h) => s[h]) || !!s.params || !!s.secrets || !!s.allow_reboot
 
 export function toForm(a?: CatalogApp): Form {
-  const f: Form = { id: a?.id ?? '', name: a?.name ?? '', summary: a?.summary ?? '', category: a?.category ?? '', enabled: a?.enabled ?? true, shared: !!a?.shared, flatpak: '', remote: 'flathub', debian: '', fedora: '', prefer: 'flatpak', detect: (a?.detect ?? []).join(' '), repoName: '', debUrl: '', debSuite: '', debComponents: '', debKey: '', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [] }
+  const f: Form = { id: a?.id ?? '', name: a?.name ?? '', summary: a?.summary ?? '', category: a?.category ?? '', enabled: a?.enabled ?? true, shared: !!a?.shared, flatpak: '', remote: 'flathub', debian: '', fedora: '', prefer: 'flatpak', detect: (a?.detect ?? []).join(' '), repoName: '', debUrl: '', debSuite: '', debComponents: '', debKey: '', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [], packages: {}, uploads: [], hooks: {}, params: [], secrets: [], allowReboot: false }
   let flatpak = false
   let pkg = false
+  let upload = false
+  let script = false
+  let extras = false
   ;(a?.sources ?? []).forEach((s, i) => {
-    if (s.kind === 'flatpak' && !flatpak) {
+    // hooks, params and secrets of the first source the form shows that has them; fromForm puts them on the first source
+    const takeExtras = () => {
+      if (extras || !hasExtras(s)) return
+      extras = true
+      for (const h of hookPhases) if (s[h]) f.hooks[h] = s[h]
+      f.params = Object.entries(s.params ?? {}).map(([name, value]) => ({ name, value }))
+      f.secrets = s.secrets ?? []
+      f.allowReboot = !!s.allow_reboot
+    }
+    if (s.kind === 'upload' && !upload) {
+      upload = true
+      f.uploads = s.uploads ?? []
+      takeExtras()
+    } else if (s.kind === 'script' && !script) {
+      script = true
+      takeExtras()
+    } else if (s.kind === 'flatpak' && !flatpak) {
+      takeExtras()
       flatpak = true
       f.flatpak = s.flatpak ?? ''
       f.remote = s.remote || 'flathub'
     } else if (s.kind === 'package' && !pkg) {
       pkg = true
+      takeExtras()
       f.debian = s.debian ?? ''
       f.fedora = s.fedora ?? ''
+      f.packages = { ...s.packages }
       if (i === 0) f.prefer = 'package'
       for (const r of s.repos ?? []) {
         if (r.family === 'debian' && !f.debBase) {
@@ -696,23 +659,34 @@ export function fromForm(f: Form, icon?: string, removeIcon?: boolean): CatalogA
   repos.push(...f.extraRepos)
   const deb = words(f.debian).join(' ')
   const rpm = words(f.fedora).join(' ')
-  if (deb || rpm) {
-    const pkg = { kind: 'package' as const, debian: deb || undefined, fedora: rpm || undefined, ...(repos.length ? { repos } : {}) }
+  const packages = Object.fromEntries(Object.entries(f.packages).map(([k, v]) => [k, words(v).join(' ')]).filter(([, v]) => v))
+  const named = Object.keys(packages).length > 0
+  if (deb || rpm || named) {
+    const pkg = { kind: 'package' as const, debian: deb || undefined, fedora: rpm || undefined, ...(repos.length ? { repos } : {}), ...(named ? { packages } : {}) }
     if (f.prefer === 'package') srcs.unshift(pkg)
     else srcs.push(pkg)
   }
+  if (f.uploads.length) srcs.push({ kind: 'upload', uploads: f.uploads })
+  if (f.hooks.install) srcs.push({ kind: 'script' })
+  const hooks = Object.fromEntries(hookPhases.filter((h) => f.hooks[h]).map((h) => [h, f.hooks[h]]))
+  const params = Object.fromEntries(f.params.filter((p) => p.name).map((p) => [p.name, p.value]))
+  const extras = { ...hooks, ...(Object.keys(params).length ? { params } : {}), ...(f.secrets.length ? { secrets: f.secrets } : {}), ...(f.allowReboot ? { allow_reboot: true } : {}) }
+  if (srcs.length) Object.assign(srcs[0], extras)
   srcs.push(...f.extraSources)
   return { id: f.id.trim(), name: f.name.trim(), summary: f.summary.trim(), category: f.category.trim(), enabled: f.enabled, shared: f.shared, ...(f.tenant ? { tenant_id: f.tenant } : {}), sources: srcs, detect: words(f.detect), ...(icon ? { icon } : {}), remove_icon: !!removeIcon }
 }
 
 export function AppPage() {
   const { id } = useParams({ strict: false }) as { id: string }
+  const { wizard } = useSearch({ strict: false }) as { wizard?: string }
   const t = useT()
   const cat = useCatalog()
   if (cat.error) return <ErrorState error={cat.error} onRetry={() => void cat.refetch()} />
   if (!cat.data) return <LoadingState rows={8} />
   const app = cat.data.items.find((a) => a.id === id)
   if (id !== 'new' && !app) return <EmptyState title={t('state.notFoundTitle')}>{t('state.notFoundBody')}</EmptyState>
+  // new apps and apps that run scripts or use uploads go through the stepper (one approval per change)
+  if (!app || wizard || rootRisk(app.sources)) return <SoftwareWizard key={id} app={app} />
   return <AppEditor key={id} app={app} />
 }
 
@@ -725,7 +699,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
   const tenants = useTenants()
   const isNew = !app
   // a tenant 1 app is edited by global sessions only; tenant apps by their tenant
-  const admin = useCatalogAdmin() && (isNew || (me.tenant ? app.tenant_id === me.tenant.id : true))
+  const admin = useCatalogAdmin() && (isNew || canEditApp(me, app))
   const sw = useSoftware()
   const remotes = useRemotes()
   const initial = useMemo(() => toForm(app), [app])
@@ -787,7 +761,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
                   </>
                 )}
               </Field>
-              {isNew && tenantName && (
+              {isNew && tenantName && me.role !== 'software' && (
                 <Field label={t('tenant.label')}>
                   {({ id }) => (
                     <select id={id} className="field" value={f.tenant ?? 1} onChange={(e) => set({ tenant: Number(e.target.value), shared: Number(e.target.value) === 1 && f.shared })}>
@@ -861,7 +835,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
               <span className="font-medium">{t('config.inCatalogLabel')}</span>
               <Switch checked={f.enabled} onChange={(v) => set({ enabled: v })} label={t('config.inCatalogLabel')} />
             </label>
-            {global && (f.tenant ?? app?.tenant_id ?? me.tenant?.id ?? 1) === 1 && (
+            {global && me.role === 'admin' && (f.tenant ?? app?.tenant_id ?? me.tenant?.id ?? 1) === 1 && (
               <label className="mb-4 flex items-center justify-between gap-4 text-body">
                 <span>
                   <span className="font-medium">{t('config.cat.shared')}</span>
@@ -919,6 +893,14 @@ function AppEditor({ app }: { app?: CatalogApp }) {
           <Card title={t('config.howTitle')}>
             <p className="text-meta text-muted">{t('config.howBody')}</p>
           </Card>
+          {app && admin && (
+            <Card title={t('config.sw.advancedScripts')}>
+              <p className="mb-3 text-meta text-muted">{t('config.sw.advancedScriptsHelp')}</p>
+              <Link to="/config/software/$id" params={{ id: app.id }} search={{ wizard: '1', step: 'hooks' }} className="btn">
+                {t('config.sw.addScripts')}
+              </Link>
+            </Card>
+          )}
           {app && admin && (
             <Card title={t('config.removeApp')}>
               <p className="mb-3 text-meta text-muted">{t('config.removeAppHint')}</p>

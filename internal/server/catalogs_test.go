@@ -861,8 +861,9 @@ func TestUserCatalogsOK(t *testing.T) {
 	}
 }
 
-// TestFlathubSearchTenant: a Flatpak another tenant has stays in the hits;
-// the tenant's own and shared apps are left out.
+// TestFlathubSearchTenant: a Flatpak another tenant has is a plain hit; the
+// tenant's own and shared apps come first, marked with their app (devices
+// do not get them).
 func TestFlathubSearchTenant(t *testing.T) {
 	f := newCatalogFix(t)
 	f.app("tool", 3, false)  // org.test.tool
@@ -882,11 +883,16 @@ func TestFlathubSearchTenant(t *testing.T) {
 		}
 		var out []string
 		for _, h := range hits {
-			out = append(out, h.ID)
+			if h.InCatalog {
+				out = append(out, h.ID+"="+h.App)
+			} else {
+				out = append(out, h.ID)
+			}
 		}
 		return strings.Join(out, ",")
 	}
-	for tenant, want := range map[int64]string{2: "org.test.tool", 3: "", 0: ""} {
+	for tenant, want := range map[int64]string{2: "org.test.common=common,org.test.tool", 3: "org.test.tool=tool,org.test.common=common",
+		0: "org.test.tool=tool,org.test.common=common", -1: "org.test.tool"} {
 		if got := ids(tenant); got != want {
 			t.Errorf("tenant %d: %q, want %q", tenant, got, want)
 		}

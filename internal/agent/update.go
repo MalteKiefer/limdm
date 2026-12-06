@@ -190,7 +190,8 @@ func xbpsPkgver(file string) string {
 	return "limdm-agent-" + strings.ReplaceAll(m[1], "-", ".") + "_1"
 }
 
-// xbpsLocalInstall installs the package file $1 with the pkgver $2. xbps
+// xbpsLocalInstall installs the package file $1 with the pkgver $2 and the
+// xbps architecture $3 (the host's when empty, noarch for an upload). xbps
 // installs only from repositories, so a temporary local one holds it under
 // the canonical name xbps looks up (<pkgver>.<arch>.xbps). Local
 // repositories need no signature: the caller checked the file against the
@@ -204,7 +205,7 @@ const xbpsLocalInstall = `[ -n "$2" ] || { echo "not an agent package: $1" >&2; 
 umask 022
 xbps-install -yu xbps >/dev/null 2>&1
 d=$(mktemp -d) || exit 1
-f="$d/$2.$(xbps-uhelper arch).xbps"
+f="$d/$2.${3:-$(xbps-uhelper arch)}.xbps"
 cp "$1" "$f" && xbps-rindex -a "$f" >/dev/null && xbps-install -y -f -R "$d" "$2"
 rc=$?
 rm -rf "$d"
@@ -216,6 +217,12 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	}
 	if exists(updateMarker) {
 		return nil // an update is in progress
+	}
+	// without units a restart kills the running hooks (hooks.go): the
+	// update waits for them and is offered again on the next check in
+	if n := hooksRunning.Load(); n > 0 && !hookUnits() {
+		a.log.Info("agent update waits for running install scripts", "version", u.Version, "scripts", n)
+		return nil
 	}
 	// fail closed: without a compiled in release key the checksums would only
 	// be as trustworthy as the server, so a self update is refused

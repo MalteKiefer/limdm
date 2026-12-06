@@ -234,9 +234,10 @@ func flathubJSON(ctx context.Context, method, path string, body, out any) error 
 	return json.NewDecoder(io.LimitReader(resp.Body, 4<<20)).Decode(out)
 }
 
-// flathubSearch finds apps on Flathub, without those tenant has already
-// (its own apps and shared ones; tenant 0: every app). Apps of other
-// tenants stay in the hits: they neither show nor hide what others have.
+// flathubSearch finds apps on Flathub. Those tenant has already (its own
+// apps and shared ones; tenant 0: every app) come first, marked in_catalog
+// with their app; devices (tenant -1) do not get them. Apps of other
+// tenants are plain hits: they neither show nor hide what others have.
 func (s *Server) flathubSearch(ctx context.Context, query string, tenant int64) ([]api.FlatpakHit, error) {
 	query = strings.TrimSpace(query)
 	if len(query) < 2 || len(query) > 80 {
@@ -256,28 +257,35 @@ func (s *Server) flathubSearch(ctx context.Context, query string, tenant int64) 
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return nil, err
 	}
-	known := map[string]bool{}
-	rows, err := s.db.Query(ctx, `SELECT src->>'flatpak' FROM catalog_apps a, jsonb_array_elements(a.sources) src
-		WHERE src->>'flatpak' IS NOT NULL AND ($1 = 0 OR a.tenant_id = $1 OR a.tenant_id = 1 AND a.shared)`, tenant)
+	known := map[string]string{} // Flatpak ID to app
+	rows, err := s.db.Query(ctx, `SELECT src->>'flatpak', a.slug FROM catalog_apps a, jsonb_array_elements(a.sources) src
+		WHERE src->>'flatpak' IS NOT NULL AND ($1 = 0 OR a.tenant_id = $1 OR a.tenant_id = 1 AND a.shared) ORDER BY a.slug DESC`, tenant)
 	if err != nil {
 		return nil, err
 	}
 	for rows.Next() {
-		var id string
-		if rows.Scan(&id) == nil {
-			known[id] = true
+		var id, app string
+		if rows.Scan(&id, &app) == nil {
+			known[id] = app // descending: the first slug wins
 		}
 	}
 	rows.Close()
 	hits := []api.FlatpakHit{} // never JSON null: the console script reads .length
+	have := []api.FlatpakHit{}
 	for _, h := range res.Hits {
-		if !api.ValidFlatpakID(h.AppID) || known[h.AppID] {
+		app, in := known[h.AppID]
+		if !api.ValidFlatpakID(h.AppID) || in && tenant < 0 { // devices: what the catalog offers is not a hit
 			continue
 		}
-		hits = append(hits, api.FlatpakHit{ID: h.AppID, Name: truncate(h.Name, 80), Summary: truncate(h.Summary, 300), Remote: "flathub",
-			Icon: flathubIconURL(h.Icon), Category: h.category(), Developer: truncate(h.DeveloperName, 80)})
+		hit := api.FlatpakHit{ID: h.AppID, Name: truncate(h.Name, 80), Summary: truncate(h.Summary, 300), Remote: "flathub",
+			Icon: flathubIconURL(h.Icon), Category: h.category(), Developer: truncate(h.DeveloperName, 80), InCatalog: in, App: app}
+		if in {
+			have = append(have, hit)
+		} else {
+			hits = append(hits, hit)
+		}
 	}
-	return hits, nil
+	return append(have, hits...), nil
 }
 
 var flathubIconPath = regexp.MustCompile(`^/[A-Za-z0-9._/-]{1,300}\.png$`)

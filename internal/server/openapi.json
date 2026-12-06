@@ -94,6 +94,604 @@
     }
   ],
   "paths": {
+    "/api/v1/software/installers": {
+      "post": {
+        "operationId": "softwareInstallerCreate",
+        "summary": "Add software (stepper)",
+        "description": "One transaction: validates the draft, checks its uploads, writes the app and its catalog entries or one approval binding app, entries and the SHA-256 of the signed app. Root risk apps (upload, script, any hook) always need approval, unless the tenant accepted the single admin risk and the author is an admin. Roles admin and software.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallerSaved"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "202": {
+            "description": "Waits for approval by a second admin (or a software manager other than the author).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallerSaved"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallerDraft"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/software/installers/preview": {
+      "post": {
+        "operationId": "softwareInstallerPreview",
+        "summary": "Preview a draft",
+        "description": "Dry run of the save: errors per field, the first invalid step, the family matrix, target counts and lint warnings, scoped to the caller's tenant. Writes nothing.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallerPreview"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallerDraft"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/software/installers/{id}": {
+      "put": {
+        "operationId": "softwareInstallerUpdate",
+        "summary": "Change software",
+        "description": "Same rules as the create; any change to a root risk app reopens approval.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallerSaved"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "202": {
+            "description": "Waits for approval by a second admin (or a software manager other than the author).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstallerSaved"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InstallerDraft"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/software/apps/{id}/secrets": {
+      "get": {
+        "operationId": "softwareAppSecrets",
+        "summary": "Secret params of an app",
+        "description": "Names, versions and who set them; never the values.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SecretStatus"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/packages/uploads": {
+      "post": {
+        "operationId": "packageUploadOpen",
+        "summary": "Open a chunked upload",
+        "description": "Reserves the declared size against the quota; at most 3 open sessions per tenant. Audited.",
+        "responses": {
+          "201": {
+            "description": "Opened",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSession"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UploadOpen"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/packages/uploads/{id}": {
+      "put": {
+        "operationId": "packageUploadChunk",
+        "summary": "Send one chunk",
+        "description": "application/octet-stream with Content-Range; the offset must equal received. 409 answers the session with received to resume from.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/octet-stream": {
+              "schema": {
+                "type": "string",
+                "format": "binary"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadSession"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "413": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "416": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/packages/uploads/{id}/complete": {
+      "post": {
+        "operationId": "packageUploadComplete",
+        "summary": "Finish a chunked upload",
+        "description": "Hashes the file, decides its kind from magic bytes, parses rpm, apk and gzip deb metadata and stores it as an upload. Refuses packages whose metadata names limdm-agent in Obsoletes, Conflicts, Replaces or Provides.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UploadResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "409": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "tags": [
+          "Software"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
+    "/api/v1/tenants/{id}/single-admin-risk": {
+      "get": {
+        "operationId": "tenantSingleAdminRisk",
+        "summary": "Single admin risk of a tenant",
+        "description": "Whether root risk apps of the tenant apply without a second admin, who set it and when.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleAdminRisk"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "tags": [
+          "Tenants"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      },
+      "put": {
+        "operationId": "tenantSingleAdminRiskSave",
+        "summary": "Accept or revoke the single admin risk",
+        "description": "Global admins only. Off by default; switching on needs a reason. Audited as tenant.single_admin_risk.",
+        "responses": {
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SingleAdminRisk"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "401": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "403": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "404": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "422": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "503": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SingleAdminRisk"
+              }
+            }
+          }
+        },
+        "tags": [
+          "Tenants"
+        ],
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/devices": {
       "get": {
         "operationId": "listDevices",
@@ -14350,7 +14948,7 @@
           },
           "code": {
             "type": "string",
-            "description": "machine readable error code, also the last part of type (urn:limdm:problem:<code>)",
+            "description": "machine readable error code, also the last part of type (urn:limdm:problem:<code>). A refused package upload (422) names why: windows, macos, unknown (no package LiMDM installs), no_name, agent_conflict (the package names the agent), gzip_not_apk or not_utf8 (a script); an unreadable package keeps invalid.",
             "enum": [
               "bad_request",
               "unauthorized",
@@ -14365,7 +14963,14 @@
               "precondition_required",
               "rate_limited",
               "internal",
-              "busy"
+              "busy",
+              "windows",
+              "macos",
+              "unknown",
+              "no_name",
+              "agent_conflict",
+              "gzip_not_apk",
+              "not_utf8"
             ]
           },
           "errors": {
@@ -14960,6 +15565,7 @@
               "admin",
               "helpdesk",
               "auditor",
+              "software",
               "metrics"
             ]
           },
@@ -15274,6 +15880,7 @@
               "admin",
               "helpdesk",
               "auditor",
+              "software",
               "metrics"
             ]
           },
@@ -15301,7 +15908,8 @@
                 "commands",
                 "library",
                 "audit",
-                "admin"
+                "admin",
+                "software"
               ]
             },
             "description": "limits the token; empty: everything its role allows"
@@ -15425,7 +16033,8 @@
             "enum": [
               "admin",
               "helpdesk",
-              "auditor"
+              "auditor",
+              "software"
             ]
           },
           "tenant": {
@@ -18698,8 +19307,11 @@
             "type": "string",
             "enum": [
               "flatpak",
-              "package"
-            ]
+              "package",
+              "upload",
+              "script"
+            ],
+            "description": "upload and script, and any hook, make a root risk app: always four eyes, only on devices with allow_scripts."
           },
           "flatpak": {
             "type": "string"
@@ -18744,10 +19356,488 @@
                 }
               }
             }
+          },
+          "packages": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Package names per family (debian, fedora, suse, arch, alpine, void), space separated. When set, a family without a name is not offered."
+          },
+          "uploads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ArtifactRef"
+            },
+            "maxItems": 20
+          },
+          "install": {
+            "$ref": "#/components/schemas/Hook",
+            "description": "Install script, kind script only."
+          },
+          "check": {
+            "$ref": "#/components/schemas/Hook",
+            "description": "Exit 0 means installed; the rest is skipped. At most 60 seconds."
+          },
+          "pre": {
+            "$ref": "#/components/schemas/Hook"
+          },
+          "post": {
+            "$ref": "#/components/schemas/Hook"
+          },
+          "uninstall": {
+            "$ref": "#/components/schemas/Hook",
+            "description": "Runs from the last verified local copy before removal."
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Hook environment as PARAM_<NAME>; visible to admins and approvers, not confidential."
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretRef"
+            },
+            "description": "Secret params; values are set through InstallerDraft.secret_values and never returned."
+          },
+          "allow_reboot": {
+            "type": "boolean",
+            "description": "Hooks may ask for a reboot by writing LIMDM_REBOOT_FILE."
           }
         },
         "required": [
           "kind"
+        ]
+      },
+      "Hook": {
+        "type": "object",
+        "properties": {
+          "body": {
+            "type": "string",
+            "maxLength": 32768,
+            "description": "Script with its shebang, for example #!/bin/sh."
+          },
+          "timeout_minutes": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60,
+            "description": "0: phase default (10, install 30)."
+          },
+          "pkg_manager": {
+            "type": "boolean",
+            "description": "Runs under the package lock with a per run token, at most 15 minutes."
+          }
+        },
+        "required": [
+          "body"
+        ]
+      },
+      "ArtifactRef": {
+        "type": "object",
+        "properties": {
+          "sha256": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "deb",
+              "rpm",
+              "apk",
+              "pacman",
+              "xbps"
+            ]
+          },
+          "arch": {
+            "type": "string",
+            "description": "x86_64, aarch64 or any."
+          },
+          "size": {
+            "type": "integer"
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "pkgname": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sha256",
+          "kind",
+          "arch",
+          "size",
+          "families"
+        ]
+      },
+      "SecretRef": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "version"
+        ]
+      },
+      "SecretStatus": {
+        "type": "object",
+        "description": "A secret param as the console sees it: never the value.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "set": {
+            "type": "boolean"
+          },
+          "updated_by": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "name",
+          "version",
+          "set"
+        ]
+      },
+      "InstallerEntry": {
+        "type": "object",
+        "properties": {
+          "catalog_id": {
+            "type": "integer"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "available",
+              "request",
+              "required"
+            ],
+            "description": "request is refused for root risk apps."
+          }
+        },
+        "required": [
+          "catalog_id",
+          "mode"
+        ]
+      },
+      "InstallerDraft": {
+        "type": "object",
+        "properties": {
+          "app": {
+            "$ref": "#/components/schemas/CatalogAppInput"
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InstallerEntry"
+            }
+          },
+          "secret_values": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Write only: a value replaces the stored one (new version); a name left out keeps it."
+          },
+          "confirm_secret_names": {
+            "type": "boolean",
+            "description": "The admin confirmed params with secret looking names."
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "app",
+          "entries"
+        ]
+      },
+      "FamilyFit": {
+        "type": "object",
+        "properties": {
+          "family": {
+            "type": "string"
+          },
+          "devices": {
+            "type": "integer"
+          },
+          "offered": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "enum": [
+              "no_name",
+              "no_upload",
+              "arch_mismatch",
+              "image_based",
+              "agent_too_old"
+            ]
+          }
+        },
+        "required": [
+          "family",
+          "devices",
+          "offered"
+        ]
+      },
+      "LintWarning": {
+        "type": "object",
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "line": {
+            "type": "integer"
+          },
+          "code": {
+            "type": "string",
+            "enum": [
+              "systemctl_non_systemd",
+              "interpreter_missing",
+              "eval",
+              "uninstall_removes",
+              "secret_name",
+              "unquoted_var"
+            ]
+          }
+        },
+        "required": [
+          "field",
+          "code"
+        ]
+      },
+      "InstallerPreview": {
+        "type": "object",
+        "properties": {
+          "errors": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Field path (app.sources.0.pre.body) to message."
+          },
+          "first_invalid_step": {
+            "type": "string",
+            "enum": [
+              "what",
+              "source",
+              "name",
+              "targets",
+              "hooks",
+              "review"
+            ]
+          },
+          "root_risk": {
+            "type": "boolean"
+          },
+          "needs_approval": {
+            "type": "boolean"
+          },
+          "single_admin_risk": {
+            "type": "boolean"
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/FamilyFit"
+            }
+          },
+          "targets": {
+            "type": "integer"
+          },
+          "targets_without_scripts": {
+            "type": "integer"
+          },
+          "agent_too_old": {
+            "type": "integer"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LintWarning"
+            }
+          },
+          "secrets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SecretStatus"
+            }
+          }
+        },
+        "required": [
+          "root_risk",
+          "needs_approval",
+          "families",
+          "targets",
+          "targets_without_scripts",
+          "agent_too_old"
+        ]
+      },
+      "InstallerSaved": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "applied": {
+            "type": "boolean"
+          },
+          "approval_id": {
+            "type": "integer"
+          },
+          "single_admin_risk": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "applied"
+        ]
+      },
+      "UploadOpen": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "shared": {
+            "type": "boolean",
+            "description": "other tenants' apps may name the upload: global sessions, tenant 1, never kind file"
+          }
+        },
+        "required": [
+          "filename",
+          "size"
+        ]
+      },
+      "UploadSession": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "chunk": {
+            "type": "integer"
+          },
+          "received": {
+            "type": "integer"
+          },
+          "size": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "id",
+          "chunk",
+          "received",
+          "size"
+        ]
+      },
+      "UploadResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "integer"
+          },
+          "sha256": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "families": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "arch": {
+            "type": "string"
+          },
+          "pkgname": {
+            "type": "string"
+          },
+          "version": {
+            "type": "string"
+          },
+          "meta_checked": {
+            "type": "boolean",
+            "description": "false: only the device checks the metadata."
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "pending"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "sha256",
+          "kind",
+          "size",
+          "families",
+          "arch",
+          "meta_checked",
+          "status"
+        ]
+      },
+      "SingleAdminRisk": {
+        "type": "object",
+        "properties": {
+          "accepted": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": "string",
+            "description": "Required when switching on."
+          },
+          "by": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "accepted"
         ]
       },
 "CatalogTargets": {
@@ -19108,6 +20198,14 @@
           },
           "developer": {
             "type": "string"
+          },
+          "in_catalog": {
+            "type": "boolean",
+            "description": "Console search: the caller's library has this Flatpak already (such hits come first)."
+          },
+          "app": {
+            "type": "string",
+            "description": "The library app of an in_catalog hit."
           }
         },
         "required": [
@@ -19561,7 +20659,8 @@
             "enum": [
               "admin",
               "helpdesk",
-              "auditor"
+              "auditor",
+              "software"
             ]
           },
           "tags": {
@@ -20092,7 +21191,8 @@
             "enum": [
               "admin",
               "helpdesk",
-              "auditor"
+              "auditor",
+              "software"
             ]
           },
           "reason": {
@@ -20113,7 +21213,8 @@
             "enum": [
               "admin",
               "helpdesk",
-              "auditor"
+              "auditor",
+              "software"
             ]
           },
           "disabled": {

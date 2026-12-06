@@ -4,7 +4,6 @@
 import { Link } from '@tanstack/react-router'
 import { FilePlus2, Package, Trash2, Upload, X } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { useCan } from '../../api/me'
 import { Bullet } from '../../components/charts'
 import { Field } from '../../components/form'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
@@ -12,12 +11,13 @@ import { toast } from '../../components/toast'
 import { Badge, Card, Modal, Segmented } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { ago, bytes, dateTime, fmt } from '../../i18n/format'
+import { useCatalogAdmin } from './catalogs'
 import { uploadPackage, usePackageActions, usePackages, useRefresh, type Package as Pkg, type PackageConfig } from './api'
 
 export function PackagesTab() {
   const t = useT()
   const q = usePackages()
-  const admin = useCan('admin')
+  const admin = useCatalogAdmin()
   const acts = usePackageActions()
   const [del, setDel] = useState<Pkg>()
   if (q.error) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
