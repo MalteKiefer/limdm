@@ -233,13 +233,18 @@ Hook reboots:
 
 Software manager role (`software`):
 - Manages catalogs, apps, uploads, hooks, params and secret params of its tenant; a global
-  software manager (no tenant) acts in the default tenant only. Shared catalogs and shared
-  apps reach every tenant and are global admin only: a software manager neither creates,
-  edits nor deletes them and saves no app into a shared catalog. It never runs device
-  commands, remote shells or scripts, never reads the audit log, never manages users,
-  settings, tenants or Flatpak remotes, and approves only `catalog.*`, `software.*` and
-  `artifact.upload` requests of another person in its tenant, never its own. A root risk
-  change by a software manager needs an admin or another software manager.
+  software manager (no tenant) acts in the default tenant only and cannot switch the tenant
+  view (only global admins do; a session switched before a demotion acts globally again).
+  It lists and opens only requests of the default tenant. Shared catalogs, shared apps and
+  shared uploads reach every tenant and are global admin only: a software manager neither
+  creates, edits nor deletes them, saves no app into a shared catalog and opens no shared
+  upload. It never runs device commands, remote shells or scripts, never reads the audit
+  log, never manages users, settings, tenants or Flatpak remotes, and approves only
+  `catalog.*`, `software.*` and `artifact.upload` requests of another person in its tenant,
+  never its own and never one about a shared catalog, app or upload (as filed or as stored).
+  A root risk change by a software manager needs an admin or another software manager. An
+  approved catalog change applies with the requester's role at approval time: a requester
+  demoted meanwhile no longer shares a catalog.
 - Removals by a software manager: lowering or removing a Required entry of a root risk app
   that uninstalls (an uninstall script or package names) needs approval, also with four eyes
   off; deleting a catalog or an app with such an entry is refused ("An admin removes this").

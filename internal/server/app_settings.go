@@ -376,7 +376,7 @@ func (s *Server) apiUserReset(w http.ResponseWriter, r *http.Request, c apiCalle
 // apiTenantSwitch sets the tenant view of a super admin's session (0: all
 // tenants), with the rules of the console's switch, and audits it.
 func (s *Server) apiTenantSwitch(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	if c.Sess == nil || !c.Sess.Super || !s.cfg.MultiTenant {
+	if c.Sess == nil || !c.Sess.Super || c.Sess.Role != "admin" || !s.cfg.MultiTenant {
 		s.deny(w, r, c, "only global administrators switch the tenant view")
 		return
 	}

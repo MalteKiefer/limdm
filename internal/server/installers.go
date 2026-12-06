@@ -296,7 +296,7 @@ var errSoftwareTenant = &userError{http.StatusForbidden, "a global software mana
 // softwareTenant refuses a change of a global software manager outside
 // the default tenant (it never acts for every tenant).
 func softwareTenant(sess session, tenant int64) error {
-	if sess.Role == api.RoleSoftware && sess.Tenant == 0 && tenant != defaultTenant {
+	if sess.Role == api.RoleSoftware && !sess.TenantOnly() && tenant != defaultTenant {
 		return errSoftwareTenant
 	}
 	return nil
@@ -397,7 +397,7 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 	for i, e := range d.Entries {
 		cats[i] = e.CatalogID
 	}
-	if !app.Shared && sess.Tenant == 0 { // a global account putting it into a shared catalog shares it
+	if !app.Shared && !sess.TenantOnly() { // a global account putting it into a shared catalog shares it
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalogs WHERE id = ANY($1) AND shared)`, cats).Scan(&app.Shared); err != nil {
 			return nil, err
 		}
@@ -824,6 +824,13 @@ func (s *Server) previewInstaller(ctx context.Context, sess session, d api.Insta
 		return out, err
 	default:
 		out.NeedsApproval, out.SingleAdminRisk = p.need, p.single
+	}
+	// a tenant, shared or ID refusal: no device counts and no secret state
+	// of an app the caller may not reach
+	for _, e := range []error{errSoftwareTenant, errAppShared, errAppGlobal, errAppTenant, errAppExists} {
+		if errors.Is(err, e) {
+			return out, nil
+		}
 	}
 	var cats []int64
 	for _, e := range d.Entries {

@@ -506,11 +506,16 @@ func validateSource049(id string, s AppSource) error {
 	return nil
 }
 
-// hasScriptBody reports whether body holds more than its interpreter line
-// and whitespace.
+// hasScriptBody reports whether body holds a command after its interpreter
+// line: a line that is neither blank nor a # comment.
 func hasScriptBody(body string) bool {
 	_, rest, _ := strings.Cut(body, "\n")
-	return strings.TrimSpace(rest) != ""
+	for line := range strings.Lines(rest) {
+		if l := strings.TrimSpace(line); l != "" && !strings.HasPrefix(l, "#") {
+			return true
+		}
+	}
+	return false
 }
 
 // validateHook checks one hook body and its limits (C10, C12, C1).
