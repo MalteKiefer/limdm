@@ -17,6 +17,7 @@ import { useT, type MessageKey } from '../../i18n'
 import { ago, dateTime } from '../../i18n/format'
 import { cx } from '../../lib/cx'
 import { assignedSources, readableCatalog, toCatalogInput, useNames } from '../config/catalogs'
+import { AppApprovalPayload, isAppPayload } from '../config/appdiff'
 import { useCatalog, useCatalogs, type CatalogInput } from '../config/api'
 import { useApprovals, useAttention, useAuditStatus, useDecide, useFailedCommands, useLibraryItem, useOpenRequests } from './api'
 import { actionLabel, byRisk, commandType, isMuted, mute, nextAfter, risk, type Approval, type Risk } from './risk'
@@ -400,6 +401,8 @@ function Payload({ a }: { a: Approval }) {
     )
   } else if (a.action === 'catalog.assign') {
     body = <CatalogPayload p={p} />
+  } else if (isAppPayload(p)) {
+    body = <AppApprovalPayload p={p} />
   } else if (item) {
     body = current.data ? <DiffViewer before={pretty(current.data)} after={pretty({ ...current.data, ...item })} label={t('inbox.diff')} /> : <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(p)}</pre>
   } else {

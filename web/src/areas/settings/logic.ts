@@ -39,7 +39,7 @@ export function parseRoleGroups(text: string): { groups: RoleGroup[]; error?: st
     const line = raw.trim()
     if (!line) continue
     const f = line.split(';').map((x) => x.trim())
-    if (f.length < 2 || f.length > 3 || !f[0] || !['admin', 'helpdesk', 'auditor'].includes(f[1])) return { groups, error: line }
+    if (f.length < 2 || f.length > 3 || !f[0] || !['admin', 'helpdesk', 'auditor', 'software'].includes(f[1])) return { groups, error: line }
     const tags = f[2] ? f[2].split(',').map((x) => x.trim()).filter(Boolean) : []
     groups.push({ group: f[0], role: f[1] as RoleGroup['role'], ...(tags.length ? { tags } : {}) })
   }

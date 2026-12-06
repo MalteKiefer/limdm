@@ -36,6 +36,8 @@ export const configArea: Area = {
       getParentRoute: () => shell,
       path: '/config/software/$id',
       component: lazyRouteComponent(() => import('./software'), 'AppPage'),
+      // the stepper: new apps, apps with scripts or uploads, and wizard=1 to add scripts to another app
+      validateSearch: (s: Record<string, unknown>) => ({ step: str(s.step), card: str(s.card), wizard: str(s.wizard) }),
     }),
   ],
   commands: () => [

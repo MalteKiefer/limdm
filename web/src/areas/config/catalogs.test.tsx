@@ -6,7 +6,6 @@ import { ApiError } from '../../api/client'
 import { setPrefs } from '../../lib/prefs'
 import { deleteCatalog, saveCatalog, useRefresh } from './api'
 import { AddApp, CatalogPick, reloadOnConflict, toCatalogInput, useNames } from './catalogs'
-import { FlathubSearch } from './software'
 
 vi.mock('@tanstack/react-router', async (orig) => ({ ...(await orig<object>()), useNavigate: () => vi.fn() }))
 
@@ -73,11 +72,6 @@ describe('catalog choice', () => {
   it('names the missing reach instead of missing rights', () => {
     wrap(<CatalogPick open title="Pick" tenant={1} reach={[]} onClose={() => {}} onPick={() => {}} />)
     expect(screen.getByText(/No catalog you may edit reaches this device/)).toBeTruthy()
-  })
-  it('preselects no catalog for a Flathub add', () => {
-    wrap(<FlathubSearch open onClose={() => {}} />)
-    const select = screen.getByRole('combobox', { name: 'Catalog' }) as HTMLSelectElement
-    expect(select.value).toBe('')
   })
 })
 

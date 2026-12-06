@@ -11,9 +11,10 @@ import { switchTenant, useTenantName, useTenantTarget } from '../../app/tenants'
 import { DataGrid, type GridColumn } from '../../components/datagrid'
 import { Field, FormSection } from '../../components/form'
 import { SideSheet, SplitView } from '../../components/layout'
-import { EmptyState, ErrorState, LoadingState } from '../../components/states'
+import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { toast } from '../../components/toast'
-import { Badge, Modal } from '../../components/ui'
+import { Badge, Modal, Switch } from '../../components/ui'
+import { useSaveSingleAdminRisk, useSingleAdminRisk } from '../config/api'
 import { ago, dateTime, fmt } from '../../i18n/format'
 import { useT, type MessageKey } from '../../i18n'
 import { useAction, useShared, useTenant, useTenantList, useTokens, useUsers } from './api'
@@ -134,14 +135,16 @@ export function Users() {
   )
 }
 
-const roleOptions = (t: ReturnType<typeof useT>) => ['admin', 'helpdesk', 'auditor'].map((r) => ({ value: r, label: t(roleKey(r)) }))
+const roles = ['admin', 'helpdesk', 'auditor', 'software'] as const
+type Role = (typeof roles)[number]
+const roleOptions = (t: ReturnType<typeof useT>) => roles.map((r) => ({ value: r, label: t(roleKey(r)) }))
 
 function AddUser({ oidc, localLogin, fourEyes, onClose, onSecret }: { oidc: boolean; localLogin: boolean; fourEyes: boolean; onClose: () => void; onSecret: (s: string) => void }) {
   const t = useT()
   const target = useTenantTarget()
-  const add = useAction(['settings', 'users'], (body: { kind: 'oidc' | 'local'; login: string; role: 'admin' | 'helpdesk' | 'auditor'; reason?: string }) => unwrap(api.POST('/api/v1/users', { body })))
+  const add = useAction(['settings', 'users'], (body: { kind: 'oidc' | 'local'; login: string; role: Role; reason?: string }) => unwrap(api.POST('/api/v1/users', { body })))
   const schema = z
-    .object({ kind: z.enum(['oidc', 'local']), login: z.string().trim().min(1, t('settings.err.required')), role: z.enum(['admin', 'helpdesk', 'auditor']), reason: z.string().max(500) })
+    .object({ kind: z.enum(['oidc', 'local']), login: z.string().trim().min(1, t('settings.err.required')), role: z.enum(roles), reason: z.string().max(500) })
     .superRefine((v, ctx) => {
       if (v.kind === 'oidc' && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(v.login.trim())) ctx.addIssue({ code: 'custom', path: ['login'], message: t('settings.users.emailBad') })
       if (v.kind === 'local' && !/^[a-z0-9][a-z0-9._-]{1,31}$/.test(v.login.trim().toLowerCase())) ctx.addIssue({ code: 'custom', path: ['login'], message: t('settings.users.nameBad') })
@@ -153,7 +156,7 @@ function AddUser({ oidc, localLogin, fourEyes, onClose, onSecret }: { oidc: bool
         values={{ kind: oidc ? 'oidc' : 'local', login: '', role: 'helpdesk', reason: '' }}
         okText={t('settings.users.added')}
         onSave={async (v) => {
-          const r = await add.mutateAsync({ kind: v.kind as 'oidc' | 'local', login: v.login.trim(), role: v.role as 'admin' | 'helpdesk' | 'auditor', ...(v.reason ? { reason: v.reason } : {}) })
+          const r = await add.mutateAsync({ kind: v.kind as 'oidc' | 'local', login: v.login.trim(), role: v.role as Role, ...(v.reason ? { reason: v.reason } : {}) })
           if (isPending(r)) pendingToast(t)
           else if (r.credentials) onSecret(r.credentials)
           onClose()
@@ -185,7 +188,7 @@ function UserSheet({ user, fourEyes, onClose, onPrev, onNext, onSecret }: { user
   const admin = useCan('admin')
   const [reset, setReset] = useState(false)
   const path = { params: { path: { login: user.login } } }
-  const update = useAction(['settings', 'users'], (body: { role: 'admin' | 'helpdesk' | 'auditor'; disabled: boolean; scope_tags: string[]; scope_groups: string[]; reason?: string }) => unwrap(api.PATCH('/api/v1/users/{login}', { ...path, body })))
+  const update = useAction(['settings', 'users'], (body: { role: Role; disabled: boolean; scope_tags: string[]; scope_groups: string[]; reason?: string }) => unwrap(api.PATCH('/api/v1/users/{login}', { ...path, body })))
   const resetM = useAction(['settings', 'users'], (reason: string) => unwrap(api.POST('/api/v1/users/{login}/reset', { ...path, body: { reason } })))
   const ro = !admin || user.self
   return (
@@ -209,11 +212,13 @@ function UserSheet({ user, fourEyes, onClose, onPrev, onNext, onSecret }: { user
       {user.self && <p className="mt-3 rounded-md bg-info-soft p-3 text-body">{t('settings.users.selfNote')}</p>}
       <SettingsForm
         readOnly={ro}
-        schema={z.object({ role: z.enum(['admin', 'helpdesk', 'auditor']), disabled: z.boolean(), scope_tags: z.string(), scope_groups: z.string(), reason: z.string().max(500) })}
+        schema={z.object({ role: z.enum(roles), disabled: z.boolean(), scope_tags: z.string(), scope_groups: z.string(), reason: z.string().max(500) })}
         values={{ role: user.role as 'admin', disabled: user.disabled, scope_tags: user.scope_tags.join(', '), scope_groups: user.scope_groups.join(', '), reason: '' }}
         okText={t('settings.saved')}
         onSave={async (v) => {
-          const r = await update.mutateAsync({ role: v.role, disabled: v.disabled, scope_tags: lines(v.scope_tags), scope_groups: commaList(v.scope_groups), ...(v.reason ? { reason: v.reason } : {}) })
+          // software managers have no device scope
+          const scoped = v.role !== 'software'
+          const r = await update.mutateAsync({ role: v.role, disabled: v.disabled, scope_tags: scoped ? lines(v.scope_tags) : [], scope_groups: scoped ? commaList(v.scope_groups) : [], ...(v.reason ? { reason: v.reason } : {}) })
           if (isPending(r)) {
             pendingToast(t)
             return NOT_APPLIED
@@ -226,7 +231,7 @@ function UserSheet({ user, fourEyes, onClose, onPrev, onNext, onSecret }: { user
             <div className="mt-4 flex flex-col gap-4">
               <SelectField form={f} name="role" label={t('settings.users.role')} help={t(`settings.users.roleHelp.${role}` as MessageKey)} options={roleOptions(t)} />
               <Toggle form={f} name="disabled" label={t('settings.users.disable')} help={t('settings.users.disableHelp')} />
-              {role !== 'admin' && (
+              {role !== 'admin' && role !== 'software' && (
                 <>
                   <TextField form={f} name="scope_tags" label={t('settings.users.scopeTags')} help={t('settings.users.scopeHelp')} mono />
                   <TextField form={f} name="scope_groups" label={t('settings.users.scopeGroups')} mono />
@@ -388,7 +393,7 @@ export function Tokens() {
 function AddToken({ onClose, onSecret }: { onClose: () => void; onSecret: (s: string) => void }) {
   const t = useT()
   const target = useTenantTarget()
-  const add = useAction(['settings', 'tokens'], (body: { name: string; role: 'admin' | 'helpdesk' | 'auditor' | 'metrics'; days: number; read_only: boolean; scope_tags: string[]; scopes: (typeof scopeList)[number][] }) =>
+  const add = useAction(['settings', 'tokens'], (body: { name: string; role: Role | 'metrics'; days: number; read_only: boolean; scope_tags: string[]; scopes: (typeof scopeList)[number][] }) =>
     unwrap(api.POST('/api/v1/tokens', { body })),
   )
   return (
@@ -396,7 +401,7 @@ function AddToken({ onClose, onSecret }: { onClose: () => void; onSecret: (s: st
       <SettingsForm
         schema={z.object({
           name: z.string().trim().min(1, t('settings.err.required')).max(80),
-          role: z.enum(['admin', 'helpdesk', 'auditor', 'metrics']),
+          role: z.enum([...roles, 'metrics']),
           days: z.number({ message: t('settings.err.number') }).int().min(1, t('settings.tokens.daysRange')).max(365, t('settings.tokens.daysRange')),
           read_only: z.boolean(),
           scope_tags: z.string(),
@@ -439,7 +444,7 @@ function AddToken({ onClose, onSecret }: { onClose: () => void; onSecret: (s: st
                       ))}
                     </div>
                   </fieldset>
-                  {role !== 'admin' && <TextField form={f} name="scope_tags" label={t('settings.users.scopeTags')} help={t('settings.tokens.tagsHelp')} mono />}
+                  {role !== 'admin' && role !== 'software' && <TextField form={f} name="scope_tags" label={t('settings.users.scopeTags')} help={t('settings.tokens.tagsHelp')} mono />}
                 </>
               )}
             </div>
@@ -646,12 +651,68 @@ function TenantEdit({ id, embedded }: { id: number; embedded?: boolean }) {
       }}
     </SettingsForm>
   )
-  if (embedded) return body
+  if (embedded)
+    return (
+      <>
+        {body}
+        <SingleAdminRisk id={id} />
+      </>
+    )
   return (
     <>
       <SectionHead title={t('settings.tenants.own')} sub={t('settings.tenants.ownSub')} />
-      <div className="py-4">{body}</div>
+      <div className="py-4">
+        {body}
+        <SingleAdminRisk id={id} />
+      </div>
     </>
+  )
+}
+
+/**
+ * The tenant's opt out of the second admin for software with scripts
+ * (design 13): off by default, only global admins change it, switching on
+ * needs a reason; the server audits it. Tenant admins see the state.
+ */
+function SingleAdminRisk({ id }: { id: number }) {
+  const t = useT()
+  const me = useMe()
+  const global = me.permissions.includes('tenants')
+  const q = useSingleAdminRisk(id)
+  const save = useSaveSingleAdminRisk(id)
+  const [on, setOn] = useState(false)
+  if (!q.data) return null
+  const x = q.data
+  const send = (accepted: boolean, reason?: string) =>
+    save.mutate(
+      { accepted, ...(reason ? { reason } : {}) },
+      {
+        onSuccess: () => {
+          setOn(false)
+          toast(t('settings.saved'))
+        },
+        onError: (e) => toast(errorText(e), 'error'),
+      },
+    )
+  return (
+    <section aria-labelledby={`sar-${id}`} className="mt-6 flex flex-col gap-2 border-t border-line pt-4">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h3 id={`sar-${id}`} className="text-body font-medium">
+            {t('settings.tenants.singleRisk')}
+          </h3>
+          <p className="text-meta text-muted">{t('settings.tenants.singleRiskHelp')}</p>
+        </div>
+        <Switch checked={x.accepted} disabled={!global || save.isPending} label={t('settings.tenants.singleRisk')} onChange={(v) => (v ? setOn(true) : send(false))} />
+      </div>
+      {x.accepted && (
+        <p role="status" className="rounded-md bg-warn-soft p-2 text-meta">
+          {t('settings.tenants.singleRiskOn', { by: x.by ?? '·', at: x.at ? dateTime(x.at) : '·' })} {x.reason && `„${x.reason}“`}
+        </p>
+      )}
+      {!global && <p className="text-meta text-muted">{t('settings.tenants.singleRiskGlobal')}</p>}
+      <Confirm open={on} onClose={() => setOn(false)} title={t('settings.tenants.singleRisk')} body={t('settings.tenants.singleRiskConfirm')} confirm={t('settings.tenants.singleRiskAccept')} danger reason busy={save.isPending} onConfirm={(reason) => (reason ? send(true, reason) : toast(t('settings.tenants.singleRiskReason'), 'error'))} />
+    </section>
   )
 }
 

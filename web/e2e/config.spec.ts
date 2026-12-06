@@ -150,7 +150,7 @@ test('software: store settings, a remote and a package upload', async ({ page })
 test('software: create a catalog with an app and a tag', async ({ page }) => {
   const repo = join(import.meta.dirname, '..', '..')
   execFileSync('go', ['run', './scripts/e2eseed', join(import.meta.dirname, 'requests.seed.sql'), 'e2e-notes'], { cwd: repo, stdio: 'inherit', env: { ...process.env, CGO_ENABLED: '0' } })
-  await page.goto('/app/config?tab=software')
+  await page.goto('/app/config?tab=software&sub=catalogs')
   await expect(page.getByRole('link', { name: 'Standard' })).toBeVisible()
   await page.getByRole('link', { name: 'Neuer Katalog' }).click()
   await page.getByRole('textbox', { name: /^Name/ }).fill(`Design ${stamp}`)

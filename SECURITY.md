@@ -203,6 +203,10 @@ beyond the distribution's and Flathub's packages. The release gate of 0.49:
   removal is not released. After every install the agent checks that its package and binary
   are unchanged and restores the package manager guards. Limits: a package script runs as root
   and can still harm the device; the check after the install detects, it does not prevent.
+- The console never keeps hook bodies, params or secret values in browser storage; only the
+  rest of an unsaved stepper draft stays in the tab's sessionStorage. Secret values are sent
+  only with the save, never with the preview, and the console has no way to read them back.
+  The approval view shows every hook body expanded and diffed against the stored app.
 
 ## Store lock
 

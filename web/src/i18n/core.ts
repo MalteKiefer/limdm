@@ -197,6 +197,7 @@ export const de = {
   'severity.medium': 'mittel',
   'severity.high': 'hoch',
   'severity.critical': 'kritisch',
+  'role.software': 'Software Manager',
 } satisfies Catalog
 
 export const en: Record<keyof typeof de, Msg> = {
@@ -394,4 +395,5 @@ export const en: Record<keyof typeof de, Msg> = {
   'severity.medium': 'medium',
   'severity.high': 'high',
   'severity.critical': 'critical',
+  'role.software': 'Software manager',
 }
