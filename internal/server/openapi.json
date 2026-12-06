@@ -14948,7 +14948,7 @@
           },
           "code": {
             "type": "string",
-            "description": "machine readable error code, also the last part of type (urn:limdm:problem:<code>)",
+            "description": "machine readable error code, also the last part of type (urn:limdm:problem:<code>). A refused package upload (422) names why: windows, macos, unknown (no package LiMDM installs), no_name, agent_conflict (the package names the agent), gzip_not_apk or not_utf8 (a script); an unreadable package keeps invalid.",
             "enum": [
               "bad_request",
               "unauthorized",
@@ -14963,7 +14963,14 @@
               "precondition_required",
               "rate_limited",
               "internal",
-              "busy"
+              "busy",
+              "windows",
+              "macos",
+              "unknown",
+              "no_name",
+              "agent_conflict",
+              "gzip_not_apk",
+              "not_utf8"
             ]
           },
           "errors": {
@@ -20191,6 +20198,14 @@
           },
           "developer": {
             "type": "string"
+          },
+          "in_catalog": {
+            "type": "boolean",
+            "description": "Console search: the caller's library has this Flatpak already (such hits come first)."
+          },
+          "app": {
+            "type": "string",
+            "description": "The library app of an in_catalog hit."
           }
         },
         "required": [

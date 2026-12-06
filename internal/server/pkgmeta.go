@@ -44,10 +44,22 @@ const metaLimit = 64 << 20
 
 var errNotPackage = errors.New("not a package")
 
-// uploadRefusal is a plain words refusal of an upload's content.
-type uploadRefusal string
+// uploadRefusal is a plain words refusal of an upload's content; Code
+// (the problem's code) lets the console show it in the user's language.
+type uploadRefusal struct{ Code, Msg string }
 
-func (e uploadRefusal) Error() string { return string(e) }
+func (e uploadRefusal) Error() string { return e.Msg }
+
+// Upload refusal codes (problem code of a 422).
+const (
+	refuseWindows    = "windows"
+	refuseMacOS      = "macos"
+	refuseUnknown    = "unknown"
+	refuseNoName     = "no_name"
+	refuseAgent      = "agent_conflict"
+	refuseGzipNotAPK = "gzip_not_apk"
+	refuseNotUTF8    = "not_utf8"
+)
 
 // detectUpload decides the kind of an upload from its first bytes (head)
 // and name, then reads its metadata from r (the whole file).
@@ -70,33 +82,33 @@ func detectUpload(r io.ReadSeeker, filename string) (pkgMeta, error) {
 		m.Kind = "rpm" // fedora, suse or both: the admin chooses
 	case bytes.HasPrefix(head, []byte{0x1f, 0x8b}):
 		if m, err = parseAPK(io.LimitReader(r, metaLimit)); errors.Is(err, errNotPackage) {
-			return m, uploadRefusal("This is a gzip archive, not an Alpine package (.apk with .PKGINFO).")
+			return m, uploadRefusal{refuseGzipNotAPK, "This is a gzip archive, not an Alpine package (.apk with .PKGINFO)."}
 		}
 		m.Kind, m.Families = "apk", []string{"alpine"}
 	case bytes.HasPrefix(head, []byte{0x28, 0xb5, 0x2f, 0xfd}), bytes.HasPrefix(head, []byte{0xfd, '7', 'z', 'X', 'Z', 0}):
 		m = archFromName(name)
 	case bytes.HasPrefix(head, []byte("#!")):
 		if !utf8.Valid(head) {
-			return m, uploadRefusal("A script must be UTF-8 text.")
+			return m, uploadRefusal{refuseNotUTF8, "A script must be UTF-8 text."}
 		}
 		m.Kind = "script"
 	case strings.HasSuffix(name, ".flatpak"): // a GVariant bundle; flatpak checks it on the device
 		m.Kind = "flatpak"
 	case bytes.HasPrefix(head, []byte("MZ")):
-		return m, uploadRefusal("This is a Windows program. LiMDM installs Linux packages (deb, rpm, apk, pacman, xbps).")
+		return m, uploadRefusal{refuseWindows, "This is a Windows program. LiMDM installs Linux packages (deb, rpm, apk, pacman, xbps)."}
 	case bytes.HasPrefix(head, []byte{0xcf, 0xfa, 0xed, 0xfe}), bytes.HasPrefix(head, []byte("xar!")), bytes.HasPrefix(head, []byte{0x78, 0x01, 0x73, 0x0d}):
-		return m, uploadRefusal("This is a macOS file. LiMDM installs Linux packages (deb, rpm, apk, pacman, xbps).")
+		return m, uploadRefusal{refuseMacOS, "This is a macOS file. LiMDM installs Linux packages (deb, rpm, apk, pacman, xbps)."}
 	default:
-		return m, uploadRefusal("This file is no package LiMDM can install (deb, rpm, apk, pacman, xbps or a script).")
+		return m, uploadRefusal{refuseUnknown, "This file is not a package LiMDM can install (deb, rpm, apk, pacman, xbps or a script)."}
 	}
 	if err != nil {
-		return m, uploadRefusal("The package metadata cannot be read: " + err.Error())
+		return m, uploadRefusal{"", "The package metadata cannot be read: " + err.Error()}
 	}
 	if m.Checked && !validPkgName(m.PkgName) {
-		return m, uploadRefusal("The package has no valid name in its metadata.")
+		return m, uploadRefusal{refuseNoName, "The package has no valid name in its metadata."}
 	}
 	if names := agentNamed(m); names != "" {
-		return m, uploadRefusal("The package names the LiMDM agent in its metadata (" + names + "); it could remove or replace the agent.")
+		return m, uploadRefusal{refuseAgent, "The package names the LiMDM agent in its metadata (" + names + "); it could remove or replace the agent."}
 	}
 	return m, nil
 }
@@ -138,8 +150,15 @@ func archFromName(name string) pkgMeta {
 	return m
 }
 
-// normArch maps package arch names to uname machine names.
+// normArch maps package arch names to uname machine names; a musl build
+// keeps its -musl suffix (x86_64-musl).
 func normArch(a string) string {
+	if base, ok := strings.CutSuffix(a, "-musl"); ok {
+		if b := normArch(base); b != "" && b != "any" {
+			return b + "-musl"
+		}
+		return ""
+	}
 	switch a {
 	case "all", "noarch", "any":
 		return "any"

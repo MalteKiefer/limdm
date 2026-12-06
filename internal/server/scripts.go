@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -36,22 +38,28 @@ func storeScriptResults(ctx context.Context, tx pgx.Tx, id string, req api.Check
 	if len(results) > 100 {
 		results = results[len(results)-100:]
 	}
-	params := map[string][]string{}
+	apps := map[string][]api.AppSource{}
 	for _, r := range results {
 		var cmd *int64
 		if r.CommandID != 0 {
 			cmd = &r.CommandID
 		}
 		if app, phase, ok := strings.Cut(r.Name, ":"); ok && r.CommandID == 0 && slices.Contains(api.HookPhases, phase) {
-			vals, seen := params[app]
+			srcs, seen := apps[app]
 			if !seen {
 				var err error
-				if vals, err = appParamValues(ctx, tx, app); err != nil {
+				if srcs, err = appSources(ctx, tx, app); err != nil {
 					return err
 				}
-				params[app] = vals
+				apps[app] = srcs
 			}
+			vals := paramValues(srcs)
 			r.Stdout, r.Stderr = redactValues(r.Stdout, vals), redactValues(r.Stderr, vals)
+			// one audit entry per hook run: what ran (the signed body's hash), never its output
+			if err := audit(ctx, tx, "device:"+id, "catalog.hook_run", truncate(app, 120), fmt.Sprintf("device=%s app=%s phase=%s body_sha256=%s exit=%d",
+				id, truncate(app, 120), phase, hookBodySHA(srcs, phase), r.ExitCode)); err != nil {
+				return err
+			}
 		}
 		// a command result only for this device's own script commands
 		if _, err := tx.Exec(ctx, `INSERT INTO script_results(device_id, command_id, name, exit_code, stdout, stderr, started_at, ended_at)
@@ -69,11 +77,10 @@ func storeScriptResults(ctx context.Context, tx pgx.Tx, id string, req api.Check
 	return err
 }
 
-// appParamValues are the plain param values of a catalog app with 8 or
-// more characters: a hook run's output is stored without them (C9).
-func appParamValues(ctx context.Context, tx pgx.Tx, app string) ([]string, error) {
+// appSources are the stored (signed) sources of a catalog app, nil when unknown.
+func appSources(ctx context.Context, q querier, app string) ([]api.AppSource, error) {
 	var raw []byte
-	err := tx.QueryRow(ctx, `SELECT sources FROM catalog_apps WHERE slug=$1`, app).Scan(&raw)
+	err := q.QueryRow(ctx, `SELECT sources FROM catalog_apps WHERE slug=$1`, app).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -81,9 +88,31 @@ func appParamValues(ctx context.Context, tx pgx.Tx, app string) ([]string, error
 		return nil, err
 	}
 	var sources []api.AppSource
-	if err := json.Unmarshal(raw, &sources); err != nil {
-		return nil, err
+	return sources, json.Unmarshal(raw, &sources)
+}
+
+// hookBodySHA is the SHA-256 of the first hook body of phase among the
+// sources, "unknown" when none has one.
+func hookBodySHA(srcs []api.AppSource, phase string) string {
+	for _, src := range srcs {
+		if h := src.HookOf(phase); h != nil {
+			sum := sha256.Sum256([]byte(h.Body))
+			return hex.EncodeToString(sum[:])
+		}
 	}
+	return "unknown"
+}
+
+// appParamValues are the plain param values of a catalog app with 8 or
+// more characters: a hook run's output and errors are stored without them (C9).
+func appParamValues(ctx context.Context, q querier, app string) ([]string, error) {
+	srcs, err := appSources(ctx, q, app)
+	return paramValues(srcs), err
+}
+
+// paramValues are the param values of 8 or more characters, longest
+// first, so a value inside another is not left half.
+func paramValues(sources []api.AppSource) []string {
 	var out []string
 	for _, src := range sources {
 		for _, v := range src.Params {
@@ -92,9 +121,8 @@ func appParamValues(ctx context.Context, tx pgx.Tx, app string) ([]string, error
 			}
 		}
 	}
-	// longest first, so a value inside another is not left half
 	slices.SortFunc(out, func(a, b string) int { return len(b) - len(a) })
-	return out, nil
+	return out
 }
 
 // redactValues replaces every value in s.

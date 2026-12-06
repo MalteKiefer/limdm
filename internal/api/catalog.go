@@ -185,6 +185,10 @@ type FlatpakHit struct {
 	Icon      string `json:"icon,omitempty"` // https URL on dl.flathub.org
 	Category  string `json:"category,omitempty"`
 	Developer string `json:"developer,omitempty"`
+	// InCatalog: the caller's library has this Flatpak already, as App
+	// (console search only; such hits come first).
+	InCatalog bool   `json:"in_catalog,omitempty"`
+	App       string `json:"app,omitempty"`
 }
 
 // ValidFlatpakID reports whether id is a Flatpak application ID.

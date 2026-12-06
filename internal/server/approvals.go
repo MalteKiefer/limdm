@@ -80,6 +80,11 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 		_ = json.Unmarshal(b, &c)
 		detail = fmt.Sprintf("section=%s weakens=%s", c.Section, strings.Join(c.Weakens, ","))
 	}
+	if action == "catalog.save" { // the hash first: a long definition is cut, never the hash
+		var c catalogApproval
+		_ = json.Unmarshal(b, &c)
+		detail = truncate("sha256="+appHash(c.App)+" "+string(b), 2000)
+	}
 	if action == installAction { // sealed secret values stay in the payload only
 		var c installApproval
 		_ = json.Unmarshal(b, &c)
@@ -134,7 +139,7 @@ func (s *Server) expireApprovals(ctx context.Context) error {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	rows, err := tx.Query(ctx, `UPDATE approvals SET status='expired'
+	rows, err := tx.Query(ctx, `UPDATE approvals SET status='expired', payload = CASE WHEN action = 'software.install' THEN payload - 'sealed' ELSE payload END
 		WHERE (status = 'pending' OR status = 'approved' AND action IN ('recovery.view', 'remote_shell')) AND expires_at < now()
 		RETURNING id, action, target, requested_by, tenant_id`)
 	if err != nil {
@@ -314,7 +319,7 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 		}
 	case "device.retire":
 		device = true
-	case "catalog.save", "catalog.assign", installAction: // software managers file these too
+	case "catalog.save", "catalog.assign", installAction, "artifact.upload": // software managers file these too
 		need = api.RoleSoftware
 	}
 	var req session
@@ -347,10 +352,11 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 }
 
 // softwareDecides reports the requests a software manager may decide:
-// catalog and software changes (section 14 of the 0.49 design), never its
+// catalog and software changes and uploads (section 14 of the 0.49
+// design), never its
 // own (sameActor) and never other actions.
 func softwareDecides(action string) bool {
-	return strings.HasPrefix(action, "catalog.") || strings.HasPrefix(action, "software.")
+	return strings.HasPrefix(action, "catalog.") || strings.HasPrefix(action, "software.") || action == "artifact.upload"
 }
 
 // tokenActorID is the token id of an actor "api:name#id".
@@ -397,6 +403,8 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			return errApproval("you cannot decide your own request")
 		case sess.Role == api.RoleSoftware && !softwareDecides(a.Action):
 			return errApproval("a software manager decides software requests only")
+		case sess.Role == api.RoleSoftware && sess.Tenant == 0 && (derefTenant(tenant) > defaultTenant || !payloadInTenant(a, defaultTenant) && !payloadInTenant(a, 0)):
+			return errApproval("a global software manager decides requests of the default tenant only")
 		case sess.Tenant != 0 && (globalRequest(a) || (a.Action == "user.update" || a.Action == "user.reset") && !s.userInTenant(ctx, sess, a.Target)):
 			// stored under tenant 1 (or the tenant its name matched), but
 			// approving it acts for every tenant
@@ -562,7 +570,9 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				return fmt.Errorf("unknown approval action %q", a.Action)
 			}
 		}
-		if _, err := tx.Exec(ctx, `UPDATE approvals SET status=$2, decided_by=$3, decided_at=now(), expires_at=$4, decision_reason=$5 WHERE id=$1`,
+		// sealed secret values of an installer request end with it: stored with the app or dropped
+		if _, err := tx.Exec(ctx, `UPDATE approvals SET status=$2, decided_by=$3, decided_at=now(), expires_at=$4, decision_reason=$5,
+			payload = CASE WHEN action = 'software.install' THEN payload - 'sealed' ELSE payload END WHERE id=$1`,
 			a.ID, status, sess.Email, expires, reason); err != nil {
 			return err
 		}

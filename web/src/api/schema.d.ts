@@ -3667,10 +3667,10 @@ export interface components {
             status?: number;
             detail?: string;
             /**
-             * @description machine readable error code, also the last part of type (urn:limdm:problem:<code>)
+             * @description machine readable error code, also the last part of type (urn:limdm:problem:<code>). A refused package upload (422) names why: windows, macos, unknown (no package LiMDM installs), no_name, agent_conflict (the package names the agent), gzip_not_apk or not_utf8 (a script); an unreadable package keeps invalid.
              * @enum {string}
              */
-            code?: "bad_request" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "precondition_failed" | "too_large" | "unsupported_media_type" | "invalid" | "precondition_required" | "rate_limited" | "internal" | "busy";
+            code?: "bad_request" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "precondition_failed" | "too_large" | "unsupported_media_type" | "invalid" | "precondition_required" | "rate_limited" | "internal" | "busy" | "windows" | "macos" | "unknown" | "no_name" | "agent_conflict" | "gzip_not_apk" | "not_utf8";
             /** @description 422 only: the request field the error is about (empty: the request as a whole) */
             errors?: {
                 field?: string;
@@ -5116,6 +5116,10 @@ export interface components {
             icon?: string;
             category?: string;
             developer?: string;
+            /** @description Console search: the caller's library has this Flatpak already (such hits come first). */
+            in_catalog?: boolean;
+            /** @description The library app of an in_catalog hit. */
+            app?: string;
         };
         AppRequest: {
             id: number;

@@ -189,3 +189,53 @@ func (s *Server) resealSecrets(ctx context.Context, dry bool) (int, error) {
 	}
 	return n, nil
 }
+
+// resealInstallApprovals seals the new secret values of pending installer
+// requests (installApproval.Sealed) again with the first session key.
+func (s *Server) resealInstallApprovals(ctx context.Context, dry bool) (int, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, payload FROM approvals WHERE action=$1 AND status='pending' AND payload ? 'sealed'`, installAction)
+	if err != nil {
+		return 0, err
+	}
+	type row struct {
+		ID      int64
+		Payload []byte
+	}
+	list, err := pgx.CollectRows(rows, pgx.RowToStructByPos[row])
+	if err != nil {
+		return 0, err
+	}
+	n := 0
+	for _, r := range list {
+		var p struct {
+			App struct {
+				ID string `json:"id"`
+			} `json:"app"`
+			Sealed map[string]string `json:"sealed"`
+		}
+		if err := json.Unmarshal(r.Payload, &p); err != nil {
+			return n, fmt.Errorf("approval #%d: %w", r.ID, err)
+		}
+		changed := false
+		for name, v := range p.Sealed {
+			out, ch, err := s.resealField(secretField(p.App.ID, name), v)
+			if err != nil {
+				return n, fmt.Errorf("secret %s of approval #%d: %w", name, r.ID, err)
+			}
+			p.Sealed[name], changed = out, changed || ch
+		}
+		if !changed {
+			continue
+		}
+		n++
+		if dry {
+			continue
+		}
+		sealed, _ := json.Marshal(p.Sealed)
+		if _, err := s.db.Exec(ctx, `UPDATE approvals SET payload=jsonb_set(payload, '{sealed}', $2::jsonb) WHERE id=$1 AND payload=$3::jsonb`,
+			r.ID, sealed, r.Payload); err != nil {
+			return n, err
+		}
+	}
+	return n, nil
+}

@@ -174,6 +174,15 @@ func TestSingleAdminRisk(t *testing.T) {
 	if err := f.db.QueryRow(f.ctx, `SELECT detail FROM audit_log WHERE action='catalog.single_admin_apply' AND target='tool'`).Scan(&detail); err != nil || !strings.Contains(detail, "one person IT") {
 		t.Fatalf("audit: %v %q", err, detail)
 	}
+	// with the SHA-256 of the root risk app as stored (security L10)
+	stored, err := f.s.catalogApps(f.ctx, f.db, `WHERE slug='tool'`)
+	if err != nil || len(stored) != 1 || !strings.Contains(detail, "sha256=tool:"+appHash(stored[0])) {
+		t.Fatalf("audit hash: %v %q", err, detail)
+	}
+	// an API token never applies alone: a person answers for it
+	if on, err := singleAdminApplies(f.ctx, f.db, session{Email: "api:ci#1", Role: api.RoleAdmin, Tenant: 2}, 2); err != nil || on {
+		t.Fatalf("token single admin: %v %v", on, err)
+	}
 	// a software manager's change still waits (S9)
 	if code, out := f.sm(http.MethodPost, "/api/v1/software/installers", f.draft("tool2", scriptSrc, entry, "")); code != http.StatusAccepted {
 		t.Fatalf("software manager: %d %s", code, out)
@@ -424,12 +433,31 @@ func TestSoftwareRole(t *testing.T) {
 		!roleCovers(api.RoleSoftware, api.RoleAuditor) || roleCovers(api.RoleAuditor, api.RoleSoftware) {
 		t.Fatal("roleCovers")
 	}
-	if !softwareDecides("catalog.assign") || !softwareDecides(installAction) || softwareDecides("command") || softwareDecides("artifact.upload") {
+	if !softwareDecides("catalog.assign") || !softwareDecides(installAction) || softwareDecides("command") || !softwareDecides("artifact.upload") {
 		t.Fatal("softwareDecides")
 	}
 	// a token scoped to audit keeps reading the catalog; one scoped to
 	// commands does not
 	if !legacyScope([]string{"audit"}, "software_read", "software") || legacyScope([]string{"commands"}, "software", "software") {
 		t.Fatal("legacy scopes")
+	}
+
+	// a vendor repository of a software manager waits for a second person,
+	// also with four eyes off; an admin's applies as before 0.49
+	f := newSW049(t)
+	repo := `{"kind":"package","debian":"acme","repos":[{"name":"acme","family":"debian","url":"https://repo.example.com/apt","suites":"stable","components":"main","key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\nx\n-----END PGP PUBLIC KEY BLOCK-----"}]}`
+	entry := fmt.Sprintf(`{"catalog_id":%d,"mode":"required"}`, f.cat2)
+	if code, out := f.sm(http.MethodPost, "/api/v1/software/installers", f.draft("acme", repo, entry, "")); code != http.StatusAccepted {
+		t.Fatalf("software manager repo app: %d %s", code, out)
+	}
+	if n := f.id(`SELECT count(*) FROM catalog_entries WHERE app='acme'`) + f.id(`SELECT count(*) FROM catalog_apps WHERE slug='acme'`); n != 0 {
+		t.Fatal("software manager repo app applied without approval")
+	}
+	if code, out := f.t2(http.MethodPost, "/api/v1/software/installers", f.draft("acme", repo, entry, "")); code != http.StatusOK {
+		t.Fatalf("admin repo app: %d %s", code, out)
+	}
+	// so does putting the stored repo app into a catalog
+	if code, out := f.sm(http.MethodPost, "/api/v1/software/catalogs", `{"name":"Dev","targets":{"all_devices":true},"entries":[{"app":"acme","mode":"available"}]}`); code != http.StatusAccepted {
+		t.Fatalf("software manager catalog with repo app: %d %s", code, out)
 	}
 }

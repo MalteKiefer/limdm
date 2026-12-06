@@ -47,9 +47,9 @@ func appHash(a catalogRow) string {
 // singleAdminApplies reports whether a root risk change of sess for tenant
 // applies without a second admin: the tenant accepted the single admin
 // risk and sess is an admin of it (tenant 1: a global admin). Never for a
-// software manager (S9).
+// software manager (S9) or an API token: a person answers for it.
 func singleAdminApplies(ctx context.Context, q querier, sess session, tenant int64) (bool, error) {
-	if sess.Role != api.RoleAdmin || sess.Tenant != tenant && (sess.Tenant != 0 || tenant != defaultTenant) {
+	if _, token := tokenActorID(sess.Email); token || sess.Role != api.RoleAdmin || sess.Tenant != tenant && (sess.Tenant != 0 || tenant != defaultTenant) {
 		return false, nil
 	}
 	var on bool
@@ -271,14 +271,16 @@ type installApproval struct {
 	Sealed  map[string]string `json:"sealed,omitempty"`
 	Secrets []string          `json:"secrets,omitempty"` // names with a new value, for the approver
 	Note    string            `json:"note,omitempty"`
+	Icon    []byte            `json:"icon,omitempty"` // an uploaded PNG, validated
+	NoIcon  bool              `json:"remove_icon,omitempty"`
 }
 
-// installerApp builds the app of a draft: id, texts trimmed, fields the
-// draft cannot set cleared.
+// installerApp builds the app of a draft: id, texts trimmed, a new app
+// enabled unless the draft says otherwise.
 func installerApp(d api.InstallerDraft) catalogRow {
-	a := d.App
-	a.ID, a.Name, a.Summary, a.Category = strings.TrimSpace(a.ID), strings.TrimSpace(a.Name), strings.TrimSpace(a.Summary), strings.TrimSpace(a.Category)
-	a.Mode, a.Signature, a.Seq, a.Request, a.Install, a.Catalog, a.CatalogID = "", "", 0, "", false, "", 0
+	in := d.App
+	a := api.CatalogApp{ID: strings.TrimSpace(in.ID), Name: strings.TrimSpace(in.Name), Summary: strings.TrimSpace(in.Summary),
+		Category: strings.TrimSpace(in.Category), Sources: in.Sources, Detect: in.Detect}
 	for i := range a.Sources { // as the console form: a vendor key ends with a newline
 		for j, rp := range a.Sources[i].Repos {
 			if k := strings.TrimSpace(rp.Key); k != "" {
@@ -286,7 +288,18 @@ func installerApp(d api.InstallerDraft) catalogRow {
 			}
 		}
 	}
-	return catalogRow{CatalogApp: a, Enabled: true, Shared: d.Shared}
+	return catalogRow{CatalogApp: a, Enabled: in.Enabled == nil || *in.Enabled, Shared: d.Shared || in.Shared}
+}
+
+var errSoftwareTenant = &userError{http.StatusForbidden, "a global software manager manages the default tenant only"}
+
+// softwareTenant refuses a change of a global software manager outside
+// the default tenant (it never acts for every tenant).
+func softwareTenant(sess session, tenant int64) error {
+	if sess.Role == api.RoleSoftware && sess.Tenant == 0 && tenant != defaultTenant {
+		return errSoftwareTenant
+	}
+	return nil
 }
 
 // installerPlan is a checked draft: the app as it will be stored, its
@@ -298,6 +311,8 @@ type installerPlan struct {
 	sealed   map[string]string
 	entries  []installEntry
 	catalogs []softwareCatalog
+	icon     []byte // a new uploaded icon, validated
+	noIcon   bool   // remove the icon
 	rootRisk bool
 	single   bool // applies under the tenant's accepted single admin risk
 	need     bool
@@ -322,8 +337,27 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 			}
 		}
 	}
+	if d.App.Icon != nil {
+		if err := validLogo(d.App.Icon); err != nil || len(d.App.Icon) == 0 {
+			return nil, invalid("app.icon", errors.New("icon: PNG file required"))
+		}
+	}
+	p.icon, p.noIcon = d.App.Icon, d.App.RemoveIcon
 	if isNew {
 		app.Tenant = cmpOr(sess.Tenant, defaultTenant)
+		if t := d.App.Tenant; t != 0 && t != app.Tenant { // global accounts choose the tenant of a new app
+			if sess.Tenant != 0 {
+				return nil, errAppTenant
+			}
+			var ok bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM tenants WHERE id=$1)`, t).Scan(&ok); err != nil {
+				return nil, err
+			}
+			if !ok {
+				return nil, invalid("app.tenant_id", errors.New("unknown tenant"))
+			}
+			app.Tenant = t
+		}
 	} else {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM catalog_apps WHERE slug=$1 FOR UPDATE`, app.ID); err != nil {
 			return nil, err
@@ -339,9 +373,24 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 		if sess.Tenant != 0 && stored[0].Tenant != sess.Tenant {
 			return nil, errAppGlobal
 		}
+		if d.App.Tenant != 0 && d.App.Tenant != stored[0].Tenant {
+			return nil, errAppTenant
+		}
 		app.Tenant, app.Enabled = stored[0].Tenant, stored[0].Enabled
 		p.base = appHash(stored[0])
 		if err := checkAppChange(ctx, tx, *app); err != nil {
+			return nil, err
+		}
+	}
+	if err := softwareTenant(sess, app.Tenant); err != nil {
+		return nil, err
+	}
+	cats := make([]int64, len(d.Entries))
+	for i, e := range d.Entries {
+		cats[i] = e.CatalogID
+	}
+	if !app.Shared && sess.Tenant == 0 { // a global account putting it into a shared catalog shares it
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalogs WHERE id = ANY($1) AND shared)`, cats).Scan(&app.Shared); err != nil {
 			return nil, err
 		}
 	}
@@ -401,7 +450,7 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 	p.single = p.single && p.rootRisk
 	p.need = p.rootRisk && !p.single
 	if !p.need {
-		four, err := s.fourEyesApp(ctx, tx, app.CatalogApp)
+		four, err := s.fourEyesApp(ctx, tx, app.CatalogApp, sess.Role)
 		if err != nil {
 			return nil, err
 		}
@@ -487,14 +536,14 @@ func secretLooking(name string) bool { return secretNameRe.MatchString(name) }
 
 // fourEyesApp is appNeedsApproval without the root risk rule: what four
 // eyes (when on) asks of any app.
-func (s *Server) fourEyesApp(ctx context.Context, q querier, a api.CatalogApp) (bool, error) {
+func (s *Server) fourEyesApp(ctx context.Context, q querier, a api.CatalogApp, role string) (bool, error) {
 	b := a
 	b.Sources = slices.Clone(a.Sources)
 	for i := range b.Sources {
 		b.Sources[i].Kind, b.Sources[i].Uploads, b.Sources[i].Install = api.AppKindPackage, nil, nil
 		b.Sources[i].Check, b.Sources[i].Pre, b.Sources[i].Post, b.Sources[i].Uninstall = nil, nil, nil, nil
 	}
-	return s.appNeedsApproval(ctx, q, b)
+	return s.appNeedsApproval(ctx, q, b, role)
 }
 
 // saveInstaller stores a draft as sess, or files it for approval.
@@ -514,7 +563,7 @@ func (s *Server) saveInstaller(ctx context.Context, sess session, d api.Installe
 		out.ID = p.app.ID
 		if p.need {
 			pending = &installApproval{App: p.app, New: isNew, Hash: appHash(p.app), Base: p.base, Entries: p.entries, Tenant: p.app.Tenant,
-				Global: !sess.TenantOnly(), Sealed: p.sealed, Note: d.Reason}
+				Global: !sess.TenantOnly(), Sealed: p.sealed, Note: d.Reason, Icon: p.icon, NoIcon: p.noIcon}
 			for n := range p.sealed {
 				pending.Secrets = append(pending.Secrets, n)
 			}
@@ -542,6 +591,9 @@ func (s *Server) applyInstaller(ctx context.Context, tx pgx.Tx, sess session, p 
 	if err := s.writeCatalogAppWith(ctx, tx, p.app, p.isNew, p.sealed); err != nil {
 		return err
 	}
+	if err := setCatalogIcon(ctx, tx, p.app.ID, p.icon, p.noIcon); err != nil {
+		return err
+	}
 	for i, e := range p.entries {
 		c := p.catalogs[i]
 		in, changed := catalogWith(&c, p.app.ID, e.Mode, false)
@@ -567,44 +619,55 @@ func (s *Server) applyInstaller(ctx context.Context, tx pgx.Tx, sess session, p 
 		}
 	}
 	if p.single {
-		return auditSingleAdmin(ctx, tx, sess, p.app.Tenant, p.app.ID, appHash(p.app))
+		return s.auditSingleAdmin(ctx, tx, sess, p.app.Tenant, p.app.ID, []string{p.app.ID})
 	}
 	return nil
 }
 
 // auditSingleAdmin records a root risk change applied without a second
-// admin under the tenant's accepted risk, with the reason it was accepted.
-func auditSingleAdmin(ctx context.Context, tx pgx.Tx, sess session, tenant int64, target, sha string) error {
+// admin under the tenant's accepted risk, with the SHA-256 of each root
+// risk app of apps as stored now and the reason the risk was accepted.
+func (s *Server) auditSingleAdmin(ctx context.Context, tx pgx.Tx, sess session, tenant int64, target string, apps []string) error {
 	var reason, by string
 	if err := tx.QueryRow(ctx, `SELECT single_admin_risk_reason, single_admin_risk_by FROM tenants WHERE id=$1`, tenant).Scan(&reason, &by); err != nil {
 		return err
 	}
+	rows, err := s.catalogApps(ctx, tx, `WHERE slug = ANY($1)`, apps)
+	if err != nil {
+		return err
+	}
+	var hashes []string
+	for _, a := range rows {
+		if api.RootRisk(a.CatalogApp) {
+			hashes = append(hashes, a.ID+":"+appHash(a))
+		}
+	}
 	return audit(withAuditTenant(ctx, tenant), tx, sess.Email, "catalog.single_admin_apply", target,
-		fmt.Sprintf("sha256=%s risk accepted by %s: %s", sha, by, truncate(reason, 500)))
+		fmt.Sprintf("sha256=%s risk accepted by %s: %s", strings.Join(hashes, ","), by, truncate(reason, 500)))
 }
 
-// installDetail is the audit detail of an installer save: the sources
-// (secret values never; their names and versions are in the sources).
+// installDetail is the audit detail of an installer save: hash, entries
+// and the names of new secret values first, the sources last, so a long
+// hook cuts the sources, never the hash (secret values never; their names
+// and versions are in the sources).
 func installDetail(app catalogRow, entries []installEntry, sealed map[string]string, note string) string {
-	src, _ := json.Marshal(app.Sources)
 	var b strings.Builder
-	b.Write(src)
-	fmt.Fprintf(&b, " sha256=%s entries=", appHash(app))
+	fmt.Fprintf(&b, "sha256=%s entries=", appHash(app))
 	for i, e := range entries {
 		if i > 0 {
 			b.WriteByte(',')
 		}
 		fmt.Fprintf(&b, "%d:%s", e.CatalogID, e.Mode)
 	}
-	if len(sealed) > 0 {
-		names := make([]string, 0, len(sealed))
-		for n := range sealed {
-			names = append(names, n)
-		}
-		slices.Sort(names)
-		b.WriteString(" new secret values: " + strings.Join(names, ","))
+	names := make([]string, 0, len(sealed))
+	for n := range sealed {
+		names = append(names, n)
 	}
-	return truncate(b.String()+note, 4000)
+	slices.Sort(names)
+	src, _ := json.Marshal(app.Sources)
+	fmt.Fprintf(&b, " secrets=%s%s sources=", strings.Join(names, ","), note)
+	b.Write(src)
+	return truncate(b.String(), 4000)
 }
 
 // applyInstallApproval writes an approved installer request, unless the
@@ -620,7 +683,7 @@ func (s *Server) applyInstallApproval(ctx context.Context, tx pgx.Tx, a approval
 	if appHash(c.App) != c.Hash {
 		return errApproval("the request does not match its hash; reject it")
 	}
-	p := &installerPlan{app: c.App, isNew: c.New, sealed: c.Sealed, entries: c.Entries, rootRisk: api.RootRisk(c.App.CatalogApp)}
+	p := &installerPlan{app: c.App, isNew: c.New, sealed: c.Sealed, entries: c.Entries, rootRisk: api.RootRisk(c.App.CatalogApp), icon: c.Icon, noIcon: c.NoIcon}
 	p.app.secretBy = a.RequestedBy
 	if !c.New {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM catalog_apps WHERE slug=$1 FOR UPDATE`, c.App.ID); err != nil {
@@ -723,7 +786,8 @@ func (s *Server) apiInstallerPreview(w http.ResponseWriter, r *http.Request, c a
 
 func (s *Server) previewInstaller(ctx context.Context, sess session, d api.InstallerDraft) (api.InstallerPreview, error) {
 	out := api.InstallerPreview{Families: []api.FamilyFit{}}
-	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
+	// read write, as planInstaller locks rows (FOR UPDATE, FOR SHARE); never committed
+	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return out, err
 	}
@@ -744,8 +808,8 @@ func (s *Server) previewInstaller(ctx context.Context, sess session, d api.Insta
 		if fe.Field == "app" { // name or id, or a source the field search did not narrow
 			_, out.FirstInvalidStep = draftField(app)
 		}
-	case errors.Is(err, errAppExists):
-		out.Errors, out.FirstInvalidStep = map[string]string{"app.id": "unknown app"}, api.StepName
+	case errors.Is(err, errAppExists): // the ID is taken by an app the caller does not see: a new app needs another
+		out.Errors, out.FirstInvalidStep = map[string]string{"app.id": "An app with this ID exists already."}, api.StepName
 	case errors.As(err, &ue):
 		out.Errors, out.FirstInvalidStep = map[string]string{"app": ue.Msg}, api.StepReview
 	case err != nil:
@@ -771,10 +835,10 @@ func (s *Server) previewInstaller(ctx context.Context, sess session, d api.Insta
 
 // previewDevice is what the preview reads of a device of the tenant.
 type previewDevice struct {
-	ID, Agent, OSID, OSLike, Arch string
-	Tags                          []string
-	Blueprint                     *int64
-	ImageBased, Scripts           bool
+	ID, Agent, OSID, OSLike, Arch, Libc string
+	Tags                                []string
+	Blueprint                           *int64
+	ImageBased, Scripts                 bool
 }
 
 // previewTargets counts the devices of the caller's tenant the catalogs
@@ -806,7 +870,7 @@ func (s *Server) previewTargets(ctx context.Context, tx pgx.Tx, sess session, ap
 	_ = tx.QueryRow(ctx, `SELECT id FROM blueprints WHERE name='default' AND tenant_id=1`).Scan(&def)
 	tcond, targs := tenantCond(sess, "tenant_id", 0)
 	rows, err = tx.Query(ctx, `SELECT id, agent_version, coalesce(inventory->>'os_id', ''), coalesce(inventory->>'os_like', ''),
-		coalesce(inventory->>'arch', ''), tags, blueprint_id, coalesce((inventory->>'image_based')::boolean, false),
+		coalesce(inventory->>'arch', ''), coalesce(inventory->>'libc', ''), tags, blueprint_id, coalesce((inventory->>'image_based')::boolean, false),
 		coalesce((inventory->>'allow_scripts')::boolean, false) FROM devices WHERE NOT retired AND `+tcond, targs...)
 	if err != nil {
 		return err
@@ -855,7 +919,7 @@ func (s *Server) previewTargets(ctx context.Context, tx pgx.Tx, sess session, ap
 			fit.Reason = api.FitAgentOld
 		case dv.ImageBased && !slices.ContainsFunc(app.Sources, func(s api.AppSource) bool { return s.Kind == api.AppKindFlatpak }):
 			fit.Reason = api.FitImageBased
-		case fit.Offered && !archFits(app, fit.Family, dv.Arch):
+		case fit.Offered && !archFits(app, fit.Family, dv.Arch, dv.Libc):
 			fit.Reason = api.FitArch
 		default:
 			continue
@@ -904,14 +968,18 @@ func uploadFamily(u api.ArtifactRef, family string) bool {
 }
 
 // archFits reports whether the app offers family something for a device
-// of arch: any source but uploads, or an upload of that arch or "any".
-func archFits(app api.CatalogApp, family, arch string) bool {
+// of arch and libc (glibc, musl, "" unknown): any source but uploads, or
+// an upload of "any" or of that arch built for that libc, as the agent
+// decides it (fitRefs): <arch>-musl on musl only, a plain xbps on glibc only.
+func archFits(app api.CatalogApp, family, arch, libc string) bool {
 	for _, s := range app.Sources {
 		if s.Kind != api.AppKindUpload {
 			return true
 		}
 		if slices.ContainsFunc(s.Uploads, func(u api.ArtifactRef) bool {
-			return uploadFamily(u, family) && (u.Arch == "any" || arch == "" || u.Arch == arch)
+			base, musl := strings.CutSuffix(u.Arch, "-musl")
+			return uploadFamily(u, family) && (u.Arch == "any" || arch == "" ||
+				base == arch && (libc == "" || musl == (libc == "musl") || !musl && u.Kind != "xbps"))
 		}) {
 			return true
 		}

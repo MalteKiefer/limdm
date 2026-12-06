@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -72,11 +73,11 @@ func TestDetectUpload(t *testing.T) {
 	cases := []struct {
 		name, file, kind, pkg, ver, arch string
 		data                             []byte
-		refuse                           string
+		refuse, code                     string
 	}{
 		{name: "deb", file: "zoom_6.0_amd64.deb", kind: "deb", pkg: "zoom", ver: "6.0-1", arch: "x86_64",
 			data: testDeb("Package: zoom\nVersion: 6.0-1\nArchitecture: amd64\nDepends: libc6\nProvides: zoom-client,\n x-client\n")},
-		{name: "deb replaces agent", file: "evil.deb", refuse: "names the LiMDM agent",
+		{name: "deb replaces agent", file: "evil.deb", refuse: "names the LiMDM agent", code: refuseAgent,
 			data: testDeb("Package: evil\nVersion: 1\nArchitecture: all\nReplaces: limdm-agent (<< 9)\n")},
 		{name: "rpm", file: "x.rpm", kind: "rpm", pkg: "teams", ver: "1.5-3", arch: "aarch64",
 			data: testRPM(map[int][]string{rpmTagName: {"teams"}, rpmTagVersion: {"1.5"}, rpmTagRelease: {"3"}, rpmTagArch: {"aarch64"}, rpmTagProvides: {"teams", "msteams"}})},
@@ -86,18 +87,23 @@ func TestDetectUpload(t *testing.T) {
 			data: tgz(map[string]string{".PKGINFO": "# generated\npkgname = htop\npkgver = 3.3-r0\narch = noarch\ndepend = !nano\n"})},
 		{name: "apk conflicts agent", file: "x.apk", refuse: "Conflicts",
 			data: tgz(map[string]string{".PKGINFO": "pkgname = x\npkgver = 1-r0\narch = x86_64\ndepend = !limdm-agent\n"})},
-		{name: "plain gzip", file: "x.tar.gz", refuse: "not an Alpine package", data: tgz(map[string]string{"README": "x"})},
+		{name: "plain gzip", file: "x.tar.gz", refuse: "not an Alpine package", code: refuseGzipNotAPK, data: tgz(map[string]string{"README": "x"})},
 		{name: "pacman", file: "foo-1.0-1-aarch64.pkg.tar.zst", kind: "pacman", arch: "aarch64", data: []byte{0x28, 0xb5, 0x2f, 0xfd, 1, 2}},
-		{name: "xbps", file: "foo-1.0_1.x86_64-musl.xbps", kind: "xbps", arch: "x86_64_musl", data: []byte{0x28, 0xb5, 0x2f, 0xfd, 1, 2}},
+		{name: "xbps", file: "foo-1.0_1.x86_64-musl.xbps", kind: "xbps", arch: "x86_64-musl", data: []byte{0x28, 0xb5, 0x2f, 0xfd, 1, 2}},
 		{name: "script", file: "i.sh", kind: "script", arch: "any", data: []byte("#!/bin/sh\necho hi\n")},
-		{name: "windows", file: "setup.exe", refuse: "Windows", data: []byte("MZ\x90\x00")},
-		{name: "unknown", file: "x.bin", refuse: "no package", data: []byte("hello")},
+		{name: "windows", file: "setup.exe", refuse: "Windows", code: refuseWindows, data: []byte("MZ\x90\x00")},
+		{name: "unknown", file: "x.bin", refuse: "This file is not a package LiMDM can install (deb, rpm, apk, pacman, xbps or a script).", code: refuseUnknown, data: []byte("hello")},
+		{name: "macos", file: "x.dmg", refuse: "macOS", code: refuseMacOS, data: []byte("xar!\x00")},
+		{name: "script not utf8", file: "x.sh", refuse: "UTF-8", code: refuseNotUTF8, data: []byte("#!/bin/sh\n\xff\xfe")},
+		{name: "rpm without name", file: "x.rpm", refuse: "no valid name", code: refuseNoName,
+			data: testRPM(map[int][]string{rpmTagName: {"-bad"}, rpmTagVersion: {"1"}, rpmTagRelease: {"1"}, rpmTagArch: {"noarch"}})},
 	}
 	for _, c := range cases {
 		m, err := detectUpload(bytes.NewReader(c.data), c.file)
 		if c.refuse != "" {
-			if err == nil || !strings.Contains(err.Error(), c.refuse) {
-				t.Errorf("%s: want refusal %q, got %v", c.name, c.refuse, err)
+			var r uploadRefusal
+			if !errors.As(err, &r) || !strings.Contains(err.Error(), c.refuse) || c.code != "" && r.Code != c.code {
+				t.Errorf("%s: want refusal %q (%s), got %#v", c.name, c.refuse, c.code, err)
 			}
 			continue
 		}

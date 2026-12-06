@@ -69,7 +69,7 @@ type Hook struct {
 type ArtifactRef struct {
 	SHA256   string   `json:"sha256"`
 	Kind     string   `json:"kind"` // ArtifactKinds except flatpak, script and file
-	Arch     string   `json:"arch"` // uname machine (x86_64, aarch64), "any" for noarch
+	Arch     string   `json:"arch"` // uname machine (x86_64, aarch64), <machine>-musl for musl builds, "any" for noarch
 	Size     int64    `json:"size"`
 	Families []string `json:"families"`          // required for rpm (fedora, suse) and zstd kinds (arch, void)
 	PkgName  string   `json:"pkgname,omitempty"` // from the package metadata: removal and detection use it
@@ -148,9 +148,9 @@ func RootRisk(a CatalogApp) bool {
 // InstallerDraft is the body of POST /api/v1/software/installers, PUT
 // /api/v1/software/installers/{id} and POST /api/v1/software/installers/preview.
 type InstallerDraft struct {
-	App     CatalogApp       `json:"app"` // Mode, Signature, Seq, Request, Install and Catalog are ignored
-	Shared  bool             `json:"shared,omitempty"`
-	Entries []InstallerEntry `json:"entries"` // empty: nobody gets it yet
+	App     InstallerApp     `json:"app"`
+	Shared  bool             `json:"shared,omitempty"` // as App.Shared
+	Entries []InstallerEntry `json:"entries"`          // empty: nobody gets it yet
 	// SecretValues sets secret params by name: a value replaces the
 	// stored one (new SecretRef.Version), a name missing here keeps it, a
 	// secret missing from App.Sources is deleted. Write only, never returned.
@@ -159,6 +159,22 @@ type InstallerDraft struct {
 	// names (C9); without it the server refuses such names.
 	ConfirmSecretNames bool   `json:"confirm_secret_names,omitempty"`
 	Reason             string `json:"reason,omitempty"` // note for the approver
+}
+
+// InstallerApp is the app of a draft as the console form edits it (the
+// openapi CatalogAppInput): mode and scope live in catalog entries.
+type InstallerApp struct {
+	ID         string      `json:"id"`
+	Name       string      `json:"name"`
+	Summary    string      `json:"summary,omitempty"`
+	Category   string      `json:"category,omitempty"`
+	Sources    []AppSource `json:"sources"`
+	Detect     []string    `json:"detect,omitempty"`
+	Enabled    *bool       `json:"enabled,omitempty"`   // new apps, default true; a change keeps the stored state
+	Tenant     int64       `json:"tenant_id,omitempty"` // new apps of global accounts; a tenant account's own only
+	Shared     bool        `json:"shared,omitempty"`    // tenant 1 apps, global accounts
+	Icon       []byte      `json:"icon,omitempty"`      // PNG, base64
+	RemoveIcon bool        `json:"remove_icon,omitempty"`
 }
 
 // InstallerEntry puts the app into a catalog with a mode.
@@ -337,7 +353,7 @@ var ConsoleRoles = []string{RoleAdmin, RoleHelpdesk, RoleAuditor, RoleSoftware}
 // ---- validation of the 0.49 source fields (CatalogApp.Validate) ----
 
 var (
-	archRe      = regexp.MustCompile(`^(any|[a-z0-9_]{1,20})$`)
+	archRe      = regexp.MustCompile(`^(any|[a-z0-9_]{1,20}(-musl)?)$`) // musl builds: <arch>-musl
 	uploadPkgRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9+._@-]{0,127}$`)
 	pkgVerRe    = regexp.MustCompile(`^[A-Za-z0-9._+:~-]{1,64}$`)
 )
@@ -500,7 +516,7 @@ func validateHook(h *Hook, phase string) error {
 		return fmt.Errorf("the check runs up to %d seconds", MaxCheckSeconds)
 	case phase == HookCheck && h.PkgManager:
 		return errors.New("the check cannot use the package manager")
-	case h.PkgManager && phase != HookInstall && HookTimeout(phase, h) > MaxPkgManagerTimeout:
+	case h.PkgManager && HookTimeout(phase, h) > MaxPkgManagerTimeout: // every phase, install too
 		return fmt.Errorf("a script that uses the package manager runs up to %d minutes", MaxPkgManagerTimeout)
 	}
 	return nil

@@ -468,6 +468,23 @@ func recordInstallStates(ctx context.Context, tx pgx.Tx, deviceID string, apps [
 	if len(apps) == 0 {
 		return nil
 	}
+	// errors may quote a hook's output: stored without the app's param values (C9)
+	apps = slices.Clone(apps)
+	vals := map[string][]string{}
+	for i, a := range apps {
+		if a.Error == "" {
+			continue
+		}
+		v, seen := vals[a.ID]
+		if !seen {
+			var err error
+			if v, err = appParamValues(ctx, tx, a.ID); err != nil {
+				return err
+			}
+			vals[a.ID] = v
+		}
+		apps[i].Error = redactValues(a.Error, v)
+	}
 	if err := recordHookFailures(ctx, tx, deviceID, apps); err != nil {
 		return err
 	}

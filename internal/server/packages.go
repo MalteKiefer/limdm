@@ -228,9 +228,33 @@ func (s *Server) storeUpload(ctx context.Context, sess session, name, version, k
 	if !artifactMagic(kind, head) {
 		return bad("The file content does not match the chosen kind.")
 	}
-	pending, _, err := s.storeFile(ctx, sess, storedFile{Name: name, Version: version, Kind: kind, Filename: filename, Path: tmp.Name(), Size: size,
-		SHA256: hex.EncodeToString(h.Sum(nil)), Arch: "any"}, reason)
+	up := storedFile{Name: name, Version: version, Kind: kind, Filename: filename, Path: tmp.Name(), Size: size,
+		SHA256: hex.EncodeToString(h.Sum(nil)), Arch: "any"}
+	if kind != "file" && kind != "flatpak" { // packages and scripts: checked as a chunked upload is (pkgmeta.go)
+		meta, err := detectFile(tmp.Name(), filename)
+		if err != nil {
+			return false, err
+		}
+		if meta.Kind != kind {
+			return bad("The file content does not match the chosen kind.")
+		}
+		up.Families, up.Meta = meta.Families, meta
+		if meta.Arch != "" {
+			up.Arch = meta.Arch
+		}
+	}
+	pending, _, err := s.storeFile(ctx, sess, up, reason)
 	return pending, err
+}
+
+// detectFile is detectUpload of a spooled file.
+func detectFile(path, filename string) (pkgMeta, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return pkgMeta{}, err
+	}
+	defer f.Close()
+	return detectUpload(f, filename)
 }
 
 // storedFile is an upload in the spool, hashed and checked, ready for
@@ -257,6 +281,9 @@ func (s *Server) storeFile(ctx context.Context, sess session, up storedFile, rea
 	}
 	sha, size, kind := up.SHA256, up.Size, up.Kind
 	tenant := ownerTenant(ctx)
+	if err := softwareTenant(sess, tenant); err != nil {
+		return false, 0, err
+	}
 	if up.Shared && (tenant != defaultTenant || sess.TenantOnly() || kind == "file") {
 		return bad("Only global administrators share uploads, of the default tenant and not of kind file.")
 	}

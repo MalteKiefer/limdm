@@ -34,6 +34,7 @@ func init() {
 	for k, v := range map[string]string{ //nolint:gosec // audit action labels, no credentials
 		"artifact.upload_open": "Package upload started", "catalog.single_admin_apply": "Software applied without a second admin",
 		"catalog.secret_fetch": "Secret params fetched by a device", "tenant.single_admin_risk": "Single admin risk changed",
+		"catalog.hook_run": "Install script run on a device",
 	} {
 		auditActions[k] = v
 	}
@@ -100,6 +101,9 @@ func (s *Server) openUpload(ctx context.Context, sess session, in api.UploadOpen
 		return out, invalid("shared", errors.New("only global administrators share uploads, of the default tenant"))
 	}
 	if err := s.packageStorePaused(ctx); err != nil {
+		return out, err
+	}
+	if err := softwareTenant(sess, ownerTenant(ctx)); err != nil {
 		return out, err
 	}
 	dir, err := spoolDir()
@@ -173,7 +177,11 @@ type uploadConflict struct{ api.UploadSession }
 func (uploadConflict) Error() string { return "chunk does not start at the received offset" }
 
 // putChunk writes one chunk at its offset, which must be what the session
-// received so far; no byte beyond the declared size.
+// received so far; no byte beyond the declared size. The body is read
+// outside any transaction (a slow client holds no lock); the offset moves
+// only if no other chunk moved it meanwhile. ponytail: two parallel chunks
+// of one session at the same offset both write the spool, the loser gets
+// 409; only the session's owner writes, and complete hashes what is there.
 func (s *Server) putChunk(ctx context.Context, sess session, id, contentRange string, body io.Reader) (api.UploadSession, error) {
 	out := api.UploadSession{ID: id, Chunk: api.UploadChunk}
 	m := contentRangeRe.FindStringSubmatch(contentRange)
@@ -187,43 +195,51 @@ func (s *Server) putChunk(ctx context.Context, sess session, id, contentRange st
 	if err != nil {
 		return out, err
 	}
-	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
-		u, err := lockUpload(ctx, tx, sess, id)
-		if err != nil {
-			return err
+	var u uploadRow
+	err = s.db.QueryRow(ctx, `SELECT size, received FROM upload_sessions WHERE id=$1 AND tenant_id=$2 AND created_by=$3`,
+		id, ownerTenant(ctx), sess.Email).Scan(&u.Size, &u.Received)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, errUploadUnknown
+	}
+	if err != nil {
+		return out, err
+	}
+	out.Size, out.Received = u.Size, u.Received
+	switch {
+	case total != u.Size || last < first || last >= u.Size || last-first+1 > api.UploadChunk:
+		return out, &userError{http.StatusRequestedRangeNotSatisfiable, "the range lies outside the declared size or is larger than a chunk"}
+	case first != u.Received:
+		return out, uploadConflict{out}
+	}
+	n := last - first + 1
+	f, err := os.OpenFile(file, os.O_WRONLY, 0o600)
+	if err != nil {
+		return out, err
+	}
+	got, err := io.CopyN(io.NewOffsetWriter(f, first), body, n)
+	if errors.Is(err, io.EOF) {
+		err = nil
+	}
+	if err = errors.Join(err, f.Close()); err != nil {
+		var mbe *http.MaxBytesError
+		if errors.As(err, &mbe) {
+			return out, &userError{http.StatusRequestEntityTooLarge, "a chunk is at most 16 MiB"}
 		}
-		out.Size, out.Received = u.Size, u.Received
-		switch {
-		case total != u.Size || last < first || last >= u.Size || last-first+1 > api.UploadChunk:
-			return &userError{http.StatusRequestedRangeNotSatisfiable, "the range lies outside the declared size or is larger than a chunk"}
-		case first != u.Received:
-			return uploadConflict{out}
-		}
-		f, err := os.OpenFile(file, os.O_WRONLY, 0o600)
-		if err != nil {
-			return err
-		}
-		n := last - first + 1
-		if _, err := f.Seek(first, io.SeekStart); err != nil {
-			f.Close()
-			return err
-		}
-		got, err := io.Copy(f, io.LimitReader(body, n+1))
-		if err = errors.Join(err, f.Close()); err != nil {
-			var mbe *http.MaxBytesError
-			if errors.As(err, &mbe) {
-				return &userError{http.StatusRequestEntityTooLarge, "a chunk is at most 16 MiB"}
-			}
-			return err
-		}
-		if got != n {
-			return &userError{http.StatusBadRequest, "the body does not match Content-Range"}
-		}
-		out.Received = last + 1
-		_, err = tx.Exec(ctx, `UPDATE upload_sessions SET received=$2 WHERE id=$1`, id, out.Received)
-		return err
-	})
-	return out, err
+		return out, err
+	}
+	if extra, _ := io.ReadFull(body, make([]byte, 1)); got != n || extra > 0 { // EOF right after the range
+		return out, &userError{http.StatusBadRequest, "the body does not match Content-Range"}
+	}
+	tag, err := s.db.Exec(ctx, `UPDATE upload_sessions SET received=$3 WHERE id=$1 AND received=$2`, id, first, last+1)
+	if err != nil {
+		return out, err
+	}
+	if tag.RowsAffected() == 0 { // another chunk came first, or the session ended
+		_ = s.db.QueryRow(ctx, `SELECT received FROM upload_sessions WHERE id=$1`, id).Scan(&out.Received)
+		return out, uploadConflict{out}
+	}
+	out.Received = last + 1
+	return out, nil
 }
 
 // completeUpload stores a fully received session as an upload.
@@ -253,24 +269,23 @@ func (s *Server) completeUpload(ctx context.Context, sess session, id string) (a
 		return out, err
 	}
 	defer os.Remove(file)
+	if err := os.Truncate(file, u.Size); err != nil { // exactly the declared bytes
+		return out, err
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return out, err
 	}
 	defer f.Close()
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.CopyN(h, f, u.Size); err != nil {
 		return out, err
 	}
 	if _, err := f.Seek(0, io.SeekStart); err != nil {
 		return out, err
 	}
 	meta, err := detectUpload(f, u.Filename)
-	var refusal uploadRefusal
-	if errors.As(err, &refusal) {
-		return out, &userError{http.StatusUnprocessableEntity, string(refusal)}
-	}
-	if err != nil {
+	if err != nil { // an uploadRefusal answers 422 with its code (apiFail)
 		return out, err
 	}
 	out = api.UploadResult{SHA256: hex.EncodeToString(h.Sum(nil)), Kind: meta.Kind, Size: u.Size, Families: meta.Families, Arch: cmpStr(meta.Arch, "any"),

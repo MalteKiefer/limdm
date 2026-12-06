@@ -663,11 +663,37 @@ func (s *Server) catalogNeedsApproval(ctx context.Context, q querier, sess sessi
 	if err != nil {
 		return false, false, err
 	}
+	if sess.Role == api.RoleSoftware { // a software manager's vendor repository counts as root risk
+		repos, err := appsWithRepos(ctx, q, apps)
+		if err != nil {
+			return false, false, err
+		}
+		for a := range repos {
+			risky[a] = true
+		}
+	}
 	reach := old == nil || old.Shared != in.Shared || !old.Targets.equal(in.Targets)
 	root := slices.ContainsFunc(in.Entries, func(e catalogEntry) bool {
 		mode, had := before[e.App]
 		return risky[e.App] && (!had || mode != e.Mode || reach)
 	})
+	if sess.Role == api.RoleSoftware && old != nil && !root { // lowering or removing a Required entry uninstalls it fleet wide
+		after := map[string]string{}
+		for _, e := range in.Entries {
+			after[e.App] = e.Mode
+		}
+		var lowered []string
+		for _, e := range old.Entries {
+			if e.Mode == api.AppRequired && after[e.App] != api.AppRequired {
+				lowered = append(lowered, e.App)
+			}
+		}
+		un, err := s.uninstallingApps(ctx, q, lowered)
+		if err != nil {
+			return false, false, err
+		}
+		root = slices.ContainsFunc(lowered, func(a string) bool { return un[a] })
+	}
 	four, err := s.fourEyesCatalog(ctx, q, old, in)
 	if err != nil || !root {
 		return four, false, err
@@ -676,6 +702,37 @@ func (s *Server) catalogNeedsApproval(ctx context.Context, q querier, sess sessi
 		return true, false, err
 	}
 	return four, true, nil
+}
+
+var errAdminRemoves = &userError{http.StatusForbidden, "An admin removes this: it uninstalls software with scripts or uploaded files from devices."}
+
+// uninstalls reports a root risk app whose removal from a Required entry
+// uninstalls it on devices: an uninstall hook or package names (owner
+// decision 5).
+func uninstalls(a api.CatalogApp) bool {
+	return api.RootRisk(a) && slices.ContainsFunc(a.Sources, func(s api.AppSource) bool {
+		return s.Uninstall != nil || len(s.Packages) > 0 || s.Debian != "" || s.Fedora != "" ||
+			slices.ContainsFunc(s.Uploads, func(u api.ArtifactRef) bool { return u.PkgName != "" })
+	})
+}
+
+// uninstallingApps reports which of the apps uninstalls (uninstalls).
+func (s *Server) uninstallingApps(ctx context.Context, q querier, apps []string) (map[string]bool, error) {
+	rows, err := s.catalogApps(ctx, q, `WHERE slug = ANY($1)`, apps)
+	out := map[string]bool{}
+	for _, a := range rows {
+		out[a.ID] = uninstalls(a.CatalogApp)
+	}
+	return out, err
+}
+
+// entryApps are the apps of entries.
+func entryApps(entries []catalogEntry) []string {
+	out := make([]string, len(entries))
+	for i, e := range entries {
+		out[i] = e.App
+	}
+	return out
 }
 
 // fourEyesCatalog is what four eyes (when on) asks of a catalog change.
@@ -924,6 +981,9 @@ func (s *Server) saveSoftwareCatalog(ctx context.Context, sess session, id int64
 		} else if sess.TenantOnly() && in.Tenant != 0 && in.Tenant != sess.Tenant {
 			return "", "", "", "", errCatalogTenant
 		}
+		if err := softwareTenant(sess, tenant); err != nil {
+			return "", "", "", "", err
+		}
 		if err := checkCatalog(ctx, tx, sess, tenant, &in, old); err != nil {
 			return "", "", "", "", err
 		}
@@ -946,7 +1006,7 @@ func (s *Server) saveSoftwareCatalog(ctx context.Context, sess session, id int64
 			return "", "", "", "", err
 		}
 		if single {
-			if err := auditSingleAdmin(ctx, tx, sess, tenant, in.Name, fmt.Sprintf("catalog #%d", saved)); err != nil {
+			if err := s.auditSingleAdmin(ctx, tx, sess, tenant, in.Name, entryApps(in.Entries)); err != nil {
 				return "", "", "", "", err
 			}
 		}
@@ -1003,7 +1063,8 @@ func visibleCatalog(ctx context.Context, tx pgx.Tx, sess session, id int64) (sof
 }
 
 // deleteSoftwareCatalog removes a catalog; its apps' remaining entries are
-// signed again (no four eyes: it only takes apps away).
+// signed again (no four eyes: it only takes apps away). A software manager
+// cannot remove a catalog whose removal uninstalls root risk apps.
 func (s *Server) deleteSoftwareCatalog(ctx context.Context, sess session, id int64) error {
 	ctx = s.auditIn(ctx, sess, `SELECT tenant_id FROM catalogs WHERE id=$1`, id)
 	return s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
@@ -1011,9 +1072,25 @@ func (s *Server) deleteSoftwareCatalog(ctx context.Context, sess session, id int
 		if err != nil {
 			return "", "", "", "", err
 		}
+		if err := softwareTenant(sess, c.Tenant); err != nil {
+			return "", "", "", "", err
+		}
 		apps := map[string]bool{}
+		var required []string
 		for _, e := range c.Entries {
 			apps[e.App] = true
+			if e.Mode == api.AppRequired {
+				required = append(required, e.App)
+			}
+		}
+		if sess.Role == api.RoleSoftware { // it would uninstall them fleet wide without a second person
+			un, err := s.uninstallingApps(ctx, tx, required)
+			if err != nil {
+				return "", "", "", "", err
+			}
+			if slices.ContainsFunc(required, func(a string) bool { return un[a] }) {
+				return "", "", "", "", errAdminRemoves
+			}
 		}
 		if err := s.appsIntact(ctx, tx, apps, c.Tenant); err != nil {
 			return "", "", "", "", err

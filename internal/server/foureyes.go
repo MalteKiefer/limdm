@@ -163,9 +163,10 @@ func hasRepos(a api.CatalogApp) bool {
 // (S2). With four eyes on so does an app definition that adds a vendor
 // repository, that a catalog holds as required (it installs as root without
 // a user asking, and enabling it installs it everywhere), or that a pending
-// catalog request names.
-func (s *Server) appNeedsApproval(ctx context.Context, q querier, a api.CatalogApp) (bool, error) {
-	if api.RootRisk(a) {
+// catalog request names. A vendor repository of a software manager's
+// change always waits: its packages install as root (role is the actor's).
+func (s *Server) appNeedsApproval(ctx context.Context, q querier, a api.CatalogApp, role string) (bool, error) {
+	if api.RootRisk(a) || role == api.RoleSoftware && hasRepos(a) {
 		return true, nil
 	}
 	if !s.settings().FourEyes {
@@ -307,8 +308,14 @@ func (s *Server) applyCatalogApproval(ctx context.Context, tx pgx.Tx, a approval
 	if err := setCatalogIcon(ctx, tx, c.App.ID, c.Icon, c.RemoveIcon); err != nil {
 		return err
 	}
-	src, _ := json.Marshal(c.App.Sources)
-	return audit(withAuditTenant(ctx, c.Tenant), tx, a.RequestedBy, "catalog.save", c.App.ID, string(src)+fmt.Sprintf(" (approval #%d by %s)", a.ID, approver))
+	return audit(withAuditTenant(ctx, c.Tenant), tx, a.RequestedBy, "catalog.save", c.App.ID, appDetail(c.App, fmt.Sprintf(" (approval #%d by %s)", a.ID, approver)))
+}
+
+// appDetail is the audit detail of a catalog app save: its hash, the note,
+// then the sources (cut first when long).
+func appDetail(app catalogRow, note string) string {
+	src, _ := json.Marshal(app.Sources)
+	return truncate("sha256="+appHash(app)+note+" sources="+string(src), 4000)
 }
 
 // tokenApproval is the payload of an admin API token request. The token is

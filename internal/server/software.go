@@ -73,7 +73,10 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 	if app.Shared && (app.Tenant != defaultTenant || sess.TenantOnly()) {
 		return false, errAppShared
 	}
-	need, err := s.appNeedsApproval(ctx, s.db, app.CatalogApp)
+	if err := softwareTenant(sess, app.Tenant); err != nil {
+		return false, err
+	}
+	need, err := s.appNeedsApproval(ctx, s.db, app.CatalogApp, sess.Role)
 	if err != nil {
 		return false, err
 	}
@@ -83,7 +86,7 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 			return false, err
 		}
 		if single {
-			if need, err = s.fourEyesApp(ctx, s.db, app.CatalogApp); err != nil {
+			if need, err = s.fourEyesApp(ctx, s.db, app.CatalogApp, sess.Role); err != nil {
 				return false, err
 			}
 		}
@@ -93,8 +96,7 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 			catalogApproval{App: app, New: isNew, Icon: icon, RemoveIcon: removeIcon, Tenant: app.Tenant, Base: base}, "")
 		return err == nil, err
 	}
-	src, _ := json.Marshal(app.Sources)
-	return false, s.auditAction(withAuditTenant(ctx, app.Tenant), sess.Email, "catalog.save", app.ID, string(src), func(tx pgx.Tx) error {
+	return false, s.auditAction(withAuditTenant(ctx, app.Tenant), sess.Email, "catalog.save", app.ID, appDetail(app, ""), func(tx pgx.Tx) error {
 		if !isNew {
 			if err := checkAppChange(ctx, tx, app); err != nil {
 				return err
@@ -105,7 +107,7 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 			err = setCatalogIcon(ctx, tx, app.ID, icon, removeIcon)
 		}
 		if err == nil && single {
-			err = auditSingleAdmin(ctx, tx, sess, app.Tenant, app.ID, appHash(app))
+			err = s.auditSingleAdmin(ctx, tx, sess, app.Tenant, app.ID, []string{app.ID})
 		}
 		return err
 	})
@@ -206,6 +208,22 @@ func (s *Server) deleteCatalogApp(ctx context.Context, sess session, id string) 
 			return "", "", "", "", err
 		case sess.Tenant != 0 && tenant != sess.Tenant:
 			return "", "", "", "", errAppGlobal
+		}
+		if err := softwareTenant(sess, tenant); err != nil {
+			return "", "", "", "", err
+		}
+		if sess.Role == api.RoleSoftware { // removing a Required root risk app uninstalls it fleet wide
+			var required bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_entries WHERE app=$1 AND mode='required')`, id).Scan(&required); err != nil {
+				return "", "", "", "", err
+			}
+			un, err := s.uninstallingApps(ctx, tx, []string{id})
+			if err != nil {
+				return "", "", "", "", err
+			}
+			if required && un[id] {
+				return "", "", "", "", errAdminRemoves
+			}
 		}
 		_, err = tx.Exec(ctx, `DELETE FROM catalog_apps WHERE slug=$1`, id)
 		return sess.Email, "catalog.delete", id, "", err
@@ -316,7 +334,7 @@ func (s *Server) addEntry(ctx context.Context, tx pgx.Tx, sess session, c *softw
 		return needsAssign{p}
 	}
 	if _, err = s.writeCatalog(ctx, tx, c.ID, c.Tenant, in); err == nil && single {
-		err = auditSingleAdmin(ctx, tx, sess, c.Tenant, c.Name, fmt.Sprintf("catalog #%d", c.ID))
+		err = s.auditSingleAdmin(ctx, tx, sess, c.Tenant, c.Name, entryApps(in.Entries))
 	}
 	return err
 }

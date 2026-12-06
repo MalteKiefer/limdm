@@ -41,6 +41,11 @@ var apiRoles = []string{api.RoleAdmin, api.RoleHelpdesk, api.RoleAuditor, api.Ro
 
 // apiFail answers an API request with the error's status, or 500.
 func (s *Server) apiFail(w http.ResponseWriter, err error) {
+	var ur uploadRefusal
+	if errors.As(err, &ur) {
+		problemCode(w, http.StatusUnprocessableEntity, ur.Code, "file", ur.Msg)
+		return
+	}
 	var fe *fieldError
 	if errors.As(err, &fe) {
 		problemField(w, http.StatusUnprocessableEntity, fe.Field, fe.Msg)

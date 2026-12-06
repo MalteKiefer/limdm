@@ -105,7 +105,7 @@ func approvalCond(c apiCaller, n int) (string, []any) {
 		args = append(args, c.actor())
 	}
 	if c.Role == api.RoleSoftware { // the requests it may decide (softwareDecides) and its own
-		cond += " AND (action LIKE 'catalog.%' OR action LIKE 'software.%' OR requested_by = $" + strconv.Itoa(n+len(args)+1) + ")"
+		cond += " AND (action LIKE 'catalog.%' OR action LIKE 'software.%' OR action = 'artifact.upload' OR requested_by = $" + strconv.Itoa(n+len(args)+1) + ")"
 		args = append(args, c.actor())
 	}
 	return cond, args

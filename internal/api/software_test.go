@@ -34,6 +34,8 @@ func TestValidate049(t *testing.T) {
 		{Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "rpm", Arch: "x86_64", Size: 9, Families: []string{"suse"}}}, Post: sh("true"),
 			Secrets: []SecretRef{{Name: "TOKEN", Version: 1}}, AllowReboot: true},
 		{Kind: AppKindFlatpak, Flatpak: "org.test.App", Pre: sh("true")},
+		{Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh", TimeoutMinutes: MaxPkgManagerTimeout, PkgManager: true}},
+		{Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "xbps", Arch: "x86_64-musl", Size: 9}}},
 	}
 	for i, s := range ok {
 		a := CatalogApp{ID: "x", Name: "X", Mode: AppAvailable, Sources: []AppSource{s}}
@@ -42,26 +44,28 @@ func TestValidate049(t *testing.T) {
 		}
 	}
 	bad := map[string]AppSource{
-		"no shebang":         {Kind: AppKindScript, Install: &Hook{Body: "echo hi"}},
-		"empty shebang":      {Kind: AppKindScript, Install: &Hook{Body: "#!\necho"}},
-		"too long":           {Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh\n" + strings.Repeat("x", MaxHookBody)}},
-		"timeout":            {Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 61}},
-		"check timeout":      {Kind: AppKindScript, Install: sh(""), Check: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 2}},
-		"pkg manager cap":    {Kind: AppKindFlatpak, Flatpak: "org.test.App", Post: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 20, PkgManager: true}},
-		"budget":             {Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 60}, Pre: sh("")},
-		"limdm param":        {Kind: AppKindScript, Install: sh(""), Params: map[string]string{"limdm_x": "1"}},
-		"param prefix":       {Kind: AppKindScript, Install: sh(""), Params: map[string]string{"PARAM_X": "1"}},
-		"param and secret":   {Kind: AppKindScript, Install: sh(""), Params: map[string]string{"X": "1"}, Secrets: []SecretRef{{Name: "X", Version: 1}}},
-		"secret version 0":   {Kind: AppKindScript, Install: sh(""), Secrets: []SecretRef{{Name: "X"}}},
-		"params no script":   {Kind: AppKindPackage, Debian: "zoom", Params: map[string]string{"X": "1"}},
-		"script no install":  {Kind: AppKindScript},
-		"install on package": {Kind: AppKindPackage, Debian: "zoom", Install: sh("")},
-		"rpm no family":      {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "rpm", Arch: "x86_64", Size: 9}}},
-		"deb on fedora":      {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "deb", Arch: "any", Size: 9, Families: []string{"fedora"}}}},
-		"file upload":        {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "file", Arch: "any", Size: 9}}},
-		"no arch":            {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "deb", Size: 9}}},
-		"unknown family":     {Kind: AppKindPackage, Packages: map[string]string{"gentoo": "zoom"}},
-		"bad names":          {Kind: AppKindPackage, Packages: map[string]string{"arch": "zoom;rm"}},
+		"no shebang":          {Kind: AppKindScript, Install: &Hook{Body: "echo hi"}},
+		"empty shebang":       {Kind: AppKindScript, Install: &Hook{Body: "#!\necho"}},
+		"too long":            {Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh\n" + strings.Repeat("x", MaxHookBody)}},
+		"timeout":             {Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 61}},
+		"check timeout":       {Kind: AppKindScript, Install: sh(""), Check: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 2}},
+		"pkg manager cap":     {Kind: AppKindFlatpak, Flatpak: "org.test.App", Post: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 20, PkgManager: true}},
+		"pkg manager install": {Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh", PkgManager: true}}, // the 30 minute default is over the cap
+		"musl spelling":       {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "xbps", Arch: "x86_64-musl-musl", Size: 9}}},
+		"budget":              {Kind: AppKindScript, Install: &Hook{Body: "#!/bin/sh", TimeoutMinutes: 60}, Pre: sh("")},
+		"limdm param":         {Kind: AppKindScript, Install: sh(""), Params: map[string]string{"limdm_x": "1"}},
+		"param prefix":        {Kind: AppKindScript, Install: sh(""), Params: map[string]string{"PARAM_X": "1"}},
+		"param and secret":    {Kind: AppKindScript, Install: sh(""), Params: map[string]string{"X": "1"}, Secrets: []SecretRef{{Name: "X", Version: 1}}},
+		"secret version 0":    {Kind: AppKindScript, Install: sh(""), Secrets: []SecretRef{{Name: "X"}}},
+		"params no script":    {Kind: AppKindPackage, Debian: "zoom", Params: map[string]string{"X": "1"}},
+		"script no install":   {Kind: AppKindScript},
+		"install on package":  {Kind: AppKindPackage, Debian: "zoom", Install: sh("")},
+		"rpm no family":       {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "rpm", Arch: "x86_64", Size: 9}}},
+		"deb on fedora":       {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "deb", Arch: "any", Size: 9, Families: []string{"fedora"}}}},
+		"file upload":         {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "file", Arch: "any", Size: 9}}},
+		"no arch":             {Kind: AppKindUpload, Uploads: []ArtifactRef{{SHA256: sha, Kind: "deb", Size: 9}}},
+		"unknown family":      {Kind: AppKindPackage, Packages: map[string]string{"gentoo": "zoom"}},
+		"bad names":           {Kind: AppKindPackage, Packages: map[string]string{"arch": "zoom;rm"}},
 	}
 	for name, s := range bad {
 		a := CatalogApp{ID: "x", Name: "X", Mode: AppAvailable, Sources: []AppSource{s}}
