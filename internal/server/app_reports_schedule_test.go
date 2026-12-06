@@ -108,6 +108,22 @@ func TestAppReportSchedules(t *testing.T) {
 
 	// the leader runs it when due, as the owner; the file stays on the server
 	db.Exec(ctx, `UPDATE report_schedules SET next_run = now() - interval '1 minute'`)
+	// a pause set while the loop runs holds the due run instead of
+	// claiming and dropping it (R-OUT-1)
+	if _, err := s.PauseOutbound(ctx, "root", "drill"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.runDueReports(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var held int
+	db.QueryRow(ctx, `SELECT count(*) FROM report_schedules WHERE next_run < now()`).Scan(&held)
+	if held == 0 {
+		t.Fatal("paused run claimed")
+	}
+	if _, err := s.ResumeOutbound(ctx, "root"); err != nil {
+		t.Fatal(err)
+	}
 	if err := s.runDueReports(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -132,6 +148,36 @@ func TestAppReportSchedules(t *testing.T) {
 	if code, _ := call(session{Email: "admin@firma.de", Role: "admin", Tenant: 2}, "GET", "/api/v1/report-runs/"+itoa(run.ID), ""); code == 200 {
 		t.Fatal("another tenant's view downloads the report")
 	}
+	// the run records the scope it was made under: the global view, no device scope
+	var scopeTenant *int64
+	var scopeDevices []string
+	if err := db.QueryRow(ctx, `SELECT scope_tenant, scope_devices FROM report_runs WHERE id=$1`, run.ID).Scan(&scopeTenant, &scopeDevices); err != nil ||
+		scopeTenant == nil || *scopeTenant != 0 || scopeDevices != nil {
+		t.Fatalf("recorded scope: %v %v %v", scopeTenant, scopeDevices, err)
+	}
+	// a run from before the scope was recorded: only the global view without a device scope
+	db.Exec(ctx, `UPDATE report_runs SET scope_tenant=NULL WHERE id=$1`, run.ID)
+	if code, body := call(dashAdmin, "GET", "/api/v1/report-runs/"+itoa(run.ID), ""); code != 200 || !strings.Contains(body, "gamma") {
+		t.Fatalf("legacy run, global admin: %d %s", code, body)
+	}
+	if code, _ := call(session{Email: "admin@firma.de", Role: "admin", Tenant: 2}, "GET", "/api/v1/report-runs/"+itoa(run.ID), ""); code == 200 {
+		t.Fatal("a tenant view downloads a run of unknown scope")
+	}
+	// a scoped owner gets a run only while it still sees every device in it
+	db.Exec(ctx, `UPDATE console_users SET scope_tags='{prod}' WHERE email='audit@firma.de'`)
+	if code, _ := call(dashAuditor, "GET", "/api/v1/report-runs/"+itoa(run.ID), ""); code == 200 {
+		t.Fatal("a scoped account downloads a run of unknown scope")
+	}
+	db.Exec(ctx, `UPDATE report_runs SET scope_tenant=0, scope_devices='{d1,d2}' WHERE id=$1`, run.ID)
+	if code, body := call(dashAuditor, "GET", "/api/v1/report-runs/"+itoa(run.ID), ""); code != 200 {
+		t.Fatalf("scoped owner, run within the scope: %d %s", code, body)
+	}
+	db.Exec(ctx, `UPDATE report_runs SET scope_devices='{d1,d3}' WHERE id=$1`, run.ID)
+	if code, _ := call(dashAuditor, "GET", "/api/v1/report-runs/"+itoa(run.ID), ""); code == 200 {
+		t.Fatal("a scoped owner downloads a run with a device outside the scope")
+	}
+	db.Exec(ctx, `UPDATE console_users SET scope_tags='{}' WHERE email='audit@firma.de'`)
+	db.Exec(ctx, `UPDATE report_runs SET scope_tenant=0, scope_devices=NULL WHERE id=$1`, run.ID)
 	if code, body := call(dashAuditor, "GET", "/api/v1/report-schedules/"+itoa(sch.ID)+"/runs", ""); code != 200 || !strings.Contains(body, `"rows":3`) {
 		t.Fatalf("runs: %d %s", code, body)
 	}

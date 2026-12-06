@@ -2,13 +2,14 @@
 // help. Navigation entry and palette commands for every section.
 import { createRoute, lazyRouteComponent, redirect } from '@tanstack/react-router'
 import { CircleHelp, Settings, UserRound } from 'lucide-react'
+import type { Me } from '../../api/me'
 import type { Area } from '../../app/area'
 import { str } from '../../app/Stub'
 import { t, type MessageKey } from '../../i18n'
-import { sections } from './sections'
+import { sections, visibleSections } from './sections'
 
-/** Other names of sections used by deep links. */
-const aliases: Record<string, string> = { branding: 'general', sso: 'signin', login: 'signin', mfa: 'signin', scim: 'directory', api: 'tokens', roles: 'users', 'four-eyes': 'approvals', security: 'password' }
+/** Other names of sections used by deep links. console-access is the legacy alias of wireguard (0.44 bookmarks). */
+const aliases: Record<string, string> = { branding: 'general', sso: 'signin', login: 'signin', mfa: 'signin', scim: 'directory', api: 'tokens', roles: 'users', 'four-eyes': 'approvals', 'console-access': 'wireguard', security: 'password' }
 
 export const settingsArea: Area = {
   id: 'settings',
@@ -39,6 +40,7 @@ export const settingsArea: Area = {
       label: `${t('settings.title')}: ${t(`settings.nav.${x.id}` as MessageKey)}`,
       icon: x.icon,
       keywords: x.id,
+      when: (me: Me) => me.permissions.includes('audit') && visibleSections(me).some((v) => v.id === x.id),
       run: (go: (to: string, search?: Record<string, string>) => void) => go('/settings', { s: x.id }),
     })),
     { id: 'settings.profile', label: t('settings.profile.title'), icon: UserRound, keywords: 'profile password totp', run: (go) => go('/profile') },

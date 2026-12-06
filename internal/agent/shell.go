@@ -107,11 +107,7 @@ func shellAccount(name string, allowRoot bool) (string, error) {
 	if allowRoot {
 		return name, nil
 	}
-	why := privileged(u.Username)
-	if why == "" {
-		why = polkitAdmin(u.Username, polkitProbe(u))
-	}
-	if why != "" {
+	if why := rootRoute(u, polkitProbe(u)); why != "" {
 		return "", errors.New("root shells are not allowed: " + why)
 	}
 	return name, nil
@@ -398,7 +394,7 @@ func removeScriptLeftovers(dir string) {
 // processSession is the logind session a process runs in, "" for none.
 func processSession(pid int) string {
 	for _, l := range strings.Split(readFile("/proc/"+strconv.Itoa(pid)+"/cgroup"), "\n") {
-		if id := sessionScopeID(l); id != "" {
+		if id, _ := sessionScope(l); id != "" {
 			return id
 		}
 	}

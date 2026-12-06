@@ -6,13 +6,17 @@ import (
 	"context"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -187,7 +191,7 @@ func (s *memStore) Put(_ context.Context, name, file string) error {
 func (s *memStore) Get(_ context.Context, name string) (io.ReadCloser, error) {
 	b, ok := s.m[name]
 	if !ok {
-		return nil, &userError{404, "missing"}
+		return nil, &os.PathError{Op: "get", Path: name, Err: os.ErrNotExist}
 	}
 	return io.NopCloser(bytes.NewReader(b)), nil
 }
@@ -378,11 +382,12 @@ func TestLogs(t *testing.T) {
 	if counts["scoped"] != 0 || counts["orphan"] != 0 || counts["tenant two"] != 1 || counts["MX down"] != 1 {
 		t.Fatalf("alert scope: %v", counts)
 	}
-	// the test button counts with the caller's scope: the global admin sees every tenant
+	// the test button counts with the caller's scope within the rule's tenant:
+	// the global admin does not count other tenants' lines into its notice
 	if code, body := call(tenant2, "POST", "/api/v1/logs/alerts/"+strconv.FormatInt(t2alert.ID, 10)+"/test", ""); code != 200 || !strings.Contains(body, `"count":1`) {
 		t.Fatalf("tenant test: %d %s", code, body)
 	}
-	if code, body := call(dashAdmin, "POST", "/api/v1/logs/alerts/"+strconv.FormatInt(t2alert.ID, 10)+"/test", ""); code != 200 || !strings.Contains(body, `"count":3`) {
+	if code, body := call(dashAdmin, "POST", "/api/v1/logs/alerts/"+strconv.FormatInt(t2alert.ID, 10)+"/test", ""); code != 200 || !strings.Contains(body, `"count":1`) {
 		t.Fatalf("global test: %d %s", code, body)
 	}
 
@@ -411,8 +416,8 @@ func TestLogs(t *testing.T) {
 	}
 	var exists bool
 	db.QueryRow(ctx, `SELECT to_regclass($1) IS NOT NULL`, logPartition(old)).Scan(&exists)
-	man := store.m[logManifestName(1, old)]
-	obj := store.m[logObjectName(1, "d1", old)]
+	man := store.m[logManifestName("", 1, old)]
+	obj := store.m[logObjectName("", 1, "d1", old)]
 	if exists || len(man) == 0 || len(obj) == 0 || bytes.Contains(obj, []byte("nightly")) {
 		t.Fatalf("archive and drop: partition %v manifest %d object %d", exists, len(man), len(obj))
 	}
@@ -445,11 +450,11 @@ func TestLogs(t *testing.T) {
 	}
 	busy()
 	// archive retention keeps the archive while the day has a partition
-	if err := s.pruneLogArchives(ctx, now); err != nil || store.m[logManifestName(1, old)] == nil {
+	if err := s.pruneLogArchives(ctx, now); err != nil || store.m[logManifestName("", 1, old)] == nil {
 		t.Fatalf("archive of a kept partition pruned: %v", err)
 	}
 	// a damaged object is refused
-	store.m[logObjectName(1, "d1", old)] = append(obj[:len(obj)-1:len(obj)-1], obj[len(obj)-1]^1)
+	store.m[logObjectName("", 1, "d1", old)] = append(obj[:len(obj)-1:len(obj)-1], obj[len(obj)-1]^1)
 	if _, err := s.restoreLogDay(ctx, "test", old, 0); err == nil || !strings.Contains(err.Error(), "checksum") {
 		t.Fatalf("damaged object: %v", err)
 	}
@@ -483,7 +488,7 @@ func TestLogs(t *testing.T) {
 		t.Fatalf("legacy key: %v", err)
 	}
 	s.kr.logPrev = nil // rotation finished: the old key file is gone
-	store.m[logObjectName(1, "d1", old)] = obj
+	store.m[logObjectName("", 1, "d1", old)] = obj
 	if n, err := s.restoreLogDay(ctx, "test", old, 0); err != nil || n != 1 {
 		t.Fatalf("restore after the rotation: %d %v", n, err)
 	}
@@ -492,10 +497,66 @@ func TestLogs(t *testing.T) {
 	if err := s.pruneLogArchives(ctx, now); err != nil || len(store.m) != 0 {
 		t.Fatalf("prune: %v, left %d objects", err, len(store.m))
 	}
+	// a restored copy archives under a name part of its own, never over the
+	// objects of the installation it was restored from
+	day2 := old.AddDate(0, 0, 1)
+	if err := ensureLogPartitions(ctx, db, day2, day2); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.storeLogLines(ctx, "d1", 1, 30, []api.LogLine{line("journald", "cron.service", "after the restore", "o2", 6, day2.Add(time.Hour))}, now); err != nil {
+		t.Fatal(err)
+	}
+	exec(`INSERT INTO restore_state(one, backup_name, backup_at, restored_at, window_until) VALUES (true, 'b', now(), now(), now())`)
+	copyID, err := s.logCopy(ctx)
+	if err != nil || len(copyID) != 13 || copyID[0] != 'r' {
+		t.Fatalf("copy name part %q %v", copyID, err)
+	}
+	if err := s.archiveLogs(ctx, set.Logs, now.Truncate(24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if store.m[logObjectName(copyID, 1, "d1", day2)] == nil || store.m[logObjectName("", 1, "d1", day2)] != nil || !logTenantObject(logObjectName(copyID, 1, "d1", day2), 1) {
+		t.Fatalf("restored copy wrote %v", slices.Collect(maps.Keys(store.m)))
+	}
+	// a prune cut off after the objects and the manifest were deleted
+	// finishes: missing objects count as deleted
+	delete(store.m, logObjectName(copyID, 1, "d1", day2))
+	delete(store.m, logManifestName(copyID, 1, day2))
+	exec(`DROP TABLE ` + logPartition(day2))
+	var left2 int
+	if err := s.pruneLogArchives(ctx, now); err != nil || db.QueryRow(ctx, `SELECT count(*) FROM log_archives WHERE day = $1`, day2).Scan(&left2) != nil || left2 != 0 {
+		t.Fatalf("prune of a half pruned day: %v, rows %d", err, left2)
+	}
+	exec(`DELETE FROM restore_state`)
 	// without any loaded key encryption key nothing opens
 	s.kr.logKEK = nil
 	if _, err := s.openLogKey(ctx, "lk-9-legacy"); err == nil {
 		t.Fatal("data key opened without its key encryption key")
 	}
 	get(tenant2, "/api/v1/logs/status", 403)
+}
+
+// writeToBody is a store body that only streams through WriteTo, as SFTP
+// does with reads in flight; a plain Read fails.
+type writeToBody struct{ b []byte }
+
+func (w writeToBody) Read([]byte) (int, error) { return 0, errors.New("sequential read") }
+func (w writeToBody) WriteTo(dst io.Writer) (int64, error) {
+	n, err := dst.Write(w.b)
+	return int64(n), err
+}
+func (w writeToBody) Close() error { return nil }
+
+type writeToStore struct{ blobStore }
+
+func (writeToStore) Get(context.Context, string) (io.ReadCloser, error) {
+	return writeToBody{[]byte("object")}, nil
+}
+
+// M-13: a log restore keeps the WriteTo of the body.
+func TestRestoreObjectUsesWriteTo(t *testing.T) {
+	sum := sha256.Sum256([]byte("object"))
+	_, err := (&Server{}).restoreObject(context.Background(), writeToStore{}, t.TempDir(), 1, logObject{Name: "o", SHA256: hex.EncodeToString(sum[:]), Size: 6})
+	if err == nil || strings.Contains(err.Error(), "sequential read") || strings.Contains(err.Error(), "checksum") {
+		t.Fatalf("restore object: %v", err)
+	}
 }

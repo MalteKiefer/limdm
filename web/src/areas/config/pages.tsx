@@ -3,7 +3,7 @@
 // the URL.
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { FilePlus2, FlaskConical, GitBranch, Info, Layers, Plus, Search, Share2, ShieldAlert } from 'lucide-react'
-import { useCan } from '../../api/me'
+import { useCan, useMe } from '../../api/me'
 import { TabBar, TabPanel } from '../../components/layout'
 import { EmptyState, ErrorState, LoadingState } from '../../components/states'
 import { Badge, Card, PageHeader } from '../../components/ui'
@@ -19,19 +19,25 @@ import { treeItems } from './tree'
 type Tab = 'blueprints' | 'library' | 'software' | 'packages'
 type ConfigSearch = { tab?: string; q?: string; type?: string; sub?: string }
 
+/** The tabs a session may read, the default one (Software for software managers) and the open one (an unreadable ?tab= falls back). */
+export function configTabs(requested: string | undefined, role: string | undefined, software: boolean): { tabs: Tab[]; def: Tab; tab: Tab } {
+  const tabs: Tab[] = ['blueprints', 'library', ...(software ? (['software', 'packages'] as Tab[]) : [])]
+  const def: Tab = role === 'software' ? 'software' : 'blueprints'
+  return { tabs, def, tab: tabs.includes(requested as Tab) ? (requested as Tab) : def }
+}
+
 export function ConfigPage() {
   const t = useT()
   const s = useSearch({ strict: false }) as ConfigSearch
   const nav = useNavigate()
   const admin = useCan('admin')
-  const audit = useCan('audit')
-  const tab = (['library', 'software', 'packages'].includes(s.tab ?? '') ? s.tab : 'blueprints') as Tab
+  const me = useMe()
+  // software pages: admins, auditors (read only) and software managers
+  const software = useCan('audit') || me.role === 'software'
+  const { tabs: readable, def, tab } = configTabs(s.tab, me.role, software)
   const set = (next: ConfigSearch) => void nav({ to: '/config', search: { ...s, ...next }, replace: true })
-  const tabs: { value: Tab; label: string }[] = [
-    { value: 'blueprints', label: t('config.tabBlueprints') },
-    { value: 'library', label: t('config.tabLibrary') },
-    ...(audit ? [{ value: 'software' as Tab, label: t('config.tabSoftware') }, { value: 'packages' as Tab, label: t('config.tabPackages') }] : []),
-  ]
+  const label: Record<Tab, string> = { blueprints: t('config.tabBlueprints'), library: t('config.tabLibrary'), software: t('config.tabSoftware'), packages: t('config.tabPackages') }
+  const tabs = readable.map((value) => ({ value, label: label[value] }))
   return (
     <div>
       <PageHeader
@@ -50,7 +56,7 @@ export function ConfigPage() {
           ) : null)
         }
       />
-      <TabBar idBase="config" label={t('config.tabs')} value={tab} onChange={(v) => void nav({ to: '/config', search: { tab: v === 'blueprints' ? undefined : v }, replace: true })} tabs={tabs} />
+      <TabBar idBase="config" label={t('config.tabs')} value={tab} onChange={(v) => void nav({ to: '/config', search: { tab: v === def ? undefined : v }, replace: true })} tabs={tabs} />
       <TabPanel idBase="config" value={tab}>
         {tab === 'blueprints' && <BlueprintsTab q={s.q ?? ''} setQ={(q) => set({ q: q || undefined })} />}
         {tab === 'library' && <LibraryTab q={s.q ?? ''} type={s.type} set={set} />}

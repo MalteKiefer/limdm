@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
@@ -23,6 +24,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/pkg/sftp"
@@ -98,6 +101,14 @@ func (t StoreTarget) validate() error {
 		if t.Bucket == "" || t.AccessKey == "" || t.Region == "" {
 			return errors.New("S3 target: bucket, region and access key are required")
 		}
+		if !s3BucketRe.MatchString(t.Bucket) || strings.Contains(t.Bucket, "..") {
+			return errors.New("S3 target: a bucket name has 3 to 63 lowercase letters, digits, dots and hyphens")
+		}
+		// a dotted bucket as host name is not covered by the wildcard
+		// certificate of the endpoint
+		if strings.Contains(t.Bucket, ".") && !t.PathStyle {
+			return errors.New("S3 target: a bucket name with dots needs path style addressing")
+		}
 		if !s3PrefixRe.MatchString(t.Prefix) || strings.Contains(t.Prefix, "..") {
 			return errors.New("S3 target: invalid prefix")
 		}
@@ -118,7 +129,7 @@ func (t StoreTarget) validate() error {
 			return errors.New("SFTP target: an absolute directory path")
 		}
 	case "b2":
-		if !b2RegionRe.MatchString(t.Region) || t.Bucket == "" || t.AccessKey == "" {
+		if !b2RegionRe.MatchString(t.Region) || !b2BucketRe.MatchString(t.Bucket) || t.AccessKey == "" {
 			return errors.New("B2 target: region (like us-west-004, from the bucket's endpoint), bucket and application key id are required")
 		}
 		if !s3PrefixRe.MatchString(t.Prefix) || strings.Contains(t.Prefix, "..") {
@@ -137,7 +148,11 @@ func (t StoreTarget) validate() error {
 	return nil
 }
 
-var b2RegionRe = regexp.MustCompile(`^[a-z]{2}-[a-z]+-[0-9]{3}$`)
+var (
+	b2RegionRe = regexp.MustCompile(`^[a-z]{2}-[a-z]+-[0-9]{3}$`)
+	b2BucketRe = regexp.MustCompile(`^[A-Za-z0-9-]{6,50}$`)
+	s3BucketRe = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
+)
 
 var hostNameRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9.-]{0,252}[A-Za-z0-9])?$`)
 
@@ -147,10 +162,12 @@ func hostOrIPName(s string) bool { return net.ParseIP(s) != nil || hostNameRe.Ma
 // redirect (Go would resend the credentials to the same host over plain
 // http, and a redirect could reach an internal host) and gives up on a
 // server that does not answer, which would hold the backup lock forever.
-// Bodies have no overall timeout: archives are large.
+// Bodies have no overall timeout (archives are large); storeSend ends a
+// transfer that stalls. The header wait is as long, as Nextcloud answers
+// the final PUT and MOVE of a large file only after its post processing.
 func storeClient() *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.ResponseHeaderTimeout = 5 * time.Minute
+	tr.ResponseHeaderTimeout = storeIdle
 	// through a proxy the target is resolved and pinned here (dialPinned):
 	// private networks are fine for a backup target, loopback and link
 	// local (cloud metadata) are not
@@ -164,6 +181,257 @@ func storeClient() *http.Client {
 	return &http.Client{Transport: pinnedTransport{tr}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
+// storeIdle ends a transfer through which no byte moved for this long: a
+// target or proxy that keeps the connection open but stops reading or
+// sending would otherwise hold the backup lock forever. A var for tests.
+var storeIdle = 10 * time.Minute
+
+// stallWatch cancels its context when no byte moved for storeIdle.
+type stallWatch struct {
+	idle    time.Duration
+	t       *time.Timer
+	cancel  context.CancelFunc
+	reading atomic.Bool // the response body is read: request body reads no longer count
+	stalled atomic.Bool
+}
+
+func newStallWatch(ctx context.Context) (context.Context, *stallWatch) {
+	ctx, cancel := context.WithCancel(ctx)
+	w := &stallWatch{idle: storeIdle, cancel: cancel}
+	w.t = time.AfterFunc(w.idle, func() { w.stalled.Store(true); cancel() })
+	return ctx, w
+}
+
+func (w *stallWatch) stop() { w.t.Stop(); w.cancel() }
+
+// explain names a stall as the cause of err.
+func (w *stallWatch) explain(err error) error {
+	if err != nil && w.stalled.Load() {
+		return fmt.Errorf("the target moved no data for %v: %w", w.idle, err)
+	}
+	return err
+}
+
+// sendBody is a body being sent: every read the peer takes rearms the watch.
+type sendBody struct {
+	io.Reader
+	w *stallWatch
+}
+
+func (b sendBody) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if n > 0 && !b.w.reading.Load() {
+		b.w.t.Reset(b.w.idle)
+	}
+	return n, err
+}
+
+// recvBody is a body being received: only a read that waits counts, so a
+// slow consumer never ends the transfer. Close ends the watch.
+type recvBody struct {
+	io.ReadCloser
+	w *stallWatch
+}
+
+func newRecvBody(rc io.ReadCloser, w *stallWatch) recvBody {
+	w.reading.Store(true)
+	w.t.Stop()
+	return recvBody{rc, w}
+}
+
+func (b recvBody) Read(p []byte) (int, error) {
+	b.w.t.Reset(b.w.idle)
+	n, err := b.ReadCloser.Read(p)
+	b.w.t.Stop()
+	if err == io.EOF {
+		return n, err
+	}
+	return n, b.w.explain(err)
+}
+
+// WriteTo keeps the WriteTo of the body (SFTP: reads in flight instead of
+// one 32 KiB packet per round trip) for io.Copy. Time spent in dst does not
+// count as a stall, as with Read.
+func (b recvBody) WriteTo(dst io.Writer) (int64, error) {
+	wt, ok := b.ReadCloser.(io.WriterTo)
+	if !ok {
+		return io.Copy(dst, struct{ io.Reader }{b})
+	}
+	b.w.t.Reset(b.w.idle)
+	n, err := wt.WriteTo(recvSink{dst, b.w})
+	b.w.t.Stop()
+	return n, b.w.explain(err)
+}
+
+// recvSink stops the stall watch while dst takes a chunk.
+type recvSink struct {
+	dst io.Writer
+	w   *stallWatch
+}
+
+func (s recvSink) Write(p []byte) (int, error) {
+	s.w.t.Stop()
+	n, err := s.dst.Write(p)
+	s.w.t.Reset(s.w.idle)
+	return n, err
+}
+
+func (b recvBody) Close() error {
+	err := b.ReadCloser.Close()
+	b.w.stop()
+	return err
+}
+
+// storeAttempts and storeRetryWait: a transient failure (a network error,
+// a stall, 423, 429 or 5xx; B2 answers 503 routinely) is retried with
+// exponential backoff and jitter, or after the Retry-After the target asks
+// for, at most storeRetryMax.
+var (
+	storeAttempts  = 4
+	storeRetryWait = time.Second
+	storeRetryMax  = time.Minute
+)
+
+// retryable reports whether a failed attempt is sent again. POST (S3
+// initiate and complete) and MOVE are not idempotent: without a check of
+// their effect (checked) they are repeated only after an answer that says
+// the request was not carried out (423, 429, 503), never after a lost
+// answer or another 5xx.
+func retryable(method string, checked bool, resp *http.Response, err error) bool {
+	idempotent := checked || method != http.MethodPost && method != "MOVE"
+	if err != nil {
+		return idempotent
+	}
+	switch resp.StatusCode {
+	case http.StatusLocked, http.StatusTooManyRequests, http.StatusServiceUnavailable:
+		return true
+	case http.StatusInternalServerError, http.StatusBadGateway, http.StatusGatewayTimeout:
+		return idempotent
+	}
+	return false
+}
+
+// storeSend sends the request mk builds, once per attempt with a fresh
+// body, and returns the last response whatever its status; err is set only
+// when no response came. The response body keeps the stall watch until it
+// is closed. done, when set, reports whether the effect of the request is
+// already in place (the destination object exists): it is asked before a
+// retry and after a failure that may hide a success (a lost answer or a
+// retried request), and a yes is an empty 200. A request that went through
+// but whose answer was lost then neither runs twice (a second locked
+// version) nor fails the run (an archive left outside prune).
+func storeSend(ctx context.Context, client *http.Client, mk func(context.Context) (*http.Request, error), done func(context.Context) bool) (*http.Response, error) {
+	for attempt := 1; ; attempt++ {
+		if attempt > 1 && done != nil && done(ctx) {
+			return storeDone(), nil
+		}
+		actx, w := newStallWatch(ctx)
+		req, err := mk(actx)
+		if err != nil {
+			w.stop()
+			return nil, err
+		}
+		if req.Body != nil && req.Body != http.NoBody {
+			req.Body = struct {
+				io.Reader
+				io.Closer
+			}{sendBody{req.Body, w}, req.Body}
+		}
+		resp, err := client.Do(req)
+		err = w.explain(err)
+		if attempt >= storeAttempts || ctx.Err() != nil || !retryable(req.Method, done != nil, resp, err) {
+			if done != nil && (err != nil || attempt > 1 && resp.StatusCode/100 != 2) && done(ctx) {
+				if err == nil {
+					resp.Body.Close()
+				}
+				w.stop()
+				return storeDone(), nil
+			}
+			if err != nil {
+				w.stop()
+				return nil, err
+			}
+			resp.Body = newRecvBody(resp.Body, w)
+			return resp, nil
+		}
+		wait := storeRetryWait << (attempt - 1)
+		wait += rand.N(wait) //nolint:gosec // jitter, not a secret
+		if err == nil {
+			if v, perr := strconv.Atoi(resp.Header.Get("Retry-After")); perr == nil && v >= 0 {
+				wait = time.Duration(v) * time.Second
+			} else if t, perr := http.ParseTime(resp.Header.Get("Retry-After")); perr == nil {
+				wait = time.Until(t)
+			}
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+			resp.Body.Close()
+		}
+		w.stop()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(min(max(wait, 0), storeRetryMax)):
+		}
+	}
+}
+
+// storeDone answers a request whose effect storeSend found in place.
+func storeDone() *http.Response {
+	return &http.Response{StatusCode: http.StatusOK, Status: "200 OK", Header: http.Header{}, Body: http.NoBody}
+}
+
+// objectMissing marks a missing object, so callers can tell it with
+// errors.Is(err, os.ErrNotExist).
+func objectMissing(what string) error { return fmt.Errorf("%s: %w", what, os.ErrNotExist) }
+
+// localTargetProblem refuses a local target inside a directory the backup
+// reads or the server manages: archives would end up in the next archive.
+// Paths are compared as written and with symbolic links resolved, so a link
+// into the CA directory counts as the CA directory.
+func (s *Server) localTargetProblem(dir string) error {
+	dirs := []string{filepath.Clean(dir), realPath(dir)}
+	under := func(d string) bool {
+		for _, p := range []string{d, realPath(d)} {
+			for _, x := range dirs {
+				if x == p || strings.HasPrefix(x, p+string(filepath.Separator)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for _, d := range []string{s.cfg.CADir, s.cfg.ReleaseDir, artifactDir()} {
+		if d = filepath.Clean(d); d != "." && under(d) {
+			return errors.New("local target: the directory must not lie inside the CA, release or package directory")
+		}
+	}
+	// sweepTemp removes limdm-* entries of the temporary directory at start
+	tmp := filepath.Clean(os.TempDir())
+	for _, x := range dirs {
+		for _, t := range []string{tmp, realPath(tmp)} {
+			if x == t || strings.HasPrefix(x, filepath.Join(t, "limdm-")) {
+				return errors.New("local target: the server empties limdm-* entries of the temporary directory at start; choose another directory")
+			}
+		}
+	}
+	return nil
+}
+
+// realPath resolves the symbolic links of the longest existing part of p;
+// the rest, not created yet, is kept as written.
+func realPath(p string) string {
+	p, rest := filepath.Clean(p), ""
+	for {
+		if r, err := filepath.EvalSymlinks(p); err == nil {
+			return filepath.Join(r, rest)
+		}
+		parent := filepath.Dir(p)
+		if parent == p {
+			return filepath.Join(p, rest)
+		}
+		rest, p = filepath.Join(filepath.Base(p), rest), parent
+	}
+}
+
 // openStore builds the store of a target with its secrets opened.
 func (s *Server) openStore(t StoreTarget) (blobStore, error) {
 	secret, err := s.openField("store."+t.Name+".secret", t.SecretEnc)
@@ -172,6 +440,9 @@ func (s *Server) openStore(t StoreTarget) (blobStore, error) {
 	}
 	switch t.Kind {
 	case "local":
+		if err := s.localTargetProblem(t.Dir); err != nil {
+			return nil, err
+		}
 		return localStore{dir: t.Dir}, nil
 	case "s3":
 		return &s3Store{endpoint: strings.TrimRight(t.Endpoint, "/"), region: t.Region, bucket: t.Bucket, prefix: t.Prefix,
@@ -266,17 +537,24 @@ func (l localStore) Put(_ context.Context, name, file string) error {
 	if err != nil {
 		return err
 	}
+	// base is the deepest directory that exists: MkdirAll adds entries below
+	// it, and a new directory is durable only once its parent is synced
+	base := filepath.Dir(dst)
+	for _, err := os.Stat(base); err != nil && filepath.Dir(base) != base; _, err = os.Stat(base) {
+		base = filepath.Dir(base)
+	}
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
-		return err
+		return l.hint(err)
 	}
 	src, err := os.Open(file)
 	if err != nil {
 		return err
 	}
 	defer src.Close()
+	sweepStaged(filepath.Dir(dst))
 	tmp, err := os.CreateTemp(filepath.Dir(dst), ".put-*")
 	if err != nil {
-		return err
+		return l.hint(err)
 	}
 	defer os.Remove(tmp.Name())
 	if _, err := io.Copy(tmp, src); err != nil {
@@ -286,7 +564,45 @@ func (l localStore) Put(_ context.Context, name, file string) error {
 	if err := errors.Join(tmp.Sync(), tmp.Close()); err != nil {
 		return err
 	}
-	return os.Rename(tmp.Name(), dst)
+	if err := os.Rename(tmp.Name(), dst); err != nil {
+		return err
+	}
+	for d := filepath.Dir(dst); ; d = filepath.Dir(d) {
+		if err := syncDir(d); err != nil || d == base || filepath.Dir(d) == d {
+			return err
+		}
+	}
+}
+
+// hint explains a read only file system: the service unit lets the server
+// write only below its state directory.
+func (l localStore) hint(err error) error {
+	if errors.Is(err, syscall.EROFS) {
+		return fmt.Errorf("%w: the service may not write to %s; allow it with ReadWritePaths in a systemd drop in (https://docs.limdm.com/operations/backup/)", err, l.dir)
+	}
+	return err
+}
+
+// sweepStaged removes staged files older than staleUpload, left behind by
+// a run that was killed during an upload.
+func sweepStaged(dir string) {
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if fi, err := e.Info(); err == nil && strings.HasPrefix(e.Name(), ".put-") && fi.Mode().IsRegular() && time.Since(fi.ModTime()) > staleUpload {
+			_ = os.Remove(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
+// syncDir makes a rename in dir durable: POSIX keeps the new directory
+// entry only in memory until the directory itself is synced.
+// A var for tests.
+var syncDir = func(dir string) error {
+	d, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	return errors.Join(d.Sync(), d.Close())
 }
 
 func (l localStore) Get(_ context.Context, name string) (io.ReadCloser, error) {
@@ -400,7 +716,8 @@ func (c *s3Store) sign(req *http.Request, payload string) {
 	for k, v := range req.Header {
 		lk := strings.ToLower(k)
 		if strings.HasPrefix(lk, "x-amz-") || lk == "content-md5" || lk == "range" || lk == "content-type" {
-			headers[lk] = strings.TrimSpace(strings.Join(v, ","))
+			// canonical value: trimmed, runs of spaces as one (SigV4 Trimall)
+			headers[lk] = strings.Join(strings.Fields(strings.Join(v, ",")), " ")
 		}
 	}
 	names := make([]string, 0, len(headers))
@@ -438,19 +755,33 @@ func (c *s3Store) sign(req *http.Request, payload string) {
 
 const emptySHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 
-func (c *s3Store) do(ctx context.Context, method string, u *url.URL, body io.Reader, size int64, payload string, hdr http.Header) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, u.String(), body)
-	if err != nil {
-		return nil, err
-	}
-	if body != nil {
+// do sends a signed request; body opens the body anew for every attempt
+// (nil: none). A missing object is an error wrapping os.ErrNotExist.
+func (c *s3Store) do(ctx context.Context, method string, u *url.URL, body func() io.Reader, size int64, payload string, hdr http.Header) (*http.Response, error) {
+	return c.send(ctx, method, u, body, size, payload, hdr, nil)
+}
+
+// send is do with the effect check of storeSend.
+func (c *s3Store) send(ctx context.Context, method string, u *url.URL, body func() io.Reader, size int64, payload string, hdr http.Header, done func(context.Context) bool) (*http.Response, error) {
+	resp, err := storeSend(ctx, c.client, func(ctx context.Context) (*http.Request, error) {
+		var r io.Reader
+		if body != nil && size > 0 {
+			r = body()
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u.String(), r)
+		if err != nil {
+			return nil, err
+		}
 		req.ContentLength = size
-	}
-	for k, v := range hdr {
-		req.Header[k] = v
-	}
-	c.sign(req, payload)
-	resp, err := c.client.Do(req)
+		for k, v := range hdr {
+			req.Header[k] = v
+		}
+		if r != nil && method == http.MethodPut {
+			req.Header.Set("Expect", "100-continue") // not signed: a refusal comes before the body
+		}
+		c.sign(req, payload)
+		return req, nil
+	}, done)
 	if err != nil {
 		return nil, err
 	}
@@ -461,7 +792,11 @@ func (c *s3Store) do(ctx context.Context, method string, u *url.URL, body io.Rea
 			Message string `xml:"Message"`
 		}
 		b, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		if xml.Unmarshal(b, &e) == nil && e.Code != "" {
+		_ = xml.Unmarshal(b, &e)
+		if resp.StatusCode == http.StatusNotFound && e.Code != "NoSuchBucket" { // NoSuchKey, NoSuchUpload, HEAD without a body
+			return nil, objectMissing(fmt.Sprintf("S3 %s %s", method, u.Path))
+		}
+		if e.Code != "" {
 			return nil, fmt.Errorf("S3 %s: %s: %s", method, e.Code, e.Message)
 		}
 		return nil, fmt.Errorf("S3 %s: %s", method, resp.Status)
@@ -493,7 +828,11 @@ func (c *s3Store) Put(ctx context.Context, name, file string) error {
 		return c.putMultipart(ctx, name, f, size, hdr)
 	}
 	hdr.Set("Content-MD5", base64.StdEncoding.EncodeToString(mh.Sum(nil)))
-	resp, err := c.do(ctx, http.MethodPut, c.objectURL(name, nil), f, size, hex.EncodeToString(sh.Sum(nil)), hdr)
+	body := func() io.Reader { return io.NewSectionReader(f, 0, size) }
+	// a PUT whose answer was lost is not sent again when the object is
+	// there: on a versioned bucket the first one would stay as a noncurrent
+	// version, under Object Lock undeletable until the lock ends
+	resp, err := c.send(ctx, http.MethodPut, c.objectURL(name, nil), body, size, hex.EncodeToString(sh.Sum(nil)), hdr, c.stored(name, size, hex.EncodeToString(mh.Sum(nil))))
 	if err != nil {
 		return err
 	}
@@ -508,6 +847,7 @@ var s3PartSize int64 = 256 << 20
 // with the creation, every part carries its Content-MD5. A failed upload
 // is aborted so no parts are left behind.
 func (c *s3Store) putMultipart(ctx context.Context, name string, f *os.File, size int64, hdr http.Header) error {
+	c.abortStale(ctx)
 	resp, err := c.do(ctx, http.MethodPost, c.objectURL(name, url.Values{"uploads": {""}}), nil, 0, emptySHA256, hdr)
 	if err != nil {
 		return err
@@ -535,7 +875,8 @@ func (c *s3Store) putMultipart(ctx context.Context, name string, f *os.File, siz
 			h := http.Header{}
 			h.Set("Content-MD5", base64.StdEncoding.EncodeToString(mh.Sum(nil)))
 			q := url.Values{"partNumber": {strconv.Itoa(n)}, "uploadId": {start.UploadID}}
-			resp, err := c.do(ctx, http.MethodPut, c.objectURL(name, q), io.NewSectionReader(f, off, sec.Size()), sec.Size(), hex.EncodeToString(sh.Sum(nil)), h)
+			body := func() io.Reader { return io.NewSectionReader(f, off, sec.Size()) }
+			resp, err := c.do(ctx, http.MethodPut, c.objectURL(name, q), body, sec.Size(), hex.EncodeToString(sh.Sum(nil)), h)
 			if err != nil {
 				return fmt.Errorf("part %d: %w", n, err)
 			}
@@ -547,7 +888,8 @@ func (c *s3Store) putMultipart(ctx context.Context, name string, f *os.File, siz
 			Parts   []part   `xml:"Part"`
 		}{Parts: parts})
 		sum := sha256.Sum256(body)
-		resp, err := c.do(ctx, http.MethodPost, c.objectURL(name, url.Values{"uploadId": {start.UploadID}}), bytes.NewReader(body), int64(len(body)), hex.EncodeToString(sum[:]), nil)
+		// a retried completion answers 404 (NoSuchUpload) when the first one went through
+		resp, err := c.send(ctx, http.MethodPost, c.objectURL(name, url.Values{"uploadId": {start.UploadID}}), func() io.Reader { return bytes.NewReader(body) }, int64(len(body)), hex.EncodeToString(sum[:]), nil, c.stored(name, size, ""))
 		if err != nil {
 			return err
 		}
@@ -564,6 +906,55 @@ func (c *s3Store) putMultipart(ctx context.Context, name string, f *os.File, siz
 		}
 	}
 	return err
+}
+
+// stored checks that name holds size bytes and, with md5 (hex), that its
+// ETag is that MD5 (a single PUT without SSE-KMS).
+func (c *s3Store) stored(name string, size int64, md5 string) func(context.Context) bool {
+	return func(ctx context.Context) bool {
+		resp, err := c.do(ctx, http.MethodHead, c.objectURL(name, nil), nil, 0, emptySHA256, nil)
+		if err != nil {
+			return false
+		}
+		resp.Body.Close()
+		return resp.ContentLength == size && (md5 == "" || strings.Trim(resp.Header.Get("ETag"), `"`) == md5)
+	}
+}
+
+// staleUpload is the age after which an unfinished multipart upload below
+// the prefix belongs to a run that was killed; its parts are billed until
+// aborted.
+const staleUpload = 24 * time.Hour
+
+// abortStale aborts multipart uploads of backup archives (limdm-*) below
+// the prefix older than staleUpload, best effort: a bucket lifecycle rule
+// does the same. Uploads of other programs in a shared bucket stay.
+func (c *s3Store) abortStale(ctx context.Context) {
+	resp, err := c.do(ctx, http.MethodGet, c.bucketURL(url.Values{"uploads": {""}, "prefix": {c.objectKey("")}}), nil, 0, emptySHA256, nil)
+	if err != nil {
+		return
+	}
+	var res struct {
+		Uploads []struct {
+			Key       string    `xml:"Key"`
+			UploadID  string    `xml:"UploadId"`
+			Initiated time.Time `xml:"Initiated"`
+		} `xml:"Upload"`
+	}
+	err = xml.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&res)
+	resp.Body.Close()
+	if err != nil {
+		return
+	}
+	for _, u := range res.Uploads {
+		name, ok := strings.CutPrefix(u.Key, c.objectKey(""))
+		if !ok || !strings.HasPrefix(path.Base(name), "limdm-") || u.UploadID == "" || u.Initiated.IsZero() || c.now().Sub(u.Initiated) < staleUpload {
+			continue
+		}
+		if r, err := c.do(ctx, http.MethodDelete, c.objectURL(name, url.Values{"uploadId": {u.UploadID}}), nil, 0, emptySHA256, nil); err == nil {
+			r.Body.Close()
+		}
+	}
 }
 
 func (c *s3Store) Get(ctx context.Context, name string) (io.ReadCloser, error) {
@@ -636,7 +1027,7 @@ func (c *s3Store) List(ctx context.Context, prefix string) ([]blobInfo, error) {
 func (c *s3Store) objectLock(ctx context.Context) (bool, error) {
 	resp, err := c.do(ctx, http.MethodGet, c.bucketURL(url.Values{"object-lock": {""}}), nil, 0, emptySHA256, nil)
 	if err != nil {
-		if strings.Contains(err.Error(), "ObjectLockConfigurationNotFound") {
+		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "ObjectLockConfigurationNotFound") { // a 404 like a missing object
 			return false, nil
 		}
 		return false, err
@@ -652,7 +1043,47 @@ type sftpStore struct {
 	addr, dir string
 	cfg       *ssh.ClientConfig
 	algos     [][]string // host key algorithm groups (hostKeyCallback); nil: the defaults
+	// dialer opens the connection; nil: safeDialer, which refuses loopback
+	// and link local addresses as for the other targets (tests replace it)
+	dialer func(ctx context.Context, network, addr string) (net.Conn, error)
 }
+
+// sftpKeepalive is the interval of SSH keepalive requests; a server that
+// does not answer one within two intervals is cut off. A var for tests.
+var sftpKeepalive = 30 * time.Second
+
+// keepalive closes the connection when the server stops answering, until
+// done is closed.
+func keepalive(client *ssh.Client, done <-chan struct{}, every time.Duration) {
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		res := make(chan error, 1)
+		go func() {
+			_, _, err := client.SendRequest("keepalive@openssh.com", true, nil) // a refusal is an answer too
+			res <- err
+		}()
+		select {
+		case <-done:
+			return
+		case err := <-res:
+			if err == nil {
+				continue
+			}
+		case <-time.After(2 * every):
+		}
+		_ = client.Close()
+		return
+	}
+}
+
+// sftpConcurrency is the number of SFTP requests in flight per file.
+const sftpConcurrency = 64
 
 // sftpFile closes the SFTP session with the file it reads.
 type sftpFile struct {
@@ -671,13 +1102,18 @@ func (c *sftpStore) open(ctx context.Context) (*sftp.Client, func(), error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	f, err := sftp.NewClient(client)
+	done := make(chan struct{})
+	go keepalive(client, done, sftpKeepalive)
+	// writes in flight instead of one 32 KiB packet per round trip; a cut
+	// off upload leaves only the staged file
+	f, err := sftp.NewClient(client, sftp.UseConcurrentWrites(true), sftp.MaxConcurrentRequestsPerFile(sftpConcurrency))
 	if err != nil {
+		close(done)
 		stop()
 		_ = client.Close()
 		return nil, nil, err
 	}
-	return f, func() { stop(); _ = f.Close(); _ = client.Close() }, nil
+	return f, func() { close(done); stop(); _ = f.Close(); _ = client.Close() }, nil
 }
 
 // dial connects and completes the SSH handshake, offering each host key
@@ -693,8 +1129,15 @@ func (c *sftpStore) dial(ctx context.Context) (*ssh.Client, func() bool, error) 
 	for _, algos := range groups {
 		cfg := *c.cfg
 		cfg.HostKeyAlgorithms = algos
-		d := net.Dialer{Timeout: cfg.Timeout}
-		conn, err := d.DialContext(ctx, "tcp", c.addr)
+		dial := c.dialer
+		if dial == nil {
+			d := *safeDialer
+			d.Timeout = cfg.Timeout
+			dial = func(ctx context.Context, network, addr string) (net.Conn, error) {
+				return d.DialContext(withPrivate(ctx, true), network, addr)
+			}
+		}
+		conn, err := dial(ctx, "tcp", c.addr)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -725,6 +1168,13 @@ func (c *sftpStore) dial(ctx context.Context) (*ssh.Client, func() bool, error) 
 }
 
 func (c *sftpStore) Put(ctx context.Context, name, file string) error {
+	ctx, watch := newStallWatch(ctx) // ending ctx closes the connection (dial)
+	defer watch.stop()
+	err := c.put(ctx, name, file, watch)
+	return watch.explain(err)
+}
+
+func (c *sftpStore) put(ctx context.Context, name, file string, watch *stallWatch) error {
 	cl, done, err := c.open(ctx)
 	if err != nil {
 		return err
@@ -734,40 +1184,67 @@ func (c *sftpStore) Put(ctx context.Context, name, file string) error {
 	if err := cl.MkdirAll(path.Dir(dst)); err != nil {
 		return err
 	}
-	src, err := os.Open(file)
+	f, err := os.Open(file)
 	if err != nil {
 		return err
 	}
-	defer src.Close()
+	defer f.Close()
+	src := sendBody{f, watch}
+	if entries, err := cl.ReadDir(path.Dir(dst)); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), ".put-") && e.Mode().IsRegular() && time.Since(e.ModTime()) > staleUpload {
+				_ = cl.Remove(path.Join(path.Dir(dst), e.Name()))
+			}
+		}
+	}
 	tmp := path.Join(path.Dir(dst), ".put-"+path.Base(dst))
 	w, err := cl.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_TRUNC)
 	if err != nil {
 		return err
 	}
-	if _, err := io.Copy(w, src); err != nil {
-		_ = w.Close()
-		return err
+	err = func() error {
+		// writes in flight: ReadFrom would send one packet per round trip,
+		// as src does not tell its size
+		if _, err := w.ReadFromWithConcurrency(src, sftpConcurrency); err != nil {
+			_ = w.Close()
+			return err
+		}
+		// on disk before it gets the archive name (fsync@openssh.com);
+		// servers without the extension cannot be asked to
+		if _, ok := cl.HasExtension("fsync@openssh.com"); ok {
+			if err := w.Sync(); err != nil {
+				_ = w.Close()
+				return err
+			}
+		}
+		if err := w.Close(); err != nil {
+			return err
+		}
+		if err := cl.PosixRename(tmp, dst); err != nil {
+			return cl.Rename(tmp, dst) // servers without the posix-rename extension
+		}
+		return nil
+	}()
+	if err != nil {
+		_ = cl.Remove(tmp)
 	}
-	if err := w.Close(); err != nil {
-		return err
-	}
-	if err := cl.PosixRename(tmp, dst); err != nil {
-		return cl.Rename(tmp, dst) // servers without the posix-rename extension
-	}
-	return nil
+	return err
 }
 
 func (c *sftpStore) Get(ctx context.Context, name string) (io.ReadCloser, error) {
+	ctx, w := newStallWatch(ctx)
 	cl, done, err := c.open(ctx)
 	if err != nil {
+		w.stop()
 		return nil, err
 	}
 	f, err := cl.Open(path.Join(c.dir, name))
 	if err != nil {
 		done()
+		w.stop()
 		return nil, err
 	}
-	return sftpFile{f, done}, nil
+	return newRecvBody(sftpFile{f, done}, w), nil
 }
 
 func (c *sftpStore) List(ctx context.Context, prefix string) ([]blobInfo, error) {

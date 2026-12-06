@@ -322,7 +322,7 @@ type auditStatus struct {
 
 // auditState checks the chain from the last checkpoint and adds the result
 // of the last full verification, as the console's audit page shows it.
-func (s *Server) auditState(r *http.Request) (auditStatus, error) {
+func (s *Server) auditState(r *http.Request, sess session) (auditStatus, error) {
 	ctx := r.Context()
 	broken, err := s.verifyAudit(ctx)
 	if err != nil {
@@ -330,12 +330,14 @@ func (s *Server) auditState(r *http.Request) (auditStatus, error) {
 	}
 	full, at := s.auditVerification(ctx)
 	st := auditStatus{BrokenAt: cmp.Or(broken, full), VerifiedAt: at, KeyedFrom: auditKeyedFrom}
-	st.Actions, err = collect(ctx, s.db, pgx.RowTo[string], `SELECT DISTINCT action FROM audit_log ORDER BY 1`)
+	// the action filter lists only what the caller may read
+	cond, args := auditScope(sess, 0)
+	st.Actions, err = collect(ctx, s.db, pgx.RowTo[string], `SELECT DISTINCT action FROM audit_log WHERE `+cond+` ORDER BY 1`, args...)
 	return st, err
 }
 
 func (s *Server) apiAuditStatus(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	st, err := s.auditState(r)
+	st, err := s.auditState(r, c.sess())
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -350,7 +352,7 @@ func (s *Server) apiAuditVerify(w http.ResponseWriter, r *http.Request, c apiCal
 		s.apiFail(w, err)
 		return
 	}
-	st, err := s.auditState(r)
+	st, err := s.auditState(r, c.sess())
 	if err != nil {
 		s.apiFail(w, err)
 		return

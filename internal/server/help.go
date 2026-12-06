@@ -71,12 +71,17 @@ var statusHelp = map[string]string{
 
 // glossary lists the terms the console uses, with a documentation page.
 var glossary = []struct{ Term, Text, Doc string }{
+	{"Admin peer", "Personal WireGuard configuration that reaches the console through the hub, shown once in Settings, WireGuard. Needed when LIMDM_WG_CONSOLE_ONLY limits the console to the tunnel; it ends with the account and its sessions.", "wireguard/console-access/"},
+	{"age recipient", "Public key (age1... or age1pq1...) the archives are encrypted to. Its private key stays offline and is needed for every restore.", "operations/backup/#setup"},
 	{"Agent", "The service on each device. It enforces the configuration, runs the checks and reports back.", "installation/agent/"},
 	{"Agent update", "New agent versions install automatically: every device gets the newest release within 6 hours after the server fetched it. Update agent on a device installs it at once. A version that fails on several devices is blocked.", "operations/releases/"},
 	{"API token", "Bearer token for the admin REST API and the metrics endpoint, with a role, an expiry and optional device scope tags.", "api/authentication/#tokens"},
 	{"Audit log", "Append only record of every change and every sensitive view, protected by a hash chain.", "concepts/audit-log/"},
+	{"Backup archive", "Encrypted, signed file with the database, the CA directory and the locally stored packages of one moment, written to the backup targets. It covers the whole installation with every tenant.", "operations/backup/"},
 	{"Blueprint", "Rule tree that decides which library items a device gets. Every device has exactly one blueprint; a blueprint can inherit from a parent.", "concepts/blueprints/"},
 	{"Blueprint source", "Where the blueprint of a device comes from: set on the device (manually or by its enrollment token), else the directory group of its primary user with the lowest priority number, else default.", "concepts/blueprints/#which-blueprint-a-device-gets"},
+	{"Bootstrap slot", "A WireGuard peer with its own key inside an enrollment bundle, one per token use. A new device enrolls through it and then uses its own tunnel; a slot works only with its own token and ends with it.", "wireguard/enrollment/"},
+	{"Catalog", "A named set of apps, each with its mode (available, on request or required). The catalog reaches devices by its targets: all devices, single devices, blueprints and tags, or device users and directory groups, who get the app for themselves only. A catalog belongs to a tenant; shared catalogs of the default tenant reach every tenant.", "console/software/catalogs/"},
 	{"Check", "One compliance test the agent runs, for example disk encryption. Results are pass, fail, excepted or not applicable.", "compliance/checks/"},
 	{"Check in", "The agent contacting the server: it sends inventory and check results and fetches configuration and commands. The interval is set in the agent item.", "concepts/#agent-cycle"},
 	{"CIDR", "Network notation of address and prefix length, for example 10.0.0.0/8 for every address starting with 10.", ""},
@@ -85,35 +90,44 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"Custom check", "A compliance check IT defines itself in a library item: a read only osquery query or a file, sysctl, package or service condition.", "compliance/custom-checks/"},
 	{"Declaration", "One desired state the agent enforces, for example installed packages or a screen lock. A library item becomes a declaration on the device.", "concepts/declarations-and-library/#declarations"},
 	{"Device scope", "Device tags or directory groups that limit a helpdesk or auditor account or API token to some devices; empty means every device.", "console/roles/#console-users-and-roles"},
+	{"Enrollment bundle", "File that comes with an enrollment token while the hub runs: the token, the CA fingerprint and one bootstrap slot per use. Keep it like a password; the installer deletes it after enrolling unless --keep-bundle or LIMDM_KEEP_BUNDLE=true is set.", "wireguard/enrollment/"},
 	{"Enrollment token", "One time secret that lets a new device join and receive its client certificate. It can set the blueprint of the device.", "installation/after-first-sign-in/"},
 	{"Exception", "A check excluded on purpose (exclude in the compliance item); shown as excepted, never as passed.", "compliance/policy/#policy-comlimdmcompliance"},
-	{"Four eyes approval", "A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, and optionally recovery key views and remote shells before they run.", "concepts/four-eyes/"},
+	{"Four eyes approval", "A second administrator approves wipe, lost mode, scripts, role changes, settings changes that weaken four eyes, SSO or local login, required catalog apps and apps with a vendor repository (catalog.assign), and optionally recovery key views and remote shells before they run.", "concepts/four-eyes/"},
 	{"Grace period", "How long a device with failing checks stays in grace before it counts as non-compliant (grace_hours). When it ends, the webhook is sent if notify is on; lock_after_hours locks the device that long after it became non-compliant (0 never locks).", "compliance/policy/#policy-comlimdmcompliance"},
+	{"Hub", "The WireGuard interface of the server (default limdmhub0) that devices, enrolling installers and admin peers connect to. Off by default, turned on with LIMDM_WG_ENDPOINT; back up its key wg-hub.key with the CA directory.", "wireguard/server/"},
 	{"L1 and L2", "Compliance levels. L1 is the baseline for every device (CIS Level 1, BSI basic). L2 adds strict checks (CIS Level 2) that can limit how a device is used.", "compliance/#levels"},
 	{"Library item", "A named, reusable declaration: a type plus JSON settings. Blueprints assign library items to devices.", "concepts/declarations-and-library/#library"},
 	{"Lock", "Blocks every new login and locks running sessions until the device is unlocked. Data stays. Reversible.", "concepts/commands/"},
 	{"Lost mode", "Lock plus a message on the screen. With an escrowed recovery key the other disk key slots are removed, so after power off only IT can open the disk. Reversible with End lost mode.", "security/lost-devices/"},
 	{"LUKS", "The Linux disk encryption. LiMDM escrows its recovery keys and wipes its headers on a wipe.", "security/disk-encryption/"},
+	{"Management tunnel", "WireGuard tunnel limdm0 from the agent to the hub. With the hub on, agents reach the server only through it. The device makes its own key, which never leaves it.", "wireguard/"},
 	{"mTLS", "Mutual TLS: server and agent both prove their identity with certificates. The agent endpoint accepts only devices with a valid client certificate.", "concepts/agent-channel/#agent-channel"},
 	{"Network certificate", "EAP-TLS device certificate for WLAN and wired 802.1X from the separate network CA, revoked on retire and wipe.", "security/network/#device-certificates-for-eap-tls"},
 	{"NSS", "Name Service Switch: how Linux finds users and groups, in local files or in directory services such as sssd, LDAP or winbind.", ""},
 	{"OIDC", "OpenID Connect: sign in through an identity provider such as Google, Entra ID or Keycloak.", "security/sso/"},
+	{"Outbound pause", "After a restore, or after limdm-server backup pause, the server sends no backups to targets, uploads and prunes no log archive, sends no notifications or reports, forwards nothing to syslog and does not write to an S3 package store, until a global admin resumes them in the console banner or with limdm-server backup resume. Notices raised during the pause are discarded.", "operations/backup/restore/#outbound-jobs-after-a-restore"},
 	{"Recovery key", "LUKS key that opens an encrypted disk without the user's passphrase. Every view is recorded in the audit log.", "security/disk-encryption/"},
 	{"Remediation", "The agent fixes a failing check automatically when the compliance item has remediate on.", "compliance/checks/"},
 	{"Remote", "A Flatpak repository, for example Flathub, that apps are installed from.", "console/software/policy/#flatpak-remotes"},
 	{"Remote shell", "Audited interactive terminal from the console to a device, off by default and allowed per device at enrollment.", "security/remote-shell/"},
+	{"Restore test", "Restores an archive into a scratch database on the command line, opens its keys and checks the audit chain; the result appears in the backup history.", "operations/backup/restore/#restore-test"},
 	{"Retire", "Ends management: the client certificate is revoked and the device can no longer check in. Data on the device and its history in the console stay. Not reversible; the device must enroll again.", "concepts/commands/"},
 	{"SCIM", "Standard to sync users and groups from an identity provider into the directory.", "concepts/directory/"},
+	{"Store lock", "Software store policy that makes the stores read only: users install through the catalog only, firmware comes through IT. Package manager guards stop sudo dnf, apt and pacman; installs outside LiMDM are reported as tamper attempts.", "console/software/policy/#store-lock"},
 	{"Version history", "Every saved version of a library item or blueprint, with diff, roll back and restore after deletion.", "concepts/blueprints/#versions-and-preview"},
 	{"Wipe", "Erases the device for good: the disk encryption headers, else a firmware erase of the root disk or, as a best effort, homes, secrets and keys.", "security/wipe/"},
 }
 
 // auditActions names audit log actions; command.<type> uses the command name.
 var auditActions = map[string]string{ //nolint:gosec // action labels such as "Enrollment token created", no credentials
-	"agent.tamper": "Tamper attempt", "agent.update": "Agent updated", "agent.update_failed": "Agent update failed",
+	"backup.verify_unpinned": "Backup verified with unpinned signer",
+	"tenant.restored":        "Tenant restored from a backup",
+	"agent.tamper":           "Tamper attempt", "agent.update": "Agent updated", "agent.update_failed": "Agent update failed",
 	"agent_release.block": "Agent version blocked", "agent_release.fetch": "Agent version available", "agent_update.request": "Agent update requested", "agent_updates.policy": "Agent update policy changed",
 	"blueprint.delete": "Blueprint deleted", "blueprint.save": "Blueprint saved",
 	"catalog.delete": "Catalog app deleted", "catalog.import": "App added to the catalog", "catalog.save": "Catalog app saved", "catalog.settings": "Software settings changed",
+	"catalog.assign": "Software catalog saved", "catalog.drop": "Software catalog deleted",
 	"command.failed": "Command failed", "command.result": "Command result",
 	"compliance.lock": "Locked by compliance policy", "compliance.unlock": "Unlocked by compliance policy", "compliance.notify": "Non-compliance notified",
 	"device.assign": "Device details changed", "device.cert_activate": "Device certificate activated", "device.cert_renew": "Device certificate renewed",
@@ -156,6 +170,7 @@ var auditActions = map[string]string{ //nolint:gosec // action labels such as "E
 	"api.read":                    "API data read",
 	"catalog.remote":              "Flatpak remote changed",
 	"catalog.request":             "App requested by a user",
+	"catalog.refresh":             "Catalog refreshed from Flathub",
 	"directory.scim_group_delete": "SCIM group deleted",
 	"directory.scim_group_write":  "SCIM group written",
 	"directory.scim_user_delete":  "SCIM user deleted",
@@ -170,6 +185,8 @@ var auditActions = map[string]string{ //nolint:gosec // action labels such as "E
 	"tenant.update":               "Tenant changed",
 	"view.delete":                 "Saved view deleted",
 	"view.save":                   "Saved view saved",
+	"wg.peer.add":                 "WireGuard peer added",
+	"wg.peer.revoke":              "WireGuard peer revoked",
 }
 
 // commandLabels name the command types (api.CommandTypes and the remote shell).
@@ -299,7 +316,15 @@ func (s *Server) blueprintAssignments(ctx context.Context) (map[int64]*bpAssignm
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = s.db.Query(ctx, `SELECT a.blueprint_id, g.name, a.priority FROM blueprint_group_assignments a JOIN dir_groups g ON g.id=a.group_id ORDER BY a.priority, g.name`)
+	// a tenant sees only groups with primary users of its devices: the
+	// directory serves every tenant, its group names are not theirs
+	gcond, gargs := "TRUE", []any(nil)
+	if ctxTenant(ctx) != 0 {
+		dcond, dargs := tenantDevices(ctx, 0)
+		gcond, gargs = `EXISTS(SELECT 1 FROM dir_members m JOIN devices d ON d.primary_user_id=m.user_id WHERE m.group_id=a.group_id AND `+dcond+`)`, dargs
+	}
+	rows, err = s.db.Query(ctx, `SELECT a.blueprint_id, g.name, a.priority FROM blueprint_group_assignments a JOIN dir_groups g ON g.id=a.group_id
+		WHERE `+gcond+` ORDER BY a.priority, g.name`, gargs...)
 	if err != nil {
 		return nil, err
 	}

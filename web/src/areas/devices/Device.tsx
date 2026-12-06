@@ -2,6 +2,7 @@
 // six tabs (overview, compliance, configuration, software, inventory,
 // activity), each with a URL (?tab=, ?sub=).
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { useTenantName } from '../../app/tenants'
 import { Activity, ArrowLeft, Bot, BrickWall, CheckCircle2, ChevronDown, ChevronUp, CircleAlert, Cpu, Download, HardDrive, Layers, Monitor, MoreHorizontal, RefreshCw, Server, ShieldCheck, ShieldAlert, Terminal, Trash2, Wifi } from 'lucide-react'
 import { useCallback, useState, type ReactNode } from 'react'
 import { useCan } from '../../api/me'
@@ -33,7 +34,7 @@ export function DevicePage() {
   const detail = useDetail(id)
   const [dialog, setDialog] = useState<Dialog | null>(null)
   const d = detail.data
-  const target: Target = { id, hostname: d?.hostname ?? id, retired: d?.retired, wiped: !!d?.wiped_at, detail: d }
+  const target: Target = { id, hostname: d?.hostname ?? id, retired: d?.retired, wiped: !!d?.wiped_at, detail: d, tenantId: d?.tenant_id }
   const menu = useDeviceMenu(target, setDialog)
   const tab = (tabs as readonly string[]).includes(search.tab ?? '') ? (search.tab as Tab) : 'overview'
   const setSub = useCallback((sub: string) => void nav({ to: '/devices/$id', params: { id }, search: { tab, sub }, replace: true }), [nav, id, tab])
@@ -86,6 +87,7 @@ function Header({ d, target, menu, open }: { d: DeviceDetail; target: Target; me
   const commands = useCan('commands')
   const helpdeskView = !admin && commands
   const { run, pending } = useRun(target)
+  const tenantName = useTenantName()
   const inv = d.inventory
   return (
     <header className="card flex flex-col gap-4 p-[var(--pad-card)]">
@@ -97,6 +99,7 @@ function Header({ d, target, menu, open }: { d: DeviceDetail; target: Target; me
           <h1 className="truncate font-mono text-heading font-semibold">{d.hostname}</h1>
           <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-body text-muted">
             <StatusPill status={d.status as DeviceStatus} />
+            {tenantName && <Badge tone="info">{`${t('tenant.label')}: ${tenantName(d.tenant_id)}`}</Badge>}
             {d.wiped_at && <Badge tone="bad">{inv.wipe?.method ? t('devices.wipedVia', { at: dateTime(d.wiped_at), method: inv.wipe.method }) : t('devices.wiped', { at: dateTime(d.wiped_at) })}</Badge>}
             <span>{inv.os_product ? `${inv.os_product} (${inv.os_name || d.os})` : inv.os_name || d.os}</span>
             <span>{t('devices.seen', { ago: d.last_seen ? ago(d.last_seen) : t('devices.never') })}</span>

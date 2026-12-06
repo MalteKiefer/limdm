@@ -64,7 +64,6 @@ export default {
   'updates.ring.done.resume': 'Anillo {name} reanudado',
   'updates.ring.done.approve': 'Anillo {name} aprobado',
   'updates.wave.start': 'Iniciar nueva oleada',
-  'updates.wave.pickTenant': 'Elige un inquilino para crear anillos e iniciar oleadas.',
   'updates.wave.started': 'Oleada {wave} iniciada',
   'updates.waves.title': 'Oleadas',
   'updates.waves.sub': 'Las últimas 20 oleadas. Una oleada instala lo que ofrecen los orígenes de paquetes en el momento en que un dispositivo la ejecuta.',

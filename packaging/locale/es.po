@@ -306,6 +306,9 @@ msgstr "Instalado"
 msgid "Remove"
 msgstr "Eliminar"
 
+msgid "Only for you"
+msgstr "Solo para usted"
+
 msgid "Installed by IT soon"
 msgstr "TI lo instalará pronto"
 
@@ -409,6 +412,10 @@ msgstr[1] "%d claves de recuperación están depositadas en TI. No hay nada que 
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Admin rights only for centrally approved users"
 msgstr "Derechos de administrador solo para usuarios aprobados centralmente"
+
+#. compliance check title sent by the agent (internal/agent/checks.go)
+msgid "No sudo for users while the store lock is on"
+msgstr "Sin sudo para usuarios con el bloqueo de tiendas activo"
 
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Automatic updates are declared"
@@ -941,3 +948,18 @@ msgstr "desfase del reloj con el servidor: "
 
 msgid "the request is no longer open"
 msgstr "la solicitud ya no está abierta"
+
+msgid "no Flatpak source for a per user install"
+msgstr "no hay ninguna fuente Flatpak para una instalación por usuario"
+
+msgid "no space in the user's home"
+msgstr "no queda espacio en la carpeta personal del usuario"
+
+msgid "installed outside the catalog sources; ask IT to remove it"
+msgstr "instalado fuera de las fuentes del catálogo; pida a TI que lo elimine"
+
+msgid "flatpak is not installed"
+msgstr "Flatpak no está instalado"
+
+msgid "the account is not found on this device"
+msgstr "la cuenta no se encuentra en este dispositivo"

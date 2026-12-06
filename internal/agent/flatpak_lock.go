@@ -71,12 +71,22 @@ func (a *Agent) enforceUserApps(inst *api.Account, c *api.Catalog, managed map[s
 	if inst == nil || !c.StoresReadOnly && !c.OnlyManagedRemotes {
 		return
 	}
-	out, err := flatpakCmd(inst, time.Minute, "list", "--app", "--columns=application,name,version,branch,origin")
+	out, err := flatpakCmd(inst, flatpakRead, "list", "--app", "--columns=application,name,version,branch,origin")
 	if err != nil {
 		return
 	}
+	// besides the device's apps: the user's own section and what the
+	// agent installed for the user, which stays when the section goes
+	a.evMu.Lock()
+	own := slices.Concat(a.declaredFlatpaks(), a.state.UserInstalled[inst.Name])
+	a.evMu.Unlock()
+	sec := a.userSection(inst.Name)
 	for _, app := range parseFlatpakApps(out, inst.Name) {
-		if userAppAllowed(app, c, managed, declared, a.declaredFlatpaks()) {
+		allowedIDs := own
+		if sec != nil {
+			allowedIDs = slices.Concat(own, sec.Flatpaks(app.Origin))
+		}
+		if userAppAllowed(app, c, managed, declared, allowedIDs) {
 			continue
 		}
 		if _, err := flatpakCmd(inst, 30*time.Minute, "uninstall", "-y", "--noninteractive", app.ID); err != nil {

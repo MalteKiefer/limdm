@@ -560,6 +560,10 @@ func (s *Server) apiLogArchiveRun(w http.ResponseWriter, r *http.Request, c apiC
 		problem(w, http.StatusConflict, "archiving is off")
 		return
 	}
+	if s.outboundPaused(r.Context()) {
+		s.apiFail(w, errPausedRun)
+		return
+	}
 	if err := s.auditAction(r.Context(), c.actor(), "logs.archive_run", "logs", set.ArchiveTarget, nil); err != nil {
 		s.apiFail(w, err)
 		return
@@ -673,7 +677,19 @@ func (s *Server) apiLogAlerts(w http.ResponseWriter, r *http.Request, c apiCalle
 		s.apiFail(w, err)
 		return
 	}
+	for i := range list {
+		hideAlertCounts(c.sess(), &list[i])
+	}
 	writeJSON(w, listPage{Items: nonNilSlice(list)})
+}
+
+// hideAlertCounts blanks what a rule counted for device scoped callers: it
+// counts in the scope of the account that saved it, which may reach devices
+// outside theirs.
+func hideAlertCounts(sess session, a *logAlert) {
+	if deviceScoped(sess) {
+		a.LastCount, a.LastFiredAt = nil, nil
+	}
 }
 
 // alertByID loads an alert rule the caller's tenant owns.
@@ -691,6 +707,7 @@ func (s *Server) alertByID(ctx context.Context, sess session, raw string) (logAl
 	if errors.Is(err, pgx.ErrNoRows) {
 		return a, &userError{http.StatusNotFound, "alert rule not found"}
 	}
+	hideAlertCounts(sess, &a)
 	return a, err
 }
 
@@ -700,6 +717,7 @@ func (s *Server) apiLogAlertSave(w http.ResponseWriter, r *http.Request, c apiCa
 	if !decodeJSON(w, r, &a) {
 		return
 	}
+	a.ID = 0 // only the path names the rule to change, never the body
 	a.Name, a.Query = strings.TrimSpace(a.Name), strings.TrimSpace(a.Query)
 	if a.Severity == "" {
 		a.Severity = "warning"
@@ -724,6 +742,9 @@ func (s *Server) apiLogAlertSave(w http.ResponseWriter, r *http.Request, c apiCa
 			return
 		}
 		a.ID = cur.ID
+		if cur.Tenant != nil { // a global request audits under the rule's tenant
+			ctx = withAuditTenant(ctx, *cur.Tenant)
+		}
 	}
 	// the rule counts with the scope of the account that saves it, now and later
 	tags, groups := nonNil(sess.Tags), nonNil(sess.Groups)
@@ -732,9 +753,14 @@ func (s *Server) apiLogAlertSave(w http.ResponseWriter, r *http.Request, c apiCa
 		a.Name, a.Query, a.Threshold, a.WindowMinutes, a.Severity, a.Enabled, tags, groups, global)
 	err := s.auditAction(ctx, c.actor(), "logs.alert_save", a.Name, detail, func(tx pgx.Tx) error {
 		if a.ID != 0 {
-			_, err := tx.Exec(ctx, `UPDATE log_alerts SET name=$2, query=$3, threshold=$4, window_minutes=$5, severity=$6, enabled=$7,
-				scope_tags=$8, scope_groups=$9, global=$10, created_by=$11 WHERE id=$1`,
-				a.ID, a.Name, a.Query, a.Threshold, a.WindowMinutes, a.Severity, a.Enabled, tags, groups, global, c.actor())
+			// bound to the caller's tenant as alertByID is
+			cond, args := tenantCond(sess, "tenant_id", 11)
+			tag, err := tx.Exec(ctx, `UPDATE log_alerts SET name=$2, query=$3, threshold=$4, window_minutes=$5, severity=$6, enabled=$7,
+				scope_tags=$8, scope_groups=$9, global=$10, created_by=$11 WHERE id=$1 AND `+cond,
+				append([]any{a.ID, a.Name, a.Query, a.Threshold, a.WindowMinutes, a.Severity, a.Enabled, tags, groups, global, c.actor()}, args...)...)
+			if err == nil && tag.RowsAffected() == 0 {
+				err = &userError{http.StatusNotFound, "alert rule not found"}
+			}
 			return err
 		}
 		return tx.QueryRow(ctx, `INSERT INTO log_alerts(tenant_id, name, query, threshold, window_minutes, severity, enabled, created_by, scope_tags, scope_groups, global)
@@ -754,10 +780,14 @@ func (s *Server) apiLogAlertSave(w http.ResponseWriter, r *http.Request, c apiCa
 }
 
 func (s *Server) apiLogAlertDelete(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	a, err := s.alertByID(r.Context(), c.sess(), r.PathValue("id"))
+	ctx := r.Context()
+	a, err := s.alertByID(ctx, c.sess(), r.PathValue("id"))
 	if err == nil {
-		err = s.auditAction(r.Context(), c.actor(), "logs.alert_delete", a.Name, "", func(tx pgx.Tx) error {
-			_, err := tx.Exec(r.Context(), `DELETE FROM log_alerts WHERE id = $1`, a.ID)
+		if a.Tenant != nil { // a global request audits under the rule's tenant
+			ctx = withAuditTenant(ctx, *a.Tenant)
+		}
+		err = s.auditAction(ctx, c.actor(), "logs.alert_delete", a.Name, "", func(tx pgx.Tx) error {
+			_, err := tx.Exec(ctx, `DELETE FROM log_alerts WHERE id = $1`, a.ID)
 			return err
 		})
 	}
@@ -824,8 +854,11 @@ func (s *Server) apiLogAlertTest(w http.ResponseWriter, r *http.Request, c apiCa
 		s.apiFail(w, err)
 		return
 	}
-	sess := c.sess() // the caller's own scope, not the rule's
+	sess := c.sess() // the caller's own scope, not the rule's, within the rule's tenant
 	sess.Role = "auditor"
+	if a.Tenant != nil { // the global view must not count other tenants' lines into its notice
+		sess.Tenant = *a.Tenant
+	}
 	n, err := s.countAlert(r.Context(), a, sess, time.Now())
 	if err != nil {
 		s.apiFail(w, err)

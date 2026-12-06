@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/pem"
+	"net"
 	"net/http/httptest"
 	"net/url"
 	"strings"
@@ -93,5 +94,62 @@ func TestDeviceEventsCommitOrder(t *testing.T) {
 	var first string
 	if err := db.QueryRow(ctx, `SELECT device_id FROM device_events ORDER BY id LIMIT 1`).Scan(&first); err != nil || first != "d2" {
 		t.Fatalf("first id belongs to %q, committed later: %v", first, err)
+	}
+}
+
+// While outbound jobs are paused nothing reaches the collector and the
+// cursor stays; after the resume forwarding goes on from it.
+func TestSyslogPaused(t *testing.T) {
+	s, db, _ := dashServer(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	got := make(chan string, 10)
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func() {
+				defer c.Close()
+				line, _ := bufio.NewReader(c).ReadString(']')
+				got <- line
+			}()
+		}
+	}()
+	set := s.settings()
+	set.Ops.Syslog = "tcp://" + ln.Addr().String()
+	s.rt.Store(&runtimeState{set: set, auth: &oidcAuth{}})
+	if _, err := db.Exec(ctx, `INSERT INTO syslog_cursor(stream, last_id) VALUES ('audit', (SELECT coalesce(max(id), 0) FROM audit_log)), ('events', 0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PauseOutbound(ctx, "root", "drill"); err != nil {
+		t.Fatal(err)
+	}
+	var cursor int64
+	db.QueryRow(ctx, `SELECT last_id FROM syslog_cursor WHERE stream='audit'`).Scan(&cursor)
+	go s.syslogLoop(ctx)
+	select {
+	case m := <-got:
+		t.Fatalf("forwarded while paused: %q", m)
+	case <-time.After(6 * time.Second):
+	}
+	var after int64
+	db.QueryRow(ctx, `SELECT last_id FROM syslog_cursor WHERE stream='audit'`).Scan(&after)
+	if after != cursor {
+		t.Fatalf("cursor moved while paused: %d to %d", cursor, after)
+	}
+	if _, err := db.Exec(ctx, `UPDATE restore_state SET outbound_paused=false`); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-got:
+	case <-time.After(8 * time.Second):
+		t.Fatal("nothing forwarded after the resume")
 	}
 }

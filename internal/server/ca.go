@@ -62,7 +62,7 @@ func loadRoot(p KeyProvider, dir, name, commonName string) (*deviceCA, error) {
 		if err != nil {
 			return nil, err
 		}
-		if err := os.WriteFile(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644); err != nil { //nolint:gosec // public certificate
+		if err := writeFileSync(certPath, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o644, false); err != nil {
 			return nil, err
 		}
 	}

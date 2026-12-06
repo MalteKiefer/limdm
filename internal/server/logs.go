@@ -418,8 +418,8 @@ func (s *Server) maintainLogs(ctx context.Context, now time.Time) error {
 	}
 	var archErr error
 	if set.Archive {
-		if archErr = s.archiveLogs(ctx, set, today); errors.Is(archErr, errArchiveRunning) {
-			archErr = nil // a manual run is busy; the drop loop below checks what is verified
+		if archErr = s.archiveLogs(ctx, set, today); errors.Is(archErr, errArchiveRunning) || errors.Is(archErr, errOutboundPaused) {
+			archErr = nil // a manual run is busy or paused after a restore; the drop loop below checks what is verified
 		}
 	}
 	days, err := logDays(ctx, s.db)

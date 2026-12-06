@@ -40,7 +40,7 @@ func resetDB(t *testing.T, dsn string) *pgxpool.Pool {
 
 func TestTenantRouteGate(t *testing.T) {
 	tenantAdmin := session{Role: "admin", Tenant: 2}
-	if !tenantAllowed(tenantAdmin, "GET /network/ca.pem") || tenantAllowed(tenantAdmin, "GET /software/icons/{id}") {
+	if !tenantAllowed(tenantAdmin, "GET /network/ca.pem") || tenantAllowed(tenantAdmin, "GET /agents") {
 		t.Fatal("tenant accounts reach listed routes only")
 	}
 	if !tenantAllowed(session{Role: "admin", Super: true, Tenant: 2}, "GET /agents") || !tenantAllowed(session{Role: "admin", Super: true}, "GET /agents") {
@@ -142,7 +142,7 @@ func TestTenantIsolation(t *testing.T) {
 
 	admin := httptest.NewServer(s.AdminHandler())
 	defer admin.Close()
-	sessA := session{Email: "a@a.test", Role: "admin", IAT: time.Now(), Last: time.Now()}
+	sessA := session{Email: "a@a.test", Role: "admin", Tenant: 2, IAT: time.Now(), Last: time.Now()}
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	// do calls a route as the console app does, as sessA
 	do := func(method, path, body string) (int, string) {
@@ -334,7 +334,7 @@ func TestTenantIsolation(t *testing.T) {
 		t.Fatal("super admin switched to tenant A still sees tenant B")
 	}
 	// tenant B's admin sees the audit entry of B
-	sessA = session{Email: "b@b.test", Role: "admin", IAT: time.Now(), Last: time.Now()}
+	sessA = session{Email: "b@b.test", Role: "admin", Tenant: 3, IAT: time.Now(), Last: time.Now()}
 	if _, body := do("GET", "/api/v1/audit", ""); !strings.Contains(body, "audit-b-secret") {
 		t.Fatal("tenant B's audit view misses its entry")
 	}

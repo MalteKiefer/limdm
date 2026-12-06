@@ -379,7 +379,7 @@ func TestPolkitAndSudoRendering(t *testing.T) {
 
 func TestDesktopServer(t *testing.T) {
 	a := &Agent{kick: make(chan struct{}, 1)}
-	d := &desktopServer{a: a, queued: map[string]bool{"u2": true}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
+	d := &desktopServer{a: a, queued: map[string]bool{"u2": true}, inflight: map[string]bool{}, failures: map[string][]time.Time{}}
 	// before the first cycle published anything the volume list is unknown,
 	// not empty: an empty list made the helper report "every disk has a key"
 	for _, op := range []string{"status", "info", "escrow"} {
@@ -398,14 +398,16 @@ func TestDesktopServer(t *testing.T) {
 	if r := d.serve(1000, DesktopRequest{Op: "escrow", UUID: "u1"}); r.OK {
 		t.Fatal("empty passphrase accepted")
 	}
+	escrowTriesFile = filepath.Join(t.TempDir(), "escrow-attempts.json")
+	defer func() { escrowTriesFile = stateDir + "/escrow-attempts.json" }()
 	for range 5 {
-		d.recordFailure(1000)
+		d.recordFailure("1001")
 	}
-	if r := d.serve(1000, DesktopRequest{Op: "escrow", UUID: "u1", Passphrase: "x"}); !strings.Contains(r.Error, "too many") {
+	if r := d.serve(1001, DesktopRequest{Op: "escrow", UUID: "u1", Passphrase: "x"}); !strings.Contains(r.Error, "too many") {
 		t.Fatalf("rate limit: %+v", r)
 	}
-	if !d.allowAttempt(1001) {
-		t.Fatal("rate limit must be per user")
+	if !d.allowAttempt("1000") {
+		t.Fatal("one user's wrong guesses must not lock out another user")
 	}
 	// a remote peer learns that the journal was withheld instead of an empty log
 	if r := d.serve(1000, DesktopRequest{Op: "info", Logs: true, remote: true}); !r.LogsWithheld || len(r.LogLines) != 0 {
@@ -458,11 +460,11 @@ func TestEnrollConfigErrors(t *testing.T) {
 	t.Cleanup(func() { enrollOwner = old })
 	enrollOwner = uint32(os.Getuid())
 	os.WriteFile(f, []byte("# c\nserver = \"https://mdm.example.com:8444\"\nfingerprint = 'ab'\n"), 0o600)
-	if err := EnrollFromConfig(f); err == nil || !strings.Contains(err.Error(), "token is missing") {
+	if err := EnrollFromConfig(f, false); err == nil || !strings.Contains(err.Error(), "token is missing") {
 		t.Fatalf("want missing token, got %v", err)
 	}
 	os.WriteFile(f, []byte("garbage\n"), 0o600)
-	if err := EnrollFromConfig(f); err == nil {
+	if err := EnrollFromConfig(f, false); err == nil {
 		t.Fatal("garbage accepted")
 	}
 }
@@ -517,9 +519,9 @@ func TestCommandsRunOnce(t *testing.T) {
 func TestPAMServiceFilter(t *testing.T) {
 	sessionsDir = t.TempDir()
 	defer func() { sessionsDir = "/run/systemd/sessions" }()
-	os.WriteFile(sessionsDir+"/2", []byte("UID=1000\nTYPE=wayland\nSEAT=seat0\nREMOTE=0\nSERVICE=gdm-password\n"), 0o644)
-	os.WriteFile(sessionsDir+"/7", []byte("UID=1001\nTYPE=tty\nREMOTE=1\nREMOTE_HOST=203.0.113.7\nSERVICE=sshd\n"), 0o644)
-	os.WriteFile(sessionsDir+"/8", []byte("UID=1001\nTYPE=tty\nREMOTE=0\nSERVICE=systemd-user\n"), 0o644)
+	os.WriteFile(sessionsDir+"/2", []byte("SCOPE=session-2.scope\nUID=1000\nTYPE=wayland\nSEAT=seat0\nREMOTE=0\nSERVICE=gdm-password\n"), 0o644)
+	os.WriteFile(sessionsDir+"/7", []byte("SCOPE=session-7.scope\nUID=1001\nTYPE=tty\nREMOTE=1\nREMOTE_HOST=203.0.113.7\nSERVICE=sshd\n"), 0o644)
+	os.WriteFile(sessionsDir+"/8", []byte("SCOPE=session-8.scope\nUID=1001\nTYPE=tty\nREMOTE=0\nSERVICE=systemd-user\n"), 0o644)
 	const (
 		local  = "0::/user.slice/user-1000.slice/session-2.scope\n"
 		ssh    = "0::/user.slice/user-1001.slice/session-7.scope\n"
@@ -593,7 +595,7 @@ func TestDesktopRateLimitParallel(t *testing.T) {
 	}
 	defer func() { addKeyFn = luksAddKey }()
 	a := &Agent{kick: make(chan struct{}, 1)}
-	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
+	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[string][]time.Time{}}
 	vols := make([]luksVolume, 10)
 	for i := range vols {
 		vols[i] = luksVolume{"/dev/x" + strconv.Itoa(i), "u" + strconv.Itoa(i)}
@@ -643,7 +645,7 @@ func TestParseFlatpak(t *testing.T) {
 
 func TestDesktopInfoAndSync(t *testing.T) {
 	a := &Agent{kick: make(chan struct{}, 1), quick: make(chan struct{}, 1)}
-	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[uint32][]time.Time{}}
+	d := &desktopServer{a: a, queued: map[string]bool{}, inflight: map[string]bool{}, failures: map[string][]time.Time{}}
 	d.info.Store(&desktopInfo{Company: "ACME", Status: DesktopStatus{Version: "1.0", Failing: []string{"Firewall"}}})
 	info := d.serve(1000, DesktopRequest{Op: "info"})
 	if info.Status == nil || info.Status.Version != "1.0" || len(info.Status.Failing) != 1 {

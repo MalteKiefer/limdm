@@ -171,6 +171,18 @@ func hasCmd(name string) bool {
 // locks instead of dying mid-way.
 var killGrace = 2 * time.Minute
 
+// userKillGrace is killGrace for a program run as a user: no package
+// transaction to finish, and a user who stops their own process must not
+// hold up the agent for minutes.
+const userKillGrace = 5 * time.Second
+
+func killGraceFor(cred *syscall.Credential) time.Duration {
+	if cred != nil {
+		return userKillGrace
+	}
+	return killGrace
+}
+
 // pacmanLock is pacman's database lock, left behind when pacman is killed.
 const pacmanLock = "/var/lib/pacman/db.lck"
 
@@ -191,6 +203,8 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 			return "", err
 		}
 	}
+	env, endRun := withPkgRun(cred == nil, name, args, env) // the store lock's guards let it pass (pkgguard.go)
+	defer endRun()
 	argv0, argv, unit, unitLog, procCred := name, args, "", "", cred
 	switch {
 	case cred == nil && pkgTransaction(name, args) && txUnits():
@@ -200,8 +214,12 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 		argv0, argv = "systemd-run", txUnitArgs(unit, unitLog, env, name, args)
 	case cred != nil && txUnits():
 		uid := strconv.FormatUint(uint64(cred.Uid), 10)
-		unit = fmt.Sprintf("limdm-user-%s-%d.scope", uid, time.Now().UnixNano())
-		argv0, argv = "systemd-run", userScopeArgs(unit, cred, userLabel(uid), name, args)
+		kind := "scope"
+		if name == "flatpak" { // userScopeArgs: bubblewrap needs a fresh mount namespace
+			kind = "service"
+		}
+		unit = fmt.Sprintf("limdm-user-%s-%d.%s", uid, time.Now().UnixNano(), kind)
+		argv0, argv = "systemd-run", userScopeArgs(unit, cred, userLabel(uid), append([]string{userPath, "LC_ALL=C"}, env...), name, args)
 		procCred = &syscall.Credential{} // systemd-run stays root, without supplementary groups
 	}
 	cmd := exec.CommandContext(context.Background(), argv0, argv...) // the timeout is the timer below: SIGTERM first
@@ -246,7 +264,7 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 			} else {
 				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGTERM)
 			}
-			t.Reset(killGrace)
+			t.Reset(killGraceFor(cred))
 			select {
 			case <-done:
 			case <-t.C:
@@ -1151,6 +1169,7 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 	inv.Batteries = batteries("/sys/class/power_supply")
 	inv.TPM = tpmInventory()
 	inv.Wipe = wipeInventory()
+	inv.ImageBased, inv.Init, inv.Libc = h.imageBased(), initSystem(), hostLibc() // hooks.go
 	inv.Accounts, inv.Groups = nssAccounts()
 	annotateSSO(inv.Accounts)
 	annotateAccountAudit(inv.Accounts, priv) // accounts_audit.go

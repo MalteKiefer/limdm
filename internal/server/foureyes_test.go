@@ -82,21 +82,28 @@ func TestFourEyesDeclarations(t *testing.T) {
 		t.Fatal("the approved item must be signed")
 	}
 
-	// a required catalog app waits, an available one does not
-	app := `{"id":"forced","name":"Forced","mode":"required","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.example.Forced"}]}`
-	if code, _ := ui("POST", "/api/v1/software/apps", app); code != http.StatusAccepted {
-		t.Fatalf("app request: %d", code)
+	// a required catalog entry waits, the app definition does not
+	app := `{"id":"forced","name":"Forced","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.example.Forced"}]}`
+	if code, _ := ui("POST", "/api/v1/software/apps", app); code != http.StatusOK {
+		t.Fatalf("app: %d", code)
 	}
-	db.QueryRow(ctx, `SELECT count(*) FROM catalog_apps WHERE slug='forced'`).Scan(&n)
-	if id = lastID("catalog.save"); n != 0 || id == "" {
-		t.Fatalf("a required app must wait: %d %q", n, id)
+	if code, _ := ui("POST", "/api/v1/software/catalogs", `{"name":"Forced","entries":[{"app":"forced","mode":"required"}],"targets":{"all_devices":true}}`); code != http.StatusAccepted {
+		t.Fatalf("catalog request: %d", code)
+	}
+	db.QueryRow(ctx, `SELECT count(*) FROM catalogs WHERE name='Forced'`).Scan(&n)
+	if id = lastID("catalog.assign"); n != 0 || id == "" {
+		t.Fatalf("a required entry must wait: %d %q", n, id)
 	}
 	if code, _ := approve(id); code != http.StatusOK {
-		t.Fatalf("approve app: %d", code)
+		t.Fatalf("approve catalog: %d", code)
 	}
-	db.QueryRow(ctx, `SELECT count(*) FROM catalog_apps WHERE slug='forced' AND mode='required' AND signature <> ''`).Scan(&n)
+	db.QueryRow(ctx, `SELECT count(*) FROM catalog_entries WHERE app='forced' AND mode='required' AND signature <> ''`).Scan(&n)
 	if n != 1 {
-		t.Fatal("approved app missing or unsigned")
+		t.Fatal("approved entry missing or unsigned")
+	}
+	// the app definition of a required app waits now
+	if code, _ := ui("PUT", "/api/v1/software/apps/forced", `{"name":"Forced 2","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.example.Forced"}]}`); code != http.StatusAccepted {
+		t.Fatalf("app of a required entry: %d", code)
 	}
 
 	// admin API tokens wait; the approver sees the token once
@@ -184,6 +191,8 @@ func TestGlobalRequest(t *testing.T) {
 		want bool
 	}{
 		{approval{Action: "catalog.save"}, true},
+		{approval{Action: "catalog.assign", Payload: []byte(`{"tenant":1}`)}, true},
+		{approval{Action: "catalog.assign", Payload: []byte(`{"tenant":2}`)}, false},
 		{approval{Action: "token.add", Payload: []byte(`{"name":"ci","role":"admin"}`)}, true},
 		{approval{Action: "token.add", Payload: mustJSON(tokenApproval{Name: "ci", Tenant: &two})}, false},
 		{approval{Action: "library.save", Payload: []byte(`{"tenant":0}`)}, true},

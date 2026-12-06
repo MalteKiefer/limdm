@@ -306,6 +306,9 @@ msgstr "Installato"
 msgid "Remove"
 msgstr "Rimuovi"
 
+msgid "Only for you"
+msgstr "Solo per Lei"
+
 msgid "Installed by IT soon"
 msgstr "Presto installato dall'IT"
 
@@ -409,6 +412,10 @@ msgstr[1] "%d chiavi di ripristino sono depositate presso l'IT. Niente da fare."
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Admin rights only for centrally approved users"
 msgstr "Diritti di amministratore solo per utenti approvati centralmente"
+
+#. compliance check title sent by the agent (internal/agent/checks.go)
+msgid "No sudo for users while the store lock is on"
+msgstr "Nessun sudo per gli utenti con il blocco degli store attivo"
 
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Automatic updates are declared"
@@ -941,3 +948,18 @@ msgstr "scostamento dell’orologio dal server: "
 
 msgid "the request is no longer open"
 msgstr "la richiesta non è più aperta"
+
+msgid "no Flatpak source for a per user install"
+msgstr "nessuna sorgente Flatpak per un'installazione per utente"
+
+msgid "no space in the user's home"
+msgstr "spazio esaurito nella cartella home dell'utente"
+
+msgid "installed outside the catalog sources; ask IT to remove it"
+msgstr "installato al di fuori delle sorgenti del catalogo; chieda all'IT di rimuoverlo"
+
+msgid "flatpak is not installed"
+msgstr "Flatpak non è installato"
+
+msgid "the account is not found on this device"
+msgstr "l'account non è presente su questo dispositivo"

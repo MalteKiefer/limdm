@@ -231,11 +231,22 @@ func protectedPackage(name string) bool {
 		// Proxmox VE: the stack, its cluster, storage and guests
 		"proxmox-ve", "pve-manager", "pve-cluster", "pve-qemu-kvm", "lxc-pve", "zfsutils-linux", "corosync",
 		// Void: the package manager, the base meta package (runit, the C library, elogind) and the syslog
-		"xbps", "base-system", "runit-void", "socklog-void":
+		"xbps", "base-system", "runit-void", "socklog-void",
+		// Alpine: the C library, the shell tools, the package manager and the base meta package
+		"musl", "busybox", "apk-tools", "alpine-base",
+		// openSUSE: the package manager and the boot chain
+		"zypper", "libzypp", "shim",
+		// Debian, Ubuntu, Arch: init, the base layout and the C library tools
+		"systemd-sysv", "init", "base-files", "libc-bin", "filesystem", "base":
 		return true
 	}
-	return archKernel.MatchString(name) || pveKernel.MatchString(name) || voidKernel.MatchString(name)
+	return bootPackage.MatchString(name) || archKernel.MatchString(name) || pveKernel.MatchString(name) || voidKernel.MatchString(name)
 }
+
+// bootPackage matches the kernels of openSUSE (kernel-default,
+// kernel-longterm and their flavors) and Debian (linux-image-*) and the
+// grub2 boot loader packages.
+var bootPackage = regexp.MustCompile(`^(kernel-(default|longterm)|linux-image-|grub2($|-))`)
 
 // voidKernel matches Void's kernel series packages (linux6.18), not the
 // headers or dbg packages.

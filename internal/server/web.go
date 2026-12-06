@@ -179,7 +179,8 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 		})
 	}
 	// files the console app links to
-	mux.HandleFunc("GET /software/icons/{id}", s.page(func(w http.ResponseWriter, r *http.Request, _ session) { s.catalogIcon(w, r) }))
+	mux.HandleFunc("GET /software/icons/{id}", s.page(s.catalogIcon))
+	mux.HandleFunc("GET /devices/{id}/requests/{rid}/icon", s.page(s.requestIcon))
 	mux.HandleFunc("GET /software/flathub/icon", s.page(s.adminOrAuditor(func(w http.ResponseWriter, r *http.Request, _ session) { s.flathubIcon(w, r) })))
 	mux.HandleFunc("GET /tenants/{id}/logo.png", s.page(s.tenantLogo))
 }
@@ -189,6 +190,7 @@ func (s *Server) webRoutes(mux *http.ServeMux) {
 type deviceRow struct {
 	ID, Hostname, OS, AgentVersion, Blueprints string
 	BlueprintID                                int64 // the effective blueprint; names are unique per tenant only
+	TenantID                                   int64
 	Tags                                       []string
 	Desktop                                    string
 	MemoryMB                                   uint64
@@ -237,14 +239,14 @@ func (s *Server) listDevicesWhere(ctx context.Context, where string, args ...any
 func (s *Server) listDevicesQuery(ctx context.Context, where, tail string, args ...any) ([]deviceRow, error) {
 	rows, err := s.db.Query(ctx, `SELECT d.id, d.hostname, d.os_name, d.agent_version,
 		coalesce(b.name, 'default'), coalesce(b.id, 0), d.tags,
-		d.desktop, d.memory_mb, d.failing, d.checks_count, d.last_seen, d.retired, d.grace_until, d.auto_locked, d.wiped_at`+
+		d.desktop, d.memory_mb, d.failing, d.checks_count, d.last_seen, d.retired, d.grace_until, d.auto_locked, d.wiped_at, d.tenant_id`+
 		deviceFrom+` WHERE `+where+tail, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (deviceRow, error) {
 		var d deviceRow
-		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.BlueprintID, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked, &d.WipedAt)
+		err := row.Scan(&d.ID, &d.Hostname, &d.OS, &d.AgentVersion, &d.Blueprints, &d.BlueprintID, &d.Tags, &d.Desktop, &d.MemoryMB, &d.Failing, &d.Checks, &d.LastSeen, &d.Retired, &d.GraceUntil, &d.AutoLocked, &d.WipedAt, &d.TenantID)
 		s.status(&d)
 		return d, err
 	})
@@ -486,7 +488,8 @@ func (s *Server) commandPayload(r *http.Request, sess session, id, typ string) (
 	case typ == "app_install" || typ == "app_remove":
 		var enabled bool
 		app := r.FormValue("app")
-		if err := s.db.QueryRow(r.Context(), `SELECT enabled FROM catalog_apps WHERE slug=$1`, app).Scan(&enabled); err != nil {
+		cond, args := appVisibleCond(sess, 1)
+		if err := s.db.QueryRow(r.Context(), `SELECT enabled FROM catalog_apps a WHERE slug=$1 AND `+cond, append([]any{app}, args...)...).Scan(&enabled); err != nil {
 			return "", http.StatusBadRequest, "unknown catalog app"
 		}
 		if !enabled { // in no device's catalog: every agent refuses it
@@ -550,28 +553,40 @@ func retireTx(ctx context.Context, tx pgx.Tx, id string) (ok bool, err error) {
 // createEnrollToken creates an enrollment token within the limits of
 // Settings, Enrollment (0 uses or days: the default there), optionally
 // binding new devices to a blueprint (0: default), and returns it; it is
-// shown only once.
-func (s *Server) createEnrollToken(ctx context.Context, sess session, note string, blueprintID int64, uses, days int) (string, error) {
+// shown only once. With the WireGuard hub the token gets a bootstrap peer,
+// whose private key exists only in the returned bundle.
+func (s *Server) createEnrollToken(ctx context.Context, sess session, note string, blueprintID int64, uses, days int) (string, *api.EnrollBundle, error) {
 	uses, days, err := s.settings().Enroll.tokenLimits(uses, days)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	// with the hub every token takes pool addresses (slots, 10 minutes of
+	// quarantine after a revocation): churn must not drain the pool
+	if s.wg != nil && !s.limit.allow("wg-token:"+sess.Email, 30, 5*time.Minute) {
+		return "", nil, &userError{http.StatusTooManyRequests, "too many attempts, try again later"}
 	}
 	var bpID *int64
 	if blueprintID > 0 {
 		// the token's tenant decides, not the caller's (a super admin sees all)
 		if !s.tenantOwns(ctx, session{Tenant: ownerTenant(ctx)}, "blueprints", blueprintID, true) {
-			return "", &userError{http.StatusBadRequest, "unknown blueprint"}
+			return "", nil, &userError{http.StatusBadRequest, "unknown blueprint"}
 		}
 		bpID = &blueprintID
 	}
 	token := "lmt_" + randToken(24)
 	note = truncate(note, 200)
-	err = s.auditAction(ctx, sess.Email, "token.create", note, fmt.Sprintf("uses=%d days=%d blueprint=%d", uses, days, blueprintID), func(tx pgx.Tx) error {
+	var bundle *api.EnrollBundle
+	// a global request files the entry under the token's tenant
+	actx := withAuditTenant(ctx, ownerTenant(ctx))
+	err = s.auditAction(actx, sess.Email, "token.create", note, fmt.Sprintf("uses=%d days=%d blueprint=%d", uses, days, blueprintID), func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, note, blueprint_id, uses_left, expires_at, created_by, tenant_id)
 			VALUES ($1,$2,$3,$4, now() + make_interval(days => $5), $6, $7)`, sha(token), note, bpID, uses, days, sess.Email, ownerTenant(ctx))
+		if err == nil && s.wg != nil {
+			bundle, err = s.wgBootstrap(actx, tx, sess.Email, token, uses, ownerTenant(ctx))
+		}
 		return err
 	})
-	return token, err
+	return token, bundle, err
 }
 
 // revokeEnrollToken deletes an enrollment token of the caller's tenant;
@@ -579,9 +594,16 @@ func (s *Server) createEnrollToken(ctx context.Context, sess session, note strin
 func (s *Server) revokeEnrollToken(ctx context.Context, sess session, hash []byte) error {
 	return s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		var note string
+		var tenant int64
 		tcond, targs := tenantCond(sess, "tenant_id", 1)
-		err := tx.QueryRow(ctx, `DELETE FROM enroll_tokens WHERE token_hash=$1 AND `+tcond+` RETURNING note`, append([]any{hash}, targs...)...).Scan(&note)
-		return sess.Email, "token.revoke", hex.EncodeToString(hash)[:12], note, err
+		err := tx.QueryRow(ctx, `DELETE FROM enroll_tokens WHERE token_hash=$1 AND `+tcond+` RETURNING note, tenant_id`, append([]any{hash}, targs...)...).Scan(&note, &tenant)
+		if err == nil { // audited here under the token's tenant (a global request has none)
+			err = audit(withAuditTenant(ctx, tenant), tx, sess.Email, "token.revoke", hex.EncodeToString(hash)[:12], note)
+		}
+		if err == nil { // its bootstrap slots end with it, under the same tenant
+			err = wgRevoke(ctx, tx, sess.Email, "enrollment token revoked", `kind = 'bootstrap' AND token_hash = $1`, hash)
+		}
+		return "", "", "", "", err
 	})
 }
 
@@ -866,11 +888,11 @@ func (s *Server) export(w http.ResponseWriter, r *http.Request, sess session) {
 		s.evidenceExport(w, r, sess, kind)
 		return
 	case "exceptions.csv":
-		header = []string{"id", "check_id", "mode", "tag", "reason", "owner", "approver", "expires_at", "created_by", "created_at", "state"}
+		header = []string{"id", "check_id", "mode", "tag", "reason", "owner", "approver", "expires_at", "created_by", "created_at", "state", "tenant_id"}
 		var xcond string
-		xcond, args = tenantCond(sess, "x.tenant_id", 0)
+		xcond, args = exceptionCond(sess, 0)
 		q = `SELECT id::text, check_id, mode, tag, reason, owner, approver, expires_at::text, created_by, created_at::text,
-			CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at <= now() THEN 'expired' ELSE 'active' END
+			CASE WHEN revoked_at IS NOT NULL THEN 'revoked' WHEN expires_at <= now() THEN 'expired' ELSE 'active' END, tenant_id::text
 			FROM risk_exceptions x WHERE ` + xcond + ` ORDER BY id`
 	default:
 		s.notFound(w, r, sess)

@@ -27,7 +27,7 @@ export function Timeline({ items, label }: { items: TimelineItem[]; label: strin
                 <span className="absolute top-3 -left-[5px] grid size-[9px] place-items-center rounded-full bg-surface ring-2 ring-line-strong" aria-hidden>
                   {it.icon}
                 </span>
-                <div className="text-body">{it.title}</div>
+                <div className="min-w-0 text-body [overflow-wrap:anywhere]">{it.title}</div>
                 <div className="text-meta text-muted">
                   <time dateTime={new Date(it.at).toISOString()}>{dateTime(it.at)}</time>
                   {it.meta && <> · {it.meta}</>}

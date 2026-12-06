@@ -114,6 +114,8 @@ export function startLive(qc: QueryClient = queryClient) {
       recent = [a, ...recent].slice(0, 30)
       emit()
       void qc.invalidateQueries({ queryKey: ['activity'] })
+      // a resume in another tab or by another admin ends the restore banner
+      if (a.action === 'backup.resume_outbound') void qc.invalidateQueries({ queryKey: ['backup', 'state'] })
     })
     s.addEventListener('inbox', (e) => {
       const v = parse<{ pending: number; requests?: number }>(e)

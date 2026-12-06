@@ -147,8 +147,9 @@ func TestInstallScriptChecksToken(t *testing.T) {
 	if e := strings.Index(script, "if [ -f /etc/limdm/device.pem ]; then"); e < 0 || e > writes {
 		t.Fatal("enroll.conf written on an enrolled device")
 	}
-	enrolled := strings.Index(script, "if [ ! -f /etc/limdm/device.pem ]; then")
-	if enrolled < installs || enrolled > strings.Index(script, `echo "limdm-agent $ver installed"`) {
+	// (Z11: device.pem.new counts as enrolled, the service starts before the failure exits)
+	enrolled := strings.Index(script, `[ ! -f /etc/limdm/device.pem ] && [ ! -f /etc/limdm/device.pem.new ]`)
+	if fail := strings.Index(script, "if [ -n \"$failed\" ]; then\n    echo \"$failed\" >&2\n    exit 1"); enrolled < installs || fail < enrolled || fail > strings.Index(script, `echo "limdm-agent $ver installed"`) {
 		t.Fatal("the script must fail before the installed line when the device is not enrolled")
 	}
 

@@ -58,6 +58,7 @@ export type CatalogId = keyof typeof loaders
 /** Catalogs of other areas an area needs (shared tabs, settings forms, blueprint picker). */
 const deps: Partial<Record<CatalogId, CatalogId[]>> = {
   home: ['inbox'],
+  inbox: ['config'], // request detail: Flathub badges (config.meta*)
   devices: ['updates', 'workloads', 'logs', 'settings', 'config'],
   workloads: ['devices', 'updates'],
   logs: ['settings'],
@@ -155,9 +156,14 @@ const isCatalog = (id: string): id is CatalogId => id in loaders
 /** Loads the catalog of an area (an unknown ID: every catalog) with its dependencies. */
 export function loadCatalogs(id: string): Promise<void> {
   if (!isCatalog(id)) return loadAllCatalogs()
+  return Promise.all(catalogsOf(id).map((x) => loadOne(x))).then(() => undefined)
+}
+
+/** An area's catalog and its dependencies, transitively. */
+export function catalogsOf(id: CatalogId): CatalogId[] {
   const ids = new Set<CatalogId>([id])
   for (const x of ids) for (const d of deps[x] ?? []) ids.add(d)
-  return Promise.all([...ids].map((x) => loadOne(x))).then(() => undefined)
+  return [...ids]
 }
 
 /** Every catalog: the command palette, the component gallery, tests. */

@@ -208,9 +208,11 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	}
 	// only the version offered to this device counts; a report of another
 	// one changes nothing but the audit log
-	var offered bool
-	if err := tx.QueryRow(ctx, `SELECT (update_state='offered' AND update_version=$2) OR update_target=$2 FROM devices WHERE id=$1 AND NOT retired`,
-		deviceID, res.To).Scan(&offered); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	// requested: an admin sent this device the update (update now, a picked
+	// version, or one picked before that failed here)
+	var offered, requested bool
+	if err := tx.QueryRow(ctx, `SELECT (update_state='offered' AND update_version=$2) OR update_target=$2, update_requested OR update_target=$2
+		FROM devices WHERE id=$1 AND NOT retired`, deviceID, res.To).Scan(&offered, &requested); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
 	if !offered {
@@ -222,8 +224,12 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	if !offered || state == "download failed" || state == "install incomplete" {
 		return nil
 	}
-	if _, err := tx.Exec(ctx, `UPDATE devices SET update_state=$2, update_version=$3, update_at=now(), update_requested=false, update_target='' WHERE id=$1`,
-		deviceID, state, truncate(res.To, 32)); err != nil {
+	// a failure of a requested update keeps the version in update_target:
+	// it marks the device as one that does not vote on the release below
+	// (update_requested is cleared, so the version is not offered again)
+	if _, err := tx.Exec(ctx, `UPDATE devices SET update_state=$2, update_version=$3, update_at=now(), update_requested=false,
+		update_target=CASE WHEN $4 AND $2 <> 'ok' THEN $3 ELSE '' END WHERE id=$1`,
+		deviceID, state, truncate(res.To, 32), requested); err != nil {
 		return err
 	}
 	if state == "ok" {
@@ -233,16 +239,21 @@ func (s *Server) recordUpdateResult(ctx context.Context, tx pgx.Tx, deviceID str
 	// devices that got it. Only devices enrolled well before the release
 	// count: the reports are the devices' word, and a few enrollments made
 	// for it (a leaked enrollment token) must not block a release fleet wide.
+	// Devices an admin sent the version to do not count either: a request
+	// is no rollout. With tenants, failures of one tenant's devices (whose
+	// admins have root on them) must not block the release for everybody:
+	// at least two tenants must report failures.
 	// The others still roll back on their own and notify the admins.
-	// ponytail: an attacker with old enrollments can still block; corroborate with watchdog events if that is seen.
-	var n, tried int
-	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE update_state IN ('rolled_back','failed')), count(*)
-		FROM devices WHERE update_version=$1 AND update_state <> '' AND NOT retired
+	// ponytail: attackers with old enrollments in two tenants can still block; corroborate with watchdog events if that is seen.
+	var n, tried, tenants int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FILTER (WHERE update_state IN ('rolled_back','failed')), count(*),
+		count(DISTINCT tenant_id) FILTER (WHERE update_state IN ('rolled_back','failed'))
+		FROM devices WHERE update_version=$1 AND update_state <> '' AND NOT retired AND update_target <> $1
 		AND enrolled_at < (SELECT fetched_at FROM agent_releases WHERE version=$1) - $2::interval`,
-		res.To, updateVoterAge).Scan(&n, &tried); err != nil {
+		res.To, updateVoterAge).Scan(&n, &tried, &tenants); err != nil {
 		return err
 	}
-	if n < max(rollbackLimit, tried/20) {
+	if n < max(rollbackLimit, tried/20) || s.cfg.MultiTenant && tenants < 2 {
 		return nil
 	}
 	s.forgetRollout()
@@ -368,6 +379,13 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 	if !repoNameRe.MatchString(s.cfg.ReleaseRepo) {
 		return 0, nil
 	}
+	// off means no hold at all: a release fetched before its signature was
+	// uploaded is stored with an empty sums_sig, offered to no device and
+	// listed as unsigned until addReleaseSignature adds it at a later run
+	var hold time.Duration
+	if set := s.settings(); set.AgentReleaseHold {
+		hold = time.Duration(set.AgentReleaseHoldMinutes) * time.Minute
+	}
 	var rels []ghRelease
 	if err := getJSON(ctx, "https://api.github.com/repos/"+s.cfg.ReleaseRepo+"/releases?per_page=5", &rels); err != nil {
 		return 0, err
@@ -379,8 +397,8 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 		if rel.Draft || rel.Prerelease || !api.PackageRe.MatchString(api.PackageName(version, "amd64", "deb")) {
 			continue
 		}
-		if time.Since(rel.PublishedAt) < 10*time.Minute {
-			continue // the release workflow uploads the signature after publishing
+		if time.Since(rel.PublishedAt) < hold {
+			continue // not shown nor offered before the hold ends
 		}
 		var sig *string
 		if err := s.db.QueryRow(ctx, `SELECT sums_sig FROM agent_releases WHERE version=$1`, version).Scan(&sig); err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -405,8 +423,45 @@ func (s *Server) fetchReleases(ctx context.Context) (int, error) {
 		}
 		n++
 	}
+	// releases recorded but missing here (a restore onto a new host, an
+	// instance added later) and older than the five listed: fetched by
+	// tag, a few per run to stay within the GitHub request limit
+	listed := map[string]bool{}
+	for _, rel := range rels {
+		listed[strings.TrimPrefix(rel.Tag, "v")] = true
+	}
+	rows, err := s.db.Query(ctx, `SELECT version FROM agent_releases ORDER BY published_at DESC`)
+	if err != nil {
+		return n, errors.Join(append(errs, err)...)
+	}
+	versions, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return n, errors.Join(append(errs, err)...)
+	}
+	tries := 0
+	for _, version := range versions {
+		if _, err := os.Stat(filepath.Join(s.cfg.ReleaseDir, version, releaseComplete)); listed[version] || err == nil {
+			continue
+		}
+		if tries++; tries > missingReleasesPerRun {
+			break
+		}
+		var rel ghRelease
+		if err := getJSON(ctx, "https://api.github.com/repos/"+s.cfg.ReleaseRepo+"/releases/tags/v"+version, &rel); err != nil {
+			s.log.Warn("recorded agent release not fetched again", "version", version, "err", err)
+			continue
+		}
+		if err := s.fetchRelease(ctx, version, rel); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", version, err))
+		}
+	}
 	return n, errors.Join(errs...)
 }
+
+// missingReleasesPerRun bounds the extra GitHub requests of one run.
+// ponytail: newest first, so releases gone from GitHub keep using the
+// tries; skip versions that failed before if that ever matters.
+const missingReleasesPerRun = 3
 
 // addReleaseSignature stores the SHA256SUMS signature of a release that was
 // imported without one.
@@ -451,12 +506,22 @@ func (s *Server) fetchRelease(ctx context.Context, version string, rel ghRelease
 		assets[a.Name] = a.URL
 	}
 	sumsName := "limdm_" + version + "_SHA256SUMS"
-	sums, err := getBytes(ctx, assets[sumsName], 1<<20)
-	if err != nil {
-		return fmt.Errorf("%s: %w", sumsName, err)
+	// a release recorded before (restored, or imported by another
+	// instance): its packages are checked against the recorded, signed
+	// sums, not against sums the release may carry now
+	var recorded string
+	if err := s.db.QueryRow(ctx, `SELECT sums FROM agent_releases WHERE version=$1`, version).Scan(&recorded); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	sums := []byte(recorded)
+	var err error
+	if recorded == "" {
+		if sums, err = getBytes(ctx, assets[sumsName], 1<<20); err != nil {
+			return fmt.Errorf("%s: %w", sumsName, err)
+		}
 	}
 	var sig []byte
-	if u := assets[sumsName+".sig"]; u != "" {
+	if u := assets[sumsName+".sig"]; u != "" && recorded == "" {
 		if sig, err = getBytes(ctx, u, 4<<10); err != nil {
 			return err
 		}
@@ -525,14 +590,14 @@ func githubRequest(ctx context.Context, u string) (*http.Response, error) {
 	if !strings.HasPrefix(u, "https://") {
 		return nil, errors.New("asset URL missing or not https")
 	}
-	// callers pass GitHub release assets or dl.flathub.org icons (flathubIconURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil) //nolint:gosec // fixed hosts, see above
+	// callers pass GitHub release assets (Flathub icons go through flathubGet)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "limdm-server")
 	req.Header.Set("Accept", "application/vnd.github+json")
-	resp, err := releaseClient.Do(req) //nolint:gosec // fixed hosts, see above
+	resp, err := releaseClient.Do(req)
 	if err != nil {
 		return nil, err
 	}

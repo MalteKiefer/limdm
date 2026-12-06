@@ -3,7 +3,9 @@ package server
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -87,7 +89,16 @@ type Settings struct {
 	Enroll   EnrollSettings  `json:"enrollment"`
 	CVEFeeds CVEFeedSettings `json:"cve_feeds"` // Debian and Ubuntu security data (app_patch_cve.go)
 	Logs     LogSettings     `json:"logs"`      // log management (logs.go)
+	// AgentReleaseHold: a new agent release is fetched, and so shown and
+	// offered, only AgentReleaseHoldMinutes after it was published: time to
+	// spot a broken release (fetchReleases). No omitempty: off must be
+	// stored, a missing field keeps the default of envSettings.
+	AgentReleaseHold        bool `json:"agent_release_hold"`
+	AgentReleaseHoldMinutes int  `json:"agent_release_hold_minutes"`
 }
+
+// maxReleaseHold is the longest agent release hold in minutes (90 days).
+const maxReleaseHold = 90 * 24 * 60
 
 // OpsSettings are the runtime operations of every instance (Settings,
 // Operations). The environment variables of the same name only give the
@@ -237,6 +248,7 @@ func envSettings(c Config) Settings {
 	}
 	return Settings{OIDCIssuer: c.OIDCIssuer, OIDCClientID: c.OIDCClientID, OIDCClientSecret: c.OIDCSecret,
 		AllowedDomain: c.AllowedDomain, LocalLogin: c.LocalLogin, StaleHours: int(c.StaleAfter.Hours()),
+		AgentReleaseHold: true, AgentReleaseHoldMinutes: 10,
 		Ops: OpsSettings{LogLevel: c.LogLevel, AccessLog: c.AccessLog, AuditAPIReads: c.AuditAPIReads,
 			UpdateDownloads: c.UpdateDownloads, MaxCheckins: c.MaxCheckins, AgentProxyFrom: proxies,
 			Syslog: c.Syslog, SyslogCA: c.SyslogCA}.withDefaults()}
@@ -470,7 +482,7 @@ func consoleAllowed(rt *runtimeState, ip string) bool {
 // ---- settings page ----
 
 // settingsSections are the sections saveSettings accepts.
-var settingsSections = []string{"general", "sso", "monitoring", "network", "branding", "security", "remote_shell", "operations", "retention", "enrollment", "cve_feeds", "logs"}
+var settingsSections = []string{"general", "sso", "monitoring", "network", "branding", "security", "remote_shell", "operations", "retention", "enrollment", "cve_feeds", "logs", "agents"}
 
 // saveSettings stores the fields of one settings section taken from in and
 // makes them active. The console form and the admin API both call it, so
@@ -489,6 +501,16 @@ type settingsApproval struct {
 	Weakens   []string `json:"weakens"` // what the change weakens, shown to the approver
 	Settings  Settings `json:"settings"`
 	SecretEnc string   `json:"oidc_client_secret_enc,omitempty"`
+	// Base identifies the settings the request was made against: applied
+	// later, the section snapshot would undo changes saved in between
+	Base string `json:"base,omitempty"`
+}
+
+// settingsHash identifies a state of the settings, the OIDC secret included.
+func settingsHash(set Settings) string {
+	b, _ := json.Marshal(set)
+	h := sha256.Sum256(append(append(b, 0), set.OIDCClientSecret...))
+	return hex.EncodeToString(h[:])
 }
 
 const approvalSecretField = "approval.settings.oidc_client_secret"
@@ -518,6 +540,8 @@ func weakensFourEyes(cur, next Settings) []string {
 		return a.Group == b.Group && a.Role == b.Role && slices.Equal(a.Tags, b.Tags)
 	}), "role_groups")
 	add(!cur.LocalLogin && next.LocalLogin, "local_login")
+	add(cur.RequireMFA && !next.RequireMFA, "require_mfa")
+	add(!slices.Equal(cur.MFAACR, next.MFAACR), "mfa_acr")
 	return w
 }
 
@@ -641,13 +665,29 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 			}
 		}
 		set.Logs = in.Logs
+	case "agents":
+		set.AgentReleaseHold = in.AgentReleaseHold
+		if in.AgentReleaseHoldMinutes >= 1 && in.AgentReleaseHoldMinutes <= maxReleaseHold {
+			set.AgentReleaseHoldMinutes = in.AgentReleaseHoldMinutes
+		} else if in.AgentReleaseHold { // off keeps the last valid length
+			return reject(in, "agent release hold: 1 minute to 90 days")
+		}
+	}
+	if approved != nil {
+		var c settingsApproval
+		if err := json.Unmarshal(approved.Payload, &c); err != nil {
+			return in, err
+		}
+		if c.Base != "" && c.Base != settingsHash(cur) {
+			return reject(cur, "The settings changed since this request; approving it would undo those changes. Reject it and file it again.")
+		}
 	}
 	if w := weakensFourEyes(cur, set); len(w) > 0 && approved == nil {
 		enc, err := s.sealField(approvalSecretField, in.OIDCClientSecret)
 		if err != nil {
 			return in, err
 		}
-		c := settingsApproval{Section: section, Weakens: w, Settings: in, SecretEnc: enc}
+		c := settingsApproval{Section: section, Weakens: w, Settings: in, SecretEnc: enc, Base: settingsHash(cur)}
 		c.Settings.Logo = nil // no section that can weaken four eyes reads it
 		id, err := s.requestApproval(ctx, sess, "settings.save", "server", c, "")
 		if err != nil {
@@ -663,7 +703,7 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 	// never lock everybody out
 	if !set.LocalLogin {
 		var oidcAdmins int
-		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled`).Scan(&oidcAdmins); err != nil {
+		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM console_users WHERE role='admin' AND NOT disabled AND NOT from_group AND tenant_id IS NULL`).Scan(&oidcAdmins); err != nil {
 			return set, err
 		}
 		if set.OIDCIssuer == "" || oidcAdmins == 0 {
@@ -676,6 +716,11 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 	rt, err := s.prepare(ctx, set)
 	if err != nil {
 		return reject(set, err.Error())
+	}
+	// as for LIMDM_AGENT_PROXY_PROTOCOL at the start: a PROXY source in the
+	// pool could name any address (the hub ignores PROXY sources anyway)
+	if s.cfg.WG.on() && slices.ContainsFunc(rt.proxy, s.cfg.WG.Pool.Overlaps) {
+		return reject(set, "PROXY protocol sources must not overlap the WireGuard pool (LIMDM_WG_POOL).")
 	}
 	enc, err := s.sealField("settings.oidc_client_secret", set.OIDCClientSecret)
 	if err != nil {
@@ -690,7 +735,8 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 		fmt.Sprintf(" log_level=%s access_log=%v audit_api_reads=%s update_downloads=%d max_checkins=%d agent_proxy_protocol=%q syslog=%q syslog_ca_bytes=%d",
 			set.Ops.LogLevel, set.Ops.AccessLog, set.Ops.AuditAPIReads, set.Ops.UpdateDownloads, set.Ops.MaxCheckins, set.Ops.AgentProxyFrom, set.Ops.Syslog, len(set.Ops.SyslogCA)) +
 		fmt.Sprintf(" cve_feeds=%+v", set.CVEFeeds.redacted()) + fmt.Sprintf(" logs=%+v", set.Logs.withDefaults()) +
-		fmt.Sprintf(" four_eyes_workloads=%v workloads_helpdesk=%v", set.FourEyesWorkloads, set.WorkloadsHelpdesk)
+		fmt.Sprintf(" four_eyes_workloads=%v workloads_helpdesk=%v", set.FourEyesWorkloads, set.WorkloadsHelpdesk) +
+		fmt.Sprintf(" agent_release_hold=%v agent_release_hold_minutes=%d", set.AgentReleaseHold, set.AgentReleaseHoldMinutes)
 	actor := sess.Email
 	if approved != nil {
 		actor, detail = approved.RequestedBy, detail+fmt.Sprintf(" (approval #%d by %s)", approved.ID, sess.Email)

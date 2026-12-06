@@ -1,9 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // An OIDC email must be a plain address: "local:<name>" would sign in as
@@ -49,13 +53,13 @@ func TestAccountGuards(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := localAdd(ctx, tx, "ops", "admin"); err != nil {
+	if _, err := localAdd(ctx, tx, [][]byte{bytes.Repeat([]byte{7}, 32)}, "ops", "admin", ""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO local_recovery_codes(name, hash) VALUES ('ops', 'h')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := localReset(ctx, tx, "ops"); err != nil {
+	if _, err := localReset(ctx, tx, [][]byte{bytes.Repeat([]byte{7}, 32)}, "ops", ""); err != nil {
 		t.Fatal(err)
 	}
 	var codes int
@@ -80,14 +84,16 @@ func TestAccountGuards(t *testing.T) {
 		t.Fatalf("reset request: %d %v", id, err)
 	}
 	tenantAdmin := session{Email: "t1@corp.test", Role: "admin", Tenant: 1}
-	if _, _, err := s.decideApproval(ctx, tenantAdmin, id, "approve", ""); err == nil || !strings.Contains(err.Error(), "global view") {
+	// a request about a global account belongs to no tenant: a tenant admin
+	// neither sees nor decides it
+	if _, _, err := s.decideApproval(ctx, tenantAdmin, id, "approve", ""); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("tenant admin decided a global reset: %v", err)
 	}
 	_, id, err = s.addUser(ctx, root, userAddition{Kind: "local", Login: "ops2", Role: "admin"}, "")
 	if err != nil || id == 0 {
 		t.Fatalf("add request: %d %v", id, err)
 	}
-	if _, _, err := s.decideApproval(ctx, tenantAdmin, id, "approve", ""); err == nil || !strings.Contains(err.Error(), "global view") {
+	if _, _, err := s.decideApproval(ctx, tenantAdmin, id, "approve", ""); !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatalf("tenant admin decided a global addition: %v", err)
 	}
 	if _, _, err := s.resetUser(ctx, root, "local:ops", strings.Repeat("x", 501)); err == nil {

@@ -135,7 +135,7 @@ func (s *Server) buildEvidence(ctx context.Context, sess session, days int) (evi
 	if err := rows.Err(); err != nil {
 		return b, err
 	}
-	ex, err := s.riskExceptions(ctx)
+	ex, err := s.riskExceptions(ctx, sess)
 	if err != nil {
 		return b, err
 	}

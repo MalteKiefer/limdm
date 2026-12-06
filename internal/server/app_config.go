@@ -23,9 +23,9 @@ import (
 // functions; everything here calls the same functions as the console pages.
 
 func (s *Server) appConfigRoutes(m *http.ServeMux) {
-	m.HandleFunc("GET /api/v1/config/blueprints", s.need("read", s.apiConfigBlueprints))
+	m.HandleFunc("GET /api/v1/config/blueprints", s.need("read", unscopedAPI(s.apiConfigBlueprints)))
 	m.HandleFunc("POST /api/v1/config/blueprints/preview", s.need("admin", unscopedAPI(s.apiConfigBlueprintPreview)))
-	m.HandleFunc("GET /api/v1/config/library", s.need("read", s.apiConfigLibrary))
+	m.HandleFunc("GET /api/v1/config/library", s.need("read", unscopedAPI(s.apiConfigLibrary)))
 	m.HandleFunc("POST /api/v1/config/library/preview", s.need("admin", unscopedAPI(s.apiConfigItemPreview)))
 	m.HandleFunc("GET /api/v1/config/library/template", s.need("admin", unscopedAPI(s.apiConfigItemTemplate)))
 	m.HandleFunc("POST /api/v1/config/library/render", s.need("admin", s.apiConfigItemRender))
@@ -98,6 +98,8 @@ type apiBlueprintRow struct {
 	Inherited []int64              `json:"inherited"`          // ancestors, root first
 	Pilot     *apiPilot            `json:"pilot,omitempty"`    // a running pilot of a change
 	PilotOf   int64                `json:"pilot_of,omitempty"` // this is the pilot copy of that blueprint
+	TenantID  int64                `json:"tenant_id"`
+	Shared    bool                 `json:"shared"` // a default tenant blueprint every tenant may use
 }
 
 type apiDeleted struct {
@@ -132,7 +134,8 @@ func treeItems(nodes []api.Node, out []int64) []int64 {
 }
 
 // owned reports which of ids (rows of table) the tenant a request acts for
-// may change: global requests every row, tenants only their own.
+// may change: global requests every row, tenants only their own, and the
+// default tenant not those other tenants receive (tenantGuard).
 func (s *Server) owned(ctx context.Context, table string) (func(int64) bool, error) {
 	t := ctxTenant(ctx)
 	if t == 0 {
@@ -146,7 +149,13 @@ func (s *Server) owned(ctx context.Context, table string) (func(int64) bool, err
 	if err != nil {
 		return nil, err
 	}
-	return func(id int64) bool { return slices.Contains(ids, id) }, nil
+	var wide []int64
+	if t == defaultTenant {
+		if wide, err = wideRows(ctx, s.db, table); err != nil {
+			return nil, err
+		}
+	}
+	return func(id int64) bool { return slices.Contains(ids, id) && !slices.Contains(wide, id) }, nil
 }
 
 func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -189,6 +198,24 @@ func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c a
 	for bp, p := range pilots {
 		pilotOf[p.ID] = bp
 	}
+	type owner struct {
+		tenant int64
+		shared bool
+	}
+	owners := map[int64]owner{}
+	rows, err := s.db.Query(ctx, `SELECT id, tenant_id, shared FROM blueprints`)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	for rows.Next() {
+		var id int64
+		var o owner
+		if rows.Scan(&id, &o.tenant, &o.shared) == nil {
+			owners[id] = o
+		}
+	}
+	rows.Close()
 	names, parents, hasChild := map[int64]string{}, map[int64]*int64{}, map[int64]bool{}
 	for _, b := range bps {
 		names[b.ID], parents[b.ID] = b.Name, b.Parent
@@ -208,6 +235,7 @@ func (s *Server) apiConfigBlueprints(w http.ResponseWriter, r *http.Request, c a
 			row.Pilot = &p
 		}
 		row.PilotOf = pilotOf[b.ID]
+		row.TenantID, row.Shared = owners[b.ID].tenant, owners[b.ID].shared
 		row.Deletable = row.Deletable && row.Pilot == nil && row.PilotOf == 0 && !hasChild[b.ID]
 		if b.Parent != nil {
 			row.Parent = names[*b.Parent]

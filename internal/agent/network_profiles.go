@@ -69,6 +69,8 @@ func (a *Agent) applyNetwork(profiles []api.NetworkProfile) error {
 			err = fmt.Errorf("CA certificate %q is not part of a CA certificates item", p.EAP.CACert)
 		case p.EAP != nil && p.EAP.Method == "tls" && identity == "":
 			err = errors.New("the device certificate for EAP-TLS is not issued yet")
+		case p.Type == "wireguard" && p.WireGuard != nil && p.WireGuard.IfName(p.Name) == wgIface:
+			err = fmt.Errorf("interface %s is LiMDM's management tunnel", wgIface)
 		case p.Type == "wireguard":
 			if env.WGKey, err = wgPrivateKey(p.Name); err == nil {
 				wgKeys["wg-"+p.Name+".key"] = env.WGKey + "\n"

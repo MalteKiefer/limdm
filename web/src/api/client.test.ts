@@ -28,4 +28,22 @@ describe('api client', () => {
     expect((err as ApiError).problem.field).toBe('name')
     expect((err as ApiError).requestId).toBe('r1')
   })
+  it('reloads a tab whose tenant view went stale (CSRF token changed)', async () => {
+    const reload = vi.fn()
+    vi.stubGlobal('location', { origin: 'http://x', reload, assign: vi.fn() })
+    let token = 'new'
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const r = input as Request
+      if (r.method === 'GET') return new Response(JSON.stringify({ csrf_token: token }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+      return new Response('{"detail":"csrf check failed"}', { status: 403, headers: { 'Content-Type': 'application/problem+json' } })
+    })
+    setCsrfToken('old')
+    await api.POST('/api/v1/views', { body: { list: 'devices', name: 'x' } })
+    expect(reload).toHaveBeenCalledTimes(1)
+    // a refusal with the current token (missing permission) stays on the page
+    token = 'old'
+    await api.POST('/api/v1/views', { body: { list: 'devices', name: 'x' } })
+    expect(reload).toHaveBeenCalledTimes(1)
+    vi.unstubAllGlobals()
+  })
 })

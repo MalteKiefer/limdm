@@ -1,8 +1,10 @@
 // The sections of the settings page, in navigation order. tenant:
 // "only-global" hides a section from tenant accounts and accounts with a
 // device scope (the server refuses them too), "multi" shows it only with
-// multi tenancy; admin hides it from auditors.
-import { Archive, Bell, Building2, Cpu, DatabaseBackup, Fingerprint, FolderTree, Gauge, Globe, KeyRound, LockKeyhole, Network, ScrollText, ShieldAlert, ShieldCheck, SquareTerminal, Stamp, TicketCheck, UserCog, Users, Wifi, type LucideIcon } from 'lucide-react'
+// multi tenancy; admin hides it from auditors. wireguard (console access)
+// is personal, so tenant accounts see it with their own peers.
+import type { Me } from '../../api/me'
+import { Archive, Cable, Bell, Building2, Cpu, DatabaseBackup, Fingerprint, FolderTree, Gauge, Globe, KeyRound, LockKeyhole, Network, ScrollText, ShieldAlert, ShieldCheck, SquareTerminal, Stamp, TicketCheck, UserCog, Users, Wifi, type LucideIcon } from 'lucide-react'
 
 export type SectionId =
   | 'general'
@@ -14,6 +16,7 @@ export type SectionId =
   | 'shell'
   | 'enroll'
   | 'keys'
+  | 'wireguard'
   | 'users'
   | 'tenants'
   | 'tokens'
@@ -39,6 +42,7 @@ export const sections: SectionMeta[] = [
   { id: 'shell', icon: SquareTerminal, group: 'security', tenant: 'only-global' },
   { id: 'enroll', icon: TicketCheck, group: 'security', tenant: 'only-global' },
   { id: 'keys', icon: KeyRound, group: 'security', tenant: 'only-global', admin: true },
+  { id: 'wireguard', icon: Cable, group: 'security' },
   { id: 'users', icon: Users, group: 'people' },
   { id: 'tenants', icon: Building2, group: 'people', tenant: 'multi' },
   { id: 'tokens', icon: UserCog, group: 'people' },
@@ -52,3 +56,15 @@ export const sections: SectionMeta[] = [
   { id: 'cve', icon: ShieldAlert, group: 'fleet', tenant: 'only-global' },
   { id: 'logs', icon: ScrollText, group: 'ops', tenant: 'only-global' },
 ]
+
+/** The sections the signed in user may open, in navigation order. */
+export function visibleSections(me: Me) {
+  const tenantOnly = !!me.tenant && !me.super
+  const scoped = me.role !== 'admin' && (me.scope_tags.length > 0 || me.scope_groups.length > 0)
+  return sections.filter((x) => {
+    if (x.tenant === 'only-global' && (tenantOnly || scoped)) return false
+    if (x.tenant === 'multi' && !me.multi_tenant) return false
+    if (x.admin && !me.permissions.includes('admin')) return false
+    return true
+  })
+}

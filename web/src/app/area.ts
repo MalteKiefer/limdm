@@ -3,7 +3,7 @@
 // (src/areas/<id>/) and registers it once in src/app/areas.ts.
 import type { AnyRoute } from '@tanstack/react-router'
 import type { LucideIcon } from 'lucide-react'
-import type { Permission } from '../api/me'
+import type { Me, Permission } from '../api/me'
 import type { MessageKey } from '../i18n'
 
 export type PaletteCommand = {
@@ -14,6 +14,8 @@ export type PaletteCommand = {
   keywords?: string
   /** Shown only to callers with this permission. */
   permission?: Permission
+  /** Shown only when this returns true for the signed in account. */
+  when?: (me: Me) => boolean
   run: (go: (to: string, search?: Record<string, string>) => void) => void
 }
 

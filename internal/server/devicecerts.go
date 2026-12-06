@@ -91,10 +91,13 @@ func validCertDomain(d string) bool {
 }
 
 // signNetworkCSR issues an EAP-TLS client certificate. Template: CN is the
-// device ID, SANs are urn:limdm:device:<id> (URI), dnsName (built by the
-// server from the device ID) and the email of the primary user as the
-// directory knows it. The CSR contributes only its key.
-func (ca *deviceCA) signNetworkCSR(csrPEM, deviceID, dnsName, email string) (string, netCertRow, error) {
+// device ID, OU tenant-<tenant>, SANs are urn:limdm:device:<id> and
+// urn:limdm:tenant:<tenant> (URI), dnsName (built by the server from the
+// device ID) and the email of the primary user as the directory knows it.
+// The CSR contributes only its key. The network CA is shared by all
+// tenants: the tenant marker lets a tenant's RADIUS accept only its own
+// devices.
+func (ca *deviceCA) signNetworkCSR(csrPEM, deviceID string, tenant int64, dnsName, email string) (string, netCertRow, error) {
 	csr, err := parseCSR(csrPEM)
 	if err != nil {
 		return "", netCertRow{}, err
@@ -103,14 +106,16 @@ func (ca *deviceCA) signNetworkCSR(csrPEM, deviceID, dnsName, email string) (str
 	if err != nil {
 		return "", netCertRow{}, err
 	}
+	ou := fmt.Sprintf("tenant-%d", tenant)
+	tenantURI := &url.URL{Scheme: "urn", Opaque: fmt.Sprintf("limdm:tenant:%d", tenant)}
 	now := time.Now()
 	tmpl := &x509.Certificate{
-		SerialNumber: serial(), Subject: pkix.Name{CommonName: deviceID, Organization: []string{"LiMDM network"}},
+		SerialNumber: serial(), Subject: pkix.Name{CommonName: deviceID, Organization: []string{"LiMDM network"}, OrganizationalUnit: []string{ou}},
 		NotBefore: now.Add(-5 * time.Minute), NotAfter: now.Add(networkCertTTL),
 		KeyUsage: x509.KeyUsageDigitalSignature, ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-		URIs: []*url.URL{uri},
+		URIs: []*url.URL{uri, tenantURI},
 	}
-	sans := []string{"URI:" + uri.String()}
+	sans := []string{"URI:" + uri.String(), "URI:" + tenantURI.String()}
 	if certHostRe.MatchString(dnsName) {
 		tmpl.DNSNames = []string{dnsName}
 		sans = append(sans, "DNS:"+dnsName)
@@ -124,7 +129,7 @@ func (ca *deviceCA) signNetworkCSR(csrPEM, deviceID, dnsName, email string) (str
 		return "", netCertRow{}, err
 	}
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})), netCertRow{
-		Serial: tmpl.SerialNumber.Text(16), DeviceID: deviceID, Subject: "CN=" + deviceID + ",O=LiMDM network",
+		Serial: tmpl.SerialNumber.Text(16), DeviceID: deviceID, Subject: "CN=" + deviceID + ",OU=" + ou + ",O=LiMDM network",
 		SANs: strings.Join(sans, ", "), NotBefore: tmpl.NotBefore, NotAfter: tmpl.NotAfter}, nil
 }
 
@@ -156,12 +161,13 @@ func (s *Server) networkCert(w http.ResponseWriter, r *http.Request) {
 	// only the directory vouches for an address: the users a device reports
 	// (devices.users) are its own claim and never reach a certificate
 	var email string
-	if err := tx.QueryRow(ctx, `SELECT COALESCE(u.email, '')
-		FROM devices d LEFT JOIN dir_users u ON u.id=d.primary_user_id AND u.active WHERE d.id=$1`, id).Scan(&email); err != nil {
+	var tenant int64
+	if err := tx.QueryRow(ctx, `SELECT COALESCE(u.email, ''), d.tenant_id
+		FROM devices d LEFT JOIN dir_users u ON u.id=d.primary_user_id AND u.active WHERE d.id=$1`, id).Scan(&email, &tenant); err != nil {
 		s.failAPI(w, err)
 		return
 	}
-	cert, row, err := s.netCA.signNetworkCSR(req.CSR, id, netCertDNSName(id, s.settings().NetCertDomain), email)
+	cert, row, err := s.netCA.signNetworkCSR(req.CSR, id, tenant, netCertDNSName(id, s.settings().NetCertDomain), email)
 	if err != nil {
 		problem(w, http.StatusBadRequest, "invalid certificate signing request")
 		return

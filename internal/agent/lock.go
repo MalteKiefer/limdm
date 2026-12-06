@@ -272,7 +272,7 @@ func endTTYs() []string {
 	out, _ := sh("who")
 	for _, l := range strings.Split(out, "\n") {
 		f := strings.Fields(l)
-		if len(f) < 2 || f[0] == "root" || !userRe.MatchString(f[0]) || !strings.HasPrefix(f[1], "pts/") && !strings.HasPrefix(f[1], "tty") {
+		if len(f) < 2 || f[0] == "root" || !strings.HasPrefix(f[1], "pts/") && !strings.HasPrefix(f[1], "tty") {
 			continue
 		}
 		if slices.Contains(people, f[0]) {

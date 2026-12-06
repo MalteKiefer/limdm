@@ -319,11 +319,32 @@ class Window(Adw.ApplicationWindow):
         self.current = start if any(p[0] == start for p in PAGES) else "overview"
         self.shown = None  # the info the current page was built from
         self.logo_path = False
+        self.sw_shown, self.sw_loading, self.sw_again, self.sw_timer, self.sw_typed = False, False, False, 0, 0
+        self.stale = False  # a poll was skipped while the window was hidden
         self.refresh()
         GLib.timeout_add_seconds(15, self._tick)  # a lock or unlock by IT shows within seconds
+        self.connect("map", self._restored)
+        if hasattr(self, "is_suspended"):
+            self.connect("notify::suspended", self._restored)
+
+    def _visible(self):
+        """False for a hidden window and, from GTK 4.12 on, a minimized one.
+        It then asks the agent nothing and catches up when shown again."""
+        if self.get_mapped() and not (hasattr(self, "is_suspended") and self.is_suspended()):
+            return True
+        self.stale = True
+        return False
+
+    def _restored(self, *_a):
+        if self.stale and self._visible():
+            self.stale = False
+            self._tick()
 
     def _tick(self):
-        self.refresh()
+        if self._visible():
+            self.refresh()
+            if self.current == "software":
+                self._load_catalog()  # installs, removals and answers of IT show without a page switch
         return True
 
     # ---- data ----
@@ -361,6 +382,8 @@ class Window(Adw.ApplicationWindow):
         focus = self.get_focus()
         if isinstance(focus, Gtk.Editable) and focus.is_ancestor(page):
             return True
+        if focus is not None and focus.get_ancestor(Gtk.Popover) is not None and focus.is_ancestor(page):
+            return True  # an open list, such as the software categories
         todo = [page]
         while todo:
             w = todo.pop()
@@ -377,10 +400,49 @@ class Window(Adw.ApplicationWindow):
     def toast(self, text):
         self.toasts.add_toast(Adw.Toast(title=text, timeout=4))
 
+    @staticmethod
+    def _scroller(root):
+        """The outermost scrolled window in root: the one of the page."""
+        todo = [root] if root is not None else []
+        while todo:
+            w = todo.pop(0)
+            if isinstance(w, Gtk.ScrolledWindow):
+                return w
+            c = w.get_first_child()
+            while c is not None:
+                todo.append(c)
+                c = c.get_next_sibling()
+        return None
+
+    def _scroll_y(self, root):
+        s = self._scroller(root)
+        return s.get_vadjustment().get_value() if s else 0
+
+    def _keep_scroll(self, root, y):
+        """Scroll a rebuilt page back to y once its new content is laid out."""
+        s = self._scroller(root) if y > 0 else None
+        if s is None:
+            return
+        adj = s.get_vadjustment()
+
+        def apply(a):
+            a.set_value(y)  # clamped while the content is not laid out yet
+            if a.get_value() >= y - 1:
+                a.disconnect(hid)
+
+        def drop():  # content that got shorter: stay at its end
+            if adj.handler_is_connected(hid):
+                adj.disconnect(hid)
+            return False
+
+        hid = adj.connect("changed", apply)
+        GLib.timeout_add_seconds(2, drop)
+
     # ---- pages ----
 
     def show(self, key):
         fetch_logs = key == "log" and self.current != "log"
+        y = self._scroll_y(self.content.get_content()) if key == self.current else 0  # a refresh keeps the place
         self.current, self.shown = key, self.info
         for i, p in enumerate(PAGES):
             if p[0] == key:
@@ -388,6 +450,7 @@ class Window(Adw.ApplicationWindow):
                 self.page.set_title(p[2])
         build = getattr(self, "page_" + key)
         self.content.set_content(build())
+        self._keep_scroll(self.content.get_content(), y)
         self.split.set_show_content(True)
         if fetch_logs:
             self.refresh()
@@ -679,21 +742,48 @@ class Window(Adw.ApplicationWindow):
     def page_software(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         self.sw_box = box
+        self.sw_shown = False  # nothing shown yet: the next answer builds it
         if not hasattr(self, "sw_query"):
             self.sw_query, self.sw_category = "", ""
         self._load_catalog()
         return box
 
     def _load_catalog(self):
+        if self.sw_loading:
+            self.sw_again = True  # an answer is on its way that may predate a change
+            return
+        self.sw_loading = True
         in_background(lambda: agent({"op": "catalog"}, timeout=20), self._catalog_loaded)
 
+    def _catalog_poll(self):
+        self.sw_timer = 0
+        if self._visible():
+            self._load_catalog()
+        return False
+
     def _catalog_loaded(self, res, err):
+        self.sw_loading = False
+        if self.sw_again:
+            self.sw_again = False
+            self._load_catalog()
+            return False
         if self.current != "software":
             return False
-        if self._holds_input():  # typing in the search: try again shortly
-            GLib.timeout_add_seconds(3, lambda: (self._load_catalog(), False)[1])
+        busy = not err and res and any(a.get("busy") for a in res.get("apps") or [])
+        if busy and not self.sw_timer:  # an install or removal runs: follow it closely
+            self.sw_timer = GLib.timeout_add_seconds(3, self._catalog_poll)
+        # Rebuild on news only. Query and category survive a rebuild, so a
+        # focused search blocks only while typed in; other input always
+        # blocks. The next poll brings the news again.
+        focus = self.get_focus()
+        in_search = focus is not None and focus.get_ancestor(Gtk.SearchEntry) is not None and focus.is_ancestor(self.sw_box)
+        if res == self.sw_shown:
             return False
+        if (GLib.get_monotonic_time() - self.sw_typed < 1_000_000) if in_search else self._holds_input():
+            return False
+        self.sw_shown = res
         box = self.sw_box
+        y = self._scroll_y(box)
         while box.get_first_child():
             box.remove(box.get_first_child())
         if err or not res or not res.get("ok"):
@@ -732,6 +822,7 @@ class Window(Adw.ApplicationWindow):
         flow.set_filter_func(matches)
 
         def on_search(entry):
+            self.sw_typed = GLib.get_monotonic_time()
             self.sw_query = entry.get_text()
             flow.invalidate_filter()
 
@@ -752,8 +843,10 @@ class Window(Adw.ApplicationWindow):
         if mine:
             content.append(mine)
         box.append(Gtk.ScrolledWindow(child=content, vexpand=True))
-        if any(a.get("busy") for a in apps):
-            GLib.timeout_add_seconds(3, lambda: (self._load_catalog(), False)[1])
+        self._keep_scroll(box, y)
+        if in_search:
+            search.grab_focus()
+            search.set_position(-1)  # cursor at the end, no selection
         return False
 
     def _app_icon(self, app):
@@ -777,6 +870,8 @@ class Window(Adw.ApplicationWindow):
         summary = Gtk.Label(label=app.get("summary", ""), css_classes=["dim-label", "caption"], wrap=True, lines=2,
                             ellipsize=Pango.EllipsizeMode.END, justify=Gtk.Justification.CENTER, max_width_chars=24)
         inner.append(summary)
+        if app.get("scope") == "user":
+            inner.append(Gtk.Label(label=_("Only for you"), css_classes=["accent", "caption"]))
         inner.append(self._app_action(app))
         if app.get("error"):
             inner.append(Gtk.Label(label=tr_data(app["error"]), css_classes=["error", "caption"], wrap=True, max_width_chars=24))

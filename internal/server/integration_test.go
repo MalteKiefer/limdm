@@ -88,7 +88,9 @@ func TestIntegration(t *testing.T) {
 	if !auditorDisabled {
 		t.Fatal("auditor removed from the environment stays enabled")
 	}
-	db.Exec(ctx, `UPDATE console_users SET disabled=false WHERE email='audit@firma.de'`)
+	// enabled again by hand; the disable ended its sessions (generation 1),
+	// the sessions below are built for generation 0
+	db.Exec(ctx, `UPDATE console_users SET disabled=false, session_gen=0 WHERE email='audit@firma.de'`)
 	s.cfg.Auditors = []string{"audit@firma.de"}
 	// OIDC "configured" without network discovery: sessions of OIDC users stay valid
 	s.rt.Store(&runtimeState{set: Settings{LocalLogin: true, StaleHours: 24, OIDCIssuer: "https://idp.test", OIDCClientID: "x"}, auth: &oidcAuth{}})
@@ -622,6 +624,7 @@ func TestIntegration(t *testing.T) {
 	}
 
 	// ---- local admin with password and TOTP ----
+	t.Setenv("LIMDM_SESSION_KEY", strings.Repeat("07", 32)) // the server's key (cfg above): seals the seed
 	creds, err := LocalAdmin(ctx, dsn, "add", "breakglass", "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -1352,9 +1355,9 @@ func TestRecoveryCodeLogin(t *testing.T) {
 	if err := migrate(ctx, db); err != nil {
 		t.Fatal(err)
 	}
-	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil)), cfg: Config{SessionKey: bytes.Repeat([]byte{7}, 32)}}
 	tx, _ := db.Begin(ctx)
-	creds, err := localAdd(ctx, tx, "alice", "admin")
+	creds, err := localAdd(ctx, tx, s.sessionKeys(), "alice", "admin", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1377,8 +1380,15 @@ func TestRecoveryCodeLogin(t *testing.T) {
 		t.Fatal("wrong password accepted")
 	}
 	// a lockout counts per source: an attacker locks out only their own network
-	var secret string
-	db.QueryRow(ctx, `SELECT totp_secret FROM local_admins WHERE name='alice'`).Scan(&secret)
+	var stored string
+	db.QueryRow(ctx, `SELECT totp_secret FROM local_admins WHERE name='alice'`).Scan(&stored)
+	if !strings.HasPrefix(stored, totpSealed) {
+		t.Fatalf("TOTP seed stored in plain text: %q", stored)
+	}
+	secret, _, err := openTOTP(s.sessionKeys(), "alice", stored)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for range maxFailures {
 		s.checkLocal(ctx, "alice", "wrong", "000000", "203.0.113.9", "203.0.113.9")
 	}
@@ -1448,7 +1458,7 @@ func TestAgentUpdates(t *testing.T) {
 	}
 	s := &Server{db: db, cmdKey: testCmdKey, log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	s.rt.Store(&runtimeState{set: Settings{StaleHours: 24}, auth: &oidcAuth{}})
-	for _, id := range []string{"d1", "d2", "d3", "d4"} {
+	for _, id := range []string{"d1", "d2", "d3", "d4", "d9"} {
 		if _, err := db.Exec(ctx, `INSERT INTO devices(id, cert_serial, cert_not_after, hostname) VALUES ($1, $1, now(), $1)`, id); err != nil {
 			t.Fatal(err)
 		}
@@ -1479,7 +1489,7 @@ func TestAgentUpdates(t *testing.T) {
 	}
 	db.Exec(ctx, `UPDATE agent_releases SET fetched_at=now() - interval '7 hours'`)
 	db.Exec(ctx, `UPDATE devices SET enrolled_at=now() - interval '30 days'`) // failures count from devices older than the release
-	for _, id := range []string{"d1", "d3"} {
+	for _, id := range []string{"d1", "d3", "d9"} {
 		if u := offer(id); u == nil || u.Version != "1.1.0" {
 			t.Fatalf("due update not offered to %s: %+v", id, u)
 		}
@@ -1503,6 +1513,11 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatalf("blocked=%v requested=%v after two failures", blocked, requested)
 	}
 	report("d3", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "dpkg failed"})
+	db.QueryRow(ctx, `SELECT blocked FROM agent_releases WHERE version='1.1.0'`).Scan(&blocked)
+	if blocked {
+		t.Fatal("blocked by a device an admin sent the update to (d2)")
+	}
+	report("d9", api.UpdateResult{From: "1.0.0", To: "1.1.0", Detail: "dpkg failed"})
 	db.QueryRow(ctx, `SELECT blocked FROM agent_releases WHERE version='1.1.0'`).Scan(&blocked)
 	if !blocked {
 		t.Fatal("version not blocked after three failures")
@@ -1626,8 +1641,11 @@ func TestAgentUpdates(t *testing.T) {
 	if seeded != len(defaultCatalog)+len(moreCatalog) {
 		t.Fatalf("seeded catalog: %d", seeded)
 	}
-	db.Exec(ctx, `UPDATE catalog_apps SET mode='request' WHERE slug='slack'`)
-	db.Exec(ctx, `UPDATE catalog_apps SET scope='{999}' WHERE slug='zoom'`)
+	var standard int64
+	db.QueryRow(ctx, `SELECT id FROM catalogs WHERE name='Standard'`).Scan(&standard)
+	db.Exec(ctx, `UPDATE catalog_entries SET mode='request' WHERE app='slack'`)
+	db.Exec(ctx, `WITH c AS (INSERT INTO catalogs(name, blueprints) VALUES ('Blueprint 999', '{999}') RETURNING id)
+		UPDATE catalog_entries SET catalog_id=(SELECT id FROM c) WHERE app='zoom'`)
 	db.Exec(ctx, `INSERT INTO settings(key, value) VALUES ('software', '{"restrict_flathub":true}') ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value`)
 	ctx2 := ctx
 	tx2, _ := db.Begin(ctx2)
@@ -1713,10 +1731,11 @@ func TestAgentUpdates(t *testing.T) {
 	if n != 1 {
 		t.Fatalf("one request for the unknown Flatpak expected, got %d", n)
 	}
-	rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), "", admin)
+	rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), fmt.Sprintf(`{"catalog":%d}`, standard), admin)
 	var mode, linked string
-	db.QueryRow(ctx, `SELECT a.mode, q.app FROM catalog_requests q JOIN catalog_apps a ON a.slug=q.app WHERE q.id=$1`, reqID).Scan(&mode, &linked)
-	if rc.Code != http.StatusOK || mode != "available" || linked != "notes" {
+	db.QueryRow(ctx, `SELECT e.mode, q.app FROM catalog_requests q JOIN catalog_entries e ON e.app=q.app AND e.catalog_id=q.catalog_id WHERE q.id=$1`, reqID).Scan(&mode, &linked)
+	// named after the Flatpak ID: the name the device sent ("Notes") is not trusted
+	if rc.Code != http.StatusOK || mode != "available" || linked != "org-example-notes" {
 		t.Fatalf("approve for everyone: %d mode=%q app=%q", rc.Code, mode, linked)
 	}
 	// the approval stays after 90 days (only the Requests list ages out)
@@ -1724,28 +1743,33 @@ func TestAgentUpdates(t *testing.T) {
 	txOld, _ := db.Begin(ctx)
 	cat, _ = s.deviceCatalog(ctx, txOld, "d3", nil, nil)
 	txOld.Rollback(ctx)
-	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "notes" && a.Request == "approved" }) {
+	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "org-example-notes" && a.Request == "approved" }) {
 		t.Fatal("approval from a Flatpak request lost after 90 days")
 	}
 	// a paused catalog app with the Flatpak: no approval the device cannot use
-	db.Exec(ctx, `INSERT INTO catalog_apps(slug, name, mode, enabled, sources) VALUES ('paused', 'Paused', 'available', false, '[{"kind":"flatpak","flatpak":"org.example.Paused"}]')`)
+	db.Exec(ctx, `INSERT INTO catalog_apps(slug, name, enabled, shared, sources) VALUES ('paused', 'Paused', false, true, '[{"kind":"flatpak","flatpak":"org.example.Paused"}]')`)
 	db.QueryRow(ctx, `INSERT INTO catalog_requests(device_id, flatpak, app_name, username, app) VALUES ('d3', 'org.example.Paused', 'Paused', 'bob', NULL) RETURNING id`).Scan(&reqID)
-	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve", reqID), "", admin); rc.Code != http.StatusConflict {
+	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve", reqID), fmt.Sprintf(`{"catalog":%d}`, standard), admin); rc.Code != http.StatusConflict {
 		t.Fatalf("approval linked to a paused app: %d %s", rc.Code, rc.Body)
+	}
+	var enabled bool
+	if db.QueryRow(ctx, `SELECT enabled FROM catalog_apps WHERE slug='paused'`).Scan(&enabled); enabled {
+		t.Fatal("approving enabled a paused app")
 	}
 	// a scoped app reaches the devices of a pilot copy of its blueprint
 	var orig, pilot int64
 	db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('eng', 1) RETURNING id`).Scan(&orig)
 	db.QueryRow(ctx, `INSERT INTO blueprints(name, tenant_id) VALUES ('eng.pilot', 1) RETURNING id`).Scan(&pilot)
 	db.Exec(ctx, `INSERT INTO blueprint_pilots(pilot_id, blueprint_id, device_id, created_by) VALUES ($1, $2, 'd3', 'a')`, pilot, orig)
-	db.Exec(ctx, `UPDATE catalog_apps SET scope=ARRAY[$1::bigint] WHERE slug='notes'`, orig)
+	db.Exec(ctx, `WITH c AS (INSERT INTO catalogs(name, blueprints) VALUES ('Eng', ARRAY[$1::bigint]) RETURNING id)
+		UPDATE catalog_entries SET catalog_id=(SELECT id FROM c) WHERE app='org-example-notes'`, orig)
 	txPilot, _ := db.Begin(ctx)
 	cat, _ = s.deviceCatalog(ctx, txPilot, "d3", []blueprintRec{{ID: pilot}}, nil)
 	txPilot.Rollback(ctx)
-	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "notes" }) {
+	if !slices.ContainsFunc(cat.Apps, func(a api.CatalogApp) bool { return a.ID == "org-example-notes" }) {
 		t.Fatal("app scoped to the original blueprint missing on a pilot device")
 	}
-	db.Exec(ctx, `UPDATE catalog_apps SET scope='{}' WHERE slug='notes'`)
+	db.Exec(ctx, `UPDATE catalog_entries SET catalog_id=$1 WHERE app='org-example-notes'`, standard)
 
 	// approve and install: the poll reports the decision at once, the
 	// device's catalog asks for the install, the agent's result lands on the request
@@ -1804,7 +1828,13 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	tx9, _ := db.Begin(ctx)
-	if err := migrations[len(migrations)-1].run(ctx, tx9); err != nil {
+	m13 := slices.IndexFunc(migrations, func(m struct {
+		version int
+		run     func(context.Context, pgx.Tx) error
+	}) bool {
+		return m.version == 13
+	})
+	if err := migrations[m13].run(ctx, tx9); err != nil {
 		t.Fatal(err)
 	}
 	tx9.Commit(ctx)
@@ -1816,7 +1846,7 @@ func TestAgentUpdates(t *testing.T) {
 	db.Exec(ctx, `DELETE FROM catalog_requests WHERE id=$1`, oldReq)
 
 	// an app from a vendor repository keeps its repository through the editor
-	vpn := `{"id":"vendor-vpn","name":"Vendor VPN","mode":"available","enabled":true,"sources":[{"kind":"package","debian":"vendor-vpn",
+	vpn := `{"id":"vendor-vpn","name":"Vendor VPN","shared":true,"enabled":true,"sources":[{"kind":"package","debian":"vendor-vpn",
 		"repos":[{"name":"vendor-vpn","family":"debian","url":"https://repo.example.com/apt","suites":"stable","components":"main",
 		"key":"-----BEGIN PGP PUBLIC KEY BLOCK-----\\nx\\n-----END PGP PUBLIC KEY BLOCK-----"}]}]}`
 	if rc := apiServe(s.apiCatalogAppSave, "POST /api/v1/software/apps", "/api/v1/software/apps", vpn, admin); rc.Code/100 != 2 {
@@ -1833,7 +1863,7 @@ func TestAgentUpdates(t *testing.T) {
 		t.Fatalf("repository name of another app taken: %d %s", rc.Code, rc.Body)
 	}
 	// approve for everyone does not open an app with a vendor repository past four eyes
-	paused := strings.Replace(strings.Replace(vpn, `"mode":"available"`, `"mode":"request"`, 1), `"sources":[`, `"sources":[{"kind":"flatpak","flatpak":"com.vendor.Vpn"},`, 1)
+	paused := strings.Replace(vpn, `"sources":[`, `"sources":[{"kind":"flatpak","flatpak":"com.vendor.Vpn"},`, 1)
 	if rc := apiServe(s.apiCatalogAppSave, "PUT /api/v1/software/apps/{id}", "/api/v1/software/apps/vendor-vpn", paused, admin); rc.Code/100 != 2 {
 		t.Fatalf("save app on request: %d %s", rc.Code, rc.Body)
 	}
@@ -1841,8 +1871,14 @@ func TestAgentUpdates(t *testing.T) {
 	rt.set.FourEyes = true
 	s.rt.Store(&rt)
 	db.QueryRow(ctx, `INSERT INTO catalog_requests(device_id, flatpak, app_name, username, app) VALUES ('d3', 'com.vendor.Vpn', 'VPN', 'bob', NULL) RETURNING id`).Scan(&reqID)
-	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), "", admin); rc.Code != http.StatusConflict {
+	if rc := apiServe(s.apiAppRequestDecide, "POST /api/v1/software/requests/{id}/{op}", fmt.Sprintf("/api/v1/software/requests/%d/approve-all", reqID), fmt.Sprintf(`{"catalog":%d}`, standard), admin); rc.Code != http.StatusAccepted {
 		t.Fatalf("approve for everyone opened a vendor repository app under four eyes: %d %s", rc.Code, rc.Body)
+	}
+	var reqStatus string
+	db.QueryRow(ctx, `SELECT status FROM catalog_requests WHERE id=$1`, reqID).Scan(&reqStatus)
+	db.QueryRow(ctx, `SELECT count(*) FROM approvals WHERE action='catalog.assign' AND status='pending'`).Scan(&n)
+	if reqStatus != "pending" || n != 1 {
+		t.Fatalf("request %q, catalog requests %d", reqStatus, n)
 	}
 	rt.set.FourEyes = false
 	s.rt.Store(&rt)

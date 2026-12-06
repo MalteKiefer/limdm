@@ -1,8 +1,11 @@
 package agent
 
 import (
+	"errors"
 	"fmt"
+	"io/fs"
 	"math"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -18,7 +21,9 @@ import (
 // running flatpak as that user.
 
 // flatpakUsers are the regular accounts with a user installation, or with a
-// home if all is set (to add remotes for everyone).
+// home if all is set (to add remotes for everyone). A home root may not
+// enter (NFS with root_squash) counts as one with an installation: flatpak
+// runs as the user there, so its apps still get updates and the filters.
 func flatpakUsers(accts []api.Account, all bool) []api.Account {
 	var res []api.Account
 	for _, a := range accts {
@@ -29,7 +34,7 @@ func flatpakUsers(accts []api.Account, all bool) []api.Account {
 			continue
 		}
 		if !all {
-			if _, err := os.Stat(filepath.Join(a.Home, ".local/share/flatpak")); err != nil {
+			if _, err := os.Stat(filepath.Join(a.Home, ".local/share/flatpak")); err != nil && !errors.Is(err, fs.ErrPermission) {
 				continue
 			}
 		}
@@ -41,17 +46,65 @@ func flatpakUsers(accts []api.Account, all bool) []api.Account {
 // flatpakCmd runs flatpak for the system installation (user nil) or as a
 // user. A user's flatpak runs with the user's uid and gid set directly:
 // runuser would open a PAM session and log two journal lines each call,
-// every inventory cycle.
-func flatpakCmd(user *api.Account, timeout time.Duration, args ...string) (string, error) {
+// every inventory cycle. Tests replace it.
+var flatpakCmd = runFlatpak
+
+// flatpakRead bounds a flatpak query (list, remotes): a user can stop
+// their own flatpak (SIGSTOP) or a hung NFS home can, and the check in
+// must not wait minutes for it.
+const flatpakRead = 20 * time.Second
+
+func runFlatpak(user *api.Account, timeout time.Duration, args ...string) (string, error) {
 	if user == nil {
 		return run(timeout, "flatpak", append([]string{"--system"}, args...)...)
 	}
-	env := []string{"HOME=" + user.Home, "USER=" + user.Name, "LOGNAME=" + user.Name, "XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(user.UID)}
+	env, dropped := userFlatpakEnv(user)
+	var out string
+	var err error
 	if user.UID > 0 && user.GID > 0 && user.UID <= math.MaxInt32 && user.GID <= math.MaxInt32 {
 		cred := &syscall.Credential{Uid: uint32(user.UID), Gid: uint32(user.GID)}
-		return runAs(cred, env, timeout, "flatpak", append([]string{"--user"}, args...)...)
+		out, err = runAs(cred, env, timeout, "flatpak", append([]string{"--user"}, args...)...)
+	} else {
+		out, err = runuserFallback(timeout, user.Name, strconv.Itoa(user.UID), env, "flatpak", append([]string{"--user"}, args...)...)
 	}
-	return runuserFallback(timeout, user.Name, strconv.Itoa(user.UID), env, "flatpak", append([]string{"--user"}, args...)...)
+	return out, proxyDropped(err, dropped)
+}
+
+// userFlatpakEnv is the environment of a user's flatpak. FLATPAK_USER_DIR
+// pins the user installation to ~/.local/share/flatpak, where the agent
+// looks for it, whatever XDG_DATA_HOME the session sets. dropped: the
+// agent's proxy has credentials and is not passed on.
+func userFlatpakEnv(user *api.Account) (env []string, dropped bool) {
+	proxy, dropped := userProxyEnv()
+	env = append([]string{"HOME=" + user.Home, "USER=" + user.Name, "LOGNAME=" + user.Name,
+		"XDG_RUNTIME_DIR=/run/user/" + strconv.Itoa(user.UID), "FLATPAK_USER_DIR=" + filepath.Join(user.Home, ".local/share/flatpak")}, proxy...)
+	return env, dropped
+}
+
+// proxyDropped names the cause of a failed user run when the proxy was
+// held back: otherwise it reads as a plain network failure.
+func proxyDropped(err error, dropped bool) error {
+	if err == nil || !dropped {
+		return err
+	}
+	return fmt.Errorf("%w (the agent's proxy has credentials, which are not passed to programs run as a user: use a proxy without credentials for Flatpak)", err)
+}
+
+// userProxyEnv is the agent's proxy for a user's flatpak, only without
+// credentials in it: the user could read them from the process. dropped
+// reports a proxy with credentials, of which none is passed.
+func userProxyEnv() (env []string, dropped bool) {
+	for _, k := range []string{"http_proxy", "https_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY"} {
+		v := os.Getenv(k)
+		if v == "" {
+			continue
+		}
+		if u, err := url.Parse(v); !strings.HasPrefix(strings.ToLower(k), "no_") && (err != nil || u.User != nil || strings.Contains(v, "@")) {
+			return nil, true // one proxy with credentials: none at all, the install fails and says so
+		}
+		env = append(env, k+"="+v)
+	}
+	return env, false
 }
 
 func flatpakInventory(accts []api.Account) ([]api.FlatpakApp, []api.FlatpakRemoteInfo) {
@@ -61,10 +114,10 @@ func flatpakInventory(accts []api.Account) ([]api.FlatpakApp, []api.FlatpakRemot
 	var apps []api.FlatpakApp
 	var remotes []api.FlatpakRemoteInfo
 	collect := func(user *api.Account, installation string) {
-		if out, err := flatpakCmd(user, time.Minute, "list", "--app", "--columns=application,name,version,branch,origin"); err == nil {
+		if out, err := flatpakCmd(user, flatpakRead, "list", "--app", "--columns=application,name,version,branch,origin"); err == nil {
 			apps = append(apps, parseFlatpakApps(out, installation)...)
 		}
-		if out, err := flatpakCmd(user, time.Minute, "remotes", "--show-disabled", "--columns=name,url,title,options"); err == nil {
+		if out, err := flatpakCmd(user, flatpakRead, "remotes", "--show-disabled", "--columns=name,url,title,options"); err == nil {
 			remotes = append(remotes, parseFlatpakRemotes(out, installation)...)
 		}
 	}

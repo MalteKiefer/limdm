@@ -50,6 +50,19 @@ describe('live stream', () => {
     stop()
   })
 
+  it('refreshes the backup state when outbound jobs are resumed', () => {
+    vi.stubGlobal('EventSource', FakeSource)
+    const qc = new QueryClient()
+    qc.setQueryData(['backup', 'state'], { outbound_paused: true })
+    const stop = startLive(qc)
+    const ev = (action: string) => new MessageEvent('activity', { data: JSON.stringify({ id: 1, at: '', actor: 'a', action, target: '' }) })
+    FakeSource.last.dispatchEvent(ev('device.retire'))
+    expect(qc.getQueryState(['backup', 'state'])?.isInvalidated).toBe(false)
+    FakeSource.last.dispatchEvent(ev('backup.resume_outbound'))
+    expect(qc.getQueryState(['backup', 'state'])?.isInvalidated).toBe(true)
+    stop()
+  })
+
   it('opens a new stream after the old one closed for good', () => {
     vi.useFakeTimers()
     vi.stubGlobal('EventSource', FakeES)

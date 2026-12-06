@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // Role scopes: helpdesk and auditor accounts can be limited to device tags
@@ -38,7 +40,7 @@ func parseRoleGroups(text string) ([]RoleGroup, error) {
 		}
 		g := RoleGroup{Group: strings.TrimSpace(f[0]), Role: strings.TrimSpace(f[1])}
 		if g.Group == "" || len(g.Group) > 200 || !slices.Contains(roles, g.Role) {
-			return nil, fmt.Errorf("role mapping %q: a group name and the role admin, helpdesk or auditor", strings.TrimSpace(line))
+			return nil, fmt.Errorf("role mapping %q: a group name and the role admin, helpdesk, auditor or software", strings.TrimSpace(line))
 		}
 		if len(f) == 3 {
 			tags, err := parseTags(f[2])
@@ -70,7 +72,25 @@ func roleGroupsText(list []RoleGroup) string {
 	return b.String()
 }
 
-var roleRank = map[string]int{"auditor": 1, "helpdesk": 2, "admin": 3}
+// roleRank orders roles for group mappings (the strongest wins); the
+// software manager ranks with the helpdesk. Permission checks never compare
+// ranks: roleCovers does.
+var roleRank = map[string]int{"auditor": 1, "helpdesk": 2, "software": 2, "admin": 3}
+
+// roleCovers reports whether an account of role have may act with role
+// need: the same role, admin for every role, any role for auditor reads and
+// metrics. A software manager never covers the helpdesk, nor the reverse.
+func roleCovers(have, need string) bool {
+	switch {
+	case have == "":
+		return false
+	case have == need, have == api.RoleAdmin, need == api.RoleMetrics:
+		return true
+	case need == api.RoleAuditor:
+		return have == api.RoleHelpdesk || have == api.RoleSoftware
+	}
+	return false
+}
 
 // mapRole picks the strongest role the groups grant and the tags it is
 // limited to; nil tags mean every device (one unlimited mapping is enough).
@@ -115,6 +135,16 @@ func (s *Server) memberGroups(ctx context.Context, email string, extra []string)
 	if err != nil {
 		return nil, nil, err
 	}
+	// a person the directory knows only as deactivated keeps no group from
+	// the sign in claim either (stored until the next sign in)
+	var known, active bool
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM dir_users WHERE lower(email)=$1), EXISTS(SELECT 1 FROM dir_users WHERE lower(email)=$1 AND active)`,
+		email).Scan(&known, &active); err != nil {
+		return nil, nil, err
+	}
+	if known && !active {
+		extra = nil
+	}
 	names := append([]string{}, extra...)
 	var scim []string
 	for _, m := range list {
@@ -139,18 +169,20 @@ func adminMappings(m []RoleGroup, fourEyes bool, scimOnly []string) []RoleGroup 
 	})
 }
 
-// groupRole derives the role of a console user created from a group mapping.
-func (s *Server) groupRole(ctx context.Context, email string, claim []string) (string, []string) {
+// groupRole derives the role and scope tags of a console user created from
+// a group mapping. A failed directory lookup is an error, never "no scope":
+// callers fail closed, or the account would see the whole fleet.
+func (s *Server) groupRole(ctx context.Context, email string, claim []string) (string, []string, error) {
 	m := s.settings().RoleGroups
 	if len(m) == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	groups, scimOnly, err := s.memberGroups(ctx, email, claim)
 	if err != nil {
-		s.log.Error("directory groups", "err", err)
-		return "", nil
+		return "", nil, fmt.Errorf("directory groups: %w", err)
 	}
-	return mapRole(adminMappings(m, s.settings().FourEyes, scimOnly), groups)
+	role, tags := mapRole(adminMappings(m, s.settings().FourEyes, scimOnly), groups)
+	return role, tags, nil
 }
 
 // syncGroupUser runs at OIDC sign in: a person without an explicit console
@@ -169,7 +201,10 @@ func (s *Server) syncGroupUser(ctx context.Context, email string, claim []string
 	case err == nil && !fromGroup:
 		return nil // explicit accounts win
 	case err == nil:
-		role, _ := s.groupRole(ctx, email, claim)
+		role, _, err := s.groupRole(ctx, email, claim)
+		if err != nil {
+			return err
+		}
 		if role == "" {
 			role = "auditor" // the column needs a role; account() refuses the user anyway
 		}
@@ -178,12 +213,19 @@ func (s *Server) syncGroupUser(ctx context.Context, email string, claim []string
 	case !errors.Is(err, pgx.ErrNoRows):
 		return err
 	}
-	role, tags := s.groupRole(ctx, email, claim)
-	if role == "" {
-		return nil
+	role, tags, err := s.groupRole(ctx, email, claim)
+	if err != nil || role == "" {
+		return err
 	}
-	return s.auditAction(ctx, "system", "user.add", email, fmt.Sprintf("oidc %s from directory group, tags=%v", role, tags), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO console_users(email, role, from_group, oidc_groups) VALUES ($1,$2,true,$3) ON CONFLICT DO NOTHING`, email, role, claim)
+	// with tenants on, a helpdesk or auditor from a group mapping belongs to
+	// the default tenant: without a tenant it would be global and see every
+	// tenant, while console accounts get the tenant of whoever creates them
+	var tenant *int64
+	if s.cfg.MultiTenant && role != "admin" {
+		tenant = new(int64(1))
+	}
+	return s.auditAction(ctx, "system", "user.add", email, fmt.Sprintf("oidc %s from directory group, tags=%v, tenant=%v", role, tags, tenant != nil), func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO console_users(email, role, from_group, oidc_groups, tenant_id) VALUES ($1,$2,true,$3,$4) ON CONFLICT DO NOTHING`, email, role, claim, tenant)
 		return err
 	})
 }
@@ -217,9 +259,9 @@ func (s *Server) loadScope(ctx context.Context, sess *session) error {
 		return err
 	}
 	if fromGroup && len(sess.Tags) == 0 && len(sess.Groups) == 0 {
-		_, sess.Tags = s.groupRole(ctx, sess.Email, claim)
+		_, sess.Tags, err = s.groupRole(ctx, sess.Email, claim)
 	}
-	return nil
+	return err
 }
 
 // scoped reports whether sess sees only part of the fleet.
@@ -243,8 +285,14 @@ func scopeCond(sess session, n int) (string, []any) {
 	if groups == nil {
 		groups = []string{}
 	}
-	return tcond + fmt.Sprintf(` AND (d.tags && $%d::text[] OR d.primary_user_id IN (SELECT m.user_id FROM dir_members m
-		JOIN dir_groups g ON g.id=m.group_id WHERE g.name = ANY($%d::text[])))`, n+1, n+2), append(targs, tags, groups)
+	cond := tcond + fmt.Sprintf(` AND (d.tags && $%d::text[] OR d.primary_user_id IN (SELECT m.user_id FROM dir_members m
+		JOIN dir_groups g ON g.id=m.group_id WHERE g.name = ANY($%d::text[])))`, n+1, n+2)
+	args := append(targs, tags, groups)
+	if sess.reportDeviceIDs != nil {
+		cond += fmt.Sprintf(` AND d.id = ANY($%d::text[])`, n+3)
+		args = append(args, sess.reportDeviceIDs)
+	}
+	return cond, args
 }
 
 // auditScope limits audit entries to the tenant of sess and, for scoped

@@ -232,6 +232,43 @@ var migrations = []struct {
 			  AND NOT EXISTS (SELECT 1 FROM catalog_apps a WHERE a.slug = q.app AND a.mode = 'request')`)
 		return err
 	}},
+	{14, baselineCatalogMeta},
+	{15, migrateCatalogs}, // mode and scope of apps into catalogs (catalogs.go)
+	// apps created from now on carry scope {0}, a blueprint that does not
+	// exist, written by each INSERT: a server rolled back to 0.45 delivers
+	// them to no device. The column default stays '{}', so apps a rolled
+	// back 0.45 creates still reach devices; this resets the default that
+	// development builds set here.
+	{16, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `ALTER TABLE catalog_apps ALTER COLUMN scope SET DEFAULT '{}'`)
+		return err
+	}},
+	// the software manager role (api.RoleSoftware) for console accounts and
+	// API tokens
+	{17, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `ALTER TABLE local_admins DROP CONSTRAINT IF EXISTS local_admins_role_check;
+			ALTER TABLE local_admins ADD CONSTRAINT local_admins_role_check CHECK (role IN ('admin', 'helpdesk', 'auditor', 'software'));
+			ALTER TABLE console_users DROP CONSTRAINT IF EXISTS console_users_role_check;
+			ALTER TABLE console_users ADD CONSTRAINT console_users_role_check CHECK (role IN ('admin', 'helpdesk', 'auditor', 'software'));
+			ALTER TABLE api_tokens DROP CONSTRAINT IF EXISTS api_tokens_role_check;
+			ALTER TABLE api_tokens ADD CONSTRAINT api_tokens_role_check CHECK (role IN ('admin', 'helpdesk', 'auditor', 'software', 'metrics'))`)
+		return err
+	}},
+}
+
+// baselineCatalogMeta (migration 14) marks texts nobody changed as
+// replaceable by a Flathub refresh: those of seeded apps that still have
+// their seeded summary and category. Requests for Flatpaks of other remotes
+// are not looked up on Flathub; those for Flathub are looked up by iconLoop.
+func baselineCatalogMeta(ctx context.Context, tx pgx.Tx) error {
+	for _, a := range append(append([]api.CatalogApp{}, defaultCatalog...), moreCatalog...) {
+		if _, err := tx.Exec(ctx, `UPDATE catalog_apps SET meta_summary = CASE WHEN summary = $2 THEN summary ELSE meta_summary END,
+			meta_category = CASE WHEN category = $3 THEN category ELSE meta_category END WHERE slug = $1`, a.ID, a.Summary, a.Category); err != nil {
+			return err
+		}
+	}
+	_, err := tx.Exec(ctx, `UPDATE catalog_requests SET meta_state = 'unchecked' WHERE flatpak <> '' AND remote NOT IN ('', 'flathub')`)
+	return err
 }
 
 func columnExists(ctx context.Context, tx pgx.Tx, table, column string) (bool, error) {
@@ -601,10 +638,34 @@ func (s *Server) saveLibraryItem(ctx context.Context, actor string, it *api.Libr
 		}
 		it.Payload = p
 	}
+	if it.ID > 0 { // ownership first: the upload check would reveal another tenant's uploads
+		if err := tenantGuard(ctx, s.db, "library_items", it.ID); err != nil {
+			return err
+		}
+	}
 	if err := checkArtifactRefs(ctx, s.db, it); err != nil { // packages.go; again in writeItem
 		return err
 	}
 	return s.storeItem(ctx, actor, "library.save", "save", it, false)
+}
+
+// auditRow is auditAction for a change of a row that belongs to a tenant:
+// fn returns that tenant, which files the entry of a global request there.
+func (s *Server) auditRow(ctx context.Context, actor, action, target, detail string, fn func(pgx.Tx) (int64, error)) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		t, err := fn(tx)
+		if err != nil {
+			return err
+		}
+		return audit(withAuditTenant(ctx, t), tx, actor, action, target, detail)
+	})
+}
+
+// rowTenant is the tenant of row id of table (library_items, blueprints).
+func rowTenant(ctx context.Context, tx pgx.Tx, table string, id int64) (int64, error) {
+	var t int64
+	err := tx.QueryRow(ctx, `SELECT tenant_id FROM `+table+` WHERE id=$1`, id).Scan(&t)
+	return t, err
 }
 
 // itemField names the request field a validation error of it is about.
@@ -653,8 +714,11 @@ func (s *Server) storeItem(ctx context.Context, actor, action, note string, it *
 	if s.itemNeedsApproval(*it) { // four eyes: stored as a request, signed when approved
 		return s.requestItemApproval(ctx, actor, action, note, *it, restore)
 	}
-	return s.auditAction(ctx, actor, action, it.Name, itemDetail(*it, note), func(tx pgx.Tx) error {
-		return writeItem(ctx, tx, actor, note, it, restore)
+	return s.auditRow(ctx, actor, action, it.Name, itemDetail(*it, note), func(tx pgx.Tx) (int64, error) {
+		if err := writeItem(ctx, tx, actor, note, it, restore); err != nil {
+			return 0, err
+		}
+		return rowTenant(ctx, tx, "library_items", it.ID)
 	})
 }
 
@@ -724,26 +788,60 @@ func (s *Server) deleteLibraryItem(ctx context.Context, actor string, id int64) 
 	if err := tenantGuard(ctx, s.db, "library_items", id); err != nil {
 		return err
 	}
-	use, err := s.itemUsage(ctx)
-	if err != nil {
-		return err
-	}
-	if len(use[id]) > 0 {
-		return &userError{http.StatusConflict, "item is used by blueprints: " + strings.Join(use[id], ", ")}
-	}
-	return s.auditAction(ctx, actor, "library.delete", strconv.FormatInt(id, 10), "", func(tx pgx.Tx) error {
+	return s.auditRow(ctx, actor, "library.delete", strconv.FormatInt(id, 10), "", func(tx pgx.Tx) (int64, error) {
+		// the blueprints of every tenant, not only those in the caller's view:
+		// a shared item can be used by other tenants, who would lose it
+		if err := lockBlueprints(ctx, tx); err != nil {
+			return 0, err
+		}
+		rows, err := tx.Query(ctx, `SELECT name, tree, tenant_id, shared FROM blueprints ORDER BY name='default' DESC, name`)
+		if err != nil {
+			return 0, err
+		}
+		var users []string
+		others, t := 0, ctxTenant(ctx)
+		for rows.Next() {
+			var name string
+			var raw []byte
+			var bt int64
+			var shared bool
+			var tree []api.Node
+			if err := rows.Scan(&name, &raw, &bt, &shared); err != nil {
+				rows.Close()
+				return 0, err
+			}
+			if json.Unmarshal(raw, &tree) != nil || !treeUses(tree, id) {
+				continue
+			}
+			if t == 0 || bt == t || bt == defaultTenant && shared {
+				users = append(users, name)
+			} else {
+				others++ // never another tenant's names
+			}
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return 0, err
+		}
+		if others > 0 {
+			users = append(users, "+"+strconv.Itoa(others))
+		}
+		if len(users) > 0 {
+			return 0, &userError{http.StatusConflict, "item is used by blueprints: " + strings.Join(users, ", ")}
+		}
 		// the last payload stays in the version history
 		if err := ensureItemBaseline(ctx, tx, id); err != nil {
-			return err
+			return 0, err
 		}
 		if err := recordItemVersion(ctx, tx, id, actor, "delete", true); err != nil {
-			return err
+			return 0, err
 		}
-		tag, err := tx.Exec(ctx, `DELETE FROM library_items WHERE id=$1`, id)
-		if err == nil && tag.RowsAffected() == 0 {
+		var tenant int64
+		err = tx.QueryRow(ctx, `DELETE FROM library_items WHERE id=$1 RETURNING tenant_id`, id).Scan(&tenant)
+		if errors.Is(err, pgx.ErrNoRows) {
 			err = &userError{http.StatusNotFound, "library item not found"}
 		}
-		return err
+		return tenant, err
 	})
 }
 
@@ -785,11 +883,21 @@ func (s *Server) saveBlueprint(ctx context.Context, actor string, bp *blueprintR
 	if bp.Tree == nil {
 		bp.Tree = []api.Node{}
 	}
+	if bp.ID > 0 { // ownership first, so validation reveals nothing
+		if err := tenantGuard(ctx, s.db, "blueprints", bp.ID); err != nil {
+			return err
+		}
+	}
 	if err := s.validateBlueprint(ctx, *bp); err != nil {
 		return err
 	}
 	return s.storeBlueprint(ctx, actor, "blueprint.save", "save", bp, false)
 }
+
+// bpTenantSQL is the tenant of blueprint $1: its row, else its last version
+// (a restore), else $2 (a new blueprint).
+const bpTenantSQL = `coalesce((SELECT tenant_id FROM blueprints WHERE id=$1),
+	(SELECT tenant_id FROM blueprint_versions WHERE blueprint_id=$1 AND tenant_id IS NOT NULL ORDER BY version DESC LIMIT 1), $2)`
 
 // validateBlueprint checks name, items and inheritance before a save.
 func (s *Server) validateBlueprint(ctx context.Context, bp blueprintRec) error {
@@ -802,9 +910,7 @@ func (s *Server) validateBlueprint(ctx context.Context, bp blueprintRec) error {
 	// items of the blueprint's tenant or shared ones of the default tenant:
 	// libraryItems delivers no other, and the tenant could not save it again
 	cond, args := visibleCond(ctx, "i", 2)
-	rows, err := s.db.Query(ctx, `SELECT i.id FROM library_items i WHERE `+cond+` AND (i.tenant_id = coalesce(
-			(SELECT tenant_id FROM blueprints WHERE id=$1),
-			(SELECT tenant_id FROM blueprint_versions WHERE blueprint_id=$1 AND tenant_id IS NOT NULL ORDER BY version DESC LIMIT 1), $2)
+	rows, err := s.db.Query(ctx, `SELECT i.id FROM library_items i WHERE `+cond+` AND (i.tenant_id = `+bpTenantSQL+`
 		OR i.tenant_id = 1 AND i.shared)`, append([]any{bp.ID, ownerTenant(ctx)}, args...)...)
 	if err != nil {
 		return err
@@ -823,9 +929,12 @@ func (s *Server) validateBlueprint(ctx context.Context, bp blueprintRec) error {
 	if bp.Parent == nil {
 		return nil
 	}
+	// the parent by the same rule: what the devices of the blueprint's
+	// tenant may receive, also when the global view saves it
 	var ok bool
-	pcond, pargs := visibleCond(ctx, "b", 1)
-	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprints b WHERE b.id=$1 AND `+pcond+`)`, append([]any{*bp.Parent}, pargs...)...).Scan(&ok); err != nil {
+	pcond, pargs := visibleCond(ctx, "b", 3)
+	if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprints b WHERE b.id=$3 AND `+pcond+` AND (b.tenant_id = `+bpTenantSQL+`
+		OR b.tenant_id = 1 AND (b.shared OR b.name = 'default')))`, append([]any{bp.ID, ownerTenant(ctx), *bp.Parent}, pargs...)...).Scan(&ok); err != nil {
 		return err
 	}
 	if !ok {
@@ -843,7 +952,7 @@ func (s *Server) storeBlueprint(ctx context.Context, actor, action, note string,
 	if note != "save" {
 		detail = note + ": " + detail
 	}
-	return s.auditAction(ctx, actor, action, bp.Name, detail, func(tx pgx.Tx) error {
+	write := func(tx pgx.Tx) error {
 		id := bp.ID
 		if err := checkInheritance(ctx, tx, id, bp.Parent); err != nil {
 			return err
@@ -893,6 +1002,12 @@ func (s *Server) storeBlueprint(ctx context.Context, actor, action, note string,
 		}
 		bp.ID = id
 		return recordBlueprintVersion(ctx, tx, id, actor, note, false)
+	}
+	return s.auditRow(ctx, actor, action, bp.Name, detail, func(tx pgx.Tx) (int64, error) {
+		if err := write(tx); err != nil {
+			return 0, err
+		}
+		return rowTenant(ctx, tx, "blueprints", bp.ID)
 	})
 }
 
@@ -964,16 +1079,32 @@ func (s *Server) deleteBlueprint(ctx context.Context, actor string, id int64) er
 	if err := tenantGuard(ctx, s.db, "blueprints", id); err != nil {
 		return err
 	}
-	return s.auditAction(ctx, actor, "blueprint.delete", strconv.FormatInt(id, 10), "devices fall back to default", func(tx pgx.Tx) error {
+	var tenant int64
+	del := func(tx pgx.Tx) error {
 		if err := lockBlueprints(ctx, tx); err != nil {
 			return err
 		}
+		// children outside the caller's view are counted, never named
+		cond, args := visibleCond(ctx, "b", 1)
 		var children []string
-		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(name ORDER BY name), '{}') FROM blueprints WHERE parent_id=$1`, id).Scan(&children); err != nil {
+		var others int
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(name ORDER BY name) FILTER (WHERE `+cond+`), '{}'), count(*) FILTER (WHERE NOT (`+cond+`))
+			FROM blueprints b WHERE parent_id=$1`, append([]any{id}, args...)...).Scan(&children, &others); err != nil {
 			return err
+		}
+		if others > 0 {
+			children = append(children, "+"+strconv.Itoa(others))
 		}
 		if len(children) > 0 {
 			return &userError{http.StatusConflict, "blueprints inherit from it: " + strings.Join(children, ", ") + "; change their parent first"}
+		}
+		// devices of other tenants would fall back unseen, their tokens go with it
+		var foreign string
+		if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT b.name FROM blueprints b WHERE b.id=$1 AND `+foreignRefsSQL+`), '')`, id).Scan(&foreign); err != nil {
+			return err
+		}
+		if foreign != "" {
+			return &userError{http.StatusConflict, "other tenants still use these blueprints: " + foreign}
 		}
 		var pilot bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprint_pilots WHERE pilot_id=$1 OR blueprint_id=$1)`, id).Scan(&pilot); err != nil {
@@ -990,7 +1121,7 @@ func (s *Server) deleteBlueprint(ctx context.Context, actor string, id int64) er
 			return err
 		}
 		var name string
-		err := tx.QueryRow(ctx, `DELETE FROM blueprints WHERE id=$1 RETURNING name`, id).Scan(&name)
+		err := tx.QueryRow(ctx, `DELETE FROM blueprints WHERE id=$1 RETURNING name, tenant_id`, id).Scan(&name, &tenant)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return &userError{http.StatusNotFound, "blueprint not found"}
@@ -998,6 +1129,10 @@ func (s *Server) deleteBlueprint(ctx context.Context, actor string, id int64) er
 			return &userError{http.StatusConflict, "the default blueprint cannot be deleted"} // rolls the delete back
 		}
 		return err
+	}
+	return s.auditRow(ctx, actor, "blueprint.delete", strconv.FormatInt(id, 10), "devices fall back to default", func(tx pgx.Tx) (int64, error) {
+		err := del(tx)
+		return tenant, err
 	})
 }
 

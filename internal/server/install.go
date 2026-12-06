@@ -29,6 +29,8 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 #
 #    curl -fsSL [[.Console]]/install.sh | LIMDM_TOKEN=<token> sudo --preserve-env=LIMDM_TOKEN sh
 #   without curl (Ubuntu Desktop): wget -qO- [[.Console]]/install.sh | LIMDM_TOKEN=<token> sudo --preserve-env=LIMDM_TOKEN sh
+#   with the enrollment bundle of the console (server with WireGuard hub):
+#    curl -fsSL [[.Console]]/install.sh | LIMDM_BUNDLE=<bundle file> sudo --preserve-env=LIMDM_BUNDLE sh
 #
 # Fetch this script only over a verified TLS connection (never curl -k or
 # wget --no-check-certificate): it carries the trust anchors, the CA
@@ -40,7 +42,14 @@ var installTmpl = template.Must(template.New("install").Delims("[[", "]]").Parse
 # with osquery, writes /etc/limdm/enroll.conf
 # and enrolls the device. The server must accept the token before anything
 # is installed. Without LIMDM_TOKEN an existing
-# /etc/limdm/enroll.conf is used (mass deployment).
+# /etc/limdm/enroll.conf is used (mass deployment). With LIMDM_BUNDLE the
+# device enrolls through the bundle's WireGuard bootstrap tunnel; the agent
+# port of such a server is not reachable before, so there is no token check.
+# An enrolled device updates the agent and hands the bundle to
+# limdm-agent enroll --bundle, which decides whether it enrolls again; one
+# with its tunnel already ignores the bundle and installs nothing.
+# The bundle must be root's and not writable by others (it holds the token
+# and the tunnel keys), and must name this server's CA and tunnel address.
 set -eu
 
 SERVER='[[.Server]]'
@@ -48,6 +57,9 @@ FINGERPRINT='[[.Fingerprint]]'
 REPO='[[.Repo]]'
 RELEASE_KEY='[[.ReleaseKey]]' # Ed25519 public release key (hex) of this server
 VERSION='[[.Version]]' # newest version approved on this server; empty: the latest release
+WG='[[.WG]]' # set: agents reach this server only through its WireGuard hub (enrollment bundle)
+WG_SERVER='[[.WGServer]]' # the agent API inside the tunnel, as the bundle names it
+WG_MIN='[[.WGMin]]' # the first agent version with the tunnel
 
 [ "$(id -u)" -eq 0 ] || { echo "run as root" >&2; exit 1; }
 # os_family FILE: the package family from os-release ID and ID_LIKE, as the
@@ -164,10 +176,53 @@ check_token() {
         *) echo "token check at $1 failed with HTTP $code ($detail), nothing installed" >&2; exit 1 ;;
     esac
 }
+# older A B: version A is older than B (major.minor.patch)
+older() {
+    awk -v a="$1" -v b="$2" 'BEGIN { split(a, x, /[.-]/); split(b, y, /[.-]/); for (i = 1; i <= 3; i++) if (x[i] + 0 != y[i] + 0) exit !(x[i] + 0 < y[i] + 0); exit 1 }'
+}
+# json_value KEY FILE: the string value of KEY in a JSON file
+json_value() {
+    sed -n 's/.*"'"$1"'": *"\([^"]*\)".*/\1/p' "$2" | head -n1
+}
+# bundle_matches FILE: an enrollment bundle of this server: the pinned CA
+# fingerprint and the agent address inside its tunnel. A bundle of another
+# server would enroll the device there.
+bundle_matches() {
+    grep -q '"slots"' "$1" && grep -q '"token"' "$1" || { echo "$1 is not an enrollment bundle of the LiMDM console" >&2; return 1; }
+    [ "$(json_value fingerprint "$1" | tr -d ':' | tr 'A-F' 'a-f')" = "$(printf '%s' "$FINGERPRINT" | tr -d ':' | tr 'A-F' 'a-f')" ] ||
+        { echo "the bundle pins another CA fingerprint than this server ($FINGERPRINT): a bundle of another server, nothing installed" >&2; return 1; }
+    [ "$(json_value server "$1")" = "$WG_SERVER" ] || { echo "the bundle names another server than $WG_SERVER, nothing installed" >&2; return 1; }
+}
+# check_bundle FILE: an enrollment bundle and what its tunnel needs here.
+# The file is opened once; owner, mode and content are those of the opened
+# file (a name swapped meanwhile does not count), copied to $bundle_copy.
+check_bundle() {
+    [ ! -L "$1" ] || { echo "enrollment bundle $1 is a symbolic link: name the file itself" >&2; exit 1; }
+    [ -f "$1" ] || { echo "enrollment bundle $1 not found" >&2; exit 1; }
+    exec 3< "$1" || exit 1
+    st=$(stat -L -c '%u %a' /dev/fd/3 2>/dev/null) || { echo "cannot read owner and mode of $1" >&2; exit 1; }
+    case "$st" in
+        "0 "*[2367]?|"0 "*[2367]) echo "enrollment bundle $1 is writable by group or others: sudo chmod 600 '$1'" >&2; exit 1 ;;
+        "0 "*) ;;
+        *) echo "enrollment bundle $1 must be root's (it holds the token and the tunnel keys): sudo chown root:root '$1' && sudo chmod 600 '$1'" >&2; exit 1 ;;
+    esac
+    command -v ip >/dev/null 2>&1 || { echo "the ip command (iproute2) is missing: install the iproute2 package and run again" >&2; exit 1; }
+    [ -d /sys/module/wireguard ] || modprobe wireguard 2>/dev/null || { echo "WireGuard kernel support is missing (modprobe wireguard failed): the agent needs Linux 5.6 or newer, or the wireguard module" >&2; exit 1; }
+    # the copy holds the keys: removed on every failure, by the caller after use
+    bundle_copy=$(umask 077 && mktemp) || exit 1
+    cat <&3 > "$bundle_copy"
+    exec 3<&-
+    bundle_matches "$bundle_copy" || { rm -f "$bundle_copy"; exit 1; }
+}
+wg_only() { echo "this server takes devices only through its WireGuard hub: download the enrollment bundle when creating the token in the console and run with LIMDM_BUNDLE=<bundle file>" >&2; exit 1; }
 # conf_value KEY: the value of KEY in /etc/limdm/enroll.conf
 conf_value() { awk -v k="$1" 'index($0, "=") { key = substr($0, 1, index($0, "=") - 1); gsub(/[ \t]/, "", key); if (key == k) { print substr($0, index($0, "=") + 1); exit } }' /etc/limdm/enroll.conf | tr -d " \t\"'"; }
-# check_conf: check_token with the server, fingerprint and token of /etc/limdm/enroll.conf
+# check_conf: check_token with the server, fingerprint and token of
+# /etc/limdm/enroll.conf, or check_bundle with its bundle
 check_conf() {
+    b=$(conf_value bundle)
+    if [ -n "$b" ]; then check_bundle "$b"; rm -f "$bundle_copy"; return 0; fi
+    [ -z "$WG" ] || wg_only
     srv=$(conf_value server)
     fpr=$(conf_value fingerprint)
     tok=$(conf_value token)
@@ -177,15 +232,46 @@ check_conf() {
     check_token "$srv" "$fpr" "$tok"
 }
 
-allow=false
+# the release first: a refused version leaves nothing behind (no
+# enroll.conf, no bundle copy)
+if [ -n "$VERSION" ]; then
+    tag="v$VERSION" # no GitHub API call: it allows 60 requests an hour per address
+else
+    tag=$(fetch "https://api.github.com/repos/$REPO/releases/latest" - | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
+fi
+case "$tag" in v[0-9]*) ;; *) echo "no release found in $REPO" >&2; exit 1 ;; esac
+ver=${tag#v}
+# with the hub an agent without the tunnel could never reach this server
+if [ -n "$WG" ] && older "$ver" "$WG_MIN"; then
+    echo "limdm-agent $ver has no WireGuard tunnel, which this server needs ($WG_MIN or newer): approve a newer agent release in the console, nothing installed" >&2; exit 1
+fi
+bundle_copy=
+tmp=$(mktemp -d); trap 'rm -rf "$tmp"; [ -z "$bundle_copy" ] || rm -f "$bundle_copy"' EXIT
+
+allow=false used_bundle= reenroll=
 [ "${LIMDM_ALLOW_SCRIPTS:-}" = true ] && allow=true
 shell=false
 [ "${LIMDM_ALLOW_REMOTE_SHELL:-}" = true ] && shell=true
 # no installation with a token the server refuses: the agent would never come
 # online. An enrolled device only updates the agent and needs no token.
 if [ -f /etc/limdm/device.pem ]; then
-    : # enrolled: the package updates the agent; a token is not needed and not kept on disk
-elif [ -n "${LIMDM_TOKEN:-}" ]; then
+    # enrolled: the package updates the agent; a token is not needed and not
+    # kept on disk. A bundle goes to limdm-agent enroll --bundle after the
+    # update, which decides: without a release in the console it takes only
+    # a bundle of the CA the device is enrolled with, on a device without a
+    # tunnel (the rollout of the hub)
+    if [ -n "${LIMDM_BUNDLE:-}" ]; then
+        # a device with its tunnel enrolled through a bundle already: the
+        # agent would refuse this one (and report it), nothing to do here
+        if grep -Eqs '"wg": *\{' /etc/limdm/agent.json; then
+            echo "this device has its WireGuard tunnel already: the bundle $LIMDM_BUNDLE is not used, nothing installed (it updates the agent itself)" >&2
+            exit 0
+        fi
+        check_bundle "$LIMDM_BUNDLE"
+        used_bundle=$LIMDM_BUNDLE reenroll=1
+    fi
+elif [ -n "${LIMDM_TOKEN:-}" ] && [ -z "${LIMDM_BUNDLE:-}" ]; then
+    [ -z "$WG" ] || wg_only
     case "$LIMDM_TOKEN" in *[!A-Za-z0-9_-]*) echo "invalid token" >&2; exit 1 ;; esac
     check_token "$SERVER" "$FINGERPRINT" "$LIMDM_TOKEN"
     install -d -m 0700 /etc/limdm
@@ -197,10 +283,24 @@ token = "$LIMDM_TOKEN"
 allow_scripts = $allow
 allow_remote_shell = $shell
 CONF
+elif [ -n "${LIMDM_BUNDLE:-}" ]; then
+    check_bundle "$LIMDM_BUNDLE"
+    used_bundle=$LIMDM_BUNDLE
+    install -d -m 0700 /etc/limdm
+    umask 077
+    # the agent deletes both after enrolling: they hold the token and the
+    # bootstrap keys. The checked copy, never the file by its name again
+    cat "$bundle_copy" > /etc/limdm/enroll-bundle.json
+    rm -f "$bundle_copy"
+    cat > /etc/limdm/enroll.conf <<CONF
+bundle = /etc/limdm/enroll-bundle.json
+allow_scripts = $allow
+allow_remote_shell = $shell
+CONF
 elif [ -f /etc/limdm/enroll.conf ]; then
     check_conf
 else
-    echo "set LIMDM_TOKEN or place /etc/limdm/enroll.conf" >&2; exit 1
+    echo "set LIMDM_TOKEN or LIMDM_BUNDLE, or place /etc/limdm/enroll.conf" >&2; exit 1
 fi
 
 # The release signature needs OpenSSL 3: Ed25519 verification of raw input
@@ -229,14 +329,6 @@ if ! command -v openssl >/dev/null 2>&1; then
 fi
 openssl_ok || { echo "this system is not supported by the LiMDM agent: OpenSSL 3 or newer required, found $(openssl version 2>/dev/null)" >&2; exit 1; }
 
-if [ -n "$VERSION" ]; then
-    tag="v$VERSION" # no GitHub API call: it allows 60 requests an hour per address
-else
-    tag=$(fetch "https://api.github.com/repos/$REPO/releases/latest" - | sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | head -n1)
-fi
-case "$tag" in v[0-9]*) ;; *) echo "no release found in $REPO" >&2; exit 1 ;; esac
-ver=${tag#v}
-tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 pkg="limdm-agent_${ver}_linux_${arch}.${ext}"
 base="https://github.com/$REPO/releases/download/$tag"
 fetch "$base/$pkg" "$tmp/$pkg"
@@ -332,11 +424,28 @@ REPO
     dnf install -y -q --setopt=install_weak_deps=False osquery || echo "osquery not installed, the agent retries it" >&2
     dnf install -y -q --setopt=install_weak_deps=False "$tmp/$pkg"
 fi
-# the package enrolls in its post install script and says how to finish when that fails
-if [ ! -f /etc/limdm/device.pem ]; then
-    echo "limdm-agent $ver is installed but the device is not enrolled, so the agent cannot come online; see the enrollment error above" >&2
-    exit 1
+# an enrolled device with a bundle enrolls again through its tunnel
+failed=
+if [ -n "$reenroll" ]; then
+    flags=
+    if [ "$allow" = true ]; then flags="$flags --allow-scripts"; fi
+    if [ "$shell" = true ]; then flags="$flags --allow-remote-shell"; fi
+    # shellcheck disable=SC2086 # the flags are words
+    limdm-agent enroll --bundle "$bundle_copy" $flags ||
+        failed="limdm-agent $ver is installed, but enrolling this device again with the bundle failed (see the error above)"
 fi
+# the package enrolls in its post install script and says how to finish when
+# that fails. device.pem.new: enrolled, the agent takes the identity up at its
+# start (the rename did not happen)
+if [ -z "$failed" ] && [ ! -f /etc/limdm/device.pem ] && [ ! -f /etc/limdm/device.pem.new ]; then
+    failed="limdm-agent $ver is installed but the device is not enrolled, so the agent cannot come online; see the enrollment error above"
+fi
+# the downloaded bundle is spent: keep no copy of its keys around
+if [ -z "$failed" ] && [ -n "$used_bundle" ] && [ "${LIMDM_KEEP_BUNDLE:-}" != true ]; then
+    rm -f "$used_bundle" && echo "enrollment bundle $used_bundle deleted" >&2
+fi
+# the service runs in any case: an enrolled agent keeps its old identity
+# after a failed new enrollment, one with enroll.conf retries it itself
 if [ -d /run/systemd/system ]; then
     systemctl enable --now limdm-agent.service
 elif [ "$ext" = xbps ]; then
@@ -347,8 +456,26 @@ elif [ "$ext" = xbps ]; then
 else
     rc-update add limdm-agent default && rc-service limdm-agent start
 fi
+if [ -n "$failed" ]; then
+    echo "$failed" >&2
+    exit 1
+fi
 echo "limdm-agent $ver installed"
 `))
+
+// wgMinAgent is the first agent release with the management tunnel: an
+// older one could never reach a server running the hub (install.sh refuses
+// it; the server offers agents no downgrade, so a device with a tunnel
+// never gets one).
+const wgMinAgent = "0.44.0"
+
+// wgOn is "1" with the WireGuard hub, for the script's WG variable.
+func wgOn(c WGConfig) string {
+	if c.on() {
+		return "1"
+	}
+	return ""
+}
 
 func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 	repo := s.cfg.ReleaseRepo
@@ -375,8 +502,12 @@ func (s *Server) installScript(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var b strings.Builder
-	err := installTmpl.Execute(&b, map[string]string{"Console": s.cfg.PublicURL, "Server": s.cfg.AgentURL, "Version": version,
-		"Fingerprint": s.tlsCA().Fingerprint(), "Repo": repo, "OsqueryKey": strings.TrimSpace(api.OsqueryKey), "ReleaseKey": strings.ToLower(s.cfg.ReleaseKey)})
+	wgServer := ""
+	if s.cfg.WG.on() {
+		wgServer = s.wgAgentURL()
+	}
+	err := installTmpl.Execute(&b, map[string]string{"Console": s.cfg.PublicURL, "Server": s.cfg.AgentURL, "Version": version, "WGServer": wgServer, "WGMin": wgMinAgent,
+		"Fingerprint": s.tlsCA().Fingerprint(), "Repo": repo, "WG": wgOn(s.cfg.WG), "OsqueryKey": strings.TrimSpace(api.OsqueryKey), "ReleaseKey": strings.ToLower(s.cfg.ReleaseKey)})
 	if err != nil {
 		s.fail(w, err)
 		return

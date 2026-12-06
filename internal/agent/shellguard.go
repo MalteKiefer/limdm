@@ -26,6 +26,17 @@ func polkitAdmin(name string, probe func(action string) bool) string {
 	return ""
 }
 
+// rootRoute says why account u reaches root: privileged() or a polkit
+// grant (probe, polkitProbe outside tests). The guard of everything that
+// must not touch such accounts (shells without AllowRoot, helpdesk user
+// commands); privileged() alone stays cheap for the inventory.
+func rootRoute(u *user.User, probe func(action string) bool) string {
+	if why := privileged(u.Username); why != "" {
+		return why
+	}
+	return polkitAdmin(u.Username, probe)
+}
+
 // polkitProbe asks polkit with pkcheck, run as u about its own process,
 // outside any session: only "yes" (exit 0) counts, a password prompt
 // (exit 2) or "no" does not. Without pkcheck nothing is granted.

@@ -47,3 +47,15 @@ func TestSameEmailASCII(t *testing.T) {
 		t.Error("domain folded")
 	}
 }
+
+func TestDomainAndLowerEmail(t *testing.T) {
+	if DomainAllowed("https://idp", "a@other.com", "corp.com", "corp.com") {
+		t.Error("hd of a provider other than Google decided the domain")
+	}
+	if !DomainAllowed("https://accounts.google.com", "a@corp.com", "corp.com", "corp.com") || DomainAllowed("https://accounts.google.com", "a@corp.com", "", "corp.com") {
+		t.Error("Google must match hd")
+	}
+	if LowerEmail("Kate@Corp.com") != "Kate@corp.com" || LowerEmail("Steve@Corp.COM") != "steve@corp.com" {
+		t.Error("LowerEmail must fold ASCII only")
+	}
+}

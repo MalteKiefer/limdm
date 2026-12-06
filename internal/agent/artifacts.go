@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,9 +26,14 @@ const (
 	artifactDone = stateDir + "/artifacts-done.json"
 )
 
-// artifactFits says whether a package kind installs on a family.
+// artifactFits says whether a kind installs on a family: a package kind
+// only on its own family, an unknown kind nowhere.
 func artifactFits(kind, family string) bool {
 	switch kind {
+	case "flatpak", "script", "file":
+		return true
+	case "xbps":
+		return family == "void"
 	case "deb":
 		return family == "debian"
 	case "pacman":
@@ -37,7 +43,7 @@ func artifactFits(kind, family string) bool {
 	case "rpm":
 		return family == "fedora" || family == "suse"
 	}
-	return true
+	return false
 }
 
 func artifactKey(a api.Artifact) string { return a.SHA256 + ":" + a.Path }
@@ -103,6 +109,10 @@ func (a *Agent) applyArtifacts(list []api.Artifact) error {
 		if !artifactFits(art.Kind, a.host.family) {
 			continue // a deb on an rpm system: the blueprint usually holds both
 		}
+		if pkgKind(art.Kind) && a.host.imageBased() {
+			errs = append(errs, fmt.Errorf("%s: a %s package does not install on an image based system (ostree, transactional), use a Flatpak", art.Name, art.Kind))
+			continue
+		}
 		f := a.state.ArtifactFails[key]
 		if f.N > 0 {
 			fails[key] = f
@@ -111,9 +121,12 @@ func (a *Agent) applyArtifacts(list []api.Artifact) error {
 			errs = append(errs, fmt.Errorf("%s: failed %d times, next attempt %s: %s", art.Name, f.N, f.nextText(final, wait), f.Err))
 			continue
 		}
-		if err := a.installArtifact(art); err != nil {
+		if _, err := a.installArtifact(art, ""); err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", art.Name, err))
-			fails[key] = artifactFail{N: f.N + 1, At: time.Now().UTC(), Err: truncate(err.Error(), 300)}
+			if !errors.Is(err, errPkgLocked) { // a held lock is no failed attempt
+				// a refused package never fits: no further attempt
+				fails[key] = artifactFail{N: f.N + 1, At: time.Now().UTC(), Err: truncate(err.Error(), 300), Final: errors.Is(err, errPreflight)}
+			}
 			continue
 		}
 		delete(fails, key)
@@ -132,9 +145,10 @@ func (a *Agent) applyArtifacts(list []api.Artifact) error {
 // and runs it again, so they back off, and a script (whose side effects
 // repeat) stops after artifactScriptTries.
 type artifactFail struct {
-	N   int       `json:"n"`
-	At  time.Time `json:"at"`
-	Err string    `json:"err,omitempty"`
+	N     int       `json:"n"`
+	At    time.Time `json:"at"`
+	Err   string    `json:"err,omitempty"`
+	Final bool      `json:"final,omitempty"` // refused before the install (errPreflight)
 }
 
 const artifactScriptTries = 3
@@ -145,7 +159,7 @@ func (f artifactFail) retry(kind string) (time.Time, bool) {
 	if f.N == 0 {
 		return time.Time{}, false
 	}
-	if kind == "script" && f.N >= artifactScriptTries {
+	if f.Final || kind == "script" && f.N >= artifactScriptTries {
 		return time.Time{}, true
 	}
 	wait := min(15*time.Minute<<min(f.N-1, 10), 24*time.Hour) // 15 min, 30 min, ... a day
@@ -159,9 +173,27 @@ func (f artifactFail) nextText(final bool, at time.Time) string {
 	return at.Local().Format(time.DateTime)
 }
 
-func (a *Agent) installArtifact(art api.Artifact) error {
+// pkgNameCheck refuses a package whose name is not the declared one
+// (want "": any name).
+func pkgNameCheck(m pkgMeta, want string) error {
+	if want != "" && m.Name != want {
+		return fmt.Errorf("%w: the package is named %s, the app declares %s", errPreflight, m.Name, want)
+	}
+	return nil
+}
+
+// pkgKind: an artifact kind the package manager installs.
+func pkgKind(kind string) bool {
+	return slices.Contains([]string{"deb", "rpm", "apk", "pacman", "xbps"}, kind)
+}
+
+// installArtifact downloads and installs an artifact; for a package it
+// returns the package's metadata. pkgName, when set, is the name the
+// package must have (an app's upload declares it for its removal).
+// Download errors wrap errRetry.
+func (a *Agent) installArtifact(art api.Artifact, pkgName string) (pkgMeta, error) {
 	if err := art.Validate(); err != nil {
-		return err
+		return pkgMeta{}, err
 	}
 	// ponytail: one bounded attempt per cycle, the download resumes on the
 	// next (applyArtifacts backs off); a background download if the cycle
@@ -169,7 +201,7 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	if err := os.MkdirAll(artifactDir, 0o700); err != nil {
-		return err
+		return pkgMeta{}, err
 	}
 	file := filepath.Join(artifactDir, art.SHA256)
 	switch art.Kind {
@@ -181,28 +213,32 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 		file += ".apk"
 	case "pacman":
 		file += ".pkg.tar"
+	case "xbps":
+		file += ".xbps"
 	case "flatpak":
 		file += ".flatpak"
 	}
 	if err := a.downloadVerified(ctx, "/api/v1/artifacts/"+art.SHA256, file, art.SHA256, art.Size); err != nil {
-		return err
+		return pkgMeta{}, fmt.Errorf("%w (%w)", err, errRetry)
 	}
 	defer os.Remove(file)
 	var err error
+	var m pkgMeta
 	switch art.Kind {
-	case "deb", "rpm", "apk", "pacman":
-		// one package manager call at a time (catalog installs run in the
-		// background); apt through aptGet: no removals, the Proxmox VE guard
-		cmd := localInstall(a.host.family, file)
-		a.host.pkgMu.Lock()
-		if cmd[0] == "apt-get" {
-			_, err = aptGet(30*time.Minute, cmd[1:]...)
-		} else {
-			_, err = run(30*time.Minute, cmd[0], cmd[1:]...)
+	case "deb", "rpm", "apk", "pacman", "xbps": // preflight, install, self protection
+		if pkgName != "" { // refused before anything installs
+			if m, err = a.preflightPackage(art.Kind, file); err == nil {
+				err = pkgNameCheck(m, pkgName)
+			}
+			if err != nil {
+				return m, err
+			}
 		}
-		a.host.pkgMu.Unlock()
-	case "flatpak":
-		_, err = run(30*time.Minute, "flatpak", "install", "--system", "--noninteractive", "--bundle", file)
+		m, err = a.installLocalPackage(art.Kind, file)
+	case "flatpak": // --reinstall: a new upload of an installed app replaces it
+		flatpakSysMu.Lock()
+		_, err = run(30*time.Minute, "flatpak", "install", "--system", "--noninteractive", "--reinstall", "--bundle", file)
+		flatpakSysMu.Unlock()
 	case "script": // the interpreter its shebang names, like script commands
 		head := make([]byte, 4096)
 		var f *os.File
@@ -210,7 +246,7 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 			n, _ := f.Read(head)
 			f.Close()
 			argv := append(scriptInterpreter(string(head[:n])), file)
-			_, err = run(30*time.Minute, argv[0], argv[1:]...)
+			_, err = runPkgRun(30*time.Minute, argv[0], argv[1:]...) // like IT's scripts: its installs pass the store lock
 		}
 	case "file":
 		// like managed files: no symlink in the path (a user writable
@@ -221,6 +257,12 @@ func (a *Agent) installArtifact(art api.Artifact) error {
 		if content, err = os.ReadFile(file); err == nil {
 			_, err = writeNoFollow(art.Path, content, os.FileMode(art.FileMode()), 0, 0)
 		}
+		// the new file has its directory's label, not the one policy names
+		if err == nil && exists("/sys/fs/selinux/enforce") && hasCmd("restorecon") {
+			_, _ = run(time.Minute, "restorecon", "-F", "--", art.Path)
+		}
+	default: // downloaded but never installed must not count as installed
+		err = fmt.Errorf("this agent cannot install kind %s", art.Kind)
 	}
-	return err
+	return m, err
 }

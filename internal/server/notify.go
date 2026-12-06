@@ -51,7 +51,8 @@ var notifyEvents = []struct{ Type, Label string }{
 	{"audit.broken", "Audit log verification failed"},
 	{"network.crl_token", "Network CRL token rotated"},
 	{"keys.rotate", "Key rotation started or finished"},
-	{"backup.failed", "Backup failed or stored backup damaged"},
+	{"backup.failed", "Backup failed or overdue, or stored backup damaged"},
+	{"backup.config", "Backup recipients or targets changed"},
 }
 
 // notifyCommand announces privileged commands once they are queued.
@@ -68,13 +69,18 @@ func (s *Server) notifyCommand(actor, deviceID, typ string) {
 
 var actionTitle = map[string]string{"wipe": "Wipe", "lost": "Lost mode"}
 
-// notifyRoleChange announces a changed console role.
-func (s *Server) notifyRoleChange(actor, login, from, to, approver string) {
+// notifyRoleChange announces a changed console role to the global channels
+// and those of the account's tenant.
+func (s *Server) notifyRoleChange(ctx context.Context, actor, login, from, to, approver string) {
 	text := fmt.Sprintf("%s changed the role of %s from %s to %s.", actor, login, from, to)
 	if approver != "" {
 		text += " Approved by " + approver + "."
 	}
-	s.notify(notice{Type: "user.role_change", Severity: "warning", Title: "Console role changed: " + login, Text: text, URL: s.cfg.PublicURL + "/users"})
+	tenant, err := accountTenant(ctx, s.db, login)
+	if err != nil {
+		s.log.Warn("tenant of a role change", "err", err) // the global channels still get it
+	}
+	s.notify(notice{Type: "user.role_change", Severity: "warning", Title: "Console role changed: " + login, Text: text, URL: s.cfg.PublicURL + "/users", Tenant: tenant})
 }
 
 // localNotice translates the title and text of n into lang: a known text as
@@ -579,6 +585,9 @@ func smtpData(c *smtp.Client, msg []byte) error {
 }
 
 func (s *Server) deliver(ctx context.Context, c channel, n notice) error {
+	if s.outboundPaused(ctx) { // every path: notify, reports, tests, the CLI
+		return errPausedRun
+	}
 	ctx = withPrivate(ctx, c.Tenant == nil && s.notifyPrivate())
 	if c.Kind != "webhook" { // webhooks are read by programs: English
 		n = localNotice(c.Config.Lang, n)
@@ -617,6 +626,10 @@ func (s *Server) notify(n notice) {
 	}
 	go func() {
 		ctx := context.Background()
+		if s.outboundPaused(ctx) { // a restored copy must not alert the production channels
+			s.log.Info("notification held back: outbound jobs are paused after a restore", "event", n.Type)
+			return
+		}
 		chans, err := s.loadChannels(ctx, true)
 		if err != nil {
 			s.log.Error("notifications", "err", err)
@@ -630,9 +643,44 @@ func (s *Server) notify(n notice) {
 	}()
 }
 
+// noticeResumed tells every global channel that outbound jobs run again
+// (ResumeOutbound calls it after the commit). Notices raised during the
+// pause were discarded, so it lists the backup configuration changes made
+// since the pause: who can read the next archives.
+func (s *Server) noticeResumed(ctx context.Context, actor string) {
+	s.keyNotice(s.resumeNotice(ctx, actor))
+}
+
+func (s *Server) resumeNotice(ctx context.Context, actor string) notice {
+	rows, err := s.db.Query(ctx, `SELECT a.at, a.actor, a.action, a.target FROM audit_log a JOIN restore_state r ON a.at >= r.paused_at
+		WHERE a.action = 'backup.settings' OR (a.action = 'approval.request' AND a.target = 'backup') ORDER BY a.id LIMIT 50`)
+	var changes []string
+	if err == nil {
+		var at time.Time
+		var who, action, target string
+		_, err = pgx.ForEachRow(rows, []any{&at, &who, &action, &target}, func() error {
+			changes = append(changes, fmt.Sprintf("%s %s %s %s", at.UTC().Format(time.RFC3339), who, action, target))
+			return nil
+		})
+	}
+	text := "No backup configuration change during the pause. Notices raised during the pause were discarded; check the audit log."
+	if err != nil {
+		s.log.Error("backup changes during the pause", "err", err)
+		text = "Notices raised during the pause were discarded; check the audit log for backup configuration changes."
+	} else if len(changes) > 0 {
+		text = "Notices raised during the pause were discarded; backup configuration changes since the pause: " + truncate(strings.Join(changes, "; "), 1500)
+	}
+	return notice{Type: "backup.config", Severity: "critical", Title: "Outbound jobs resumed: " + actor, Text: text, URL: s.cfg.PublicURL + "/settings/backup"}
+}
+
 // channelWants reports whether a channel gets a notice: subscribed to its
-// event, and a tenant channel only for its own tenant's notices.
+// event, and a tenant channel only for its own tenant's notices. Every
+// global channel gets backup.config, whatever its filter: whoever changes
+// recipients or targets can read every key of the installation.
 func channelWants(c channel, n notice) bool {
+	if n.Type == "backup.config" && c.Tenant == nil {
+		return true
+	}
 	return (len(c.Events) == 0 || slices.Contains(c.Events, n.Type)) && (c.Tenant == nil || *c.Tenant == n.Tenant)
 }
 
@@ -643,7 +691,7 @@ func (s *Server) deliverWithRetry(c channel, n notice) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		err = s.deliver(ctx, c, n)
 		cancel()
-		if err == nil || i == 2 {
+		if err == nil || i == 2 || errors.Is(err, errPausedRun) {
 			break
 		}
 	}
@@ -813,6 +861,9 @@ var errNoChannel = &userError{http.StatusNotFound, "notification channel not fou
 // and logs the result. A failure is a userError; tenant accounts get no
 // network details (the server log has them).
 func (s *Server) testChannel(ctx context.Context, sess session, id int64) error {
+	if s.outboundPaused(ctx) {
+		return errPausedRun
+	}
 	chans, err := s.loadChannels(ctx, false)
 	if err != nil {
 		return err
@@ -843,21 +894,23 @@ func (s *Server) testChannel(ctx context.Context, sess session, id int64) error 
 
 // setChannel switches a channel on or off (op enable, disable) or deletes it.
 func (s *Server) setChannel(ctx context.Context, sess session, id int64, op string) error {
-	err := s.auditAction(ctx, sess.Email, "notification.channel_"+op, strconv.FormatInt(id, 10), "", func(tx pgx.Tx) error {
+	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		if err := tenantGuard(ctx, tx, "notification_channels", id); err != nil {
-			return err
+			return "", "", "", "", err
 		}
-		var tag interface{ RowsAffected() int64 }
-		var err error
+		q, args := `UPDATE notification_channels SET enabled=$2, updated_at=now() WHERE id=$1 RETURNING coalesce(tenant_id, 0)`, []any{id, op == "enable"}
 		if op == "delete" {
-			tag, err = tx.Exec(ctx, `DELETE FROM notification_channels WHERE id=$1`, id)
-		} else {
-			tag, err = tx.Exec(ctx, `UPDATE notification_channels SET enabled=$2, updated_at=now() WHERE id=$1`, id, op == "enable")
+			q, args = `DELETE FROM notification_channels WHERE id=$1 RETURNING coalesce(tenant_id, 0)`, []any{id}
 		}
-		if err == nil && tag.RowsAffected() == 0 {
+		var tenant int64
+		err := tx.QueryRow(ctx, q, args...).Scan(&tenant)
+		if errors.Is(err, pgx.ErrNoRows) {
 			err = errNoChannel
 		}
-		return err
+		if err == nil { // audited here under the channel's tenant (a global request has none)
+			err = audit(withAuditTenant(ctx, tenant), tx, sess.Email, "notification.channel_"+op, strconv.FormatInt(id, 10), "")
+		}
+		return "", "", "", "", err
 	})
 	if ue := (*userError)(nil); errors.As(err, &ue) {
 		return errNoChannel

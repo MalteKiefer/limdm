@@ -190,7 +190,8 @@ func xbpsPkgver(file string) string {
 	return "limdm-agent-" + strings.ReplaceAll(m[1], "-", ".") + "_1"
 }
 
-// xbpsLocalInstall installs the package file $1 with the pkgver $2. xbps
+// xbpsLocalInstall installs the package file $1 with the pkgver $2 and the
+// xbps architecture $3 (the host's when empty, noarch for an upload). xbps
 // installs only from repositories, so a temporary local one holds it under
 // the canonical name xbps looks up (<pkgver>.<arch>.xbps). Local
 // repositories need no signature: the caller checked the file against the
@@ -204,7 +205,7 @@ const xbpsLocalInstall = `[ -n "$2" ] || { echo "not an agent package: $1" >&2; 
 umask 022
 xbps-install -yu xbps >/dev/null 2>&1
 d=$(mktemp -d) || exit 1
-f="$d/$2.$(xbps-uhelper arch).xbps"
+f="$d/$2.${3:-$(xbps-uhelper arch)}.xbps"
 cp "$1" "$f" && xbps-rindex -a "$f" >/dev/null && xbps-install -y -f -R "$d" "$2"
 rc=$?
 rm -rf "$d"
@@ -216,6 +217,12 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	}
 	if exists(updateMarker) {
 		return nil // an update is in progress
+	}
+	// without units a restart kills the running hooks (hooks.go): the
+	// update waits for them and is offered again on the next check in
+	if n := hooksRunning.Load(); n > 0 && !hookUnits() {
+		a.log.Info("agent update waits for running install scripts", "version", u.Version, "scripts", n)
+		return nil
 	}
 	// fail closed: without a compiled in release key the checksums would only
 	// be as trustworthy as the server, so a self update is refused
@@ -280,6 +287,12 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		return err
 	}
 	install := localInstall(a.host.family, pkg)
+	// the installation outlives this call (and the agent): the token stays
+	// for an hour, the guards run before the package's scripts restart the
+	// agent; the new agent keeps it while the update unit runs (adoptPkgRun)
+	tok, endRun := beginPkgRun()
+	noted := notePkgRun()
+	time.AfterFunc(time.Hour, func() { endRun(); noted() })
 	if !systemd() { // OpenRC, runit: a detached process outlives the agent's restart
 		// its output goes to updateInstallLog, attached to a failure report
 		logf, err := os.OpenFile(updateInstallLog, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
@@ -290,6 +303,7 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		defer logf.Close() // the child keeps its own descriptor
 		cmd := exec.CommandContext(context.WithoutCancel(ctx), install[0], install[1:]...)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+		cmd.Env = append(os.Environ(), pkgRunEnv+"="+tok)
 		cmd.Stdout, cmd.Stderr = logf, logf
 		if err := cmd.Start(); err != nil {
 			os.Remove(updateMarker)
@@ -300,7 +314,7 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 		return nil
 	}
 	args := append([]string{"--unit=limdm-agent-update-" + strconv.FormatInt(time.Now().Unix(), 10), "--collect", "--quiet",
-		"--setenv=DEBIAN_FRONTEND=noninteractive"}, install...)
+		"--setenv=DEBIAN_FRONTEND=noninteractive", "--property=EnvironmentFile=" + pkgRunEnvPath}, install...)
 	if out, err := sh("systemd-run", args...); err != nil {
 		os.Remove(updateMarker)
 		return fmt.Errorf("start installation: %s", lastLines(out, 2))

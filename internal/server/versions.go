@@ -97,9 +97,22 @@ type version struct {
 	BP      blueprintRec
 }
 
+// versionCond limits versions v to those the tenant of the request may
+// read: its own, and those the default tenant saved while the row was
+// shared (setShared records one), never older payloads of a shared row.
+// Versions from before tenants existed belong to the default tenant.
+func versionCond(ctx context.Context, n int) (string, []any) {
+	t := ctxTenant(ctx)
+	if t == 0 {
+		return "TRUE", nil
+	}
+	return fmt.Sprintf("(coalesce(v.tenant_id, 1) = $%d OR v.tenant_id = 1 AND v.shared)", n+1), []any{t}
+}
+
 func (s *Server) itemVersions(ctx context.Context, id int64) ([]version, error) {
+	cond, args := versionCond(ctx, 1)
 	rows, err := s.db.Query(ctx, `SELECT version, created_at, created_by, note, deleted, name, type, description, payload
-		FROM library_item_versions WHERE item_id = $1 ORDER BY version DESC`, id)
+		FROM library_item_versions v WHERE item_id = $1 AND `+cond+` ORDER BY version DESC`, append([]any{id}, args...)...)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +128,8 @@ func (s *Server) itemVersions(ctx context.Context, id int64) ([]version, error) 
 
 func (s *Server) blueprintVersions(ctx context.Context, id int64) ([]version, error) {
 	names := map[int64]string{}
-	if rows, err := s.db.Query(ctx, `SELECT id, name FROM blueprints`); err == nil {
+	ncond, nargs := visibleCond(ctx, "b", 0) // never the names of other tenants' blueprints
+	if rows, err := s.db.Query(ctx, `SELECT id, name FROM blueprints b WHERE `+ncond, nargs...); err == nil {
 		for rows.Next() {
 			var i int64
 			var n string
@@ -125,8 +139,9 @@ func (s *Server) blueprintVersions(ctx context.Context, id int64) ([]version, er
 		}
 		rows.Close()
 	}
+	cond, args := versionCond(ctx, 1)
 	rows, err := s.db.Query(ctx, `SELECT version, created_at, created_by, note, deleted, name, description, parent_id, tree
-		FROM blueprint_versions WHERE blueprint_id = $1 ORDER BY version DESC`, id)
+		FROM blueprint_versions v WHERE blueprint_id = $1 AND `+cond+` ORDER BY version DESC`, append([]any{id}, args...)...)
 	if err != nil {
 		return nil, err
 	}

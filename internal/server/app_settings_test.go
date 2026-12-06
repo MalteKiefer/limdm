@@ -214,6 +214,13 @@ func TestAppSettingsAPI(t *testing.T) {
 	if s.settings().AllowedDomain != "other.test" || s.settings().OIDCClientSecret != "topsecret" {
 		t.Fatalf("approved domain change: %+v", s.settings())
 	}
+	// the four eyes off request was made before the domain change: approved
+	// now it would undo that change, so it is refused and filed again
+	code, body = call(second, "POST", "/api/v1/approvals/"+off+"/approve", `{}`)
+	want(code, body, 409, "stale settings request refused")
+	code, body = call(admin, "PATCH", "/api/v1/settings/security", `{"four_eyes":false}`)
+	want(code, body, 202, "four eyes off filed again")
+	off = approvalID(body)
 	code, body = call(second, "POST", "/api/v1/approvals/"+off+"/approve", `{}`)
 	want(code, body, 200, "second admin approves four eyes off")
 	if s.settings().FourEyes {
@@ -233,8 +240,11 @@ func TestAppSettingsAPI(t *testing.T) {
 
 	// backup: targets keep secrets server side, preview without saving
 	dir := t.TempDir()
+	// a new target and a new recipient decide who can read every key: four eyes
 	code, body = call(admin, "PUT", "/api/v1/backup/targets/disk", `{"kind":"local","dir":"`+dir+`","secret_enc":"forged"}`)
-	want(code, body, 204, "save target")
+	want(code, body, 202, "new target waits for approval")
+	code, body = call(second, "POST", "/api/v1/approvals/"+approvalID(body)+"/approve", `{}`)
+	want(code, body, 200, "second admin approves the target")
 	code, body = call(admin, "POST", "/api/v1/backup/targets/disk/test", ``)
 	want(code, body, 200, "test target")
 	code, body = call(admin, "POST", "/api/v1/backup/schedules/preview", `{"name":"nightly","kind":"weekly","days":[1,2,3,4,5],"times":["02:00"],"targets":["disk"],"keep":{"daily":7}}`)
@@ -243,8 +253,12 @@ func TestAppSettingsAPI(t *testing.T) {
 		t.Fatalf("preview: %s", body)
 	}
 	id, _ := age.GenerateX25519Identity()
-	code, body = call(admin, "PUT", "/api/v1/backup", `{"recipients":["`+id.Recipient().String()+`"],"keep":{"last":3}}`)
-	want(code, body, 204, "backup general")
+	code, body = call(admin, "PUT", "/api/v1/backup", `{"recipients":["`+id.Recipient().String()+`"],"time_zone":"","keep":{"last":3}}`)
+	want(code, body, 202, "new recipient waits for approval")
+	code, body = call(second, "POST", "/api/v1/approvals/"+approvalID(body)+"/approve", `{}`)
+	want(code, body, 200, "second admin approves the recipient")
+	code, body = call(admin, "PUT", "/api/v1/backup", `{"recipients":["`+id.Recipient().String()+`"],"time_zone":"","keep":{"last":4}}`)
+	want(code, body, 204, "retention change without a new destination")
 	code, body = call(admin, "PUT", "/api/v1/backup/schedules/nightly", `{"kind":"weekly","days":[1],"times":["02:00"],"targets":["disk"],"keep":{"daily":7}}`)
 	want(code, body, 204, "save schedule")
 	code, body = call(admin, "DELETE", "/api/v1/backup/targets/disk", ``)

@@ -31,17 +31,28 @@ func TestSessionArgv(t *testing.T) {
 }
 
 // runAs puts a user's program into a scope in the user's slice, dropping
-// to the user only after systemd-run created it.
+// to the user only after systemd-run created it. flatpak runs as a
+// transient service instead, outside the agent's mount namespace, with
+// its environment passed explicitly.
 func TestUserScopeArgs(t *testing.T) {
 	cred := &syscall.Credential{Uid: 1000, Gid: 100}
-	got := userScopeArgs("limdm-user-1000-1.scope", cred, "", "notify-send", []string{"hi"})
+	got := userScopeArgs("limdm-user-1000-1.scope", cred, "", []string{"HOME=/home/anna"}, "notify-send", []string{"hi"})
 	want := []string{"--scope", "--quiet", "--collect", "--unit=limdm-user-1000-1.scope", "--slice=user-1000.slice", "--uid=1000", "--gid=100", "--", "notify-send", "hi"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("got %q", got)
 	}
-	got = userScopeArgs("u.scope", cred, "staff_u:staff_r:staff_t:s0", "xset", nil)
+	got = userScopeArgs("u.scope", cred, "staff_u:staff_r:staff_t:s0", nil, "xset", nil)
 	if !slices.Equal(got[len(got)-3:], []string{"runcon", "staff_u:staff_r:staff_t:s0", "xset"}) {
 		t.Fatalf("label: %q", got)
+	}
+	got = userScopeArgs("limdm-user-1000-2.service", cred, "", []string{"HOME=/home/anna", "LC_ALL=C"}, "flatpak", []string{"--user", "install"})
+	want = []string{"--wait", "--pipe", "--quiet", "--collect", "--setenv=HOME=/home/anna", "--setenv=LC_ALL=C",
+		"--unit=limdm-user-1000-2.service", "--slice=user-1000.slice", "--uid=1000", "--gid=100", "--", "flatpak", "--user", "install"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("service: %q", got)
+	}
+	if killGraceFor(cred) != userKillGrace || killGraceFor(nil) != killGrace || userKillGrace > 10*time.Second {
+		t.Fatal("a user's program must get a short kill grace, a transaction the long one")
 	}
 }
 

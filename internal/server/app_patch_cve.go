@@ -820,8 +820,14 @@ const osReleaseCols = `coalesce(inventory->>'os_id', ''), coalesce(inventory->>'
 // feeds cveRelease resolves them to: a feed loads when only derivatives
 // of its base are in service.
 func (s *Server) fleetDistros(ctx context.Context) ([]string, error) {
+	return s.deviceDistros(ctx, session{})
+}
+
+// deviceDistros is fleetDistros over the devices in the scope of sess.
+func (s *Server) deviceDistros(ctx context.Context, sess session) ([]string, error) {
 	type osRelease struct{ ID, Version, Like, Base string }
-	list, err := collect(ctx, s.db, pgx.RowToStructByPos[osRelease], `SELECT DISTINCT `+osReleaseCols+` FROM devices WHERE NOT retired AND inventory->>'os_id' IS NOT NULL`)
+	cond, args := scopeCond(sess, 0)
+	list, err := collect(ctx, s.db, pgx.RowToStructByPos[osRelease], `SELECT DISTINCT `+osReleaseCols+` FROM devices d WHERE NOT retired AND inventory->>'os_id' IS NOT NULL AND `+cond, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -965,6 +971,16 @@ func (s *Server) apiCVEFeeds(w http.ResponseWriter, r *http.Request, c apiCaller
 		if !slices.ContainsFunc(list, func(f cveFeedState) bool { return f.Distro == d }) {
 			list = append(list, cveFeedState{Distro: d, URL: u})
 		}
+	}
+	if sess := c.sess(); sess.Tenant != 0 || sess.scoped() {
+		// which distributions the rest of the installation runs is not theirs
+		// to see: only the feeds of their own devices (and the KEV list)
+		own, err := s.deviceDistros(r.Context(), sess)
+		if err != nil {
+			s.apiFail(w, err)
+			return
+		}
+		list = slices.DeleteFunc(list, func(f cveFeedState) bool { return f.Distro != "kev" && !slices.Contains(own, f.Distro) })
 	}
 	on := set.enabled()
 	active := activeFeeds(on, fleet)

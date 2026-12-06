@@ -113,7 +113,7 @@ func (a *Agent) maintain(now time.Time, u api.Updates, gate *api.UpdateGate) (ra
 	held := rebootHeld(a.state.UpdateRuns) // a failed package script (zypper 107): no automatic reboot
 	a.evMu.Unlock()
 	if inWin && u.Reboot && !held && !onPVE() && !a.rebootPending(now) && a.host.rebootRequired() {
-		if err := a.scheduleReboot(now, u.RebootDefer); err != nil {
+		if err := a.scheduleReboot(now, u.RebootDefer, ""); err != nil {
 			a.problem(api.TypeUpdates, "reboot after updates: %v", err)
 		}
 	}

@@ -259,6 +259,7 @@ export default {
   'compliance.fix.accounts.empty_passwords': 'Corrigé par l’agent : ces comptes sont verrouillés.',
   'compliance.fix.accounts.uid0': 'Pas de correction automatique : supprimer les autres comptes avec UID 0.',
   'compliance.fix.accounts.admins': 'Pas de correction automatique : la connexion centralisée synchronise ses propres personnes, les autres membres du groupe admin sont signalés.',
+  'compliance.fix.store.sudo': 'Pas de correction automatique : avec le verrouillage des magasins actif, root peut retirer les gardes ou appeler rpm et dpkg directement. Retirez les droits sudo, wheel et sudoers des utilisateurs que LiMDM ne gère pas comme admins.',
   'compliance.fix.accounts.pwquality': 'Corrigé par l’agent.',
   'compliance.fix.auth.sso': 'Corrigé par l’agent (PAM) ; n. a. sans connexion de bureau déclarée.',
   'compliance.fix.time.sync': 'Corrigé par l’agent.',

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/maltekiefer/limdm/internal/api"
 )
 
 // Admin API for what the console manages besides devices and the library:
@@ -28,8 +30,8 @@ func (s *Server) apiAdminRoutes(mux, m *http.ServeMux) {
 	mux.HandleFunc("GET /api/v1/docs", s.apiReference)
 	m.HandleFunc("GET /api/v1/approvals", s.need("read", s.apiApprovals))
 	m.HandleFunc("GET /api/v1/approvals/{id}", s.need("read", s.apiApprovalGet))
-	m.HandleFunc("POST /api/v1/approvals/{id}/approve", s.need("admin", s.apiApprovalDecide))
-	m.HandleFunc("POST /api/v1/approvals/{id}/reject", s.need("admin", s.apiApprovalDecide))
+	m.HandleFunc("POST /api/v1/approvals/{id}/approve", s.need("software", s.apiApprovalDecide)) // software managers: software requests only (decideApproval)
+	m.HandleFunc("POST /api/v1/approvals/{id}/reject", s.need("software", s.apiApprovalDecide))
 	m.HandleFunc("GET /api/v1/exceptions", s.need("read", s.apiExceptions))
 	m.HandleFunc("POST /api/v1/exceptions", s.need("admin", s.apiExceptionAdd))
 	m.HandleFunc("DELETE /api/v1/exceptions/{id}", s.need("admin", s.apiExceptionRevoke))
@@ -38,6 +40,7 @@ func (s *Server) apiAdminRoutes(mux, m *http.ServeMux) {
 	m.HandleFunc("DELETE /api/v1/tokens/{id}", s.need("admin", s.apiTokenDelete))
 	m.HandleFunc("GET /api/v1/tenants", s.need("admin", s.superAPI(s.apiTenants)))
 	m.HandleFunc("POST /api/v1/tenants", s.need("admin", s.superAPI(s.apiTenantAdd)))
+	s.tenantRiskRoutes(m) // tenant.go
 }
 
 // ---- approvals ----
@@ -59,9 +62,38 @@ type apiApproval struct {
 	// Credentials are new local credentials an approved user.add or
 	// user.reset created; only in the answer of the decision.
 	Credentials string `json:"credentials,omitempty"`
+	// Tenant is the name of the tenant the request belongs to, "" global.
+	Tenant string `json:"tenant"`
 }
 
-const apiApprovalCols = `id, action, target, payload, reason, requested_by, status, decided_by, decided_at, created_at, expires_at, decision_reason, ''`
+const apiApprovalCols = `id, action, target, payload, reason, requested_by, status, decided_by, decided_at, created_at, expires_at, decision_reason, '',
+	coalesce((SELECT t.name FROM tenants t WHERE t.id = approvals.tenant_id), '')`
+
+// redactApproval reduces a settings.save payload to its section and what it
+// weakens for callers without the admin scope: the settings it holds carry
+// webhook and feed URLs with credentials, which settingsView hides too.
+func redactApproval(c apiCaller, a *apiApproval) {
+	if a.Action == installAction { // new secret values: their names only (Secrets), never the sealed values
+		var p map[string]json.RawMessage
+		if json.Unmarshal(a.Payload, &p) == nil {
+			delete(p, "sealed")
+			a.Payload, _ = json.Marshal(p)
+		}
+		return
+	}
+	if a.Action == "backup.config" { // the configuration holds sealed target secrets: what changes is enough
+		var p backupApproval
+		_ = json.Unmarshal(a.Payload, &p)
+		a.Payload, _ = json.Marshal(map[string]any{"what": p.What, "changes": nonNilSlice(p.Changes)})
+		return
+	}
+	if a.Action != "settings.save" || c.adminScope() {
+		return
+	}
+	var p settingsApproval
+	_ = json.Unmarshal(a.Payload, &p)
+	a.Payload, _ = json.Marshal(map[string]any{"section": p.Section, "weakens": nonNilSlice(p.Weakens)})
+}
 
 // approvalCond limits approvals to the caller's tenant and, for scoped
 // callers, to requests about devices in the scope (as the audit log);
@@ -71,6 +103,13 @@ func approvalCond(c apiCaller, n int) (string, []any) {
 	if c.Role == "helpdesk" {
 		cond += " AND requested_by = $" + strconv.Itoa(n+len(args)+1)
 		args = append(args, c.actor())
+	}
+	if c.Role == api.RoleSoftware { // the requests it may decide (softwareDecides) and its own
+		cond += " AND (action LIKE 'catalog.%' OR action LIKE 'software.%' OR action = 'artifact.upload' OR requested_by = $" + strconv.Itoa(n+len(args)+1) + ")"
+		args = append(args, c.actor())
+		if !c.sess().TenantOnly() { // a global software manager acts for the default tenant only (softwareTenant)
+			cond += " AND (tenant_id = 1 OR tenant_id IS NULL)"
+		}
 	}
 	return cond, args
 }
@@ -104,13 +143,18 @@ func (s *Server) apiApprovals(w http.ResponseWriter, r *http.Request, c apiCalle
 		list = list[:limit]
 		page.NextCursor = cursor(strconv.FormatInt(list[limit-1].ID, 10))
 	}
+	for i := range list {
+		redactApproval(c, &list[i])
+	}
 	page.Items = list
 	writeJSON(w, page)
 }
 
 func (s *Server) apiApproval(ctx context.Context, c apiCaller, id int64) (apiApproval, error) {
 	cond, args := approvalCond(c, 1)
-	return collectOne(ctx, s.db, pgx.RowToStructByPos[apiApproval], `SELECT `+apiApprovalCols+` FROM approvals WHERE id=$1 AND `+cond, append([]any{id}, args...)...)
+	a, err := collectOne(ctx, s.db, pgx.RowToStructByPos[apiApproval], `SELECT `+apiApprovalCols+` FROM approvals WHERE id=$1 AND `+cond, append([]any{id}, args...)...)
+	redactApproval(c, &a)
+	return a, err
 }
 
 func (s *Server) apiApprovalGet(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -153,6 +197,23 @@ func (s *Server) apiApprovalDecide(w http.ResponseWriter, r *http.Request, c api
 		problemField(w, http.StatusUnprocessableEntity, "reason", "reason: say why the request is rejected")
 		return
 	}
+	if op == "approve" && len(c.Scopes) > 0 {
+		// as on the direct routes (allScopes): approving these hands out
+		// accounts, credentials or tokens beyond the token's scopes
+		a, err := s.apiApproval(r.Context(), c, id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			problem(w, http.StatusNotFound, "approval not found")
+			return
+		}
+		if err != nil {
+			s.apiFail(w, err)
+			return
+		}
+		if slices.Contains([]string{"user.add", "user.update", "user.reset", "token.add"}, a.Action) {
+			s.deny(w, r, c, "only tokens without scope limits manage console accounts")
+			return
+		}
+	}
 	creds, notices, err := s.decideApproval(r.Context(), c.sess(), id, op, in.Reason)
 	var ae errApproval
 	switch {
@@ -193,18 +254,19 @@ type apiException struct {
 	Created   time.Time  `json:"created_at"`
 	Revoked   *time.Time `json:"revoked_at"`
 	State     string     `json:"state"`
+	TenantID  int64      `json:"tenant_id"`
 }
 
 func apiExceptionsOf(list []riskException) []apiException {
 	out := make([]apiException, len(list))
 	for i, e := range list {
-		out[i] = apiException{e.ID, e.CheckID, e.Mode, e.Tag, e.Reason, e.Owner, e.Approver, e.Expires, e.CreatedBy, e.Created, e.Revoked, e.State()}
+		out[i] = apiException{e.ID, e.CheckID, e.Mode, e.Tag, e.Reason, e.Owner, e.Approver, e.Expires, e.CreatedBy, e.Created, e.Revoked, e.State(), e.Tenant}
 	}
 	return out
 }
 
 func (s *Server) apiExceptions(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	list, err := s.riskExceptions(r.Context())
+	list, err := s.riskExceptions(r.Context(), c.sess())
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -272,11 +334,12 @@ type apiTokenOut struct {
 	Revoked   *time.Time `json:"revoked_at"`
 	ScopeTags []string   `json:"scope_tags"`
 	Scopes    []string   `json:"scopes"`
+	TenantID  *int64     `json:"tenant_id"` // null: a global token
 	// Token is the secret, only in the answer that created it.
 	Token string `json:"token,omitempty"`
 }
 
-const apiTokenCols = `id, name, prefix, role, read_only, created_by, created_at, expires_at, last_used_at, revoked_at, scope_tags, scopes, ''` //nolint:gosec // column names, no credentials
+const apiTokenCols = `id, name, prefix, role, read_only, created_by, created_at, expires_at, last_used_at, revoked_at, scope_tags, scopes, tenant_id, ''` //nolint:gosec // column names, no credentials
 
 func (s *Server) apiTokens(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	cond, args := tenantCond(c.sess(), "tenant_id", 0)
@@ -359,7 +422,7 @@ func (s *Server) superAPI(h apiHandlerFunc) apiHandlerFunc {
 			s.deny(w, r, c, "only global tokens manage tenants")
 			return
 		}
-		h(w, r, c)
+		h(w, r.WithContext(withTenant(r.Context(), 0)), c) // global actions, audited as such (globalOnly)
 	}
 }
 

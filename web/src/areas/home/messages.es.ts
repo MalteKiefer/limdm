@@ -65,7 +65,6 @@ export default {
   'home.backup': 'Copia de seguridad',
   'home.backupOk': 'La última copia de seguridad se realizó',
   'home.backupFailed': 'La última copia de seguridad falló',
-  'home.backupNone': 'Aún no hay copia de seguridad. Destino y programación están en los ajustes.',
   'home.live': 'Ahora mismo',
   'home.liveSub': 'En vivo desde el registro de auditoría',
   'home.liveEmpty': 'Los nuevos eventos aparecen aquí en cuanto ocurren.',

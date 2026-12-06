@@ -25,6 +25,13 @@ export const de = {
   'tenant.all': 'Alle Mandanten',
   'tenant.choose': 'Mandant wählen',
   'tenant.view': 'Sicht',
+  'restored.title': 'Wiederhergestellte Installation: ausgehende Aufträge pausiert',
+  'restored.body': 'Sicherungen zu Zielen, Uploads und Bereinigung des Protokollarchivs, Berichte, Benachrichtigungen, Webhooks und die Syslog Weiterleitung laufen erst, wenn Sie fortsetzen. Tests von Zielen und Kanälen und Paketänderungen in einem S3 Speicher werden abgelehnt. Prüfen Sie vorher, dass dieser Server die Produktion ersetzt und keine Übungskopie ist.',
+  'restored.resume': 'Ausgehende Aufträge fortsetzen',
+  'restored.confirm': 'Danach schreibt dieser Server wieder auf die eingetragenen Ziele und benachrichtigt die Kanäle. Benachrichtigungen aus der Pause wurden verworfen: Prüfen Sie danach das Audit Log. Der Schritt wird protokolliert.',
+  'restored.unknown': 'Ob ausgehende Aufträge nach einer Wiederherstellung pausiert sind, ließ sich nicht lesen: {error}',
+  'restored.resumed': 'Ausgehende Aufträge laufen wieder.',
+  'tenant.pick': 'Wählen Sie einen Mandanten, um hier etwas anzulegen.',
 
   'user.menu': 'Benutzermenü',
   'user.appearance': 'Darstellung',
@@ -88,6 +95,7 @@ export const de = {
   'common.back': 'Zurück',
   'common.next': 'Weiter',
   'common.done': 'Fertig',
+  'common.download': 'Herunterladen',
   'common.required': '(Pflichtfeld)',
   'common.unchanged': 'unverändert',
   'common.points': 'Pkt.',
@@ -189,6 +197,7 @@ export const de = {
   'severity.medium': 'mittel',
   'severity.high': 'hoch',
   'severity.critical': 'kritisch',
+  'role.software': 'Software Manager',
 } satisfies Catalog
 
 export const en: Record<keyof typeof de, Msg> = {
@@ -214,6 +223,13 @@ export const en: Record<keyof typeof de, Msg> = {
   'tenant.all': 'All tenants',
   'tenant.choose': 'Choose tenant',
   'tenant.view': 'View',
+  'restored.title': 'Restored installation: outbound jobs paused',
+  'restored.body': 'Backups to targets, log archive uploads and pruning, reports, notifications, webhooks and syslog forwarding run only after you resume them. Tests of targets and channels and package changes on an S3 store are refused. First make sure this server replaces production and is not a drill copy.',
+  'restored.resume': 'Resume outbound jobs',
+  'restored.confirm': 'This server then writes to the configured targets again and notifies the channels. Notices raised during the pause were discarded: review the audit log afterwards. The step is audited.',
+  'restored.unknown': 'Could not read whether outbound jobs are paused after a restore: {error}',
+  'restored.resumed': 'Outbound jobs run again.',
+  'tenant.pick': 'Pick a tenant to add something here.',
 
   'user.menu': 'User menu',
   'user.appearance': 'Appearance',
@@ -277,6 +293,7 @@ export const en: Record<keyof typeof de, Msg> = {
   'common.back': 'Back',
   'common.next': 'Next',
   'common.done': 'Done',
+  'common.download': 'Download',
   'common.required': '(required)',
   'common.unchanged': 'unchanged',
   'common.points': 'pts',
@@ -378,4 +395,5 @@ export const en: Record<keyof typeof de, Msg> = {
   'severity.medium': 'medium',
   'severity.high': 'high',
   'severity.critical': 'critical',
+  'role.software': 'Software manager',
 }

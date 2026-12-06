@@ -38,7 +38,8 @@ func TestAdminAPIManagement(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		// each token belongs to its own person; alice2 is a second token of alice
-		tok, _, _, err := insertToken(ctx, tx, tokenApproval{Name: name, Role: role, Days: 30, Scopes: scopes}, strings.TrimSuffix(name, "2")+"@firma.de")
+		tokenOwner(t, ctx, tx, strings.TrimSuffix(name, "2")+"@firma.de", role)
+		tok, _, _, err := insertToken(ctx, tx, tokenApproval{Name: name, Role: role, Days: 30, Scopes: scopes}, strings.TrimSuffix(name, "2")+"@firma.de", "")
 		if err != nil || tx.Commit(ctx) != nil {
 			t.Fatal(err)
 		}
@@ -105,7 +106,8 @@ func TestAdminAPIManagement(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer tx.Rollback(ctx)
-		tok, _, _, err := insertToken(ctx, tx, ta, ta.Name+"@firma.de")
+		tokenOwner(t, ctx, tx, ta.Name+"@firma.de", ta.Role)
+		tok, _, _, err := insertToken(ctx, tx, ta, ta.Name+"@firma.de", "")
 		if err != nil || tx.Commit(ctx) != nil {
 			t.Fatal(err)
 		}
@@ -175,7 +177,13 @@ func TestAdminAPIManagement(t *testing.T) {
 	// exceptions: with four eyes on the request goes to the inbox; the
 	// admin who approves it is recorded as approver
 	day := time.Now().AddDate(0, 1, 0).Format(time.DateOnly)
-	resp, body = call(alice, "POST", "/api/v1/exceptions", `{"check_id":"disk.recovery","mode":"advisory","reason":"lab","owner":"cto","approver":"ciso","expires":"`+day+`"}`)
+	exBody := `{"check_id":"disk.recovery","mode":"advisory","reason":"lab","owner":"cto","approver":"ciso","expires":"` + day + `"}`
+	if resp, _ = call(alice, "POST", "/api/v1/exceptions", exBody); resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("exception in the view of all tenants: %d", resp.StatusCode) // it belongs to one tenant
+	}
+	s.cfg.MultiTenant = false // one tenant: a global token files it under the default tenant
+	resp, body = call(alice, "POST", "/api/v1/exceptions", exBody)
+	s.cfg.MultiTenant = true
 	if resp.StatusCode != http.StatusAccepted || !strings.HasPrefix(resp.Header.Get("Location"), "/api/v1/approvals/") {
 		t.Fatalf("exception request: %d %s", resp.StatusCode, body)
 	}
@@ -259,5 +267,17 @@ func TestAdminAPIManagement(t *testing.T) {
 	if ref.StatusCode != 200 || !strings.Contains(string(page), "/static/apidocs/apidocs.js") || strings.Count(string(page), "<script") != strings.Count(string(page), "<script src=") ||
 		ref.Header.Get("Content-Security-Policy") != "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'" {
 		t.Fatalf("reference: %d %q", ref.StatusCode, ref.Header.Get("Content-Security-Policy"))
+	}
+}
+
+// tokenOwner gives a test token its creator: a token works only while the
+// account that made it is enabled with at least its role (tokenOwnerRefusal).
+func tokenOwner(t *testing.T, ctx context.Context, tx pgx.Tx, email, role string) {
+	t.Helper()
+	if roleRank[role] == 0 {
+		role = "auditor" // metrics tokens
+	}
+	if _, err := tx.Exec(ctx, `INSERT INTO console_users(email, role) VALUES ($1,$2) ON CONFLICT (email) DO NOTHING`, email, role); err != nil {
+		t.Fatal(err)
 	}
 }

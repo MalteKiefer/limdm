@@ -19,6 +19,7 @@ import { resolvedTheme, setPrefs, usePrefs, type Theme } from '../lib/prefs'
 import type { Area } from './area'
 import { areas } from './areas'
 import { Palette } from './palette'
+import { OutboundPaused } from './restored'
 import { signOut, switchTenant, useTenants } from './tenants'
 
 function useInbox() {
@@ -75,7 +76,7 @@ function TenantSwitch({ collapsed }: { collapsed: boolean }) {
   if (!me.multi_tenant) return null
   const name = me.tenant?.name ?? t('tenant.all')
   const button = (
-    <button type="button" className={cx('flex w-full items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-left hover:border-line-strong', collapsed && 'justify-center px-0')} aria-label={`${t('tenant.choose')}: ${name}`}>
+    <button type="button" className={cx('flex w-full items-center gap-2 rounded-lg border border-line bg-surface px-2.5 py-2 text-left hover:border-line-strong', collapsed && 'justify-center px-0')} aria-label={`${t('tenant.choose')}: ${name}`} title={collapsed ? `${t('tenant.label')}: ${name}` : undefined}>
       <Building2 size={16} className="shrink-0 text-muted" aria-hidden />
       {!collapsed && (
         <>
@@ -204,6 +205,7 @@ export function Logo({ size = 26 }: { size?: number }) {
 
 function Topbar({ onMenu, onSearch, collapsed }: { onMenu: () => void; onSearch: () => void; collapsed: boolean }) {
   const t = useT()
+  const me = useMe()
   const p = usePrefs()
   const inbox = useInbox()
   const live = useLiveState()
@@ -222,6 +224,13 @@ function Topbar({ onMenu, onSearch, collapsed }: { onMenu: () => void; onSearch:
         <span className="kbd hidden sm:inline">{t('top.searchKey')}</span>
       </button>
       <div className="ml-auto flex items-center gap-1">
+        {/* the tenant view stays visible when the sidebar does not show it (collapsed, or below lg) */}
+        {me.multi_tenant && (
+          <span className={cx('mr-2 flex min-w-0 items-center gap-1.5 text-meta text-muted', !collapsed && 'lg:hidden')} title={t('tenant.label')}>
+            <Building2 size={14} className="shrink-0" aria-hidden />
+            <span className="max-w-[10rem] truncate">{me.tenant?.name ?? t('tenant.all')}</span>
+          </span>
+        )}
         <span className="mr-2 hidden items-center gap-1.5 text-meta text-muted md:flex" title={t('top.liveHint')} role="status">
           <span className={cx('size-2 rounded-full', live === 'live' ? 'live-dot bg-ok' : live === 'connecting' ? 'bg-warn-mark' : 'bg-off')} aria-hidden />
           {live === 'live' ? t('top.live') : live === 'connecting' ? t('top.liveConnecting') : t('top.liveOffline')}
@@ -305,6 +314,7 @@ export function Shell() {
       <div className="flex min-w-0 flex-col">
         <Topbar onMenu={() => setMobileNav(true)} onSearch={() => setPalette(true)} collapsed={collapsed} />
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[1600px] min-w-0 flex-1 px-4 pt-5 pb-[calc(1.25rem+var(--bulk-h,0px))] outline-none lg:px-6">
+          <OutboundPaused />
           <ErrorBoundary key={path}>
             <Outlet />
           </ErrorBoundary>

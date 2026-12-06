@@ -128,9 +128,12 @@ export function Home() {
             <Card title={t('home.os')} sub={t('home.osSub')} id="h-os">
               <Distribution items={f.os} label={t('home.os')} />
             </Card>
-            <Card title={t('home.backup')} id="h-backup">
-              <Backup b={a.last_backup} />
-            </Card>
+            {/* installation wide: the server sends it outside tenant views to global admins and auditors, once a run finished */}
+            {a.last_backup && (
+              <Card title={t('home.backup')} id="h-backup">
+                <Backup b={a.last_backup} />
+              </Card>
+            )}
             {canAudit && (
               <Card title={t('home.live')} sub={t('home.liveSub')} id="h-live" bodyClass="!pt-2" action={<Link to="/activity" className="btn btn-ghost text-accent">{t('home.all')} <ArrowRight size={14} aria-hidden /></Link>}>
                 <LiveFeed />
@@ -391,9 +394,9 @@ function Distribution({ items, label, filterKey }: { items: Schemas['FacetCount'
   )
 }
 
-function Backup({ b }: { b: Schemas['StatsAttention']['last_backup'] }) {
+function Backup({ b }: { b: NonNullable<Schemas['StatsAttention']['last_backup']> }) {
   const t = useT()
-  if (!b) return <p className="text-muted">{t('home.backupNone')}</p>
+  // the server leaves out running rows: the last finished run counts
   const ok = b.status === 'ok'
   return (
     <div className="flex items-center gap-3">

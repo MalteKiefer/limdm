@@ -1,7 +1,6 @@
 package server
 
 import (
-	"fmt"
 	"net/http"
 	"time"
 
@@ -40,6 +39,7 @@ func (s *Server) appAPIRoutes(m *http.ServeMux) {
 
 	s.appWorkloadsRoutes(m)
 	s.appFirewallRoutes(m) // app_firewall.go
+	s.wgConsoleRoutes(m)   // wgconsole.go
 }
 
 // csrfHeader carries the session's CSRF token on every state changing
@@ -52,11 +52,7 @@ const csrfHeader = "X-CSRF-Token"
 // the X-CSRF-Token header, which only a page of our origin can read (from
 // /api/v1/me). The session gets the token limits: 600 requests a minute.
 func (s *Server) sessionCaller(w http.ResponseWriter, r *http.Request) (apiCaller, bool) {
-	sess, ok := s.session(w, r)
-	if !ok {
-		problem(w, http.StatusUnauthorized, "session expired: sign in again")
-		return apiCaller{}, false
-	}
+	// before the session: a refused foreign request must not slide its idle window
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" {
 		problem(w, http.StatusForbidden, "cross site request refused")
 		return apiCaller{}, false
@@ -65,10 +61,15 @@ func (s *Server) sessionCaller(w http.ResponseWriter, r *http.Request) (apiCalle
 		problem(w, http.StatusForbidden, "origin check failed")
 		return apiCaller{}, false
 	}
+	sess, ok := s.session(w, r)
+	if !ok {
+		problem(w, http.StatusUnauthorized, "session expired: sign in again")
+		return apiCaller{}, false
+	}
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 	default:
-		if !s.macOK(fmt.Sprintf("csrf|%s|%d", sess.Email, sess.IAT.UnixNano()), r.Header.Get(csrfHeader)) {
+		if !s.macOK(csrfInput(sess), r.Header.Get(csrfHeader)) {
 			problem(w, http.StatusForbidden, "csrf check failed")
 			return apiCaller{}, false
 		}

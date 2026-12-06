@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 )
@@ -99,7 +100,19 @@ func (s *Server) apiEventStream(w http.ResponseWriter, r *http.Request, c apiCal
 	t := time.NewTicker(eventPoll)
 	defer t.Stop()
 	for {
-		if err := s.pollEvents(ctx, w, c, sess, &st); err != nil {
+		// Check before each batch and stop on authorization changes, so a
+		// reconnect obtains a new tenant, scope and event cursor together.
+		batch, done := context.WithTimeout(ctx, eventPoll)
+		if !s.eventCallerCurrent(batch, r, c) {
+			done()
+			return
+		}
+		err := s.pollEvents(batch, w, c, sess, &st)
+		if err == nil {
+			err = batch.Err()
+		}
+		done()
+		if err != nil {
 			if ctx.Err() == nil {
 				s.log.Warn("event stream", "err", err, "request_id", requestID(w))
 			}
@@ -119,6 +132,26 @@ func (s *Server) apiEventStream(w http.ResponseWriter, r *http.Request, c apiCal
 	}
 }
 
+// eventCallerCurrent checks whether the permissions admitted at connection
+// time still match the permissions of the same credential.
+func (s *Server) eventCallerCurrent(ctx context.Context, r *http.Request, admitted apiCaller) bool {
+	if admitted.Sess != nil {
+		original := admitted.Sess
+		current := *original
+		return s.refreshSession(ctx, &current, time.Now()) &&
+			current.Role == original.Role && current.Tenant == original.Tenant && current.Super == original.Super &&
+			slices.Equal(current.Tags, original.Tags) && slices.Equal(current.Groups, original.Groups)
+	}
+	token, ok := requestBearerToken(r)
+	if !ok || token == "" {
+		return false
+	}
+	current, reason, err := s.apiTokenCaller(ctx, sha(token))
+	return err == nil && reason == "" && current.ID == admitted.ID && current.Name == admitted.Name &&
+		current.Role == admitted.Role && current.Tenant == admitted.Tenant && current.ReadOnly == admitted.ReadOnly &&
+		slices.Equal(current.Tags, admitted.Tags) && slices.Equal(current.Scopes, admitted.Scopes)
+}
+
 // eventState is what a stream has sent so far.
 type eventState struct {
 	since   time.Time // devices seen after this were not sent yet
@@ -131,6 +164,9 @@ type eventState struct {
 
 func (s *Server) pollEvents(ctx context.Context, w http.ResponseWriter, c apiCaller, sess session, st *eventState) error {
 	send := func(event string, v any) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		b, err := json.Marshal(v)
 		if err != nil {
 			return err
@@ -185,7 +221,8 @@ func (s *Server) pollEvents(ctx context.Context, w http.ResponseWriter, c apiCal
 	}
 	var reqs int
 	if canReadRequests(c) {
-		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM catalog_requests WHERE status='pending'`).Scan(&reqs); err != nil {
+		rcond, rargs := tenantCond(c.sess(), "d.tenant_id", 0)
+		if err := s.db.QueryRow(ctx, `SELECT count(*) FROM catalog_requests q JOIN devices d ON d.id = q.device_id WHERE q.status='pending' AND `+rcond, rargs...).Scan(&reqs); err != nil {
 			return err
 		}
 	}
@@ -196,8 +233,9 @@ func (s *Server) pollEvents(ctx context.Context, w http.ResponseWriter, c apiCal
 	return nil
 }
 
-// canReadRequests: software requests are fleet wide, readable by global,
-// unscoped callers with audit rights (GET /api/v1/software/requests).
+// canReadRequests: software requests are readable by unscoped callers with
+// audit rights, those of a tenant account in its tenant
+// (GET /api/v1/software/requests).
 func canReadRequests(c apiCaller) bool {
-	return c.can("audit") && !deviceScoped(c.sess()) && !c.sess().TenantOnly()
+	return c.can("audit") && !deviceScoped(c.sess()) // tenant accounts count their tenant's
 }

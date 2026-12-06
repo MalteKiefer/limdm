@@ -1,14 +1,14 @@
-// Software catalog: apps with sources and modes, Flathub search, installed
-// Flatpaks to take over, user requests with approve and deny, Flatpak
-// remotes (allowed, blocked, catalog only) and the store settings. The app
-// editor is its own page (/config/software/$id).
-import { Link, useNavigate, useParams } from '@tanstack/react-router'
-import { useQuery } from '@tanstack/react-query'
-import { AppWindow, ArrowLeft, Check, Download, Inbox, Plus, Search, ShieldBan, ShieldCheck, Trash2, X } from 'lucide-react'
+// Software: catalogs (catalogs.tsx), apps with sources, Flathub search,
+// installed Flatpaks to take over, user requests with approve and deny,
+// Flatpak remotes (allowed, blocked, catalog only) and the store settings.
+// The app editor is its own page (/config/software/$id); modes and targets
+// live in the catalogs.
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { AppWindow, ArrowLeft, Check, Inbox, Plus, RefreshCw, Search, ShieldBan, ShieldCheck, Trash2, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
-import { ApiError } from '../../api/client'
 import { useCan, useMe } from '../../api/me'
 import { Field } from '../../components/form'
+import { RequestApp, requestTitle } from '../../components/requestapp'
 import { Confirm } from '../../components/settingsform'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { toast } from '../../components/toast'
@@ -16,32 +16,51 @@ import { Badge, Card, Modal, PageHeader, Segmented, Switch } from '../../compone
 import { useT, type MessageKey } from '../../i18n'
 import { ago, fmt } from '../../i18n/format'
 import { cx } from '../../lib/cx'
-import { searchFlathub, useBlueprints, useCatalog, useRemotes, useRequests, useSoftware, useStoreSettings, type CatalogApp, type CatalogAppInput, type Remote } from './api'
+import { useTenantName, useTenants } from '../../app/tenants'
+import { useCatalog, useCatalogs, useRemotes, useRequests, useSoftware, useStoreSettings, type AppRequest, type CatalogApp, type CatalogAppInput, type Remote } from './api'
+import { canEditApp, CatalogPick, CatalogsView, modeTone, useCanEdit, useCatalogAdmin, useGlobal } from './catalogs'
+import { SingleAdminBanner, SoftwareWizard } from './softwarewizard'
+import { rootRisk } from './swlogic'
 
-type Sub = 'catalog' | 'requests' | 'remotes' | 'settings'
-type Mode = 'available' | 'request' | 'required'
+type Sub = 'catalogs' | 'apps' | 'requests' | 'remotes' | 'settings'
+
+/** A source in one short line for the apps list. */
+const sourceLabel = (s: Source) =>
+  s.kind === 'flatpak' ? (s.flatpak ?? '') : s.kind === 'upload' ? (s.uploads ?? []).map((u) => u.pkgname || u.kind).join(' / ') : s.kind === 'script' ? 'script' : [...new Set([s.debian, s.fedora, ...Object.values(s.packages ?? {})].filter(Boolean))].join(' / ')
 
 const iconURL = (a: { id: string; icon_hash?: string }) => `/software/icons/${encodeURIComponent(a.id)}?v=${a.icon_hash ?? ''}`
 
 export function SoftwareTab({ sub, setSub, q, setQ }: { sub?: string; setSub: (s?: string) => void; q: string; setQ: (q: string) => void }) {
   const t = useT()
   const cat = useCatalog()
-  const cur = (['requests', 'remotes', 'settings'].includes(sub ?? '') ? sub : 'catalog') as Sub
+  const global = useGlobal()
+  // remotes and store settings stay with global admins and auditors (software managers do not see them)
+  const audit = useCan('audit')
+  const globalViews = global && audit
+  const subs: Sub[] = ['catalogs', 'requests', ...(globalViews ? (['remotes', 'settings'] as const) : [])]
+  const cur = (subs.includes(sub as Sub) ? sub : 'apps') as Sub
   const pending = cat.data?.pending_requests ?? 0
   return (
     <div className="flex flex-col gap-[var(--gap)]">
+      <SingleAdminBanner />
       <Segmented
         label={t('config.softwareViews')}
         value={cur}
-        onChange={(v) => setSub(v === 'catalog' ? undefined : v)}
+        onChange={(v) => setSub(v === 'apps' ? undefined : v)}
         options={[
-          { value: 'catalog', label: t('config.swCatalog') },
+          { value: 'apps', label: t('config.swApps') },
+          { value: 'catalogs', label: t('config.swCatalogs') },
           { value: 'requests', label: pending ? t('config.swRequestsN', { count: pending }) : t('config.swRequests') },
-          { value: 'remotes', label: t('config.swRemotes') },
-          { value: 'settings', label: t('config.swSettings') },
+          ...(globalViews
+            ? [
+                { value: 'remotes' as Sub, label: t('config.swRemotes') },
+                { value: 'settings' as Sub, label: t('config.swSettings') },
+              ]
+            : []),
         ]}
       />
-      {cur === 'catalog' && <CatalogView q={q} setQ={setQ} />}
+      {cur === 'catalogs' && <CatalogsView />}
+      {cur === 'apps' && <CatalogView q={q} setQ={setQ} />}
       {cur === 'requests' && <RequestsView />}
       {cur === 'remotes' && <RemotesView />}
       {cur === 'settings' && <SettingsView />}
@@ -49,15 +68,20 @@ export function SoftwareTab({ sub, setSub, q, setQ }: { sub?: string; setSub: (s
   )
 }
 
-const modeTone = { available: 'ok', request: 'info', required: 'accent' } as const
-
 function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
   const t = useT()
-  const admin = useCan('admin')
+  const admin = useCatalogAdmin()
+  const global = useGlobal()
+  const tenantName = useTenantName()
   const cat = useCatalog()
   const sw = useSoftware()
-  const [flathub, setFlathub] = useState(false)
   const [take, setTake] = useState<string[]>([])
+  const cats = useCatalogs()
+  const canEdit = useCanEdit()
+  const into = (cats.data ?? []).filter(canEdit)
+  // take over goes into the shared Standard unless another catalog is chosen
+  const [intoSel, setIntoSel] = useState<number>()
+  const intoId = intoSel ?? into.find((c) => c.tenant_id === 1 && c.shared && c.name === 'Standard')?.id
   if (cat.error) return <ErrorState error={cat.error} onRetry={() => void cat.refetch()} />
   if (!cat.data) return <LoadingState rows={6} />
   const apps = cat.data.items.filter((a) => `${a.name} ${a.id} ${a.summary ?? ''} ${a.category ?? ''}`.toLowerCase().includes(q.toLowerCase()))
@@ -69,14 +93,33 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
           <input type="search" className="field !pl-9" placeholder={t('config.searchApps')} aria-label={t('config.searchApps')} value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
         {admin && (
-          <span className="ml-auto flex gap-2">
-            <button type="button" className="btn" onClick={() => setFlathub(true)}>
-              <Download size={14} aria-hidden /> {t('config.fromFlathub')}
-            </button>
+          <span className="ml-auto flex flex-wrap gap-2">
+            {global && (
+              <button
+                type="button"
+                className="btn"
+                title={t('config.refreshMetaHelp')}
+                aria-describedby="refresh-meta-help"
+                disabled={sw.refreshMeta.isPending}
+                onClick={() =>
+                  sw.refreshMeta.mutate(undefined, {
+                    onSuccess: (r) => toast(t('config.refreshedMeta', { checked: r.checked, updated: r.updated, failed: r.failed, requests: r.requests }), r.failed ? 'error' : 'ok'),
+                    onError: (e) => toast(errorText(e), 'error'),
+                  })
+                }
+              >
+                <RefreshCw size={14} aria-hidden className={cx(sw.refreshMeta.isPending && 'animate-spin')} /> {t(sw.refreshMeta.isPending ? 'config.refreshingMeta' : 'config.refreshMeta')}
+              </button>
+            )}
             <Link to="/config/software/$id" params={{ id: 'new' }} className="btn btn-primary">
-              <Plus size={14} aria-hidden /> {t('config.addApp')}
+              <Plus size={14} aria-hidden /> {t('config.sw.add')}
             </Link>
           </span>
+        )}
+        {admin && global && (
+          <p id="refresh-meta-help" className="w-full text-meta text-muted">
+            {t('config.refreshMetaHelp')}
+          </p>
         )}
       </div>
       <Card bodyClass="!px-0 !py-0">
@@ -94,7 +137,8 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
                     <span className="sr-only">{t('config.icon')}</span>
                   </th>
                   <th className="py-2 font-medium">{t('config.app')}</th>
-                  <th className="font-medium">{t('config.mode')}</th>
+                  <th className="font-medium">{t('config.swCatalogs')}</th>
+                  {tenantName && <th className="font-medium">{t('tenant.label')}</th>}
                   <th className="font-medium">{t('config.sourcesCol')}</th>
                   <th className="num font-medium">{t('config.installs')}</th>
                   <th className="pr-[var(--pad-card)] font-medium">{t('config.updated')}</th>
@@ -113,12 +157,25 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
                           <span className="ml-1">{t('config.paused')}</span>
                         </Badge>
                       )}
+                      {rootRisk(a.sources) && (
+                        <Badge tone="warn">
+                          <span className="ml-1">{t('config.sw.scriptsBadge')}</span>
+                        </Badge>
+                      )}
                       <div className="text-meta text-muted">{a.summary || a.category}</div>
                     </td>
                     <td>
-                      <Badge tone={modeTone[a.mode as Mode] ?? 'neutral'}>{t(`config.mode.${a.mode}` as MessageKey)}</Badge>
+                      <span className="flex flex-wrap gap-1">
+                        {(a.catalogs ?? []).map((c) => (
+                          <Badge key={c.id} tone={modeTone[c.mode] ?? 'neutral'}>
+                            {c.name}: {t(`config.mode.${c.mode}` as MessageKey)}
+                          </Badge>
+                        ))}
+                        {a.shared && <Badge tone="info">{t('config.cat.shared')}</Badge>}
+                      </span>
                     </td>
-                    <td className="font-mono text-meta text-muted">{a.sources.map((s) => (s.kind === 'flatpak' ? s.flatpak : [s.debian, s.fedora].filter(Boolean).join(' / '))).join(', ')}</td>
+                    {tenantName && <td className="text-meta">{tenantName(a.tenant_id)}</td>}
+                    <td className="font-mono text-meta text-muted">{a.sources.map(sourceLabel).join(', ')}</td>
                     <td className="num">
                       {a.installs ? (
                         <Link to="/devices" search={{ q: `app:${a.id}` }} className="hover:text-accent">
@@ -136,7 +193,7 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
           </div>
         )}
       </Card>
-      {cat.data.fleet.length > 0 && (
+      {global && cat.data.fleet.length > 0 && (
         <Card title={t('config.fleetTitle')} sub={t('config.fleetSub')}>
           <ul className="mb-3 flex flex-col gap-1">
             {cat.data.fleet.map((f) => (
@@ -152,114 +209,75 @@ function CatalogView({ q, setQ }: { q: string; setQ: (q: string) => void }) {
             ))}
           </ul>
           {admin && (
-            <button
-              type="button"
-              className="btn"
-              disabled={!take.length || sw.importFleet.isPending}
-              onClick={() =>
-                sw.importFleet.mutate(take, {
-                  onSuccess: () => {
-                    toast(t('config.imported', { count: take.length }))
-                    setTake([])
-                  },
-                  onError: (e) => toast(errorText(e), 'error'),
-                })
-              }
-            >
-              {t('config.takeOver', { count: take.length })}
-            </button>
+            <div className="flex flex-wrap gap-2">
+              <select className="field w-auto" aria-label={t('config.swCatalog')} value={intoId ?? ''} onChange={(e) => setIntoSel(Number(e.target.value) || undefined)}>
+                {intoId == null && <option value="">{t('config.cat.pickNone')}</option>}
+                {into.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+              </select>
+              <button
+                type="button"
+                className="btn"
+                disabled={!take.length || !intoId || sw.importFleet.isPending}
+                onClick={() =>
+                  sw.importFleet.mutate({ flatpaks: take, catalog: intoId! }, {
+                    onSuccess: () => {
+                      toast(t('config.imported', { count: take.length }))
+                      setTake([])
+                    },
+                    onError: (e) => toast(errorText(e), 'error'),
+                  })
+                }
+              >
+                {t('config.takeOver', { count: take.length })}
+              </button>
+            </div>
           )}
         </Card>
       )}
-      <FlathubSearch open={flathub} onClose={() => setFlathub(false)} />
     </>
   )
 }
 
-/** Flathub search through the server; adding takes name, summary, category and icon over. */
-function FlathubSearch({ open, onClose }: { open: boolean; onClose: () => void }) {
-  const t = useT()
-  const nav = useNavigate()
-  const sw = useSoftware()
-  const [draft, setDraft] = useState('')
-  const [q, setQ] = useState('')
-  const [mode, setMode] = useState<Mode>('available')
-  const hits = useQuery({ queryKey: ['config', 'flathub', q], enabled: q.length >= 2, queryFn: () => searchFlathub(q), staleTime: 60_000 })
-  return (
-    <Modal open={open} onClose={onClose} title={t('config.fromFlathub')} description={t('config.flathubSub')} wide>
-      <form
-        className="mb-3 flex flex-wrap gap-2"
-        onSubmit={(e) => {
-          e.preventDefault()
-          setQ(draft.trim())
-        }}
-      >
-        <input type="search" className="field min-w-0 flex-1" minLength={2} maxLength={80} placeholder={t('config.flathubPlaceholder')} aria-label={t('config.fromFlathub')} value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
-        <select className="field w-auto" aria-label={t('config.mode')} value={mode} onChange={(e) => setMode(e.target.value as Mode)}>
-          {(['available', 'request', 'required'] as const).map((m) => (
-            <option key={m} value={m}>
-              {t(`config.modeLong.${m}` as MessageKey)}
-            </option>
-          ))}
-        </select>
-        <button className="btn btn-primary">{t('config.search')}</button>
-      </form>
-      {hits.isFetching && <LoadingState rows={3} />}
-      {hits.error && <ErrorState error={hits.error} />}
-      {hits.data && !hits.data.length && <EmptyState title={t('config.flathubNone')} />}
-      <ul className="flex max-h-[50vh] flex-col divide-y divide-line overflow-y-auto">
-        {(hits.data ?? []).map((h) => (
-          <li key={h.id} className="flex items-center gap-3 py-2">
-            {h.icon ? <img src={`/software/flathub/icon?u=${encodeURIComponent(h.icon)}`} alt="" width={32} height={32} className="rounded" /> : <AppWindow size={28} className="text-muted" aria-hidden />}
-            <div className="min-w-0 flex-1">
-              <div className="font-medium">{h.name}</div>
-              <div className="truncate text-meta text-muted">{h.summary}</div>
-              <div className="font-mono text-micro text-muted">{h.id}</div>
-            </div>
-            <button
-              type="button"
-              className="btn"
-              disabled={sw.addFlathub.isPending}
-              onClick={() =>
-                sw.addFlathub.mutate(
-                  { id: h.id, mode },
-                  {
-                    onSuccess: (r) => {
-                      onClose()
-                      if (r.pending) toast(t('config.pendingToast', { name: h.name }))
-                      else {
-                        toast(t('config.savedToast', { name: h.name }))
-                        if (r.id) void nav({ to: '/config/software/$id', params: { id: String(r.id) } })
-                      }
-                    },
-                    onError: (e) => toast(e instanceof ApiError && e.status === 409 ? t('config.inCatalog') : errorText(e), 'error'),
-                  },
-                )
-              }
-            >
-              <Plus size={14} aria-hidden /> {t('config.addToCatalog')}
-            </button>
-          </li>
-        ))}
-      </ul>
-    </Modal>
-  )
-}
+type Decide = { r: AppRequest; op: 'approve' | 'approve-all' | 'deny'; install?: boolean }
 
 function RequestsView() {
   const t = useT()
-  const admin = useCan('admin')
+  const admin = useCatalogAdmin()
   const reqs = useRequests()
   const sw = useSoftware()
+  const [pick, setPick] = useState<Decide>()
   if (reqs.error) return <ErrorState error={reqs.error} onRetry={() => void reqs.refetch()} />
   if (!reqs.data) return <LoadingState rows={5} />
-  const decide = (id: number, op: 'approve' | 'approve-all' | 'deny', install = false) =>
+  const send = ({ r, op, install = false }: Decide, catalog?: number) =>
     sw.decide.mutate(
-      { id, op, install },
-      { onSuccess: () => toast(t(op === 'deny' ? 'config.denied' : install ? 'config.approvedInstall' : 'config.approved')), onError: (e) => toast(errorText(e), 'error') },
+      { id: r.id, op, install, catalog },
+      {
+        onSuccess: (res) => {
+          setPick(undefined)
+          toast(res.pending ? t('config.pendingToast', { name: requestTitle(r) }) : t(op === 'deny' ? 'config.denied' : install ? 'config.approvedInstall' : 'config.approved'))
+        },
+        onError: (e) => toast(errorText(e), 'error'),
+      },
     )
+  // approve-all and a Flatpak outside the catalogs need the catalog the app goes into
+  const decide = (d: Decide) => (d.op === 'approve-all' || (d.op !== 'deny' && d.r.flatpak && !d.r.app) ? setPick(d) : send(d))
   return (
     <Card bodyClass="!px-0 !py-0">
+      <CatalogPick
+        key={pick ? `${pick.r.id}-${pick.op}` : 'none'}
+        open={!!pick}
+        title={pick?.op === 'approve-all' ? t('config.approveAll') : t('config.cat.pick')}
+        initial={pick?.r.catalog_id}
+        tenant={pick?.r.tenant_id}
+        reach={pick?.r.reaching_catalogs}
+        busy={sw.decide.isPending}
+        onClose={() => setPick(undefined)}
+        onPick={(c) => pick && send(pick, c)}
+      />
       {!reqs.data.length ? (
         <EmptyState icon={Inbox} title={t('config.noRequests')}>
           {t('config.noRequestsBody')}
@@ -269,37 +287,43 @@ function RequestsView() {
           {reqs.data.map((r) => (
             <li key={r.id} className="flex flex-wrap items-center gap-3 px-[var(--pad-card)] py-2.5">
               <div className="min-w-0 flex-1 basis-64">
-                <div className="flex flex-wrap items-center gap-2 font-medium">
-                  {r.app_name || r.app || r.flatpak}
-                  <Badge tone={r.status === 'pending' ? 'warn' : r.status === 'approved' ? 'ok' : 'off'}>{t(`config.req.${r.status}` as MessageKey)}</Badge>
-                  {r.flatpak && !r.app && <Badge>{t('config.outsideCatalog')}</Badge>}
-                  {r.install && (
-                    <Badge tone={r.install_state === 'installed' ? 'ok' : r.install_state === 'install_failed' ? 'bad' : 'info'}>
-                      {t(`config.inst.${r.install_state || 'pending'}` as MessageKey)}
-                    </Badge>
-                  )}
-                </div>
+                <RequestApp
+                  r={r}
+                  name={r.app_name || r.app || r.flatpak}
+                  deviceId={r.device_id}
+                  badges={
+                    <>
+                      <Badge tone={r.status === 'pending' ? 'warn' : r.status === 'approved' ? 'ok' : 'off'}>{t(`config.req.${r.status}` as MessageKey)}</Badge>
+                      {r.flatpak && !r.app && <Badge>{t('config.outsideCatalog')}</Badge>}
+                      {r.per_user && r.user && <Badge tone="info">{t('config.forUser', { user: r.user })}</Badge>}
+                      {r.install && (
+                        <Badge tone={r.install_state === 'installed' ? 'ok' : r.install_state === 'install_failed' ? 'bad' : 'info'}>
+                          {t(`config.inst.${r.install_state || 'pending'}` as MessageKey)}
+                        </Badge>
+                      )}
+                    </>
+                  }
+                />
                 {r.install_error && <p className="text-meta text-bad">{r.install_error}</p>}
                 <div className="text-meta text-muted">
                   {t('config.requestBy', { user: r.user || '·', host: r.hostname })} · {ago(r.created_at)}
+                  {r.catalog && ` · ${t('config.viaCatalog', { name: r.catalog })}`}
                   {r.decided_by && ` · ${t('config.decidedBy', { by: r.decided_by })}`}
                 </div>
                 {r.note && <p className="mt-0.5 text-body">„{r.note}“</p>}
               </div>
               {admin && r.status === 'pending' && (
                 <span className="flex flex-wrap gap-2">
-                  <button type="button" className="btn" onClick={() => decide(r.id, 'deny')}>
+                  <button type="button" className="btn" onClick={() => decide({ r, op: 'deny' })}>
                     <X size={14} aria-hidden /> {t('config.deny')}
                   </button>
-                  {r.flatpak && !r.app && (
-                    <button type="button" className="btn" onClick={() => decide(r.id, 'approve-all')}>
-                      {t('config.approveAll')}
-                    </button>
-                  )}
-                  <button type="button" className="btn" onClick={() => decide(r.id, 'approve', true)}>
+                  <button type="button" className="btn" onClick={() => decide({ r, op: 'approve-all' })}>
+                    {t('config.approveAll')}
+                  </button>
+                  <button type="button" className="btn" onClick={() => decide({ r, op: 'approve', install: true })}>
                     {t('config.approveInstall')}
                   </button>
-                  <button type="button" className="btn btn-primary" onClick={() => decide(r.id, 'approve')}>
+                  <button type="button" className="btn btn-primary" onClick={() => decide({ r, op: 'approve' })}>
                     <Check size={14} aria-hidden /> {t('config.approve')}
                   </button>
                 </span>
@@ -518,15 +542,15 @@ export type Form = {
   name: string
   summary: string
   category: string
-  mode: Mode
   enabled: boolean
+  shared: boolean
+  tenant?: number
   flatpak: string
   remote: string
   debian: string
   fedora: string
   prefer: 'flatpak' | 'package'
   detect: string
-  scope: number[]
   repoName: string
   debUrl: string
   debSuite: string
@@ -542,24 +566,62 @@ export type Form = {
   rpmBase?: Repo
   extraRepos: Repo[]
   extraSources: Source[]
+  // 0.49: names per family, uploaded package files, hooks (install only for
+  // kind script), params and secret param references, hook reboots
+  packages: Record<string, string>
+  uploads: ArtifactRef[]
+  hooks: Partial<Record<HookPhase, Hook>>
+  params: { name: string; value: string }[]
+  secrets: SecretRef[]
+  allowReboot: boolean
 }
 
-type Source = CatalogApp['sources'][number]
+export type Source = CatalogApp['sources'][number]
 type Repo = NonNullable<Source['repos']>[number]
+export type Hook = NonNullable<Source['pre']>
+export type ArtifactRef = NonNullable<Source['uploads']>[number]
+export type SecretRef = NonNullable<Source['secrets']>[number]
+export const hookPhases = ['check', 'pre', 'install', 'post', 'uninstall'] as const
+export type HookPhase = (typeof hookPhases)[number]
+
+/** Whether a source carries hooks, params, secrets or the reboot flag. */
+const hasExtras = (s: Source) => hookPhases.some((h) => s[h]) || !!s.params || !!s.secrets || !!s.allow_reboot
 
 export function toForm(a?: CatalogApp): Form {
-  const f: Form = { id: a?.id ?? '', name: a?.name ?? '', summary: a?.summary ?? '', category: a?.category ?? '', mode: (a?.mode as Mode) ?? 'available', enabled: a?.enabled ?? true, flatpak: '', remote: 'flathub', debian: '', fedora: '', prefer: 'flatpak', detect: (a?.detect ?? []).join(' '), scope: a?.scope ?? [], repoName: '', debUrl: '', debSuite: '', debComponents: '', debKey: '', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [] }
+  const f: Form = { id: a?.id ?? '', name: a?.name ?? '', summary: a?.summary ?? '', category: a?.category ?? '', enabled: a?.enabled ?? true, shared: !!a?.shared, flatpak: '', remote: 'flathub', debian: '', fedora: '', prefer: 'flatpak', detect: (a?.detect ?? []).join(' '), repoName: '', debUrl: '', debSuite: '', debComponents: '', debKey: '', rpmUrl: '', rpmKey: '', rpmSigned: false, extraRepos: [], extraSources: [], packages: {}, uploads: [], hooks: {}, params: [], secrets: [], allowReboot: false }
   let flatpak = false
   let pkg = false
+  let upload = false
+  let script = false
+  let extras = false
   ;(a?.sources ?? []).forEach((s, i) => {
-    if (s.kind === 'flatpak' && !flatpak) {
+    // hooks, params and secrets of the first source the form shows that has them; fromForm puts them on the first source
+    const takeExtras = () => {
+      if (extras || !hasExtras(s)) return
+      extras = true
+      for (const h of hookPhases) if (s[h]) f.hooks[h] = s[h]
+      f.params = Object.entries(s.params ?? {}).map(([name, value]) => ({ name, value }))
+      f.secrets = s.secrets ?? []
+      f.allowReboot = !!s.allow_reboot
+    }
+    if (s.kind === 'upload' && !upload) {
+      upload = true
+      f.uploads = s.uploads ?? []
+      takeExtras()
+    } else if (s.kind === 'script' && !script) {
+      script = true
+      takeExtras()
+    } else if (s.kind === 'flatpak' && !flatpak) {
+      takeExtras()
       flatpak = true
       f.flatpak = s.flatpak ?? ''
       f.remote = s.remote || 'flathub'
     } else if (s.kind === 'package' && !pkg) {
       pkg = true
+      takeExtras()
       f.debian = s.debian ?? ''
       f.fedora = s.fedora ?? ''
+      f.packages = { ...s.packages }
       if (i === 0) f.prefer = 'package'
       for (const r of s.repos ?? []) {
         if (r.family === 'debian' && !f.debBase) {
@@ -597,33 +659,48 @@ export function fromForm(f: Form, icon?: string, removeIcon?: boolean): CatalogA
   repos.push(...f.extraRepos)
   const deb = words(f.debian).join(' ')
   const rpm = words(f.fedora).join(' ')
-  if (deb || rpm) {
-    const pkg = { kind: 'package' as const, debian: deb || undefined, fedora: rpm || undefined, ...(repos.length ? { repos } : {}) }
+  const packages = Object.fromEntries(Object.entries(f.packages).map(([k, v]) => [k, words(v).join(' ')]).filter(([, v]) => v))
+  const named = Object.keys(packages).length > 0
+  if (deb || rpm || named) {
+    const pkg = { kind: 'package' as const, debian: deb || undefined, fedora: rpm || undefined, ...(repos.length ? { repos } : {}), ...(named ? { packages } : {}) }
     if (f.prefer === 'package') srcs.unshift(pkg)
     else srcs.push(pkg)
   }
+  if (f.uploads.length) srcs.push({ kind: 'upload', uploads: f.uploads })
+  if (f.hooks.install) srcs.push({ kind: 'script' })
+  const hooks = Object.fromEntries(hookPhases.filter((h) => f.hooks[h]).map((h) => [h, f.hooks[h]]))
+  const params = Object.fromEntries(f.params.filter((p) => p.name).map((p) => [p.name, p.value]))
+  const extras = { ...hooks, ...(Object.keys(params).length ? { params } : {}), ...(f.secrets.length ? { secrets: f.secrets } : {}), ...(f.allowReboot ? { allow_reboot: true } : {}) }
+  if (srcs.length) Object.assign(srcs[0], extras)
   srcs.push(...f.extraSources)
-  return { id: f.id.trim(), name: f.name.trim(), summary: f.summary.trim(), category: f.category.trim(), mode: f.mode, enabled: f.enabled, sources: srcs, detect: words(f.detect), scope: f.scope, ...(icon ? { icon } : {}), remove_icon: !!removeIcon }
+  return { id: f.id.trim(), name: f.name.trim(), summary: f.summary.trim(), category: f.category.trim(), enabled: f.enabled, shared: f.shared, ...(f.tenant ? { tenant_id: f.tenant } : {}), sources: srcs, detect: words(f.detect), ...(icon ? { icon } : {}), remove_icon: !!removeIcon }
 }
 
 export function AppPage() {
   const { id } = useParams({ strict: false }) as { id: string }
+  const { wizard } = useSearch({ strict: false }) as { wizard?: string }
   const t = useT()
   const cat = useCatalog()
   if (cat.error) return <ErrorState error={cat.error} onRetry={() => void cat.refetch()} />
   if (!cat.data) return <LoadingState rows={8} />
   const app = cat.data.items.find((a) => a.id === id)
   if (id !== 'new' && !app) return <EmptyState title={t('state.notFoundTitle')}>{t('state.notFoundBody')}</EmptyState>
+  // new apps and apps that run scripts or use uploads go through the stepper (one approval per change)
+  if (!app || wizard || rootRisk(app.sources)) return <SoftwareWizard key={id} app={app} />
   return <AppEditor key={id} app={app} />
 }
 
 function AppEditor({ app }: { app?: CatalogApp }) {
   const t = useT()
   const nav = useNavigate()
-  const admin = useCan('admin')
   const me = useMe()
+  const global = useGlobal()
+  const tenantName = useTenantName()
+  const tenants = useTenants()
+  const isNew = !app
+  // a tenant 1 app is edited by global sessions only; tenant apps by their tenant
+  const admin = useCatalogAdmin() && (isNew || canEditApp(me, app))
   const sw = useSoftware()
-  const bps = useBlueprints()
   const remotes = useRemotes()
   const initial = useMemo(() => toForm(app), [app])
   const [f, setF] = useState(initial)
@@ -632,7 +709,6 @@ function AppEditor({ app }: { app?: CatalogApp }) {
   const [iconInput, setIconInput] = useState(0) // a new key empties the file input
   const [err, setErr] = useState<string>()
   const [confirm, setConfirm] = useState(false)
-  const isNew = !app
   const set = (p: Partial<Form>) => setF({ ...f, ...p })
   const needsPkgs = (f.debUrl.trim() || f.rpmUrl.trim()) && !f.debian.trim() && !f.fedora.trim()
   const valid = /^[a-z0-9][a-z0-9-]{0,47}$/.test(f.id) && f.name.trim() && (f.flatpak.trim() || f.debian.trim() || f.fedora.trim()) && !needsPkgs
@@ -685,17 +761,19 @@ function AppEditor({ app }: { app?: CatalogApp }) {
                   </>
                 )}
               </Field>
-              <Field label={t('config.mode')} help={t(`config.modeLong.${f.mode}` as MessageKey)}>
-                {({ id, describedBy }) => (
-                  <select id={id} aria-describedby={describedBy} className="field" value={f.mode} onChange={(e) => set({ mode: e.target.value as Mode })}>
-                    {(['available', 'request', 'required'] as const).map((m) => (
-                      <option key={m} value={m}>
-                        {t(`config.mode.${m}` as MessageKey)}
-                      </option>
-                    ))}
-                  </select>
-                )}
-              </Field>
+              {isNew && tenantName && me.role !== 'software' && (
+                <Field label={t('tenant.label')}>
+                  {({ id }) => (
+                    <select id={id} className="field" value={f.tenant ?? 1} onChange={(e) => set({ tenant: Number(e.target.value), shared: Number(e.target.value) === 1 && f.shared })}>
+                      {(tenants.data ?? [{ id: 1, name: tenantName(1) }]).map((x) => (
+                        <option key={x.id} value={x.id}>
+                          {x.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </Field>
+              )}
             </div>
           </Card>
           <Card title={t('config.sourcesCol')} sub={t('config.howInstalls')}>
@@ -705,6 +783,8 @@ function AppEditor({ app }: { app?: CatalogApp }) {
                 {({ id }) => (
                   <select id={id} className="field" value={f.remote} onChange={(e) => set({ remote: e.target.value })}>
                     <option value="flathub">flathub</option>
+                    {/* tenant sessions cannot list the remotes: the app's own one stays shown */}
+                    {f.remote !== 'flathub' && !remotes.data?.some((r) => r.managed && r.name === f.remote) && <option value={f.remote}>{f.remote}</option>}
                     {(remotes.data ?? [])
                       .filter((r) => r.managed && r.name !== 'flathub')
                       .map((r) => (
@@ -755,20 +835,31 @@ function AppEditor({ app }: { app?: CatalogApp }) {
               <span className="font-medium">{t('config.inCatalogLabel')}</span>
               <Switch checked={f.enabled} onChange={(v) => set({ enabled: v })} label={t('config.inCatalogLabel')} />
             </label>
-            <fieldset>
-              <legend className="text-body font-medium">{t('config.onlyFor')}</legend>
-              <p className="mb-2 text-meta text-muted">{t('config.onlyForHelp')}</p>
-              <div className="flex flex-wrap gap-2">
-                {(bps.data?.items ?? [])
-                  .filter((b) => !b.pilot_of)
-                  .map((b) => (
-                    <label key={b.id} className="inline-flex items-center gap-1.5 rounded-md border border-line px-2 py-1 text-body">
-                      <input type="checkbox" checked={f.scope.includes(b.id!)} onChange={(e) => set({ scope: e.target.checked ? [...f.scope, b.id!] : f.scope.filter((x) => x !== b.id) })} />
-                      {b.name}
-                    </label>
-                  ))}
-              </div>
-            </fieldset>
+            {global && me.role === 'admin' && (f.tenant ?? app?.tenant_id ?? me.tenant?.id ?? 1) === 1 && (
+              <label className="mb-4 flex items-center justify-between gap-4 text-body">
+                <span>
+                  <span className="font-medium">{t('config.cat.shared')}</span>
+                  <span className="block text-meta text-muted">{t('config.sharedAppHelp')}</span>
+                </span>
+                <Switch checked={f.shared} onChange={(v) => set({ shared: v })} label={t('config.cat.shared')} />
+              </label>
+            )}
+            <div className="text-body font-medium">{t('config.cat.inCatalogs')}</div>
+            {app?.catalogs?.length ? (
+              <ul className="mt-1 flex flex-wrap gap-1.5">
+                {app.catalogs.map((c) => (
+                  <li key={c.id}>
+                    <Link to="/config/software/catalogs/$id" params={{ id: String(c.id) }} className="hover:text-accent">
+                      <Badge tone={modeTone[c.mode] ?? 'neutral'}>
+                        {c.name}: {t(`config.mode.${c.mode}` as MessageKey)}
+                      </Badge>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p className="mt-1 text-meta text-muted">{t('config.cat.inNoCatalog')}</p>
+            )}
           </Card>
         </div>
         <div className="flex flex-col gap-[var(--gap)]">
@@ -803,6 +894,14 @@ function AppEditor({ app }: { app?: CatalogApp }) {
             <p className="text-meta text-muted">{t('config.howBody')}</p>
           </Card>
           {app && admin && (
+            <Card title={t('config.sw.advancedScripts')}>
+              <p className="mb-3 text-meta text-muted">{t('config.sw.advancedScriptsHelp')}</p>
+              <Link to="/config/software/$id" params={{ id: app.id }} search={{ wizard: '1', step: 'hooks' }} className="btn">
+                {t('config.sw.addScripts')}
+              </Link>
+            </Card>
+          )}
+          {app && admin && (
             <Card title={t('config.removeApp')}>
               <p className="mb-3 text-meta text-muted">{t('config.removeAppHint')}</p>
               <button type="button" className="btn text-bad" onClick={() => setConfirm(true)}>
@@ -834,7 +933,7 @@ function AppEditor({ app }: { app?: CatalogApp }) {
               {t('form.discard')}
             </button>
             <button type="submit" className="btn btn-primary" disabled={!valid || sw.saveApp.isPending}>
-              {t((f.mode === 'required' || f.debUrl.trim() || f.rpmUrl.trim() || f.extraRepos.length > 0 || f.extraSources.some((x) => (x.repos ?? []).length > 0)) && me.four_eyes ? 'config.submitApproval' : 'common.save')}
+              {t((app?.catalogs?.some((c) => c.mode === 'required') || f.debUrl.trim() || f.rpmUrl.trim() || f.extraRepos.length > 0 || f.extraSources.some((x) => (x.repos ?? []).length > 0)) && me.four_eyes ? 'config.submitApproval' : 'common.save')}
             </button>
           </div>
         </div>

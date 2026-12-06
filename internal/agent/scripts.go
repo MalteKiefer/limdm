@@ -85,7 +85,11 @@ func runScript(body string, params map[string]string, timeoutMinutes int) (api.S
 	// holding the dpkg lock) must not outlive it as an orphan
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	env := append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C")
+	// what IT's script installs passes the store lock's guards (pkgguard.go)
+	tok, endRun := beginPkgRun()
+	defer endRun()
+	defer notePkgRun()()
+	env := append(os.Environ(), "DEBIAN_FRONTEND=noninteractive", "LC_ALL=C", pkgRunEnv+"="+tok)
 	keys := make([]string, 0, len(params))
 	for k := range params {
 		keys = append(keys, k)

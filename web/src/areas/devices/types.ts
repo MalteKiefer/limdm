@@ -36,7 +36,7 @@ export type Inventory = Partial<{
   snaps: { name: string; version: string; publisher: string; notes: string; revision?: string; tracking?: string; validation?: 'verified' | 'starred'; refresh_version?: string; refresh_revision?: string }[]
   appimages: { path: string; owner: string; size_mb: number }[]
   certificates: { name: string; status?: 'installed' | 'missing' | 'unmanaged'; subject: string; issuer: string; not_before: string; not_after: string; sha256: string }[]
-  apps: { id: string; installed: boolean; via?: string; error?: string }[]
+  apps: { id: string; installed: boolean; via?: string; error?: string; user?: string }[]
   interfaces: { name: string; mac?: string; ips?: string[]; kind?: string; state?: string; mtu?: number; vpn?: string }[]
   dns: { scope: string; servers?: string[]; domains?: string[] }[]
   routes: { dst: string; gateway?: string; dev?: string; proto?: string; metric?: number; family?: string }[]

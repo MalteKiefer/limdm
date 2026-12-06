@@ -473,6 +473,9 @@ func idleLocker(kind string, seconds int) []string {
 // its main process must run the trusted locker binary with the agent's
 // arguments (argv).
 func ownLockerRuns(s graphicalSession, argv []string) bool {
+	if argvUser(s.user) != nil {
+		return false
+	}
 	out, err := run(10*time.Second, "systemctl", "--user", "--machine="+s.user+"@.host", "show", "-p", "MainPID", "--value", "limdm-idle-lock")
 	if pid := strings.TrimSpace(out); err == nil && len(argv) > 0 && pid != "" && pid != "0" &&
 		trustedExe(pid, map[string]bool{argv[0]: true}) && sameArgs(readFile("/proc/"+pid+"/cmdline"), argv) {
@@ -592,6 +595,10 @@ func (a *Agent) ensureIdleLocks() {
 		argv := idleLocker(s.kind, seconds)
 		if argv == nil {
 			continue // tools missing: ensureDependencies installs them
+		}
+		if err := argvUser(s.user); err != nil {
+			a.log.Warn("starting the idle lock failed", "err", err)
+			continue
 		}
 		// a unit of that name the user started is not the agent's: replaced
 		_, _ = run(10*time.Second, "systemctl", "--user", "--machine="+s.user+"@.host", "stop", "limdm-idle-lock")

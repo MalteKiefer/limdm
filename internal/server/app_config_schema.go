@@ -257,7 +257,7 @@ var schemaHints = map[string]map[string]schemaHint{
 	},
 	api.TypeSoftwareStore: {
 		"restrict_flathub":     h("Only catalog apps", "Nur Katalog Apps").d("Remotes marked catalog only offer only catalog apps.", "Remotes mit Nur Katalog bieten nur Apps aus dem Katalog an."),
-		"stores_read_only":     h("Stores read only", "Stores nur lesend").d("GNOME Software and KDE Discover cannot install.", "GNOME Software und KDE Discover können nicht installieren."),
+		"stores_read_only":     h("Stores read only", "Stores nur lesend").d("GNOME Software, KDE Discover and the other stores cannot install. Guards in dnf, apt and pacman also refuse installs with sudo, fwupd is denied to users (firmware through IT only). Details: software policy docs, section store lock.", "GNOME Software, KDE Discover und die anderen Stores können nicht installieren. Wächter in dnf, apt und pacman weisen auch Installationen mit sudo ab, fwupd ist für Nutzer gesperrt (Firmware nur durch IT). Details: Dokumentation der Software Richtlinie, Abschnitt Store Sperre."),
 		"only_managed_remotes": h("Only managed remotes", "Nur verwaltete Remotes").d("Every other Flatpak remote is switched off.", "Jedes andere Flatpak Remote wird abgeschaltet."),
 	},
 	api.TypeBootloader: {

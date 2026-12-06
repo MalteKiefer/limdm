@@ -3,12 +3,12 @@
 // the URL (?s=), each section module loads on demand.
 import { useNavigate, useSearch } from '@tanstack/react-router'
 import { lazy, Suspense, type ComponentType } from 'react'
-import { useMe, type Me } from '../../api/me'
+import { useMe } from '../../api/me'
 import { ErrorBoundary, ErrorState, LoadingState } from '../../components/states'
 import { PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { cx } from '../../lib/cx'
-import { sections, type SectionId } from './sections'
+import { sections, visibleSections, type SectionId } from './sections'
 
 const mod = <K extends string>(load: () => Promise<Record<K, ComponentType>>, name: K) => lazy(() => load().then((m) => ({ default: m[name] })))
 const server = () => import('./server')
@@ -28,6 +28,7 @@ const views: Record<SectionId, ComponentType> = {
   shell: mod(server, 'RemoteShell'),
   enroll: mod(server, 'Enrollment'),
   keys: mod(ops, 'Keys'),
+  wireguard: mod(fleet, 'ConsoleAccess'),
   users: mod(people, 'Users'),
   tenants: mod(people, 'Tenants'),
   tokens: mod(people, 'Tokens'),
@@ -42,18 +43,6 @@ const views: Record<SectionId, ComponentType> = {
   logs: mod(logs, 'LogSettings'),
 }
 
-/** The sections the signed in user may open, in navigation order. */
-export function visibleSections(me: Me) {
-  const tenantOnly = !!me.tenant && !me.super
-  const scoped = me.role !== 'admin' && (me.scope_tags.length > 0 || me.scope_groups.length > 0)
-  return sections.filter((x) => {
-    if (x.tenant === 'only-global' && (tenantOnly || scoped)) return false
-    if (x.tenant === 'multi' && !me.multi_tenant) return false
-    if (x.admin && !me.permissions.includes('admin')) return false
-    return true
-  })
-}
-
 export function SettingsPage() {
   const t = useT()
   const me = useMe()
@@ -61,11 +50,13 @@ export function SettingsPage() {
   const navigate = useNavigate()
   const list = visibleSections(me)
   const current = list.find((x) => x.id === search.s) ?? list[0]
-  if (!me.permissions.includes('audit')) {
+  // a deep link to a section this account may not open says so instead of showing another one
+  const noSettings = !me.permissions.includes('audit')
+  if (noSettings || (search.s && !list.some((x) => x.id === search.s) && sections.some((x) => x.id === search.s))) {
     return (
       <div>
         <PageHeader title={t('settings.title')} />
-        <ErrorState error={new Error(t('settings.noAccess'))} />
+        <ErrorState error={new Error(t(noSettings ? 'settings.noAccess' : 'settings.sectionNoAccess'))} />
       </div>
     )
   }

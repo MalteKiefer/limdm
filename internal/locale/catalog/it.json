@@ -44,12 +44,15 @@
  "%s needs a recovery key for your disk encryption. A dialog asks for your disk passphrase; the LiMDM app has it on the page Disk Encryption too.": "%s ha bisogno di una chiave di ripristino per la cifratura del disco. Una finestra chiede la password del disco; l’app LiMDM la offre anche nella pagina Cifratura del disco.",
  "%s requested a restart at %s. Save your work.": "%s ha richiesto un riavvio alle %s. Salva il tuo lavoro.",
  "%s requested a shutdown at %s. Save your work.": "%s ha richiesto uno spegnimento alle %s. Salva il tuo lavoro.",
+ "%s restarts this device at %s to finish installing %s. Save your work.": "%s riavvia questo dispositivo alle %s per completare l'installazione di %s. Salva il tuo lavoro.",
  "%s restarts this device at %s to finish updates. Save your work.": "%s riavvia questo dispositivo alle %s per completare gli aggiornamenti. Salva il tuo lavoro.",
  "%s restarts this device at %s.": "%s riavvia questo dispositivo alle %s.",
  "%s, window %s": "%s, finestra %s",
+ "down": "inattivo",
  "EXCEPTED": "ECCEZIONE",
  "FAIL": "FALLITO",
  "GRUB password set in ": "Password GRUB impostata in ",
+ "Management tunnel": "Tunnel di gestione",
  "NA": "N/A",
  "PASS": "SUPERATO",
  "This desktop shows no tray icon for LiMDM. Open LiMDM from the app list; on GNOME the AppIndicator extension adds the icon.": "Questo desktop non mostra l’icona di LiMDM nell’area di notifica. Apri LiMDM dall’elenco delle app; su GNOME l’estensione AppIndicator aggiunge l’icona.",
@@ -61,6 +64,7 @@
  "Action needed": "Azione necessaria",
  "active": "attivo",
  "Admin rights only for centrally approved users": "Diritti di amministratore solo per utenti approvati centralmente",
+ "No sudo for users while the store lock is on": "Nessun sudo per gli utenti con il blocco degli store attivo",
  "after %d hours without the server": [
   "dopo %d ora senza il server",
   "dopo %d ore senza il server"
@@ -370,6 +374,7 @@
  "unknown user": "utente sconosciuto",
  "Unused filesystems are disabled": "I filesystem inutilizzati sono disattivati",
  "Unused network protocols are disabled": "I protocolli di rete inutilizzati sono disattivati",
+ "up, last handshake %s": "attivo, ultimo handshake %s",
  "Updates": "Aggiornamenti",
  "update status unknown: ": "stato degli aggiornamenti sconosciuto: ",
  "usage: limdm COMMAND [options]\n\n  info                          device, agent, compliance, blueprint, certificates\n  checks [--strict]             compliance checks of this device, failing first;\n                                --strict exits with 2 when a check fails\n  blueprint [-v]                settings of the blueprint in force (declarations)\n  certificates                  managed certificates\n  log [-n 50]                   latest entries of the agent log\n  sync                          sync with the server now\n\n  software list                 the company catalog and what is installed\n  software install APP          install an app of the catalog\n  software remove APP [--with-dependents]\n                                remove an app of the catalog; --with-dependents\n                                also removes the packages that depend on it\n  software request APP [--note TEXT]\n                                ask IT for an app that needs approval\n  software search QUERY         search apps outside the catalog (Flathub)\n  software request-new FLATPAK_ID [--remote flathub] [--name NAME] [--note TEXT]\n                                ask IT for an app outside the catalog\n  software requests             your requests for apps outside the catalog\n\n  sso [status]                  company account of your session\n  sso confirm                   confirm the company account (opens a sign in)\n  recovery-key                  create the disk recovery key IT asks for\n  support end                   end the remote support session IT opened\n\n  version\n\nAdd --json to info, checks, blueprint, certificates, log and software list\nfor machine readable output.": "uso: limdm COMANDO [opzioni]\n\n  info                          dispositivo, agent, conformità, blueprint, certificati\n  checks [--strict]             controlli di conformità di questo dispositivo, prima quelli non superati;\n                                --strict esce con 2 se un controllo non è superato\n  blueprint [-v]                impostazioni del blueprint in vigore (dichiarazioni)\n  certificates                  certificati gestiti\n  log [-n 50]                   ultime voci del registro dell'agent\n  sync                          sincronizza ora con il server\n\n  software list                 il catalogo aziendale e cosa è installato\n  software install APP          installa un'app del catalogo\n  software remove APP [--with-dependents]\n                                rimuovi un'app del catalogo;\n                                --with-dependents rimuove anche i pacchetti che ne dipendono\n  software request APP [--note TEXT]\n                                chiedi all'IT un'app che richiede approvazione\n  software search QUERY         cerca app fuori dal catalogo (Flathub)\n  software request-new FLATPAK_ID [--remote flathub] [--name NAME] [--note TEXT]\n                                chiedi all'IT un'app fuori dal catalogo\n  software requests             le tue richieste di app fuori dal catalogo\n\n  sso [status]                  account aziendale della tua sessione\n  sso confirm                   conferma l'account aziendale (apre un accesso)\n  recovery-key                  crea la chiave di ripristino del disco richiesta dall'IT\n  support end                   termina la sessione di assistenza remota aperta dall'IT\n\n  version\n\nAggiungi --json a info, checks, blueprint, certificates, log e software list\nper un output leggibile dalle macchine.",
@@ -439,5 +444,11 @@
  "Answer not delivered": "Risposta non consegnata",
  "the request is no longer open": "la richiesta non è più aperta",
  "%s (%s) wants to open a terminal on this device as %s, for at most %d minutes. You can end it at any time.": "%s (%s) vuole aprire un terminale su questo dispositivo come %s, per al massimo %d minuti. Puoi terminarlo in qualsiasi momento.",
- "%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.": "%s (%s) vuole aprire un terminale nel tuo account su questo dispositivo, per al massimo %d minuti. Mentre è aperto può vedere e modificare i tuoi file. Puoi terminarlo in qualsiasi momento."
+ "%s (%s) wants to open a terminal in your account on this device, for at most %d minutes. It can see and change your files while it runs. You can end it at any time.": "%s (%s) vuole aprire un terminale nel tuo account su questo dispositivo, per al massimo %d minuti. Mentre è aperto può vedere e modificare i tuoi file. Puoi terminarlo in qualsiasi momento.",
+ "no Flatpak source for a per user install": "nessuna sorgente Flatpak per un'installazione per utente",
+ "no space in the user's home": "spazio esaurito nella cartella home dell'utente",
+ "installed outside the catalog sources; ask IT to remove it": "installato al di fuori delle sorgenti del catalogo; chieda all'IT di rimuoverlo",
+ "flatpak is not installed": "Flatpak non è installato",
+ "the account is not found on this device": "l'account non è presente su questo dispositivo",
+ "only for you": "solo per Lei"
 }

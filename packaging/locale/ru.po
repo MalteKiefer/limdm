@@ -306,6 +306,9 @@ msgstr "Установлено"
 msgid "Remove"
 msgstr "Удалить"
 
+msgid "Only for you"
+msgstr "Только для вас"
+
 msgid "Installed by IT soon"
 msgstr "Скоро установит ИТ-отдел"
 
@@ -411,6 +414,10 @@ msgstr[2] "%d ключей восстановления хранятся в ИТ
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Admin rights only for centrally approved users"
 msgstr "Права администратора только для централизованно одобренных пользователей"
+
+#. compliance check title sent by the agent (internal/agent/checks.go)
+msgid "No sudo for users while the store lock is on"
+msgstr "Нет sudo для пользователей при включённой блокировке магазинов"
 
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Automatic updates are declared"
@@ -944,3 +951,18 @@ msgstr "расхождение часов с сервером: "
 
 msgid "the request is no longer open"
 msgstr "запрос больше не открыт"
+
+msgid "no Flatpak source for a per user install"
+msgstr "нет источника Flatpak для установки для отдельного пользователя"
+
+msgid "no space in the user's home"
+msgstr "нет места в домашней папке пользователя"
+
+msgid "installed outside the catalog sources; ask IT to remove it"
+msgstr "установлено не из источников каталога; попросите ИТ-отдел удалить его"
+
+msgid "flatpak is not installed"
+msgstr "Flatpak не установлен"
+
+msgid "the account is not found on this device"
+msgstr "учётная запись не найдена на этом устройстве"

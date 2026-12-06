@@ -124,6 +124,12 @@ func (s *Server) syslogLoop(ctx context.Context) {
 		if dial == nil {
 			continue
 		}
+		// a restored copy or a drill host must not feed the production
+		// collector; the cursor stays, forwarding goes on after the resume
+		if s.outboundPaused(ctx) {
+			closeConn()
+			continue
+		}
 		if !started {
 			// continue where the last leader stopped (high availability); the
 			// first start begins with new entries
@@ -169,19 +175,20 @@ func syslogDialer(u *url.URL, ca string) (func(context.Context) (net.Conn, error
 
 // forwardAudit sends audit entries after *last; *last only moves past sent ones.
 func (s *Server) forwardAudit(ctx context.Context, host string, last *int64, send func(string) error) error {
-	rows, err := s.db.Query(ctx, `SELECT id, at, actor, action, target, detail, encode(hash, 'hex') FROM audit_log WHERE id > $1 ORDER BY id LIMIT 500`, *last)
+	rows, err := s.db.Query(ctx, `SELECT id, at, actor, action, target, detail, encode(hash, 'hex'), coalesce(tenant_id, 0) FROM audit_log WHERE id > $1 ORDER BY id LIMIT 500`, *last)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id int64
+		var id, tenant int64
 		var at time.Time
 		var actor, action, target, detail, hash string
-		if err := rows.Scan(&id, &at, &actor, &action, &target, &detail, &hash); err != nil {
+		if err := rows.Scan(&id, &at, &actor, &action, &target, &detail, &hash, &tenant); err != nil {
 			return err
 		}
-		m := syslogMessage(5, at, host, "audit", [][2]string{{"id", strconv.FormatInt(id, 10)}, {"actor", actor}, {"action", action}, {"target", target}, {"hash", hash}}, detail)
+		params := append(syslogTenant(id, tenant), [][2]string{{"actor", actor}, {"action", action}, {"target", target}, {"hash", hash}}...)
+		m := syslogMessage(5, at, host, "audit", params, detail)
 		if err := send(m); err != nil {
 			return err
 		}
@@ -190,21 +197,31 @@ func (s *Server) forwardAudit(ctx context.Context, host string, last *int64, sen
 	return rows.Err()
 }
 
+// syslogTenant are the leading SD params of an entry: its id and the tenant
+// it belongs to, so a SIEM can keep tenants apart (none for global entries).
+func syslogTenant(id, tenant int64) [][2]string {
+	p := [][2]string{{"id", strconv.FormatInt(id, 10)}}
+	if tenant != 0 {
+		p = append(p, [2]string{"tenant", strconv.FormatInt(tenant, 10)})
+	}
+	return p
+}
+
 // forwardEvents sends device events after *last.
 func (s *Server) forwardEvents(ctx context.Context, host string, last *int64, send func(string) error) error {
-	rows, err := s.db.Query(ctx, `SELECT id, at, device_id, detail FROM device_events WHERE id > $1 ORDER BY id LIMIT 500`, *last)
+	rows, err := s.db.Query(ctx, `SELECT id, at, device_id, detail, tenant_id FROM device_events WHERE id > $1 ORDER BY id LIMIT 500`, *last)
 	if err != nil {
 		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var id int64
+		var id, tenant int64
 		var at time.Time
 		var device, detail string
-		if err := rows.Scan(&id, &at, &device, &detail); err != nil {
+		if err := rows.Scan(&id, &at, &device, &detail, &tenant); err != nil {
 			return err
 		}
-		if err := send(syslogMessage(6, at, host, "event", [][2]string{{"id", strconv.FormatInt(id, 10)}, {"device", device}}, detail)); err != nil {
+		if err := send(syslogMessage(6, at, host, "event", append(syslogTenant(id, tenant), [2]string{"device", device}), detail)); err != nil {
 			return err
 		}
 		*last = id

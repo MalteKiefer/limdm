@@ -19,6 +19,7 @@ import (
 	"strings"
 	"text/tabwriter"
 	"time"
+	"unicode"
 
 	"golang.org/x/term"
 
@@ -216,6 +217,18 @@ func printJSON(v any) error {
 
 func table() *tabwriter.Writer { return tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0) }
 
+// clean drops control characters (terminal escapes, tabs, newlines) from
+// texts other users or the network chose: app request names, search hits,
+// check details.
+func clean(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return -1
+		}
+		return r
+	}, s)
+}
+
 func when(t *time.Time) string {
 	if t == nil || t.IsZero() {
 		return tr("never")
@@ -257,6 +270,13 @@ func info(args []string) error {
 		fmt.Fprintf(w, "\t\n")
 		fmt.Fprintf(w, "%s\t%s\n", tr("Device ID"), st.DeviceID)
 		fmt.Fprintf(w, "%s\t%s\n", tr("Server"), st.Server)
+		if tn := st.Tunnel; tn != nil {
+			state := tr("down")
+			if tn.Up {
+				state = tr("up, last handshake %s", when(tn.Handshake))
+			}
+			fmt.Fprintf(w, "%s\t%s\n", tr("Management tunnel"), state)
+		}
 		fmt.Fprintf(w, "%s\t%s\n", tr("Agent"), st.Version)
 		row(w, tr("Inventory"), sys.Inventory)
 		fmt.Fprintf(w, "%s\t%s\n", tr("Last sync"), when(st.LastCheckin))
@@ -403,7 +423,7 @@ func checks(args []string) error {
 			if c.Level > 0 {
 				level = fmt.Sprint(c.Level)
 			}
-			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", checkStatus(c.Status), level, c.ID, tr(c.Title), locale.Detail(lang, c.Detail))
+			fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\n", checkStatus(c.Status), level, c.ID, tr(c.Title), clean(locale.Detail(lang, c.Detail)))
 		}
 		err = w.Flush()
 	}
@@ -571,7 +591,7 @@ func software(sub string, args []string) error {
 		// the search leaves out what the catalog offers: point to it
 		inCatalog := catalogMatches(query)
 		for _, a := range inCatalog {
-			fmt.Println(tr("in the company catalog: %s (%s), see limdm software list", a.ID, a.Name))
+			fmt.Println(tr("in the company catalog: %s (%s), see limdm software list", a.ID, clean(a.Name)))
 		}
 		if len(resp.Hits) == 0 {
 			if len(inCatalog) == 0 {
@@ -585,7 +605,7 @@ func software(sub string, args []string) error {
 		w := table()
 		fmt.Fprintln(w, tr("FLATPAK ID\tNAME\tSUMMARY"))
 		for _, h := range resp.Hits {
-			fmt.Fprintf(w, "%s\t%s\t%s\n", h.ID, h.Name, h.Summary)
+			fmt.Fprintf(w, "%s\t%s\t%s\n", clean(h.ID), clean(h.Name), clean(h.Summary))
 		}
 		fmt.Fprintln(w, "\n"+tr("ask IT for one: limdm software request-new FLATPAK_ID --note \"why\""))
 		return w.Flush()
@@ -613,7 +633,7 @@ func software(sub string, args []string) error {
 		w := table()
 		fmt.Fprintln(w, tr("STATUS\tFLATPAK ID\tNAME"))
 		for _, r := range resp.Requests {
-			fmt.Fprintf(w, "%s\t%s\t%s\n", r.Status, r.Flatpak, r.Name)
+			fmt.Fprintf(w, "%s\t%s\t%s\n", clean(r.Status), clean(r.Flatpak), clean(r.Name))
 		}
 		return w.Flush()
 	}
@@ -689,7 +709,10 @@ func listApps(resp agent.DesktopResponse) error {
 		} else if a.Request != "" {
 			avail += ", " + a.Request
 		}
-		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.ID, a.Name, state, avail)
+		if a.Scope == "user" { // a per user app: installed into the user's account only
+			avail += ", " + tr("only for you")
+		}
+		fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", a.ID, clean(a.Name), state, avail)
 	}
 	if s := resp.Store; s != nil && s.ReadOnly {
 		fmt.Fprintln(w, "\n"+tr("software centers are read only on this device: install through this catalog"))

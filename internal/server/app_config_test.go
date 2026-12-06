@@ -244,7 +244,8 @@ func TestAppConfigAPI(t *testing.T) {
 	want(code, body, 200, `"saved"`)
 	code, body = call(auditor, "GET", "/api/v1/software/remotes", "")
 	want(code, body, 200, `"catalog_only":true`)
-	app := `{"id":"editor","name":"Editor","mode":"available","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.example.Editor"}]}`
+	app := `{"id":"editor","name":"Editor","enabled":true,"sources":[{"kind":"flatpak","flatpak":"org.example.Editor"}]}`
+	is(400)(call(admin, "POST", "/api/v1/software/apps", `{"id":"old","name":"Old","mode":"available","sources":[{"kind":"flatpak","flatpak":"org.example.Old"}]}`))
 	code, body = call(admin, "POST", "/api/v1/software/apps", app)
 	want(code, body, 200, `"saved"`)
 	is(409)(call(admin, "POST", "/api/v1/software/apps", app))

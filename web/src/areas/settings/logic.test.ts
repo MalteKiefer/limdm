@@ -1,7 +1,24 @@
 import { describe, expect, it } from 'vitest'
-import { badNet, badTime, cleanSchedule, colorCheck, commaList, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText } from './logic'
+import { absDir, ageRecipients, b2Bucket, b2Region, davEndpoint, objectPrefix, s3Bucket, s3Endpoint, badNet, badTime, cleanSchedule, colorCheck, commaList, holdMinutes, holdParts, isNet, isPEM, isSyslog, keepEmpty, lines, parseRoleGroups, roleGroupsText, maxOffset, runActive, RUN_LIMIT_MS, secretDropped, verifyMark, verifyPending } from './logic'
 
 describe('settings logic', () => {
+  it('converts the release hold', () => {
+    expect(holdParts(10)).toEqual({ value: '10', unit: 'minutes' })
+    expect(holdParts(120)).toEqual({ value: '2', unit: 'hours' })
+    expect(holdParts(2880)).toEqual({ value: '2', unit: 'days' })
+    expect(holdMinutes('3', 'days')).toBe(4320)
+    expect(holdMinutes(' 2 ', 'hours')).toBe(120)
+    expect(holdMinutes('1.5', 'hours')).toBeNaN()
+    expect(holdMinutes('', 'minutes')).toBeNaN()
+  })
+  it('checks age recipients', () => {
+    const x = 'age1' + 'q'.repeat(58)
+    const pq = 'age1pq1' + 'q'.repeat(1900)
+    expect(ageRecipients([x, x])).toBe(true)
+    expect(ageRecipients([pq])).toBe(true)
+    expect(ageRecipients([x, pq])).toBe(false)
+    expect(ageRecipients(['age1short'])).toBe(false)
+  })
   it('splits lists', () => {
     expect(lines(' 10.0.0.0/8\n2001:db8::/32,  1.2.3.4 ')).toEqual(['10.0.0.0/8', '2001:db8::/32', '1.2.3.4'])
     expect(commaList('IT Support, berlin ,,')).toEqual(['IT Support', 'berlin'])
@@ -16,6 +33,8 @@ describe('settings logic', () => {
     expect(r.error).toBeUndefined()
     expect(r.groups).toEqual([{ group: 'it-admins', role: 'admin' }, { group: 'support', role: 'helpdesk', tags: ['berlin', 'munich'] }])
     expect(roleGroupsText(r.groups)).toBe('it-admins; admin\nsupport; helpdesk; berlin,munich')
+    expect(parseRoleGroups('apps; software').groups).toEqual([{ group: 'apps', role: 'software' }])
+    expect(parseRoleGroups('apps; metrics').error).toBe('apps; metrics')
     expect(parseRoleGroups('x; owner').error).toBe('x; owner')
   })
   it('checks syslog, PEM and times', () => {
@@ -37,5 +56,60 @@ describe('settings logic', () => {
     const s = cleanSchedule({ name: 'n', kind: 'monthly', day: 1, times: ['02:00'], days: [1], every: 4, targets: ['disk'], keep: { monthly: 12 } })
     expect(s).toEqual({ name: 'n', paused: undefined, kind: 'monthly', day: 1, times: ['02:00'], targets: ['disk'], keep: { monthly: 12 } })
     expect(keepEmpty({ daily: 0 })).toBe(true)
+  })
+  it('notices when a target edit drops the stored secret', () => {
+    const prev = { kind: 's3', endpoint: 'https://s3.example.com', region: 'eu', has_secret: true, has_key: false }
+    expect(secretDropped(prev, { kind: 's3', endpoint: 'https://s3.example.com/', region: 'eu' })).toBe(false)
+    expect(secretDropped(prev, { kind: 's3', endpoint: 'https://other.example.com', region: 'eu' })).toBe(true)
+    expect(secretDropped({ ...prev, has_secret: false }, { kind: 's3', endpoint: 'https://other.example.com' })).toBe(false)
+    expect(secretDropped(null, { kind: 's3' })).toBe(false)
+    const sftp = { kind: 'sftp', host: 'h', port: 22, user: 'u', host_key: 'SHA256:a', has_secret: false, has_key: true }
+    expect(secretDropped(sftp, { kind: 'sftp', host: 'h', port: 22, user: 'u', host_key: 'SHA256:b' })).toBe(true)
+    expect(secretDropped(sftp, { kind: 'sftp', host: 'h', port: 22, user: 'v', host_key: 'SHA256:a' })).toBe(true)
+  })
+  it('checks target directories and schedule offsets like the server', () => {
+    expect(absDir('/srv/backup')).toBe(true)
+    expect(absDir('/')).toBe(true)
+    for (const bad of ['srv', '/srv/', '/srv/../etc', '/srv//x', '/./x']) expect(absDir(bad)).toBe(false)
+    expect(maxOffset(6)).toBe(359)
+    expect(maxOffset(48)).toBe(1439)
+  })
+  it('treats a running row past the run limit as cut off', () => {
+    const now = Date.parse('2026-12-06T12:00:00Z')
+    const at = (ms: number) => new Date(now - ms).toISOString()
+    expect(runActive({ status: 'running', started_at: at(60_000) }, now)).toBe(true)
+    expect(runActive({ status: 'running', started_at: at(RUN_LIMIT_MS + 1) }, now)).toBe(false)
+    expect(runActive({ status: 'ok', started_at: at(60_000) }, now)).toBe(false)
+  })
+  it('notices a finished verification', () => {
+    const before = verifyMark({ verified_at: '2026-12-01T00:00:00Z', verify_error: '' })
+    expect(verifyMark({ verified_at: '2026-12-01T00:00:00Z' })).toBe(before)
+    expect(verifyMark({ verified_at: '2026-12-06T00:00:00Z', verify_error: '' })).not.toBe(before)
+    expect(verifyMark({ verified_at: '2026-12-01T00:00:00Z', verify_error: 'mismatch' })).not.toBe(before)
+    const now = Date.parse('2026-12-06T12:00:00Z')
+    const asked = { 3: { mark: before, at: now - 60_000 } }
+    expect(verifyPending({ id: 3, verified_at: '2026-12-01T00:00:00Z' }, asked, now)).toBe(true)
+    expect(verifyPending({ id: 3, verified_at: '2026-12-06T00:00:00Z' }, asked, now)).toBe(false)
+    expect(verifyPending({ id: 4 }, asked, now)).toBe(false)
+    // no result within the run limit (a restart, an early error): not pending any more
+    expect(verifyPending({ id: 3, verified_at: '2026-12-01T00:00:00Z' }, { 3: { mark: before, at: now - RUN_LIMIT_MS - 1 } }, now)).toBe(false)
+  })
+  it('checks backup targets like the server', () => {
+    expect(s3Endpoint('https://s3.example.com')).toBe(true)
+    expect(s3Endpoint('https://s3.example.com/')).toBe(true)
+    expect(s3Endpoint('https://s3.example.com/x')).toBe(false)
+    expect(s3Endpoint('https://u@s3.example.com')).toBe(false)
+    expect(davEndpoint('https://cloud.example.com/remote.php/dav/files/b')).toBe(true)
+    expect(davEndpoint('https://cloud.example.com/dav?x=1')).toBe(false)
+    expect(s3Bucket('my.bucket', false)).toBe(false)
+    expect(s3Bucket('my.bucket', true)).toBe(true)
+    expect(s3Bucket('a..b', true)).toBe(false)
+    expect(b2Bucket('limdm-backup')).toBe(true)
+    expect(b2Bucket('short')).toBe(false)
+    expect(b2Region('us-west-004')).toBe(true)
+    expect(b2Region('us-west-4')).toBe(false)
+    expect(objectPrefix('limdm/prod/')).toBe(true)
+    expect(objectPrefix('a/../b')).toBe(false)
+    expect(objectPrefix('a b')).toBe(false)
   })
 })

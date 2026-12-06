@@ -1,10 +1,14 @@
 // Add device: create an enrollment token, then install the agent with the
 // one line command or distribute enroll.conf; active tokens with revoke.
+// With the WireGuard hub the console is not public: the token comes with an
+// enrollment bundle to carry to the device instead.
 import { Link } from '@tanstack/react-router'
-import { ArrowLeft, Copy, KeyRound, Trash2 } from 'lucide-react'
+import { ArrowLeft, BookOpen, Copy, Download, ExternalLink, KeyRound, Trash2 } from 'lucide-react'
 import { useState } from 'react'
-import { useCan } from '../../api/me'
+import type { operations } from '../../api/schema'
+import { useCan, useMe } from '../../api/me'
 import { BlueprintSelect } from '../../components/blueprintselect'
+import { saveBlob } from '../../components/download'
 import { Field } from '../../components/form'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
 import { copyText, toast } from '../../components/toast'
@@ -12,7 +16,9 @@ import { Card, Modal, PageHeader } from '../../components/ui'
 import { useT } from '../../i18n'
 import { dateTime, fmt } from '../../i18n/format'
 import { useEnrollment, useTokenCreate, useTokenRevoke } from './api'
-import { enrollConf, installCommand } from './enrolltext'
+import { bundleCommand, bundleName, enrollConf, installCommand, type InstallOpts } from './enrolltext'
+
+type Created = operations['createEnrollmentToken']['responses'][201]['content']['application/json']
 
 // The command wraps: one long line would widen the page, and the admin sees
 // all of it. When copying fails the text gets selected for a manual copy.
@@ -38,6 +44,9 @@ function CopyBlock({ id, text, label }: { id: string; text: string; label: strin
 export function EnrollPage() {
   const t = useT()
   const admin = useCan('admin')
+  const me = useMe()
+  // an enrollment token belongs to one tenant: in the view of all tenants the server would pick the default tenant
+  const allTenants = me.multi_tenant && !me.tenant
   const info = useEnrollment()
   const create = useTokenCreate()
   const revoke = useTokenRevoke()
@@ -46,8 +55,12 @@ export function EnrollPage() {
   const [uses, setUses] = useState<string>()
   const [days, setDays] = useState<string>()
   const [token, setToken] = useState('')
+  // with the WireGuard hub: the bundle with the bootstrap tunnel, its key only in this answer
+  const [created, setCreated] = useState<Created>()
   const [err, setErr] = useState<string>()
   const [revoking, setRevoking] = useState<string | null>(null)
+  // install.sh options: in the commands as environment, in enroll.conf as settings
+  const [opts, setOpts] = useState<InstallOpts>({})
   if (info.error) return <ErrorState error={info.error} onRetry={() => void info.refetch()} />
   if (!info.data) return <LoadingState rows={6} />
   const i = info.data
@@ -67,16 +80,57 @@ export function EnrollPage() {
         <div role="status" className="flex flex-col gap-2 rounded-lg border border-ok/30 bg-ok-soft p-4">
           <strong>{t('devices.enroll.created')}</strong>
           <CopyBlock id="tok-created" text={token} label={t('devices.enroll.token')} />
+          {created?.bundle && (
+            <>
+              <p className="text-body">{t('devices.enroll.bundleSecret')}</p>
+              <button
+                type="button"
+                className="btn w-fit"
+                onClick={() => saveBlob(new Blob([JSON.stringify(created.bundle, null, 2)], { type: 'application/json' }), bundleName(created.id))}
+              >
+                <Download size={14} aria-hidden /> {t('devices.enroll.bundle')}
+              </button>
+            </>
+          )}
         </div>
       )}
       <div className="grid grid-cols-1 gap-[var(--gap)] xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-[var(--gap)]">
-          <Card title={t('devices.enroll.single')} sub={t('devices.enroll.singleSub', { repo: i.release_repo })} id="en-single">
-            <CopyBlock id="tok-install" text={installCommand(i.public_url, shown)} label={t('devices.enroll.single')} />
+          <Card title={t('devices.enroll.options')} sub={t('devices.enroll.optionsSub')} id="en-opts">
+            <fieldset className="flex flex-col gap-2">
+              <legend className="sr-only">{t('devices.enroll.options')}</legend>
+              {(['scripts', 'shell', ...(created?.bundle ? ['keepBundle'] : [])] as (keyof InstallOpts)[]).map((k) => (
+                <label key={k} className="flex items-center gap-2 text-body">
+                  <input type="checkbox" checked={!!opts[k]} onChange={(e) => setOpts({ ...opts, [k]: e.target.checked })} />
+                  {t(`devices.enroll.opt.${k}`)}
+                </label>
+              ))}
+            </fieldset>
+          </Card>
+          <Card
+            title={t('devices.enroll.single')}
+            sub={t('devices.enroll.singleSub', { repo: i.release_repo })}
+            id="en-single"
+            action={
+              created?.bundle ? (
+                <a className="btn btn-ghost" href="https://docs.limdm.com/wireguard/enrollment/" target="_blank" rel="noopener noreferrer">
+                  <BookOpen size={14} aria-hidden /> {t('settings.help.docs')}<span className="sr-only"> {t('settings.help.newTab')}</span> <ExternalLink size={12} aria-hidden />
+                </a>
+              ) : undefined
+            }
+          >
+            {created?.bundle ? (
+              <div className="flex flex-col gap-2">
+                <p className="text-meta text-muted">{t('devices.enroll.bundleSub', { repo: i.release_repo })}</p>
+                <CopyBlock id="tok-install" text={bundleCommand(i.public_url, created.id, opts)} label={t('devices.enroll.single')} />
+              </div>
+            ) : (
+              <CopyBlock id="tok-install" text={installCommand(i.public_url, shown, opts)} label={t('devices.enroll.single')} />
+            )}
           </Card>
           <Card title={t('devices.enroll.mass')} sub={t('devices.enroll.massSub')} id="en-mass">
             <div className="flex flex-col gap-3">
-              <CopyBlock id="tok-conf" text={enrollConf(i.agent_url, i.fingerprint, shown)} label="enroll.conf" />
+              <CopyBlock id="tok-conf" text={enrollConf(i.agent_url, i.fingerprint, shown, opts)} label="enroll.conf" />
               <CopyBlock id="tok-mass" text={installCommand(i.public_url)} label={t('devices.enroll.mass')} />
               <p className="text-meta text-muted">{t('devices.enroll.other')}</p>
             </div>
@@ -134,7 +188,12 @@ export function EnrollPage() {
             <p className="mt-3 mb-2 text-meta text-muted">{t('devices.enroll.fingerprint')}</p>
             <CopyBlock id="tok-fp" text={i.fingerprint} label={t('devices.enroll.fingerprintLabel')} />
           </Card>
-          {admin && (
+          {admin && allTenants && (
+            <Card title={t('devices.enroll.new')} id="en-new">
+              <p className="text-meta text-muted">{t('tenant.pick')}</p>
+            </Card>
+          )}
+          {admin && !allTenants && (
             <Card title={t('devices.enroll.new')} id="en-new">
               <form
                 className="flex flex-col gap-4"
@@ -143,7 +202,7 @@ export function EnrollPage() {
                   setErr(undefined)
                   create.mutate(
                     { note, blueprint_id: Number(bp), uses: Number(usesV), days: Number(daysV) },
-                    { onSuccess: (r) => (setToken((r as { token: string }).token), setNote('')), onError: (er) => setErr(errorText(er)) },
+                    { onSuccess: (r) => (setToken(r.token), setCreated(r), setNote('')), onError: (er) => setErr(errorText(er)) },
                   )
                 }}
               >

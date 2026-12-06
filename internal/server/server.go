@@ -4,6 +4,7 @@ package server
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -26,6 +27,7 @@ import (
 	"net/netip"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -89,6 +91,7 @@ type Config struct {
 	AuditAPIReads   string // off, sensitive or all: API reads written to the audit log (LIMDM_AUDIT_API_READS)
 	// load balancers that send a PROXY v2 header to the agent listener (LIMDM_AGENT_PROXY_PROTOCOL)
 	AgentProxyFrom []netip.Prefix
+	WG             WGConfig // WireGuard hub, off without LIMDM_WG_ENDPOINT (wghub.go)
 }
 
 // envInt reads a number setting within [lo, hi]; def when unset.
@@ -135,6 +138,15 @@ func ConfigFromEnv() (Config, error) {
 		AuditAPIReads: envOr("LIMDM_AUDIT_API_READS", "sensitive"),
 		MultiTenant:   os.Getenv("LIMDM_MULTI_TENANT") == "true",
 	}
+	// "ca/" would put the restore's ca/.restore inside the CA directory
+	c.CADir = filepath.Clean(c.CADir)
+	if !filepath.IsAbs(c.CADir) {
+		return c, errors.New("LIMDM_CA_DIR must be an absolute path")
+	}
+	// a typo in the pin would fail every backup run, not the start
+	if _, err := parseRecipients(recipientPin()); err != nil {
+		return c, fmt.Errorf("LIMDM_BACKUP_RECIPIENTS: %w", err)
+	}
 	if c.GeoIPURL == "off" {
 		c.GeoIPURL = ""
 	}
@@ -164,6 +176,24 @@ func ConfigFromEnv() (Config, error) {
 		return c, errors.New("LIMDM_DRAIN_SECONDS must be 0 to 300")
 	}
 	c.DrainDelay = time.Duration(drain) * time.Second
+	if c.WG, err = wgConfigFromEnv(); err != nil {
+		return c, err
+	}
+	if c.WG.on() {
+		if c.AgentListen, err = wgListenCheck(c.WG, c.AgentListen, os.Getenv("LIMDM_AGENT_LISTEN") != ""); err != nil {
+			return c, err
+		}
+		// a proxy whose X-Forwarded-For or PROXY header could name a pool
+		// address: the WireGuard checks read the socket, this is refused anyway
+		for _, p := range slices.Concat(c.TrustedProxies, c.AgentProxyFrom) {
+			if p.Overlaps(c.WG.Pool) {
+				return c, fmt.Errorf("LIMDM_TRUSTED_PROXIES or LIMDM_AGENT_PROXY_PROTOCOL (%s) overlaps LIMDM_WG_POOL (%s): proxies are never inside the WireGuard pool", p, c.WG.Pool)
+			}
+		}
+		if err := wgConsoleCheck(c.WG, c.Listen, c.TrustedProxies); err != nil {
+			return c, err
+		}
+	}
 	if c.DBMaxConns, err = envInt("LIMDM_DB_MAX_CONNS", 32, 4, 1000); err != nil {
 		return c, err
 	}
@@ -290,8 +320,15 @@ type Server struct {
 	// check ins running, and those with a body over 1 MiB (inventory, package
 	// list) among them (checkinSlot); sizes from Settings, Operations (applyOps)
 	checkins, bigCheckins *slots
-	rolloutC              atomic.Pointer[rolloutCache] // agentupdates.go
-	auditFull             singleflight.Group           // full audit chain verification (web.go)
+	rolloutC              atomic.Pointer[rolloutCache]    // agentupdates.go
+	auditFull             singleflight.Group              // full audit chain verification (web.go)
+	wg                    *wgHub                          // nil: no WireGuard hub (wghub.go)
+	wgStray               atomic.Bool                     // without the hub while the installation runs it: no agent API (wgStrayCheck)
+	wgStrayConsole        atomic.Bool                     // ... and the installation's console only through the tunnel: no console either
+	metaRefresh           sync.Mutex                      // one refresh of the Flathub metadata at a time (refreshCatalogMeta)
+	metaLookup            sync.Mutex                      // one lookup of requested Flatpaks at a time (lookupRequestMeta)
+	metaKick              atomic.Bool                     // a lookup waits for new requests (kickRequestMeta)
+	life                  atomic.Pointer[context.Context] // the context Background runs with (lifeCtx)
 }
 
 func pgxPoolConfig(databaseURL string, maxConns int) (*pgxpool.Config, error) {
@@ -345,6 +382,10 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 		return nil, fmt.Errorf("startup lock: %w", err)
 	}
 	defer unlock()
+	if err := refuseIncomplete(ctx, db); err != nil {
+		return nil, err
+	}
+	sweepTemps(cfg.CADir, log)
 	s, err := openCore(ctx, cfg, log, db)
 	if err != nil {
 		return nil, err
@@ -379,6 +420,24 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 	if err := s.loadSettings(ctx); err != nil {
 		return nil, fmt.Errorf("settings: %w", err)
 	}
+	old, err := s.checkWGState(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
+	if cfg.WG.on() {
+		err = s.startWG(ctx) // a failed start takes down what it set up
+	} else {
+		err = s.wgOff(old)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
+	if err := s.recordWGState(ctx); err != nil { // only after the start succeeded
+		if s.wg != nil {
+			s.stopWG()
+		}
+		return nil, fmt.Errorf("WireGuard hub: %w", err)
+	}
 	if err := s.startCluster(); err != nil {
 		return nil, err
 	}
@@ -390,6 +449,9 @@ func New(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error) {
 func openCore(ctx context.Context, cfg Config, log *slog.Logger, db *pgxpool.Pool) (*Server, error) {
 	s := &Server{cfg: cfg, db: db, log: log, geoSem: make(chan struct{}, 1), downloads: newSlots(cfg.UpdateDownloads),
 		checkins: newSlots(cfg.MaxCheckins), bigCheckins: newSlots(cfg.MaxCheckins / 8)}
+	if err := checkCAPresent(ctx, db, cfg.CADir); err != nil {
+		return nil, err
+	}
 	if err := s.loadKeys(); err != nil {
 		return nil, err
 	}
@@ -414,6 +476,164 @@ func openCore(ctx context.Context, cfg Config, log *slog.Logger, db *pgxpool.Poo
 		return nil, fmt.Errorf("webhook secret: %w", err)
 	}
 	return s, nil
+}
+
+// checkCAPresent refuses to create keys for a database that already
+// belongs to an installation: the recorded key fingerprints or enrolled
+// devices with no device CA in the CA directory mean a lost or not yet
+// restored CA directory. New keys would only be refused later
+// (checkSharedKeys) and leave a CA directory that a restore then finds
+// not empty.
+func checkCAPresent(ctx context.Context, db *pgxpool.Pool, caDir string) error {
+	st, err := readKeyStates(caDir)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(filepath.Join(caDir, st[kindCA].Active+".crt")); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	var used bool
+	if err := db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM settings WHERE key = 'key_fingerprints') OR EXISTS (SELECT 1 FROM devices)`).Scan(&used); err != nil {
+		return err
+	}
+	if used {
+		return fmt.Errorf("%s holds no device CA, but the database belongs to an installation that has one: restore the CA directory (limdm-server backup restore) or give every instance the same CA directory; no keys were created (https://docs.limdm.com/operations/backup/)", caDir)
+	}
+	return nil
+}
+
+// refuseIncomplete stops the server, a resume and key rotations on a
+// database whose restore did not finish: the CA directory may not match
+// it. OpenKeys does not check: restore -force -from opens the server to
+// download the archive again.
+func refuseIncomplete(ctx context.Context, db *pgxpool.Pool) error {
+	if _, incomplete, err := restoreFlags(ctx, db); err != nil {
+		return fmt.Errorf("restore state: %w", err)
+	} else if incomplete {
+		return errors.New("the last restore did not finish (restore_state.incomplete): run limdm-server backup restore -force again with the same flags before starting the server (https://docs.limdm.com/operations/backup/restore/#restore-an-archive)")
+	}
+	return nil
+}
+
+// errOutboundPaused: after a restore, jobs that write to external targets
+// or notify wait until a global administrator resumes them.
+var errOutboundPaused = errors.New("outbound jobs are paused after a restore: a global administrator resumes them in the console or with limdm-server backup resume")
+
+// restoreFlags reads what a restore leaves in restore_state
+// (backup_restore.go): outbound jobs paused, and a restore that did not
+// finish.
+func restoreFlags(ctx context.Context, db *pgxpool.Pool) (paused, incomplete bool, err error) {
+	err = db.QueryRow(ctx, `SELECT outbound_paused, incomplete FROM restore_state`).Scan(&paused, &incomplete)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, false, nil
+	}
+	return paused, incomplete, err
+}
+
+// outboundPaused reports whether outbound jobs (outboundScope) must wait. A failed read counts
+// as paused: a restored copy must not write to production targets because
+// its database hiccuped.
+func (s *Server) outboundPaused(ctx context.Context) bool {
+	if s.db == nil { // test servers without a database
+		return false
+	}
+	paused, _, err := restoreFlags(ctx, s.db)
+	return paused || err != nil
+}
+
+// ResumeOutbound ends the pause after a restore (limdm-server backup
+// resume; the console calls it through POST /api/v1/backup/resume-outbound).
+// It reports whether anything was paused.
+func (s *Server) ResumeOutbound(ctx context.Context, actor string) (bool, error) {
+	if err := refuseIncomplete(ctx, s.db); err != nil {
+		return false, err
+	}
+	resumed := false
+	err := s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
+		tag, err := tx.Exec(ctx, `UPDATE restore_state SET outbound_paused = false WHERE outbound_paused`)
+		if err != nil || tag.RowsAffected() == 0 {
+			return "", "", "", "", err
+		}
+		// nothing is left that an older binary would ignore: a lagging
+		// package instance may upgrade with its own pre-upgrade backup
+		if _, err := tx.Exec(ctx, `DROP TRIGGER IF EXISTS limdm_restore_guard ON tenants; DROP FUNCTION IF EXISTS limdm_restore_guard()`); err != nil {
+			return "", "", "", "", err
+		}
+		resumed = true
+		return actor, "backup.resume_outbound", "", outboundScope + " resumed", nil
+	})
+	if resumed && err == nil {
+		s.noticeResumed(ctx, actor)
+	}
+	return resumed, err
+}
+
+func init() { auditActions["backup.resume_outbound"] = "Outbound jobs resumed after restore" }
+
+// guardOldBinaries makes limdm-server 0.46 and older refuse a restored or
+// paused database: they know neither the pause nor the incomplete mark and
+// would run every outbound job or mint keys into an empty CA directory.
+// The restore and backup pause call it inside their transaction; the
+// resume drops it. Every schema.sql since 0.37
+// inserts the default tenant; the trigger refuses that insert unless the
+// transaction ran this schema.sql, which sets limdm.restore_guard. The old
+// schema transaction rolls back, so nothing of the old binary is applied.
+// Emptying schema_applied makes every binary run its schema.sql once.
+func guardOldBinaries(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `DELETE FROM schema_applied;
+CREATE OR REPLACE FUNCTION limdm_restore_guard() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+	IF NEW.id = 1 AND coalesce(current_setting('limdm.restore_guard', true), '') = '' THEN
+		RAISE EXCEPTION 'this database was restored by a newer limdm-server: run that version or newer on every instance (https://docs.limdm.com/operations/backup/restore/)';
+	END IF;
+	RETURN NEW;
+END $$;
+DROP TRIGGER IF EXISTS limdm_restore_guard ON tenants;
+CREATE TRIGGER limdm_restore_guard BEFORE INSERT ON tenants FOR EACH ROW EXECUTE FUNCTION limdm_restore_guard()`)
+	return err
+}
+
+// sweepTemps sweeps the temporary directory and the state tmp directory
+// next to the CA directory (the restore test stages there).
+func sweepTemps(caDir string, log *slog.Logger) {
+	for _, d := range []string{os.TempDir(), filepath.Join(filepath.Dir(caDir), "tmp")} {
+		sweepTemp(d, 24*time.Hour, log)
+	}
+}
+
+// sweepLoop sweeps every hour: a long running server outlives what a
+// killed run left behind at its start.
+func (s *Server) sweepLoop(ctx context.Context) {
+	t := time.NewTicker(time.Hour)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			sweepTemps(s.cfg.CADir, s.log)
+		}
+	}
+}
+
+// sweepTemp removes what killed backup, restore test and log archive runs
+// left in the temporary directory (decrypted keys and table dumps):
+// entries of ours older than age, so a run still going is kept.
+func sweepTemp(dir string, age time.Duration, log *slog.Logger) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		if !strings.HasPrefix(e.Name(), "limdm-") {
+			continue
+		}
+		if fi, err := e.Info(); err == nil && time.Since(fi.ModTime()) > age {
+			if err := os.RemoveAll(filepath.Join(dir, e.Name())); err != nil {
+				log.Warn("stale temporary file not removed", "path", filepath.Join(dir, e.Name()), "err", err)
+			}
+		}
+	}
 }
 
 // OpenKeys opens the database and the keys for limdm-server keys.
@@ -442,6 +662,9 @@ func OpenKeys(ctx context.Context, cfg Config, log *slog.Logger) (*Server, error
 // Close stops heartbeat and listener, deregisters the instance and closes
 // the database pool.
 func (s *Server) Close() {
+	if s.wg != nil {
+		s.stopWG()
+	}
 	if s.ha.cancel != nil {
 		s.ha.cancel()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -453,6 +676,7 @@ func (s *Server) Close() {
 
 // Background runs periodic jobs until ctx ends.
 func (s *Server) Background(ctx context.Context) {
+	s.life.Store(&ctx)
 	for name, loop := range map[string]func(context.Context){"google sync": s.googleSyncLoop, "history": s.historyLoop,
 		"catalog icons": s.iconLoop, "syslog": s.syslogLoop, "reseal": s.resealLoop, "backup": s.backupLoop,
 		"reports": s.reportLoop, "update rings": s.ringLoop, "cve feeds": s.cveLoop, "logs": s.logsLoop} {
@@ -460,6 +684,10 @@ func (s *Server) Background(ctx context.Context) {
 	}
 	// every instance serves agent packages from its own release directory
 	go s.background(ctx, "releases", s.releaseLoop, false)
+	go s.background(ctx, "sweep", s.sweepLoop, false) // every host its own directories
+	if s.wg != nil {
+		go s.background(ctx, "wireguard", s.wgLoop, false) // every instance runs its own interface
+	}
 	go s.rediscoverLoop(ctx)
 }
 
@@ -485,6 +713,12 @@ func (s *Server) background(ctx context.Context, name string, loop func(context.
 			// an instance with an outdated audit key cannot write the
 			// entries its jobs record: it leaves them to the others
 			if stale, err := auditKeyStale(ctx, s.db); err != nil || stale {
+				return
+			}
+			// after a restore scheduled reports go to real recipients: they
+			// start once a global admin resumes them (backups check per
+			// run, backupPlan)
+			if name == "reports" && s.outboundPaused(ctx) {
 				return
 			}
 			conn, err := s.db.Acquire(ctx)
@@ -560,7 +794,7 @@ func (s *Server) AdminHandler() http.Handler {
 	s.webRoutes(mux)
 	s.apiRoutes(mux)
 	s.webappRoutes(mux) // console app under /app/ (webapp.go)
-	return s.countRequests("console", securityHeaders(s.consoleFilter(mux)))
+	return s.countRequests("console", securityHeaders(s.wgConsoleFilter(s.consoleFilter(mux), mux)))
 }
 
 // AgentHandler serves the agent API. Everything except fetching the CA,
@@ -573,24 +807,27 @@ func (s *Server) AgentHandler() http.Handler {
 	})
 	mux.HandleFunc("POST /api/v1/enroll", s.enroll)
 	mux.HandleFunc("POST /api/v1/enroll/check", s.enrollCheck) // install.sh: token valid before installing
-	mux.HandleFunc("POST /api/v1/renew", s.deviceAuth(s.renew, true))
+	mux.HandleFunc("POST /api/v1/renew", s.deviceAuth(notWiped(s.renew), true))
 	// a device checks in every few minutes and polls every 10 to 30 seconds:
 	// the limits stop one runaway agent from taking the check in slots
 	mux.HandleFunc("POST /api/v1/checkin", s.deviceAuth(s.deviceLimit(checkinLimit, s.checkin), false))
 	mux.HandleFunc("POST /api/v1/poll", s.deviceAuth(s.deviceLimit(pollLimit, s.poll), false))
 	mux.HandleFunc("POST /api/v1/logs", s.deviceAuth(s.agentLogs, false)) // logs.go
-	mux.HandleFunc("POST /api/v1/network-cert", s.deviceAuth(s.deviceLimit(5, s.networkCert), false))
-	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(s.agentPackage, false))
-	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(s.catalogIcon, false))
-	mux.HandleFunc("GET /api/v1/artifacts/{sha}", s.deviceAuth(s.deviceLimit(10, s.agentArtifact), false)) // packages.go
-	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(s.deviceLimit(30, s.flathubSearchJSON), false))
-	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(s.deviceLimit(300, s.flathubIcon), false))
+	mux.HandleFunc("POST /api/v1/network-cert", s.deviceAuth(notWiped(s.deviceLimit(5, s.networkCert)), false))
+	mux.HandleFunc("GET /api/v1/agent-packages/{version}/{file}", s.deviceAuth(notWiped(s.agentPackage), false))
+	mux.HandleFunc("GET /api/v1/catalog/icons/{id}", s.deviceAuth(notWiped(s.deviceLimitAs("catalog-icons", 300, s.deviceCatalogIcon)), false))
+	mux.HandleFunc("GET /api/v1/artifacts/{sha}", s.deviceAuth(notWiped(s.deviceLimit(10, s.agentArtifact)), false)) // packages.go
+	mux.HandleFunc("POST /api/v1/catalog/secrets", s.deviceAuth(notWiped(s.deviceLimit(60, s.agentSecrets)), false)) // secrets.go
+	mux.HandleFunc("GET /api/v1/catalog/search", s.deviceAuth(notWiped(s.deviceLimit(30, func(w http.ResponseWriter, r *http.Request) { s.flathubSearchJSON(w, r, -1) })), false))
+	mux.HandleFunc("GET /api/v1/catalog/flathub-icon", s.deviceAuth(notWiped(s.deviceLimit(300, s.flathubIcon)), false))
 	s.shellAgentRoutes(mux)
 	// TLS ends here, so no HTTP proxy can have set X-Forwarded-For: rate
-	// limits and logs use the connection address (after a PROXY header)
+	// limits, logs and the WireGuard source check use the connection
+	// address (after a PROXY header)
+	filtered := s.wgAgentFilter(mux)
 	noXFF := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("X-Forwarded-For")
-		mux.ServeHTTP(w, r)
+		filtered.ServeHTTP(w, r)
 	})
 	return s.countRequests("agent", securityHeaders(noXFF))
 }
@@ -602,6 +839,9 @@ func (s *Server) AgentHandler() http.Handler {
 func (s *Server) AgentTLSConfig() (*tls.Config, error) {
 	u, _ := url.Parse(s.cfg.AgentURL)
 	names := append([]string{u.Hostname()}, s.cfg.AgentHosts...)
+	if s.cfg.WG.on() { // agents inside the tunnel connect to the hub address
+		names = append(names, s.cfg.WG.Hub.String())
+	}
 	cert, err := s.tlsCA().serverCert(names)
 	if err != nil {
 		return nil, err
@@ -668,9 +908,19 @@ const (
 // one device cannot exhaust it (Flathub calls, check in slots). The agent
 // waits for Retry-After before it talks to the server again.
 func (s *Server) deviceLimit(n int, next http.HandlerFunc) http.HandlerFunc {
+	return s.deviceLimitAs("", n, next)
+}
+
+// deviceLimitAs is deviceLimit with one budget for every path of the route
+// (name), so a burst over many IDs counts too; "" keys by path.
+func (s *Server) deviceLimitAs(name string, n int, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id, _ := r.Context().Value(deviceKey).(string)
-		if !s.limit.allow("dev:"+r.URL.Path+":"+id, n, 10*time.Minute) {
+		key := name
+		if key == "" {
+			key = r.URL.Path
+		}
+		if !s.limit.allow("dev:"+key+":"+id, n, 10*time.Minute) {
 			slog.Warn("device over its request limit", "device", logSafe(id), "path", logSafe(r.URL.Path))
 			w.Header().Set("Retry-After", "60")
 			problem(w, http.StatusTooManyRequests, "too many requests")
@@ -696,6 +946,28 @@ func writeJSON(w http.ResponseWriter, v any) {
 type ctxKey int
 
 const deviceKey ctxKey = 1
+
+// deviceWipedKey marks a request of a device whose wipe reported ok
+// (devices.wiped_at): it may still report results and events, but gets
+// nothing new (no certificates, artifacts, packages, catalog, policy).
+const deviceWipedKey ctxKey = 3
+
+func deviceWiped(ctx context.Context) bool {
+	wiped, _ := ctx.Value(deviceWipedKey).(bool)
+	return wiped
+}
+
+// notWiped refuses device routes that hand out something new to a wiped
+// device.
+func notWiped(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if deviceWiped(r.Context()) {
+			problem(w, http.StatusForbidden, "device wiped")
+			return
+		}
+		next(w, r)
+	}
+}
 
 // expiredRenewGrace is how long after expiry a device may still renew, so a
 // laptop that was offline for a while does not need a new enrollment.
@@ -731,8 +1003,8 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 		id, serial := leaf.Subject.CommonName, leaf.SerialNumber.Text(16)
 		var current string
 		var pending *string
-		var retired bool
-		err = s.db.QueryRow(r.Context(), `SELECT cert_serial, pending_serial, retired FROM devices WHERE id=$1`, id).Scan(&current, &pending, &retired)
+		var retired, wiped bool
+		err = s.db.QueryRow(r.Context(), `SELECT cert_serial, pending_serial, retired, wiped_at IS NOT NULL FROM devices WHERE id=$1`, id).Scan(&current, &pending, &retired, &wiped)
 		switch {
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			s.failAPI(w, err) // a database outage is not a revoked certificate
@@ -745,6 +1017,7 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 			if p := s.retiredProof(id); p != "" {
 				w.Header().Set(api.RetiredHeader, p)
 			}
+			s.wgRetireDelivered(r.Context(), id) // the tunnel stayed for this answer
 			problem(w, http.StatusGone, "certificate revoked")
 			return
 		case err == nil && serial == current:
@@ -765,7 +1038,8 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 			problem(w, http.StatusForbidden, "certificate revoked")
 			return
 		}
-		next(w, r.WithContext(context.WithValue(r.Context(), deviceKey, id)))
+		ctx := context.WithValue(r.Context(), deviceKey, id)
+		next(w, r.WithContext(context.WithValue(ctx, deviceWipedKey, wiped)))
 	}
 }
 
@@ -793,7 +1067,15 @@ func (s *Server) enrollGate(w http.ResponseWriter, r *http.Request, token, what 
 		s.limit.allow(tokKey, 20, 5*time.Minute) // counts the failure
 		s.limit.allow(src, 200, 5*time.Minute)
 		s.log.Warn(what+" rejected", "remote", clientIP(r))
-		problem(w, http.StatusForbidden, "invalid or expired token")
+		// through a bootstrap slot 401: an installer tries its next slot
+		// only on 403 or 409 (a used or busy slot), a bad token fails them all
+		status := http.StatusForbidden
+		if s.wg != nil {
+			if p, ok := s.wg.peer(s.wg.from(r)); ok && p.kind == "bootstrap" {
+				status = http.StatusUnauthorized
+			}
+		}
+		problem(w, status, "invalid or expired token")
 	}, true
 }
 
@@ -812,12 +1094,26 @@ func (s *Server) enrollCheck(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if s.wgSlotEnding(r) {
+		// a used slot with its own token: enroll answers the enrollment
+		// made through it again (same keys), the token may be spent by it
+		if s.wgSlotMismatch(r, th) {
+			slotRefused(w)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+		return
+	}
 	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
 		s.failAPI(w, err)
 		return
 	}
 	if !ok {
 		reject()
+		return
+	}
+	if s.wgSlotMismatch(r, th) {
+		slotRefused(w)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -829,11 +1125,28 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusBadRequest, "bad request")
 		return
 	}
+	wgKey, err := s.wgDeviceKey(req)
+	if err != nil {
+		problem(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	th, reject, ok := s.enrollGate(w, r, req.Token, "enroll")
 	if !ok {
 		return
 	}
 	ctx := r.Context()
+	if again, err := s.wgEnrolledAgain(ctx, req, wgKey, th); err != nil {
+		s.failAPI(w, err)
+		return
+	} else if again != nil {
+		s.log.Info("enrollment answered again (same WireGuard and certificate key)", "device", again.DeviceID)
+		writeJSON(w, *again)
+		return
+	}
+	if s.wgSlotEnding(r) { // a used slot serves only the enrollment it made
+		slotRefused(w)
+		return
+	}
 	// a TPM bound key: evidence checked, then two rounds (tpmattest.go)
 	var tpmBound bool
 	if ev := req.TPM; ev != nil {
@@ -854,6 +1167,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 			}
 			if !ok {
 				reject()
+				return
+			}
+			if s.wgSlotMismatch(r, th) {
+				slotRefused(w)
 				return
 			}
 			ch, err := s.tpmChallenge(th, req.CSR, ev, akName, time.Now())
@@ -892,6 +1209,10 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
+	if s.wgSlotMismatch(r, th) { // the use above rolls back
+		slotRefused(w)
+		return
+	}
 	if (requireTPM || s.settings().Enroll.RequireTPM) && !tpmBound {
 		s.log.Warn("enroll rejected: no TPM bound key", "remote", clientIP(r))
 		problem(w, http.StatusForbidden, "this enrollment needs a TPM bound key")
@@ -918,6 +1239,33 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 		truncate(req.Hostname, 255), serial, hex.EncodeToString(th)[:12], note, usesLeft, tpmBound, ekSum)); err != nil {
 		s.failAPI(w, err)
 		return
+	}
+	var tunnel *api.WGTunnel
+	if s.wg != nil {
+		// a slot here is one of this token (wgSlotMismatch above)
+		p, viaSlot := s.wg.peer(s.wg.from(r))
+		viaSlot = viaSlot && p.kind == "bootstrap"
+		_, addrs, err := s.wg.cfg.addPeers(ctx, tx, "device:"+id, []wgNewPeer{{kind: "device", key: wgKey, device: id, tokenHash: th, tenant: tenantID, cert: cert, viaSlot: viaSlot}})
+		if err == nil {
+			err = s.wgSlotUsed(ctx, tx, r, th)
+		}
+		var ue *userError
+		switch {
+		case errors.Is(err, errWGKeyInUse):
+			problem(w, http.StatusConflict, err.Error())
+			return
+		case errors.Is(err, errSlotUsed):
+			slotRefused(w)
+			return
+		case errors.As(err, &ue): // the pool or the tenant's share is full
+			problem(w, ue.Status, ue.Msg)
+			return
+		case err != nil:
+			s.failAPI(w, err)
+			return
+		}
+		t := s.wg.cfg.tunnel(s.wg.key, addrs[0])
+		tunnel = &t
 	}
 	// the same machine ID enrolled again (reinstall): reported, not acted on.
 	// The ID is readable by every user and cannot prove anything, so retiring
@@ -946,7 +1294,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notifyDevice(id, []notice{{Type: "device.enrolled", Severity: "info", Title: "Device enrolled: " + truncate(req.Hostname, 80),
 		Text: "A new device joined the fleet.", Hostname: truncate(req.Hostname, 255)}})
-	writeJSON(w, api.EnrollResponse{DeviceID: id, Cert: cert, TPMBound: tpmBound})
+	writeJSON(w, api.EnrollResponse{DeviceID: id, Cert: cert, TPMBound: tpmBound, WG: tunnel})
 }
 
 func (s *Server) renew(w http.ResponseWriter, r *http.Request) {
@@ -1042,7 +1390,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !pending {
+	if !pending && !deviceWiped(ctx) {
 		// agent updates can be security fixes: a due version triggers a check in
 		// at once, unless it was handed out already: the agent installs it, or
 		// retries a failed attempt at its next check in (a stuck install
@@ -1056,7 +1404,7 @@ func (s *Server) poll(w http.ResponseWriter, r *http.Request) {
 		pending = clearTarget || (rel != nil && !installing)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(api.PollResponse{Pending: pending})
+	_ = json.NewEncoder(w).Encode(api.PollResponse{Pending: pending, WG: s.wgTunnelOf(id)})
 }
 
 // checkinSlot bounds the check ins decoded and processed at once, and among
@@ -1158,6 +1506,11 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		} else if ev != "" {
 			req.Events = append([]string{ev}, req.Events...)
 		}
+		// before the inventory is stored: it redacts Apps[].Error in place
+		if err := recordInstallStates(ctx, tx, id, st.Inventory.Apps); err != nil { // catalog.go
+			s.failAPI(w, err)
+			return
+		}
 		if _, err := tx.Exec(ctx, `UPDATE devices SET hostname=$2, inventory=$3, checks=$4, decl_status=$5, failing=$6, status_hash=$7, catalog_version=$8 WHERE id=$1`,
 			id, truncate(st.Inventory.Hostname, 255), jsonb(st.Inventory), jsonb(st.Checks), jsonb(st.Declarations), countFailing(st.Checks), truncate(req.StatusHash, 128),
 			truncate(st.CatalogVersion, 32)); err != nil {
@@ -1169,10 +1522,6 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := storeWorkloads(ctx, tx, id, st.Workloads); err != nil { // app_workloads.go
-			s.failAPI(w, err)
-			return
-		}
-		if err := recordInstallStates(ctx, tx, id, st.Inventory.Apps); err != nil { // catalog.go
 			s.failAPI(w, err)
 			return
 		}
@@ -1262,6 +1611,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	// an erased device still reports results and events (the end of the
+	// wipe), but gets nothing new from this check in on
+	wiped = wiped || deviceWiped(ctx)
 	if err := dropReplayed(ctx, tx, id, &req); err != nil {
 		s.failAPI(w, err)
 		return
@@ -1283,7 +1635,8 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resp := api.CheckinResponse{ServerTime: time.Now().UTC(),
-		NeedStatus: statusHash != req.StatusHash, NeedPackages: pkgHash != req.PackagesHash, NeedFirewall: needFirewall, FallbackDNS: s.settings().FallbackDNS}
+		NeedStatus: statusHash != req.StatusHash, NeedPackages: pkgHash != req.PackagesHash, NeedFirewall: needFirewall, FallbackDNS: s.settings().FallbackDNS,
+		WG: s.wgTunnelOf(id)}
 	if err := s.keyCheckin(ctx, tx, id, r, req, &resp); err != nil {
 		s.failAPI(w, err)
 		return
@@ -1315,6 +1668,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	forAgent(catalog, req.AgentVersion) // user sections only for agents that handle them (catalogs.go)
 	if catalog.Hash != req.CatalogHash {
 		resp.Catalog = catalog
 	}
@@ -1414,7 +1768,10 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		s.failAPI(w, err)
 		return
 	}
-	if resp.AgentUpdate, err = s.offerUpdate(ctx, tx, id, req.AgentVersion); err != nil {
+	if wiped {
+		resp.Declarations, resp.DeclarationsToken, resp.Catalog = nil, "", nil // the agent keeps what it has
+		resp.RenewCert, resp.RenewNetworkCert = false, false
+	} else if resp.AgentUpdate, err = s.offerUpdate(ctx, tx, id, req.AgentVersion); err != nil {
 		s.failAPI(w, err)
 		return
 	}
@@ -1436,6 +1793,9 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 	if relocate {
 		go s.locate(id, ip) //nolint:gosec // G118: the lookup outlives the request on purpose
 	}
+	if slices.ContainsFunc(newRequests, func(ar api.AppRequest) bool { return ar.App == "" && ar.Flatpak != "" }) {
+		s.kickRequestMeta() // Flathub's data for requests outside the catalog, never inside the transaction
+	}
 	s.sendWebhook(event)
 	s.sendWebhook(tamperEvent)
 	for _, ev := range []*webhookEvent{event, tamperEvent} {
@@ -1444,7 +1804,48 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.notifyDevice(id, notices)
-	writeJSON(w, resp)
+	writeJSONGzip(w, r, resp)
+}
+
+// gzipMin is the smallest check in answer worth compressing.
+const gzipMin = 8 << 10
+
+// writeJSONGzip writes v like writeJSON, gzip compressed when the client
+// accepts it and the answer is big (a catalog with user sections). Agents
+// send Accept-Encoding: gzip through Go's transport and decompress
+// transparently, older ones included.
+func writeJSONGzip(w http.ResponseWriter, r *http.Request, v any) {
+	var b bytes.Buffer
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false) // as writeJSON: declaration payloads travel byte for byte
+	if err := enc.Encode(v); err != nil {
+		slog.Error("encoding a JSON response failed", "err", err)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Add("Vary", "Accept-Encoding")
+	if b.Len() < gzipMin || !acceptsGzip(r) {
+		_, _ = w.Write(b.Bytes())
+		return
+	}
+	w.Header().Set("Content-Encoding", "gzip")
+	zw := gzip.NewWriter(w)
+	_, _ = zw.Write(b.Bytes())
+	if err := zw.Close(); err != nil {
+		slog.Warn("writing a JSON response failed", "err", err) // the client went away
+	}
+}
+
+// acceptsGzip reports whether the request's Accept-Encoding allows gzip.
+func acceptsGzip(r *http.Request) bool {
+	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
+		name, params, _ := strings.Cut(strings.TrimSpace(part), ";")
+		if strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			return strings.ReplaceAll(strings.TrimSpace(params), " ", "") != "q=0"
+		}
+	}
+	return false
 }
 
 // ---- audit ----
@@ -1454,7 +1855,7 @@ func (s *Server) checkin(w http.ResponseWriter, r *http.Request) {
 // the hash is keyed (audit.go), so it cannot be recomputed from the database.
 func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string) error {
 	if d, ok := tx.(*auditTx); ok {
-		d.pending = append(d.pending, auditEntry{ctxTenant(ctx), actor, action, target, detail})
+		d.pending = append(d.pending, auditEntry{entryTenant(ctx), actor, action, target, detail})
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7363)`); err != nil {
@@ -1473,7 +1874,7 @@ func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string)
 	if keyID != nil && (auditKey == nil || *keyID != auditKeyCur) {
 		return errAuditKeyStale // without the current key an entry breaks the chain
 	}
-	tenant, err := auditTenant(ctx, tx, target)
+	tenant, err := auditTenant(ctx, tx, actor, target)
 	if err != nil {
 		return err
 	}
@@ -1494,7 +1895,7 @@ type auditTx struct {
 }
 
 type auditEntry struct {
-	tenant                        int64 // of the request (ctxTenant)
+	tenant                        int64 // of the request (entryTenant)
 	actor, action, target, detail string
 }
 
@@ -1512,24 +1913,30 @@ func (t *auditTx) Commit(ctx context.Context) error {
 	return t.Tx.Commit(ctx)
 }
 
-// auditTenant is the tenant of an entry: the tenant the request acts for,
-// else the tenant of the device it is about, else none (a global entry).
-func auditTenant(ctx context.Context, tx pgx.Tx, target string) (*int64, error) {
-	if t := ctxTenant(ctx); t != 0 {
+// auditTenant is the tenant of an entry: the tenant the request acts for
+// or the one its object belongs to (entryTenant), else the tenant of the
+// device it is about, else the tenant of the acting account (sign ins and
+// refusals run outside a tenant request), else none (a global entry).
+func auditTenant(ctx context.Context, tx pgx.Tx, actor, target string) (*int64, error) {
+	if t := entryTenant(ctx); t != 0 {
 		return &t, nil
 	}
-	if target == "" {
-		return nil, nil
+	var t *int64
+	if target != "" {
+		err := tx.QueryRow(ctx, `SELECT tenant_id FROM devices WHERE id=$1`, target).Scan(&t)
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return nil, err
+		}
+		if t != nil {
+			return t, nil
+		}
 	}
-	var t int64
-	err := tx.QueryRow(ctx, `SELECT tenant_id FROM devices WHERE id=$1`, target).Scan(&t)
-	switch {
-	case errors.Is(err, pgx.ErrNoRows):
-		return nil, nil
-	case err != nil:
-		return nil, err
-	}
-	return &t, nil
+	// A group account without tenant that is no longer admin acts in the
+	// default tenant (loadTenant); its sign ins and sign outs belong there too.
+	err := tx.QueryRow(ctx, `SELECT coalesce((SELECT CASE WHEN tenant_id IS NULL AND from_group AND role <> 'admin'
+			AND EXISTS (SELECT 1 FROM tenants WHERE id <> 1) THEN 1 ELSE tenant_id END FROM console_users WHERE email=$1),
+		(SELECT tenant_id FROM local_admins WHERE 'local:' || name = $1))`, actor).Scan(&t)
+	return t, err
 }
 
 // auditAction runs an admin change and its audit entry in one transaction.
@@ -1568,10 +1975,17 @@ func problem(w http.ResponseWriter, status int, detail string) { problemField(w,
 // problemField is a problem; a 422 names the request field it is about in
 // errors (empty when it concerns the request as a whole).
 func problemField(w http.ResponseWriter, status int, field, detail string) {
+	problemCode(w, status, "", field, detail)
+}
+
+// problemCode is problemField with a code of its own (empty: the status's).
+func problemCode(w http.ResponseWriter, status int, code, field, detail string) {
 	if lang := w.Header().Get("Content-Language"); lang != "" && lang != "en" {
 		detail = friendlyError(lang, detail).Text // admin API: the caller's language (need)
 	}
-	code := problemCodes[status]
+	if code == "" {
+		code = problemCodes[status]
+	}
 	if code == "" {
 		code = strconv.Itoa(status)
 	}
@@ -1678,8 +2092,7 @@ func jsonb(v any) string {
 // reachable.
 func (s *Server) consoleFilter(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		p := r.URL.Path
-		if p == "/healthz" || p == "/readyz" || p == "/install.sh" || strings.HasPrefix(p, "/scim/") {
+		if consoleOpenPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1694,6 +2107,12 @@ func (s *Server) consoleFilter(next http.Handler) http.Handler {
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// consoleOpenPath: health checks, SCIM and the install script, which the
+// network lists of the console never block.
+func consoleOpenPath(p string) bool {
+	return p == "/healthz" || p == "/readyz" || p == "/install.sh" || strings.HasPrefix(p, "/scim/")
 }
 
 // storeEvents saves the device's event lines; tamper reports also go to the
@@ -1720,6 +2139,12 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 				return nil, err
 			}
 			continue
+		}
+		if storeLockTamper(msg) { // also an event: the console shows it in the reader's language
+			tamper = append(tamper, truncate(msg, 500))
+			if err := audit(ctx, tx, "device:"+id, "agent.tamper", id, truncate(ev, 2000)); err != nil {
+				return nil, err
+			}
 		}
 		evAt, evText = append(evAt, at), append(evText, truncate(msg, 2000))
 	}
@@ -1750,6 +2175,17 @@ func (s *Server) storeEvents(ctx context.Context, tx pgx.Tx, id string, events [
 	}
 	return &webhookEvent{Type: "device.tamper", DeviceID: id, Hostname: host, Detail: truncate(strings.Join(tamper, "; "), 2000),
 		Console: s.cfg.PublicURL + "/devices/" + id}, nil
+}
+
+// storeLockTamper reports the store lock events that count as a tamper
+// attempt: a package transaction outside LiMDM (sudo dnf, sudo apt) and a
+// removed or changed package manager guard.
+func storeLockTamper(msg string) bool {
+	if !strings.HasPrefix(msg, "package transaction outside LiMDM by ") && !strings.HasPrefix(msg, "store lock guard ") {
+		return false
+	}
+	k, _ := api.ParseEvent(msg)
+	return k == "store_pkg_outside" || k == "store_guard_removed"
 }
 
 // deliverCommands hands out pending commands. They are delivered until a
@@ -1796,7 +2232,12 @@ func (s *Server) notifyDevice(id string, notices []notice) {
 	}
 	var host string
 	var tenantID int64
-	_ = s.db.QueryRow(context.Background(), `SELECT hostname, tenant_id FROM devices WHERE id=$1`, id).Scan(&host, &tenantID)
+	// without its tenant a notice would go out as a global one (tenant 0):
+	// tenant channels would miss it and nothing says which tenant it is
+	if err := s.db.QueryRow(context.Background(), `SELECT hostname, tenant_id FROM devices WHERE id=$1`, id).Scan(&host, &tenantID); err != nil {
+		s.log.Error("device notice not sent", "device", id, "notices", len(notices), "err", err)
+		return
+	}
 	for _, n := range notices {
 		n.DeviceID, n.Hostname, n.Tenant = id, firstNonEmpty(n.Hostname, host), tenantID
 		if n.URL == "" {

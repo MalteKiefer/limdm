@@ -23,3 +23,17 @@ func TestDeviceLimitRetryAfter(t *testing.T) {
 		t.Fatalf("other device: %d", w.Code)
 	}
 }
+
+// A named limit counts every path of the route together: icons by ID (R-MIG-5).
+func TestDeviceLimitNamed(t *testing.T) {
+	s := &Server{}
+	h := s.deviceLimitAs("icons", 2, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	for _, p := range []string{"/api/v1/catalog/icons/a", "/api/v1/catalog/icons/b"} {
+		if w := agentCall(h, "d1", p, nil); w.Code != http.StatusOK {
+			t.Fatalf("within the limit: %d", w.Code)
+		}
+	}
+	if w := agentCall(h, "d1", "/api/v1/catalog/icons/c", nil); w.Code != http.StatusTooManyRequests {
+		t.Fatalf("a third icon: %d", w.Code)
+	}
+}

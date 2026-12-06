@@ -733,6 +733,9 @@ func acceptanceCond(sess session, n int) (string, []any) {
 
 func (s *Server) cveAcceptances(ctx context.Context, sess session, cve string) ([]cveAcceptance, error) {
 	cond, args := acceptanceCond(sess, 1)
+	// global acceptances apply to every tenant's devices (acceptedSQL), so
+	// everyone reads them (tenant_id null); changing them stays global
+	cond = "(" + cond + " OR a.tenant_id IS NULL)"
 	list, err := collect(ctx, s.db, pgx.RowToStructByPos[cveAcceptance], `SELECT a.id, a.tenant_id, a.device_id, a.package, a.reason, a.expires_at, a.created_by,
 			a.created_at, a.revoked_at, a.revoked_by, CASE WHEN a.revoked_at IS NOT NULL THEN 'revoked' WHEN a.expires_at <= now() THEN 'expired' ELSE 'active' END
 		FROM cve_acceptances a WHERE a.cve = $1 AND `+cond+` ORDER BY a.revoked_at IS NULL DESC, a.expires_at DESC LIMIT 200`, append([]any{cve}, args...)...)
@@ -823,15 +826,30 @@ func (s *Server) apiVulnReopen(w http.ResponseWriter, r *http.Request, c apiCall
 	var ids []int64
 	err := s.auditActionFn(r.Context(), func(tx pgx.Tx) (string, string, string, string, error) {
 		rows, err := tx.Query(r.Context(), `UPDATE cve_acceptances a SET revoked_at = now(), revoked_by = $2
-			WHERE a.cve = $1 AND a.revoked_at IS NULL AND a.expires_at > now() AND ($3::bigint = 0 OR a.id = $3::bigint) AND `+cond+` RETURNING a.id`,
+			WHERE a.cve = $1 AND a.revoked_at IS NULL AND a.expires_at > now() AND ($3::bigint = 0 OR a.id = $3::bigint) AND `+cond+` RETURNING a.id, coalesce(a.tenant_id, 0)`,
 			append([]any{cve, c.actor(), body.ID}, args...)...)
-		if err == nil {
-			ids, err = pgx.CollectRows(rows, pgx.RowTo[int64])
-		}
-		if err != nil || len(ids) == 0 {
+		if err != nil {
 			return "", "", "", "", err
 		}
-		return c.actor(), "vulnerability.reopen", cve, fmt.Sprintf("acceptances=%v", ids), nil
+		// one entry per tenant whose acceptances end, filed under it
+		// (a global request has no tenant of its own); 0 is global
+		byTenant := map[int64][]int64{}
+		var tenants []int64
+		var id, t int64
+		_, err = pgx.ForEachRow(rows, []any{&id, &t}, func() error {
+			if byTenant[t] == nil {
+				tenants = append(tenants, t)
+			}
+			byTenant[t] = append(byTenant[t], id)
+			ids = append(ids, id)
+			return nil
+		})
+		for _, t := range tenants {
+			if err == nil {
+				err = audit(withAuditTenant(r.Context(), t), tx, c.actor(), "vulnerability.reopen", cve, fmt.Sprintf("acceptances=%v", byTenant[t]))
+			}
+		}
+		return "", "", "", "", err
 	})
 	if err != nil {
 		s.apiFail(w, err)

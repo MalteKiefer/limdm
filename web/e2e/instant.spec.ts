@@ -25,11 +25,11 @@ test('a new software request appears in the bell and the inbox', async ({ page }
   await expect(page.getByRole('link', { name: `Eingang, ${before + 1} offen` })).toBeVisible({ timeout: 15_000 })
   await page.getByRole('link', { name: `Eingang, ${before + 1} offen` }).click()
   await page.getByRole('tab', { name: /Softwareanfragen/ }).click()
-  await page.getByRole('link', { name: /E2E Instant angefragt auf e2e-inst1/ }).click()
+  await page.getByRole('link', { name: /org\.example\.E2EInstant angefragt auf e2e-inst1/ }).click()
   await expect(page.getByText('for the bell test')).toBeVisible()
   await page.getByRole('link', { name: 'Anfrage entscheiden' }).click()
   await expect(page).toHaveURL(/tab=software/)
-  await expect(page.getByRole('listitem').filter({ hasText: 'E2E Instant' }).filter({ hasText: 'e2e-inst1' })).toBeVisible()
+  await expect(page.getByRole('listitem').filter({ hasText: 'E2E Instant' }).filter({ hasText: 'e2e-inst1' }).filter({ hasText: 'ausstehend' })).toBeVisible()
 })
 
 test('host name confirmation shows the name as code, message field is multi line', async ({ page }) => {

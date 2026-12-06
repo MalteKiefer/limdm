@@ -139,7 +139,7 @@ func TestBackupRestore(t *testing.T) {
 	if _, err := s.db.Exec(ctx, `INSERT INTO device_logs(at, device_id, tenant_id, source, priority, message, dedup) VALUES ($1, 'd1', 1, 'journal', 6, 'hello', '\x01')`, logDay); err != nil {
 		t.Fatal(err)
 	}
-	id, err := age.GenerateX25519Identity()
+	id, err := age.GenerateHybridIdentity() // post quantum recipients
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -169,10 +169,28 @@ func TestBackupRestore(t *testing.T) {
 	if err := s.verifyStored(ctx, backupID, "admin"); err != nil {
 		t.Fatal(err)
 	}
+	// an object with a valid, newer archive name that no run recorded (an
+	// upload cut off) neither takes the place of the real archive under the
+	// retention rule nor gets deleted
+	partial := s.backupName(time.Now().Add(time.Hour), "")
+	os.WriteFile(filepath.Join(store, partial), []byte("cut off"), 0o600)
+	bc.Keep = KeepRule{Last: 1}
+	if err := s.saveBackupConfig(ctx, "admin", bc, "test"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.pruneBackups(ctx, "admin", nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{res.Name, partial} {
+		if _, err := os.Stat(filepath.Join(store, n)); err != nil {
+			t.Fatalf("prune removed %s: %v", n, err)
+		}
+	}
+	os.Remove(filepath.Join(store, partial))
 	var verr string
 	var goneID int64
 	s.db.QueryRow(ctx, `INSERT INTO backups(name, sha256, targets, status) VALUES ($1, $2, '{gone}', 'ok') RETURNING id`, res.Name+".gone", res.SHA256).Scan(&goneID)
-	if err := s.verifyStored(ctx, goneID, "admin"); err != nil || s.db.QueryRow(ctx, `SELECT verify_error FROM backups WHERE id=$1`, goneID).Scan(&verr) != nil || verr == "" {
+	if err := s.verifyStored(ctx, goneID, "admin"); err == nil || s.db.QueryRow(ctx, `SELECT verify_error FROM backups WHERE id=$1`, goneID).Scan(&verr) != nil || verr == "" {
 		t.Fatalf("verified an archive on no configured target: %q %v", verr, err)
 	}
 	// after the backup: d2 is retired (in the audit log only, as after a loss)
@@ -304,7 +322,56 @@ func TestTargetSecretStaysWithHost(t *testing.T) {
 	if tg, err := s.target(form("https://dav.example.com"), prev); err != nil || tg.SecretEnc != "sealed" {
 		t.Fatalf("secret lost on an unchanged target: %v", err)
 	}
-	if tg, err := s.target(form("https://evil.example.net"), prev); err != nil || tg.SecretEnc != "" {
+	// another host: the stored secret is dropped, saving without a new one is refused
+	if tg, err := s.target(form("https://evil.example.net"), prev); err == nil || tg.SecretEnc != "" {
 		t.Fatalf("stored secret kept for another host: %v", err)
+	}
+}
+
+func TestParseRecipients(t *testing.T) {
+	x, _ := age.GenerateX25519Identity()
+	pq, _ := age.GenerateHybridIdentity()
+	if r, err := parseRecipients([]string{pq.Recipient().String(), " " + pq.Recipient().String()}); err != nil || len(r) != 2 {
+		t.Fatalf("post quantum recipients: %v", err)
+	}
+	if _, err := parseRecipients([]string{x.Recipient().String()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseRecipients([]string{x.Recipient().String(), pq.Recipient().String()}); err == nil {
+		t.Fatal("mixed classic and post quantum recipients accepted")
+	}
+}
+
+// placeStaged swaps the CA directory with one rename; a directory that is
+// not empty moves aside whole, so no old key file stays among the restored.
+func TestPlaceStaged(t *testing.T) {
+	root := t.TempDir()
+	dir, staged := filepath.Join(root, "ca"), filepath.Join(root, "ca.restore")
+	now := time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC)
+	stage := func() {
+		os.MkdirAll(filepath.Join(staged, "sub"), 0o700)
+		os.WriteFile(filepath.Join(staged, "sub", "new.key"), []byte("new"), 0o600)
+	}
+	stage() // missing directory
+	if aside, err := placeStaged(staged, dir, now); err != nil || aside != "" {
+		t.Fatalf("into a missing directory: %q %v", aside, err)
+	}
+	os.WriteFile(filepath.Join(dir, "old.key"), []byte("old"), 0o600)
+	stage() // directory with files (-force)
+	aside, err := placeStaged(staged, dir, now)
+	if err != nil || aside != dir+".pre-restore-20261203T100000Z" {
+		t.Fatalf("aside %q %v", aside, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "old.key")); !os.IsNotExist(err) {
+		t.Fatal("old key file mixed into the restored directory")
+	}
+	if b, _ := os.ReadFile(filepath.Join(dir, "sub", "new.key")); string(b) != "new" {
+		t.Fatal("restored file missing")
+	}
+	if b, _ := os.ReadFile(filepath.Join(aside, "old.key")); string(b) != "old" {
+		t.Fatal("previous directory not kept aside")
+	}
+	if _, err := os.Stat(staged); !os.IsNotExist(err) {
+		t.Fatal("staged directory left behind")
 	}
 }

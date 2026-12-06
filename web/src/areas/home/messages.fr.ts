@@ -65,7 +65,6 @@ export default {
   'home.backup': 'Sauvegarde',
   'home.backupOk': 'Dernière sauvegarde réussie',
   'home.backupFailed': 'Échec de la dernière sauvegarde',
-  'home.backupNone': 'Aucune sauvegarde pour l’instant. La cible et la planification se règlent dans les paramètres.',
   'home.live': 'En ce moment',
   'home.liveSub': 'En direct depuis le journal d’audit',
   'home.liveEmpty': 'Les nouveaux événements apparaissent ici dès qu’ils se produisent.',

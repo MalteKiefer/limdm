@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/mail"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ import (
 
 const (
 	sessionCookie = "__Host-limdm_session" // RFC 6265bis: Secure, Path=/, no Domain, so no subdomain can set or override it
-	flowCookie    = "limdm_oidc"
+	flowCookie    = "__Host-limdm_oidc"    // as the session cookie: no sibling subdomain can plant a flow (login CSRF)
 	idleTimeout   = 30 * time.Minute
 	maxSession    = 8 * time.Hour
 )
@@ -61,6 +62,8 @@ type session struct {
 	// device scope, loaded from the account on every request (scope.go)
 	Tags   []string `json:"-"`
 	Groups []string `json:"-"`
+	// Scheduled exports cap their device filter at the IDs captured for the run.
+	reportDeviceIDs []string
 }
 
 type flow struct {
@@ -126,6 +129,10 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if !s.limit.allow("oidc:"+rateKey(r), 120, 5*time.Minute) { // each start and callback costs the provider a round trip
+		s.errorPage(w, r, session{}, http.StatusTooManyRequests, "too many attempts, try again later")
+		return
+	}
 	f := flow{State: randToken(24), Nonce: randToken(24), Verifier: oauth2.GenerateVerifier(), Exp: time.Now().Add(10 * time.Minute),
 		Next: safeNext(r.URL.Query().Get("next"))}
 	s.setCookie(w, flowCookie, s.seal(f), 10*time.Minute)
@@ -143,6 +150,10 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	auth := s.oidc()
 	if auth == nil {
 		http.NotFound(w, r)
+		return
+	}
+	if !s.limit.allow("oidc:"+rateKey(r), 120, 5*time.Minute) {
+		s.errorPage(w, r, session{}, http.StatusTooManyRequests, "too many attempts, try again later")
 		return
 	}
 	ctx := r.Context()
@@ -182,7 +193,7 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		s.errorPage(w, r, session{}, http.StatusUnauthorized, "login failed")
 		return
 	}
-	email := strings.ToLower(claims.Email)
+	email := api.LowerEmail(claims.Email)
 	role := s.roleFor(ctx, email, claims.EmailVerified, claims.HD, claimGroups(claims.Groups))
 	if role != "" && s.settings().RequireMFA {
 		var amr []string
@@ -190,18 +201,14 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal(claims.AMR, &amr)
 		_ = json.Unmarshal(claims.ACR, &acr)
 		if !mfaSatisfied(s.settings().MFAACR, amr, acr) {
-			if err := s.auditAction(ctx, email, "login.denied", "", fmt.Sprintf("multi factor authentication required: amr=%q acr=%q", amr, acr), nil); err != nil {
-				s.log.Error("audit login.denied", "err", err)
-			}
+			s.auditLoginDenied(ctx, email, fmt.Sprintf("multi factor authentication required: amr=%q acr=%q", amr, acr))
 			s.log.Warn("oidc login failed", "remote", clientIP(r), "reason", "no mfa")
 			s.errorPage(w, r, session{}, http.StatusForbidden, "access denied: sign in with multi factor authentication")
 			return
 		}
 	}
 	if role == "" {
-		if err := s.auditAction(ctx, email, "login.denied", "", "not an admin or auditor", nil); err != nil {
-			s.log.Error("audit login.denied", "err", err)
-		}
+		s.auditLoginDenied(ctx, email, "not an admin or auditor")
 		s.log.Warn("oidc login failed", "remote", clientIP(r), "reason", "not a console user")
 		s.errorPage(w, r, session{}, http.StatusForbidden, "access denied")
 		return
@@ -219,6 +226,22 @@ func (s *Server) callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, safeNext(f.Next), http.StatusFound)
 }
 
+// auditLoginDenied records a refused OIDC sign in within the failure budget
+// of auditLoginFailure (any account of the provider can repeat it), keeping
+// only addresses that look like one as the actor.
+func (s *Server) auditLoginDenied(ctx context.Context, email, why string) {
+	if !oidcFailures.take() {
+		return
+	}
+	actor := "oidc"
+	if a, err := mail.ParseAddress(email); err == nil && a.Address == email && len(email) <= 254 {
+		actor = email
+	}
+	if err := s.auditAction(context.WithoutCancel(ctx), actor, "login.denied", "", why, nil); err != nil {
+		s.log.Error("audit login.denied", "err", err)
+	}
+}
+
 func (s *Server) roleFor(ctx context.Context, email string, verified bool, hd string, groups []string) string {
 	// only a plain address: "local:<name>" would name a local account
 	if addr, err := mail.ParseAddress(email); !verified || err != nil || addr.Address != email || strings.HasPrefix(email, localPrefix) {
@@ -233,21 +256,34 @@ func (s *Server) roleFor(ctx context.Context, email string, verified bool, hd st
 	return s.oidcRole(ctx, email)
 }
 
-// secondFactors are RFC 8176 amr values for a possession or inherence factor.
-var secondFactors = []string{"otp", "hwk", "swk", "sms", "tel", "sc", "pop", "fpt", "face", "iris", "retina", "vbm"}
+// amrFactor maps RFC 8176 amr values to their authentication factor:
+// something known, something held, something one is. "user" (presence),
+// "mca" (several channels) and unknown values are no factor.
+var amrFactor = map[string]string{
+	"pwd": "knowledge", "pin": "knowledge", "kba": "knowledge",
+	"otp": "possession", "hwk": "possession", "swk": "possession", "sms": "possession", "tel": "possession", "sc": "possession", "pop": "possession",
+	"fpt": "inherence", "face": "inherence", "iris": "inherence", "retina": "inherence", "vbm": "inherence",
+}
 
 // mfaSatisfied checks the id token: with accepted acr values configured the
-// acr must be one of them; otherwise amr must name mfa (or mca), or two
-// distinct methods one of which is a second factor.
+// acr must be one of them; otherwise amr must name mfa, or methods of two
+// different factors (RFC 8176 2: a password and a one time code, a hardware
+// key and a fingerprint). Two possession methods, or one with presence, are
+// a single factor.
 func mfaSatisfied(acrAllowed, amr []string, acr string) bool {
 	if len(acrAllowed) > 0 {
 		return acr != "" && slices.Contains(acrAllowed, acr)
 	}
-	if slices.Contains(amr, "mfa") || slices.Contains(amr, "mca") {
+	if slices.Contains(amr, "mfa") {
 		return true
 	}
-	distinct := slices.Compact(slices.Sorted(slices.Values(amr)))
-	return len(distinct) >= 2 && slices.ContainsFunc(distinct, func(m string) bool { return slices.Contains(secondFactors, m) })
+	factors := map[string]bool{}
+	for _, m := range amr {
+		if f := amrFactor[m]; f != "" {
+			factors[f] = true
+		}
+	}
+	return len(factors) >= 2
 }
 
 func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
@@ -272,39 +308,76 @@ func (s *Server) session(w http.ResponseWriter, r *http.Request) (session, bool)
 		return sess, false
 	}
 	now := time.Now()
-	if now.Sub(sess.Last) > idleTimeout || now.Sub(sess.IAT) > maxSession {
+	if !s.refreshSession(r.Context(), &sess, now) {
 		return sess, false
 	}
-	// Role is re-evaluated on every request: disabling a user in the console
-	// takes effect immediately, removing someone from LIMDM_ADMINS at restart.
-	if strings.HasPrefix(sess.Email, localPrefix) && !s.localAllowed() || !strings.HasPrefix(sess.Email, localPrefix) && s.oidc() == nil {
-		return sess, false
-	}
-	role, gen := s.account(r.Context(), sess.Email)
-	if role == "" || gen != sess.Gen { // disabled, removed, or sessions revoked
-		return sess, false
-	}
-	sess.Role = role
-	if err := s.loadScope(r.Context(), &sess); err != nil { // fail closed
-		s.log.Error("load scope", "err", err)
-		return sess, false
-	}
-	if err := s.loadTenant(r.Context(), &sess); err != nil { // fail closed
-		s.log.Warn("load tenant", "login", logSafe(sess.Email), "err", err)
-		return sess, false
-	}
-	sess.Last = now
+	sess.Last = lastActivity(r, sess.Last, now)
 	s.setCookie(w, sessionCookie, s.seal(sess), maxSession-now.Sub(sess.IAT))
 	return sess, true
 }
 
+// refreshSession checks the current authorization without renewing the cookie.
+func (s *Server) refreshSession(ctx context.Context, sess *session, now time.Time) bool {
+	if now.Sub(sess.Last) > idleTimeout || now.Sub(sess.IAT) > maxSession {
+		return false
+	}
+	// Role is re-evaluated on every request: disabling a user in the console
+	// takes effect immediately, removing someone from LIMDM_ADMINS at restart.
+	if strings.HasPrefix(sess.Email, localPrefix) && !s.localAllowed() || !strings.HasPrefix(sess.Email, localPrefix) && s.oidc() == nil {
+		return false
+	}
+	role, gen := s.account(ctx, sess.Email)
+	if role == "" || gen != sess.Gen { // disabled, removed, or sessions revoked
+		return false
+	}
+	sess.Role = role
+	if err := s.loadScope(ctx, sess); err != nil { // fail closed
+		s.log.Error("load scope", "err", err)
+		return false
+	}
+	if err := s.loadTenant(ctx, sess); err != nil { // fail closed
+		s.log.Warn("load tenant", "login", logSafe(sess.Email), "err", err)
+		return false
+	}
+	return true
+}
+
+// idleHeader carries the seconds since the person last used the console
+// app; background requests (refetches, live updates) are no activity.
+const idleHeader = "X-Idle-Seconds"
+
+// lastActivity is the new start of the idle window: now for a request of
+// the person, earlier by the reported idle time for the console app's own
+// background requests, unchanged for the live event stream, which
+// reconnects every few minutes by itself.
+func lastActivity(r *http.Request, last, now time.Time) time.Time {
+	if r.URL.Path == "/api/v1/events/stream" {
+		return last
+	}
+	if n, err := strconv.Atoi(r.Header.Get(idleHeader)); err == nil && n > 0 {
+		if at := now.Add(-time.Duration(min(n, 86400)) * time.Second); at.After(last) {
+			return at
+		}
+		return last
+	}
+	return now
+}
+
+// csrfInput is what the CSRF token of a session signs: the account, the
+// sign in and the tenant view. A tab still holding the token of another
+// view (switched in another tab, a disabled tenant) cannot write into the
+// view the session has now.
+func csrfInput(sess session) string {
+	return fmt.Sprintf("csrf|%s|%d|%d", sess.Email, sess.IAT.UnixNano(), sess.Tenant)
+}
+
 func (s *Server) csrfToken(sess session) string {
-	return s.mac(fmt.Sprintf("csrf|%s|%d", sess.Email, sess.IAT.UnixNano()))
+	return s.mac(csrfInput(sess))
 }
 
 func (s *Server) csrfOK(r *http.Request, sess session) bool {
 	if o := r.Header.Get("Origin"); o != "" && o != s.cfg.PublicURL {
 		return false
 	}
-	return s.macOK(fmt.Sprintf("csrf|%s|%d", sess.Email, sess.IAT.UnixNano()), r.FormValue("csrf"))
+	return s.macOK(csrfInput(sess), r.FormValue("csrf"))
 }

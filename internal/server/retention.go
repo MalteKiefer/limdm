@@ -102,6 +102,8 @@ func (s *Server) prune(ctx context.Context) error {
 		days int
 	}{
 		{`DELETE FROM fleet_history WHERE day < current_date - 400`, 0},
+		// revoked WireGuard peers; their audit entries stay
+		{`DELETE FROM wg_peers WHERE revoked_at < now() - interval '30 days'`, 0},
 		// of the protective commands the newest of each type stays per device
 		{`DELETE FROM commands c WHERE c.status IN ('ok', 'failed', 'expired') AND c.updated_at < now() - make_interval(days => $1)
 			AND (c.type NOT IN ('lock', 'unlock', 'lost', 'found', 'wipe')
@@ -125,6 +127,9 @@ func (s *Server) prune(ctx context.Context) error {
 		_, err := tx.Exec(ctx, `DELETE FROM device_events WHERE at < now() - make_interval(days => $1)`, d("device_events"))
 		return err
 	}); err != nil {
+		return err
+	}
+	if err := s.expireUploads(ctx); err != nil { // chunked uploads (uploads.go)
 		return err
 	}
 	return s.expireApprovals(ctx)

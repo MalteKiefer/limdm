@@ -25,6 +25,13 @@ export default {
   'tenant.all': 'Todos los inquilinos',
   'tenant.choose': 'Elegir inquilino',
   'tenant.view': 'Vista',
+  'restored.title': 'Instalación restaurada: tareas salientes en pausa',
+  'restored.body': 'Las copias de seguridad a destinos, las subidas y la depuración del archivo de registros, los informes, las notificaciones, los webhooks y el reenvío a syslog solo se ejecutan cuando usted las reanuda. Las pruebas de destinos y canales y los cambios de paquetes en un almacenamiento S3 se rechazan. Compruebe antes que este servidor sustituye a producción y no es una copia de prueba.',
+  'restored.resume': 'Reanudar tareas salientes',
+  'restored.confirm': 'Después, este servidor vuelve a escribir en los destinos configurados y a notificar a los canales. Los avisos generados durante la pausa se descartaron: revise después el registro de auditoría. El paso queda auditado.',
+  'restored.unknown': 'No se pudo leer si las tareas salientes están en pausa tras una restauración: {error}',
+  'restored.resumed': 'Las tareas salientes vuelven a ejecutarse.',
+  'tenant.pick': 'Elige un inquilino para crear algo aquí.',
 
   'user.menu': 'Menú de usuario',
   'user.appearance': 'Apariencia',
@@ -88,6 +95,7 @@ export default {
   'common.back': 'Atrás',
   'common.next': 'Siguiente',
   'common.done': 'Listo',
+  'common.download': 'Descargar',
   'common.required': '(obligatorio)',
   'common.unchanged': 'sin cambios',
   'common.points': 'pts.',
@@ -189,4 +197,5 @@ export default {
   'severity.medium': 'media',
   'severity.high': 'alta',
   'severity.critical': 'crítica',
+  'role.software': 'Gestor de software',
 } satisfies Record<keyof typeof de, Msg>

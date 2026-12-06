@@ -15,7 +15,7 @@ import { currentLocale, locales } from '../i18n'
 import { resolvedTheme, setPrefs, usePrefs } from '../lib/prefs'
 import { SearchResults } from '../areas/home/search'
 import { areas } from './areas'
-import { switchTenant, useTenants } from './tenants'
+import { switchTenant, useTenantName, useTenants } from './tenants'
 
 const group =
   'px-1 [&_[cmdk-group-heading]]:px-2.5 [&_[cmdk-group-heading]]:pt-3 [&_[cmdk-group-heading]]:pb-1 [&_[cmdk-group-heading]]:text-micro [&_[cmdk-group-heading]]:font-semibold [&_[cmdk-group-heading]]:text-muted [&_[cmdk-group-heading]]:uppercase'
@@ -36,6 +36,7 @@ export function Palette({ open, setOpen }: { open: boolean; setOpen: (v: boolean
   const nav = useNavigate()
   const p = usePrefs()
   const tenants = useTenants()
+  const tenantName = useTenantName()
   const [search, setSearch] = useState('')
   const [term, setTerm] = useState('')
   // the area commands' labels: every catalog, once the palette opens
@@ -81,7 +82,7 @@ export function Palette({ open, setOpen }: { open: boolean; setOpen: (v: boolean
                 ))}
               </Command.Group>
               <Command.Group heading={t('palette.actions')} className={group}>
-                {areas.flatMap((a) => a.commands?.() ?? []).filter((c) => !c.permission || me.permissions.includes(c.permission)).map((c) => (
+                {areas.flatMap((a) => a.commands?.() ?? []).filter((c) => (!c.permission || me.permissions.includes(c.permission)) && (!c.when || c.when(me))).map((c) => (
                   <Item key={c.id} icon={c.icon} value={`${c.label} ${c.keywords ?? ''}`} onSelect={close(() => c.run(go))}>
                     {c.label}
                   </Item>
@@ -108,7 +109,7 @@ export function Palette({ open, setOpen }: { open: boolean; setOpen: (v: boolean
               {!!devices.data?.length && (
                 <Command.Group heading={t('palette.devices')} className={group}>
                   {devices.data.map((d) => (
-                    <Item key={d.id} icon={Laptop} value={`${search} ${d.hostname} ${d.id}`} hint={d.os} onSelect={close(() => void nav({ to: '/devices/$id', params: { id: d.id } }))}>
+                    <Item key={d.id} icon={Laptop} value={`${search} ${d.hostname} ${d.id}`} hint={tenantName ? `${tenantName(d.tenant_id)} · ${d.os}` : d.os} onSelect={close(() => void nav({ to: '/devices/$id', params: { id: d.id } }))}>
                       <span className="font-mono text-body">{d.hostname}</span>
                     </Item>
                   ))}

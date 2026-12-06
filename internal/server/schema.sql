@@ -1,5 +1,9 @@
 -- Idempotent schema applied at startup under an advisory lock; data conversions run in Go at startup (library.go migrate).
 
+-- marks this transaction as run by a binary that knows the restore guard
+-- (guardOldBinaries, server.go); schema.sql of 0.46 and older lacks it
+SELECT set_config('limdm.restore_guard', 'v1', true);
+
 -- Reusable configuration building blocks (one declaration type each).
 CREATE TABLE IF NOT EXISTS library_items (
     id          BIGSERIAL PRIMARY KEY,
@@ -816,6 +820,12 @@ CREATE TABLE IF NOT EXISTS backups (
 );
 CREATE INDEX IF NOT EXISTS backups_started ON backups(started_at DESC);
 ALTER TABLE backups ADD COLUMN IF NOT EXISTS schedule TEXT NOT NULL DEFAULT '';
+-- a run is inserted as running at its start and finished with finished_at;
+-- session_key_id and command_key name the session key and the signing key
+-- the archive needs at a restore
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS session_key_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS command_key TEXT NOT NULL DEFAULT '';
 -- the last restore: while window_until lies ahead, a device certificate of
 -- our CA issued after backup_at is pinned again (restoreRepin)
 CREATE TABLE IF NOT EXISTS restore_state (
@@ -825,6 +835,13 @@ CREATE TABLE IF NOT EXISTS restore_state (
     restored_at  TIMESTAMPTZ NOT NULL,
     window_until TIMESTAMPTZ NOT NULL
 );
+-- after a restore, backups to external targets, log archive uploads and
+-- notifications stay off until a global admin resumes them (backup.go);
+-- incomplete marks a restore that failed after its commit (serve refuses)
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS outbound_paused BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS paused_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ;
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS incomplete BOOLEAN NOT NULL DEFAULT false;
 -- uploaded packages (packages.go): content addressed per tenant; approved_by
 -- stays NULL while a four eyes approval is pending
 CREATE TABLE IF NOT EXISTS artifacts (
@@ -918,6 +935,11 @@ CREATE TABLE IF NOT EXISTS report_runs (
     error       TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS report_runs_schedule ON report_runs(schedule_id, id DESC);
+-- NULL tenant scope marks legacy files whose original access scope is unknown.
+-- A recorded tenant of 0 means the global view, and NULL devices means the
+-- export was not device-scoped. An empty array records a scope with no devices.
+ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS scope_tenant BIGINT;
+ALTER TABLE report_runs ADD COLUMN IF NOT EXISTS scope_devices TEXT[];
 
 -- ws/ui-config
 -- pilot rollout of a blueprint change (app_config_pilot.go): the devices
@@ -1238,3 +1260,245 @@ UPDATE devices SET users_seq_sent = CASE WHEN last_seen IS NOT NULL
     AND users_seq > (extract(epoch from last_seen) * 1000000)::bigint THEN 0 ELSE users_seq END WHERE users_seq_sent IS NULL;
 ALTER TABLE devices ALTER COLUMN users_seq_sent SET DEFAULT 0;
 ALTER TABLE devices ALTER COLUMN users_seq_sent SET NOT NULL;
+-- Four eyes: who received the credentials of a local account or the secret
+-- of an API token (the approver of the request that made them, or whoever
+-- added or reset the account directly). sameActor treats them as the same
+-- person, so a handed over identity cannot approve its holder's requests.
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS handed_to TEXT;
+-- Wrong second factors after a right password, counted per account across
+-- all sources (NIST SP 800-63B 5.2.2): only someone with the password can
+-- add to it, so it locks guessing of the TOTP code, not the account owner.
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS code_failures INT NOT NULL DEFAULT 0;
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS code_failed_at TIMESTAMPTZ;
+-- Deprovisioning ends console sessions: a person deactivated or removed in
+-- the directory (SCIM, Google) is signed out at once; group derived roles
+-- are gone with the directory membership (memberGroups), and the identity
+-- provider refuses the next sign in.
+CREATE OR REPLACE FUNCTION dir_users_deprovision() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'DELETE' OR OLD.active AND NOT NEW.active THEN
+        UPDATE console_users SET session_gen = session_gen + 1 WHERE lower(email) = lower(OLD.email);
+    END IF;
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS dir_users_deprovision ON dir_users;
+CREATE TRIGGER dir_users_deprovision AFTER UPDATE OF active OR DELETE ON dir_users FOR EACH ROW EXECUTE FUNCTION dir_users_deprovision();
+-- a new TOTP seed waits for its confirmation only a short time (profile.go)
+ALTER TABLE local_admins ADD COLUMN IF NOT EXISTS totp_pending_at TIMESTAMPTZ;
+-- Global requests (settings, global accounts and tokens, the catalog) belong
+-- to no tenant: under tenant 1 the accounts of that tenant could read them.
+ALTER TABLE approvals ALTER COLUMN tenant_id DROP NOT NULL;
+ALTER TABLE api_tokens ADD COLUMN IF NOT EXISTS handed_to TEXT;
+-- Requests filed before global requests had no tenant kept tenant 1 or the
+-- viewed tenant: the rules of globalRequest and requestApproval (approvals.go)
+-- move them out, so that tenant's accounts no longer read their payloads.
+UPDATE approvals SET tenant_id = NULL WHERE tenant_id IS NOT NULL AND (action = 'settings.save'
+    OR action IN ('catalog.save', 'catalog.assign') AND coalesce(payload->>'tenant', '0') IN ('0', '1')
+    OR action IN ('user.add', 'token.add') AND payload->>'tenant' IS NULL
+    OR action = 'library.save' AND coalesce(payload->>'tenant', '0') = '0'
+    OR action IN ('user.update', 'user.reset') AND (EXISTS(SELECT 1 FROM console_users WHERE email = target AND tenant_id IS NULL)
+        OR EXISTS(SELECT 1 FROM local_admins WHERE 'local:' || name = target AND tenant_id IS NULL)));
+-- Notification channel names are unique per tenant (global channels count
+-- as one more): a name in use elsewhere is neither revealed nor blocked.
+ALTER TABLE notification_channels DROP CONSTRAINT IF EXISTS notification_channels_name_key;
+CREATE UNIQUE INDEX IF NOT EXISTS notification_channels_tenant_name ON notification_channels ((coalesce(tenant_id, 0)), name);
+-- WireGuard hub peers (wghub.go): one /32 of LIMDM_WG_POOL per device,
+-- bootstrap tunnel of an enrollment token, or admin console access. Rows
+-- stay after revocation for the record; key and address are unique among
+-- the live ones only, so a revoked address can be handed out again.
+CREATE TABLE IF NOT EXISTS wg_peers (
+    id         BIGSERIAL PRIMARY KEY,
+    kind       TEXT NOT NULL CHECK (kind IN ('device', 'bootstrap', 'admin')),
+    public_key TEXT NOT NULL,
+    address    INET NOT NULL,
+    device_id  TEXT,
+    token_hash BYTEA,
+    login      TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    revoked_at TIMESTAMPTZ
+);
+CREATE UNIQUE INDEX IF NOT EXISTS wg_peers_live_key ON wg_peers (public_key) WHERE revoked_at IS NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS wg_peers_live_address ON wg_peers (address) WHERE revoked_at IS NULL;
+-- A change that may end a peer wakes the hubs at its commit; they revoke
+-- what lost its reason (wgReconcile) and resync the interface.
+CREATE OR REPLACE FUNCTION wg_changed() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    PERFORM pg_notify('limdm_wg', '');
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS wg_devices ON devices;
+CREATE TRIGGER wg_devices AFTER UPDATE OF retired, wiped_at ON devices FOR EACH ROW
+    WHEN (NEW.retired AND NOT OLD.retired OR NEW.wiped_at IS NOT NULL AND OLD.wiped_at IS NULL) EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_devices_delete ON devices;
+CREATE TRIGGER wg_devices_delete AFTER DELETE ON devices FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_enroll_tokens ON enroll_tokens;
+CREATE TRIGGER wg_enroll_tokens AFTER UPDATE OF uses_left ON enroll_tokens FOR EACH ROW WHEN (NEW.uses_left <= 0) EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_enroll_tokens_delete ON enroll_tokens;
+CREATE TRIGGER wg_enroll_tokens_delete AFTER DELETE ON enroll_tokens FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_console_users ON console_users;
+CREATE TRIGGER wg_console_users AFTER UPDATE OF disabled, role, from_group, session_gen, tenant_id OR DELETE ON console_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_local_admins ON local_admins;
+CREATE TRIGGER wg_local_admins AFTER UPDATE OF disabled, role, session_gen, tenant_id OR DELETE ON local_admins FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_dir_users ON dir_users;
+CREATE TRIGGER wg_dir_users AFTER UPDATE OF active ON dir_users FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+-- the name an admin gave a console access peer (wgconsole.go)
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS note TEXT NOT NULL DEFAULT '';
+-- A peer whose reason ended but whose last answer still has to get out
+-- through it: the 410 of a retired device, the enroll answer of a used
+-- bootstrap slot (wgReconcile revokes it at this time).
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS revoke_after TIMESTAMPTZ;
+-- A person deleted in the directory (SCIM DELETE) loses console access at
+-- once; tenants switched off and changed group memberships wake the hubs.
+CREATE OR REPLACE FUNCTION wg_dir_user_gone() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE wg_peers SET revoke_after = now() WHERE kind = 'admin' AND revoked_at IS NULL AND lower(login) = lower(OLD.email);
+    PERFORM pg_notify('limdm_wg', '');
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS wg_dir_users_delete ON dir_users;
+CREATE TRIGGER wg_dir_users_delete AFTER DELETE ON dir_users FOR EACH ROW EXECUTE FUNCTION wg_dir_user_gone();
+DROP TRIGGER IF EXISTS wg_tenants ON tenants;
+CREATE TRIGGER wg_tenants AFTER UPDATE OF disabled ON tenants FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+DROP TRIGGER IF EXISTS wg_dir_members ON dir_members;
+CREATE TRIGGER wg_dir_members AFTER INSERT OR DELETE ON dir_members FOR EACH STATEMENT EXECUTE FUNCTION wg_changed();
+-- The tenant a peer belongs to, set at insert: quotas and the audit of
+-- revocations whose device, token or account is gone. Console access also
+-- records the account's session generation and ends with its sessions
+-- (sign out everywhere, credential change). A device peer keeps its
+-- enrollment token and certificate, so an installer whose answer got lost
+-- gets the same answer again (wgEnrolledAgain).
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS tenant_id BIGINT;
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS session_gen BIGINT;
+ALTER TABLE wg_peers ADD COLUMN IF NOT EXISTS enroll_cert TEXT;
+CREATE INDEX IF NOT EXISTS wg_peers_device ON wg_peers (device_id) WHERE revoked_at IS NULL;
+-- A deleted device: a retired one keeps its peer for the 410 until its
+-- certificate can no longer be renewed (180 days after it expires,
+-- expiredRenewGrace); one deleted without retirement never gets a 410 and
+-- loses its peer at once.
+CREATE OR REPLACE FUNCTION wg_device_deleted() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    UPDATE wg_peers SET revoke_after = CASE WHEN OLD.retired
+            THEN greatest(OLD.cert_not_after, OLD.pending_not_after) + interval '180 days' ELSE now() END
+        WHERE kind = 'device' AND device_id = OLD.id AND revoked_at IS NULL AND (revoke_after IS NULL OR NOT OLD.retired);
+    RETURN NULL;
+END $$;
+DROP TRIGGER IF EXISTS wg_device_deleted ON devices;
+CREATE TRIGGER wg_device_deleted AFTER DELETE ON devices FOR EACH ROW EXECUTE FUNCTION wg_device_deleted();
+-- Whether an instance runs the WireGuard hub: one with the hub refuses to
+-- start while a live instance runs without it (checkWGState). NULL: an
+-- instance of an older version, which has no hub.
+ALTER TABLE server_instances ADD COLUMN IF NOT EXISTS wg_on BOOLEAN;
+-- Flathub metadata of catalog apps: the summary, category and icon hash
+-- last fetched, so a refresh only overwrites fields an admin did not change
+-- (storeCatalogMeta).
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_category TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_icon_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS meta_at TIMESTAMPTZ;
+-- Requests for Flatpaks outside the catalog: what Flathub says about the
+-- app, looked up by the server (lookupRequestMeta). meta_state: '' lookup
+-- pending, found, not_found, error (retried), unchecked (another remote).
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_state TEXT NOT NULL DEFAULT ''
+    CHECK (meta_state IN ('', 'found', 'not_found', 'error', 'unchecked'));
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_name TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_summary TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_developer TEXT NOT NULL DEFAULT '';
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_icon BYTEA;
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS meta_at TIMESTAMPTZ;
+-- lookups and the duplicate check find requests by Flatpak ID
+CREATE INDEX IF NOT EXISTS catalog_requests_flatpak ON catalog_requests(flatpak, meta_at DESC) WHERE flatpak <> '';
+-- Software catalogs (catalogs.go): apps belong to a tenant (tenant 1 apps
+-- may be shared with every tenant); catalogs hold entries (app and mode)
+-- and reach devices by their targets. catalog_apps.mode, scope and
+-- signature are no longer used after migration 15.
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS tenant_id BIGINT NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE;
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+DO $$ BEGIN
+    ALTER TABLE catalog_apps ADD CONSTRAINT catalog_apps_shared_t1 CHECK (shared = false OR tenant_id = 1);
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+CREATE INDEX IF NOT EXISTS catalog_apps_tenant ON catalog_apps(tenant_id);
+-- CatalogAppSigned(app with Mode=''): verifies an app while no entry holds it
+ALTER TABLE catalog_apps ADD COLUMN IF NOT EXISTS app_signature TEXT NOT NULL DEFAULT '';
+CREATE TABLE IF NOT EXISTS catalogs (
+    id          BIGSERIAL PRIMARY KEY,
+    tenant_id   BIGINT NOT NULL DEFAULT 1 REFERENCES tenants(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    shared      BOOLEAN NOT NULL DEFAULT false,   -- tenant 1 only: reaches devices of every tenant
+    all_devices BOOLEAN NOT NULL DEFAULT false,
+    devices     TEXT[]   NOT NULL DEFAULT '{}',   -- devices.id
+    blueprints  BIGINT[] NOT NULL DEFAULT '{}',   -- blueprints.id, matched against chain and pilot originals
+    tags        TEXT[]   NOT NULL DEFAULT '{}',
+    groups      BIGINT[] NOT NULL DEFAULT '{}',   -- dir_groups.id
+    users       TEXT[]   NOT NULL DEFAULT '{}',   -- lower case email of a device user entry
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (tenant_id, name),
+    CHECK (shared = false OR tenant_id = 1),
+    CHECK (shared = false OR (cardinality(devices) = 0 AND cardinality(groups) = 0 AND cardinality(users) = 0))
+);
+CREATE TABLE IF NOT EXISTS catalog_entries (
+    catalog_id BIGINT NOT NULL REFERENCES catalogs(id) ON DELETE CASCADE,
+    app        TEXT NOT NULL REFERENCES catalog_apps(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    mode       TEXT NOT NULL CHECK (mode IN ('available','request','required')),
+    signature  TEXT NOT NULL DEFAULT '',   -- CatalogAppSigned(app with Mode=mode, Seq=catalog_apps.seq)
+    PRIMARY KEY (catalog_id, app)
+);
+CREATE INDEX IF NOT EXISTS catalog_entries_app ON catalog_entries(app);
+-- requests: the catalog whose entry made the app requestable
+ALTER TABLE catalog_requests ADD COLUMN IF NOT EXISTS catalog_id BIGINT REFERENCES catalogs(id) ON DELETE SET NULL;
+-- Custom installs, hooks and secret params (0.49, api/software.go).
+-- Uploads: families and arch the admin confirmed, the metadata the server
+-- parsed (pkgname, version, obsoletes, conflicts, replaces, provides) and,
+-- for tenant 1 rows, whether other tenants may reference them (never kind
+-- file).
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS families TEXT[] NOT NULL DEFAULT '{}';
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS arch TEXT NOT NULL DEFAULT 'any';
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS meta JSONB NOT NULL DEFAULT '{}';
+ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+DO $$ BEGIN
+    ALTER TABLE artifacts ADD CONSTRAINT artifacts_shared_t1 CHECK (shared = false OR (tenant_id = 1 AND kind <> 'file'));
+EXCEPTION WHEN duplicate_object THEN NULL; END $$;
+-- Chunked uploads: the bytes go to <state dir>/spool/<id> (0600); the
+-- janitor drops sessions older than 24 hours and their files.
+CREATE TABLE IF NOT EXISTS upload_sessions (
+    id         TEXT PRIMARY KEY,
+    tenant_id  BIGINT NOT NULL REFERENCES tenants(id) ON DELETE CASCADE,
+    created_by TEXT NOT NULL,
+    filename   TEXT NOT NULL,
+    size       BIGINT NOT NULL CHECK (size > 0),
+    received   BIGINT NOT NULL DEFAULT 0 CHECK (received >= 0 AND received <= size),
+    reason     TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+ALTER TABLE upload_sessions ADD COLUMN IF NOT EXISTS shared BOOLEAN NOT NULL DEFAULT false;
+CREATE INDEX IF NOT EXISTS upload_sessions_tenant ON upload_sessions(tenant_id);
+-- Failed hook runs per device, app and phase as the agent reports them
+-- (api.AppState Phase and Failures); a success of the app clears its rows.
+CREATE TABLE IF NOT EXISTS hook_failures (
+    device_id  TEXT NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+    app        TEXT NOT NULL,
+    phase      TEXT NOT NULL CHECK (phase IN ('check', 'pre', 'install', 'post', 'uninstall')),
+    count      INT NOT NULL DEFAULT 0,
+    error      TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (device_id, app, phase)
+);
+-- Secret params of catalog apps: the value sealed with the session key
+-- (sealField, field "catalog-secret:<app>:<name>"), never returned to the
+-- console; version is the signed api.SecretRef.Version.
+CREATE TABLE IF NOT EXISTS catalog_app_secrets (
+    app        TEXT NOT NULL REFERENCES catalog_apps(slug) ON DELETE CASCADE ON UPDATE CASCADE,
+    name       TEXT NOT NULL,
+    value      TEXT NOT NULL,
+    version    BIGINT NOT NULL DEFAULT 1,
+    updated_by TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (app, name)
+);
+-- A tenant's opt out of the second admin for root risk apps (api.SingleAdminRisk),
+-- set only by a global admin.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_at TIMESTAMPTZ;
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_reason TEXT NOT NULL DEFAULT '';

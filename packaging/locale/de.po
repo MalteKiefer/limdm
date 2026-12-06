@@ -306,6 +306,9 @@ msgstr "Installiert"
 msgid "Remove"
 msgstr "Entfernen"
 
+msgid "Only for you"
+msgstr "Nur für Sie"
+
 msgid "Installed by IT soon"
 msgstr "Wird von der IT installiert"
 
@@ -409,6 +412,10 @@ msgstr[1] "%d Wiederherstellungsschlüssel sind bei der IT hinterlegt. Nichts zu
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Admin rights only for centrally approved users"
 msgstr "Adminrechte nur für zentral freigegebene Nutzer"
+
+#. compliance check title sent by the agent (internal/agent/checks.go)
+msgid "No sudo for users while the store lock is on"
+msgstr "Kein sudo für Nutzer bei aktiver Store Sperre"
 
 #. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Automatic updates are declared"
@@ -941,3 +948,18 @@ msgstr "Zeitabweichung zum Server: "
 
 msgid "the request is no longer open"
 msgstr "die Anfrage ist nicht mehr offen"
+
+msgid "no Flatpak source for a per user install"
+msgstr "keine Flatpak Quelle für eine Installation nur für Sie"
+
+msgid "no space in the user's home"
+msgstr "kein Platz in Ihrem persönlichen Ordner"
+
+msgid "installed outside the catalog sources; ask IT to remove it"
+msgstr "außerhalb der Katalogquellen installiert; bitten Sie die IT, es zu entfernen"
+
+msgid "flatpak is not installed"
+msgstr "Flatpak ist nicht installiert"
+
+msgid "the account is not found on this device"
+msgstr "das Konto ist auf diesem Gerät nicht bekannt"

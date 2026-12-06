@@ -14,9 +14,11 @@ RestartSec=5
 TimeoutStopSec=400
 User=limdm
 Group=limdm
-StateDirectory=limdm-server
+StateDirectory=limdm-server limdm-server/tmp
 StateDirectoryMode=0700
 Environment=LIMDM_CA_DIR=/var/lib/limdm-server/ca
+# backup and restore test staging on disk, swept at start and every hour (not the RAM backed /tmp)
+Environment=TMPDIR=/var/lib/limdm-server/tmp
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -28,6 +30,8 @@ ProtectKernelLogs=yes
 ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
+# The WireGuard hub (LIMDM_WG_ENDPOINT) needs AF_NETLINK and CAP_NET_ADMIN:
+# only with the drop in /usr/share/limdm/limdm-server-wireguard.conf
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 RestrictNamespaces=yes
 RestrictRealtime=yes

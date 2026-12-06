@@ -67,12 +67,21 @@ func runFirmwareUpdates(a *Agent) (string, string) {
 			return na, "fwupd gives no machine readable update list (fwupd too old)"
 		}
 	} else if p := pendingFirmware(r); len(p) > 0 {
-		gaps = append(gaps, "firmware updates pending: "+strings.Join(p, ", ")+" (fwupdmgr update)")
+		gaps = append(gaps, "firmware updates pending: "+strings.Join(p, ", ")+firmwareUpdateHint(a != nil && a.storeLocked()))
 	}
 	if len(gaps) > 0 {
 		return fail, strings.Join(gaps, "; ")
 	}
 	return pass, "no firmware update pending"
+}
+
+// firmwareUpdateHint: with the store lock on users may not run fwupd, IT
+// installs firmware with an IT script (it runs as root).
+func firmwareUpdateHint(storeLocked bool) string {
+	if storeLocked {
+		return " (store lock on: IT installs it, fwupdmgr update in an IT script)"
+	}
+	return " (fwupdmgr update)"
 }
 
 // fwupdMetadataMaxAge: the refresh timer runs daily, metadata older than

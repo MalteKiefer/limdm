@@ -4,6 +4,170 @@
  */
 
 export interface paths {
+    "/api/v1/software/installers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Add software (stepper)
+         * @description One transaction: validates the draft, checks its uploads, writes the app and its catalog entries or one approval binding app, entries and the SHA-256 of the signed app. Root risk apps (upload, script, any hook) always need approval, unless the tenant accepted the single admin risk and the author is an admin. Roles admin and software.
+         */
+        post: operations["softwareInstallerCreate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/installers/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Preview a draft
+         * @description Dry run of the save: errors per field, the first invalid step, the family matrix, target counts and lint warnings, scoped to the caller's tenant. Writes nothing.
+         */
+        post: operations["softwareInstallerPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/installers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Change software
+         * @description Same rules as the create; any change to a root risk app reopens approval.
+         */
+        put: operations["softwareInstallerUpdate"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/apps/{id}/secrets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Secret params of an app
+         * @description Names, versions and who set them; never the values.
+         */
+        get: operations["softwareAppSecrets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/uploads": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Open a chunked upload
+         * @description Reserves the declared size against the quota; at most 3 open sessions per tenant. Audited.
+         */
+        post: operations["packageUploadOpen"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/uploads/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Send one chunk
+         * @description application/octet-stream with Content-Range; the offset must equal received. 409 answers the session with received to resume from.
+         */
+        put: operations["packageUploadChunk"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/packages/uploads/{id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finish a chunked upload
+         * @description Hashes the file, decides its kind from magic bytes, parses rpm, apk and gzip deb metadata and stores it as an upload. Refuses packages whose metadata names limdm-agent in Obsoletes, Conflicts, Replaces or Provides.
+         */
+        post: operations["packageUploadComplete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/tenants/{id}/single-admin-risk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Single admin risk of a tenant
+         * @description Whether root risk apps of the tenant apply without a second admin, who set it and when.
+         */
+        get: operations["tenantSingleAdminRisk"];
+        /**
+         * Accept or revoke the single admin risk
+         * @description Global admins only. Off by default; switching on needs a reason. Audited as tenant.single_admin_risk.
+         */
+        put: operations["tenantSingleAdminRiskSave"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices": {
         parameters: {
             query?: never;
@@ -296,7 +460,7 @@ export interface paths {
         };
         /**
          * List approval requests
-         * @description Newest first, of the token's tenant; helpdesk tokens see their own requests. Scope read for the role, admin for the scope check.
+         * @description Newest first, of the token's tenant; helpdesk tokens see their own requests. Scope read for the role, admin for the scope check. A backup.config request (Settings, Backup) shows only what and changes: the configuration it stores holds sealed target secrets and stays out of the API.
          */
         get: operations["listApprovals"];
         put?: never;
@@ -335,7 +499,7 @@ export interface paths {
         put?: never;
         /**
          * Approve an approval request
-         * @description Admin tokens, not read only. Never a request of the same token or of the person who created it (409); an approved command is queued at once. Audited as approval.approve.
+         * @description Admin tokens, not read only. Never a request of the same token or of the person who created it (409); an approved command is queued at once. Audited as approval.approve. A backup.config request is refused with 409 when the backup configuration changed since the request (reject it and file it again) or when the approver is no global administrator.
          */
         post: operations["approveApproval"];
         delete?: never;
@@ -1039,7 +1203,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Run a schedule now and send it */
+        /**
+         * Run a schedule now and send it
+         * @description 409 while outbound jobs are paused after a restore: the recipients may be production ones.
+         */
         post: operations["runReportSchedule"];
         delete?: never;
         options?: never;
@@ -1396,6 +1563,70 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/wireguard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * State of the WireGuard hub
+         * @description Whether the server runs the WireGuard hub (LIMDM_WG_ENDPOINT) and its settings: endpoint, hub address and public key, pool, interface and whether it is up, whether the console takes only admin peers (LIMDM_WG_CONSOLE_ONLY), the live peers by kind and the devices without a tunnel (both null unless the caller sees the whole fleet: global, no device scope, not helpdesk). Every role.
+         */
+        get: operations["wireguardState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wireguard/admin-peers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List console access peers
+         * @description The live WireGuard peers that reach the console: the caller's own, every one for a global admin with the admin scope (all is then true). last_handshake comes from the hub interface of the instance that answers, read at its last sync (once a minute); with several instances a handshake on another one is unknown here.
+         */
+        get: operations["wireguardAdminPeers"];
+        put?: never;
+        /**
+         * Create console access for the caller
+         * @description Adds a WireGuard peer with its own /32 for the signed in console account (never for someone else, and not for API tokens) and answers with its wg-quick configuration. The server generates the key pair; the private key is in this answer only and is stored nowhere. The peer ends with the account (disabled, deleted, without role, moved to another tenant) and with its sessions (sign out everywhere, credential change, account edit). Audited as wg.peer.add under the account's tenant. Every role; at most 5 per account (409), 10 within 5 minutes (429); 409 while the hub is off, 503 when the pool is full.
+         */
+        post: operations["createWireguardAdminPeer"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/wireguard/admin-peers/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Revoke console access
+         * @description Warning: revokes the peer; the API cannot undo it. The caller's own peer, or any with the admin scope of a global admin. Audited as wg.peer.revoke.
+         */
+        delete: operations["revokeWireguardAdminPeer"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/catalog-apps": {
         parameters: {
             query?: never;
@@ -1602,7 +1833,7 @@ export interface paths {
         };
         /**
          * Software catalog
-         * @description Catalog apps with their installs, Flatpaks installed in the fleet that no app covers yet, and the number of pending requests. Global accounts only.
+         * @description Apps of the caller's tenant and shared apps with their catalogs and installs, Flatpaks installed in the fleet that no app covers yet (global accounts), and the number of pending requests.
          */
         get: operations["softwareCatalog"];
         put?: never;
@@ -1624,7 +1855,7 @@ export interface paths {
         put?: never;
         /**
          * Add a catalog app
-         * @description Required apps wait for four eyes approval (202).
+         * @description With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.
          */
         post: operations["softwareAppCreate"];
         delete?: never;
@@ -1643,7 +1874,7 @@ export interface paths {
         get?: never;
         /**
          * Change a catalog app
-         * @description Required apps wait for four eyes approval (202).
+         * @description With four eyes on, a definition with a vendor repository, or of an app a catalog holds as required or a pending catalog change (catalog.assign) names, waits for another administrator (202). The app holds no mode or scope: catalogs do.
          */
         put: operations["softwareAppSave"];
         post?: never;
@@ -1668,7 +1899,7 @@ export interface paths {
         put?: never;
         /**
          * Take over installed Flatpaks
-         * @description Adds Flatpaks installed in the fleet to the catalog, mode available.
+         * @description Adds Flatpaks installed in the fleet to a catalog (default Standard), mode available, as apps of the catalog's tenant, shared when the catalog is. Global accounts only: 403 for accounts bound to a tenant.
          */
         post: operations["softwareImport"];
         delete?: never;
@@ -1708,9 +1939,29 @@ export interface paths {
         put?: never;
         /**
          * Add a Flathub app
-         * @description Name, summary, category and icon come from Flathub.
+         * @description Name, summary, category and icon come from Flathub. The app joins the catalog (required) in the catalog's tenant; a required entry waits for four eyes approval (202).
          */
         post: operations["flathubAdd"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Refresh metadata and icons from Flathub
+         * @description Fetches summary, category and icon of every catalog app with a Flatpak on Flathub again, and Flathub's data of the open requests for Flatpaks outside the catalog. A field changes only while it is empty or still the value last fetched: texts and icons an admin changed stay, the name is never changed. Flathub errors are counted, not fatal. One refresh at a time (409). Audited as catalog.refresh.
+         */
+        post: operations["softwareRefresh"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1748,9 +1999,78 @@ export interface paths {
         put?: never;
         /**
          * Decide an app request
-         * @description approve, approve-all (an app from outside the catalog becomes available for everyone) or deny. An optional body {"install": true} on approve and approve-all has the agent install the app at once; without it the user may install it. The device learns the decision within its next poll (about ten seconds while a request is open).
+         * @description approve, approve-all or deny a request of a device of the caller's tenant (404 otherwise). approve-all needs {"catalog": id} and sets the app's entry there to available. A Flatpak outside the catalog needs a catalog too: the app is created in the catalog's tenant and joins it, on request (approve) or available (approve-all). {"install": true} has the agent install the app at once. A catalog change that needs four eyes answers 202 and leaves the request pending.
          */
         post: operations["appRequestDecide"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/catalogs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Software catalogs
+         * @description The caller's tenant's catalogs and the shared ones of tenant 1 (targets redacted for other tenants).
+         */
+        get: operations["listCatalogs"];
+        put?: never;
+        /**
+         * Create a software catalog
+         * @description Adding a required entry or an app with a vendor repository waits for four eyes approval (202).
+         */
+        post: operations["createCatalog"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/catalogs/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Software catalog */
+        get: operations["getCatalog"];
+        /**
+         * Change a software catalog
+         * @description Raising an entry to required, adding an app with a vendor repository, or changing the targets of a catalog holding either waits for four eyes approval (202). Tenant accounts cannot change tenant 1 catalogs (403).
+         */
+        put: operations["updateCatalog"];
+        post?: never;
+        /**
+         * Delete a software catalog
+         * @description Installed apps stay. No four eyes.
+         */
+        delete: operations["deleteCatalog"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/software/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Directory groups for catalog targets
+         * @description Every group for global accounts; for a tenant account the groups with an active member bound to a device user of its tenant.
+         */
+        get: operations["listCatalogGroups"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1850,7 +2170,7 @@ export interface paths {
         put?: never;
         /**
          * Upload a package
-         * @description multipart/form-data with name, version, kind, reason and file; the body may be as large as the upload limit. With four eyes on it waits for approval (status pending).
+         * @description multipart/form-data with name, version, kind, reason and file; the body may be as large as the upload limit. With four eyes on it waits for approval (status pending). 409 while outbound jobs are paused and the package store is S3.
          */
         post: operations["packageUpload"];
         delete?: never;
@@ -1871,7 +2191,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an upload
-         * @description Warning: deletes or revokes data; the API cannot undo it. Refused while a library item references it.
+         * @description Warning: deletes or revokes data; the API cannot undo it. Refused (409) while a library item references it, or while outbound jobs are paused and the package store is S3 (the bucket is shared with production).
          */
         delete: operations["packageDelete"];
         options?: never;
@@ -1974,7 +2294,7 @@ export interface paths {
         head?: never;
         /**
          * Save one settings section
-         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. With four eyes on, a save that weakens it (four eyes or one of its options off, another OIDC issuer, client ID, client secret, allowed domain or role group mapping, local login on) is not applied: it waits as a settings.save approval (202) for another global administrator and is applied with the same checks on approval. Audited as settings.save.
+         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs), agents (agent_release_hold, agent_release_hold_minutes). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. With four eyes on, a save that weakens it (four eyes or one of its options off, another OIDC issuer, client ID, client secret, allowed domain or role group mapping, local login on) is not applied: it waits as a settings.save approval (202) for another global administrator and is applied with the same checks on approval. Audited as settings.save.
          */
         patch: operations["saveSettings"];
         trace?: never;
@@ -2165,7 +2485,7 @@ export interface paths {
         get: operations["getBackup"];
         /**
          * Save recipients, time zone and retention
-         * @description Audited as backup.settings.
+         * @description Replaces recipients, time_zone and keep as a whole: send all three (read them with GET /api/v1/backup first); a body without one of them answers 422 with that field. Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). 409 while LIMDM_BACKUP_RECIPIENTS pins the recipients and the request changes them.
          */
         put: operations["saveBackup"];
         post?: never;
@@ -2186,9 +2506,49 @@ export interface paths {
         put?: never;
         /**
          * Back up now
-         * @description Starts a backup to every target; the history shows the result.
+         * @description Starts a backup to every target and answers 202 with the id of its history row. 409 with one of two details: another backup runs, or outbound jobs are paused after a restore or limdm-server backup pause (resume them first). 422 without recipients or targets; 503 when the pause state cannot be read from the database.
          */
         post: operations["runBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backup/state": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Outbound jobs after a restore
+         * @description Whether outbound jobs are paused after a restore or limdm-server backup pause: backups to targets, log archive uploads and pruning, notifications and webhooks, reports, syslog forwarding and writes to an S3 package store. Global administrators only.
+         */
+        get: operations["backupState"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/backup/resume-outbound": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Resume outbound jobs
+         * @description Ends the pause after a restore or limdm-server backup pause: backups to targets, log archive uploads and pruning, notifications and webhooks, reports, syslog forwarding and writes to an S3 package store run again. Audited as backup.resume_outbound. Every enabled global channel gets a critical backup.config notice that lists the backup configuration changes since the pause; notices raised during the pause were discarded. 409 when nothing is paused. Global administrators only.
+         */
+        post: operations["resumeOutbound"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2206,7 +2566,7 @@ export interface paths {
         put?: never;
         /**
          * Verify an archive
-         * @description Checks the checksum of a stored archive on its targets.
+         * @description Downloads the stored archive from its targets in the background and compares its SHA-256 with the recorded one; answers 202 with status verifying. 404 for an unknown id, 409 while it is already being verified. A mismatch is recorded as verify_error and notified.
          */
         post: operations["verifyBackup"];
         delete?: never;
@@ -2225,13 +2585,13 @@ export interface paths {
         get?: never;
         /**
          * Add or replace a target
-         * @description S3, B2, SFTP, WebDAV or a local directory. Audited as backup.settings.
+         * @description S3, B2, SFTP, WebDAV or a local directory. Audited as backup.settings. With four eyes on, adding a recipient or a target, or changing where a target writes, answers 202 with the approval_id of a pending request (approval action backup.config). A local directory inside the CA, release or package directory, the temporary directory or a limdm-* directory in it is refused.
          */
         put: operations["saveBackupTarget"];
         post?: never;
         /**
          * Remove a target
-         * @description Warning: deletes or revokes data; the API cannot undo it. Refused while a schedule uses it; archives on it stay.
+         * @description Warning: deletes or revokes data; the API cannot undo it. Refused with 409 while a schedule or the log archive uses it, or while archived log days are stored on it (they could no longer be restored or pruned); archives on it stay.
          */
         delete: operations["deleteBackupTarget"];
         options?: never;
@@ -2250,7 +2610,7 @@ export interface paths {
         put?: never;
         /**
          * Test a target
-         * @description Writes, reads and deletes a test object.
+         * @description Writes, reads and deletes a test object. 409 while outbound jobs are paused: on a locked bucket the test object would stay for the lock time.
          */
         post: operations["testBackupTarget"];
         delete?: never;
@@ -2314,7 +2674,7 @@ export interface paths {
         put?: never;
         /**
          * Run, pause or resume a schedule
-         * @description run answers 202 and backs up in the background.
+         * @description run answers 202 with the id of the history row and backs up in the background; pause, resume and delete answer 204 and are audited as backup.settings. 404 for an unknown schedule or op. run answers 409 while another backup runs or outbound jobs are paused, 422 without recipients or targets, 503 when the pause state cannot be read.
          */
         post: operations["backupScheduleAction"];
         delete?: never;
@@ -2382,7 +2742,7 @@ export interface paths {
         put?: never;
         /**
          * Send a test notification
-         * @description A failed delivery answers 502 with the reason (tenant accounts without network details).
+         * @description A failed delivery answers 502 with the reason (tenant accounts without network details). 409 while outbound jobs are paused after a restore.
          */
         post: operations["testChannel"];
         delete?: never;
@@ -3208,7 +3568,7 @@ export interface paths {
         put?: never;
         /**
          * Archive finished days now
-         * @description Global admins; runs in the background. Audited as logs.archive_run.
+         * @description Global admins; runs in the background. Audited as logs.archive_run. 409 while archiving is off or outbound jobs are paused after a restore (nothing is audited then).
          */
         post: operations["runLogArchive"];
         delete?: never;
@@ -3307,10 +3667,10 @@ export interface components {
             status?: number;
             detail?: string;
             /**
-             * @description machine readable error code, also the last part of type (urn:limdm:problem:<code>)
+             * @description machine readable error code, also the last part of type (urn:limdm:problem:<code>). A refused package upload (422) names why: windows, macos, unknown (no package LiMDM installs), no_name, agent_conflict (the package names the agent), gzip_not_apk or not_utf8 (a script); an unreadable package keeps invalid.
              * @enum {string}
              */
-            code?: "bad_request" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "precondition_failed" | "too_large" | "unsupported_media_type" | "invalid" | "precondition_required" | "rate_limited" | "internal" | "busy";
+            code?: "bad_request" | "unauthorized" | "forbidden" | "not_found" | "method_not_allowed" | "conflict" | "precondition_failed" | "too_large" | "unsupported_media_type" | "invalid" | "precondition_required" | "rate_limited" | "internal" | "busy" | "windows" | "macos" | "unknown" | "no_name" | "agent_conflict" | "gzip_not_apk" | "not_utf8";
             /** @description 422 only: the request field the error is about (empty: the request as a whole) */
             errors?: {
                 field?: string;
@@ -3320,6 +3680,8 @@ export interface components {
         Device: {
             id: string;
             hostname: string;
+            /** @description Tenant the device belongs to (1 is the default tenant) */
+            tenant_id: number;
             os: string;
             agent_version: string;
             /** @description Effective blueprint name */
@@ -3492,7 +3854,7 @@ export interface components {
         ApiToken: {
             name?: string;
             /** @enum {string} */
-            role?: "admin" | "helpdesk" | "auditor" | "metrics";
+            role?: "admin" | "helpdesk" | "auditor" | "software" | "metrics";
             read_only?: boolean;
             /** @description Device scope of a helpdesk or auditor token: only devices with one of these tags are visible and reachable; empty means every device (of the token's tenant). Scoped tokens get no metrics. */
             scope_tags?: string[];
@@ -3506,6 +3868,8 @@ export interface components {
             /** @description command, user.update, user.add, user.reset, recovery.view or remote_shell */
             action: string;
             target: string;
+            /** @description Name of the tenant the request belongs to; empty for a global request (all tenants) */
+            tenant: string;
             /** @description The request as stored; its shape depends on action */
             payload: {
                 [key: string]: unknown;
@@ -3533,6 +3897,8 @@ export interface components {
         Exception: {
             id?: number;
             check_id?: string;
+            /** @description Tenant the exception belongs to */
+            tenant_id?: number;
             /** @enum {string} */
             mode?: "exclude" | "advisory";
             tag?: string;
@@ -3569,6 +3935,8 @@ export interface components {
             name?: string;
             prefix?: string;
             role?: string;
+            /** @description Tenant the token works in; null for a global token */
+            tenant_id?: number | null;
             read_only?: boolean;
             created_by?: string;
             /** Format: date-time */
@@ -3587,13 +3955,13 @@ export interface components {
         TokenInput: {
             name: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor" | "metrics";
+            role: "admin" | "helpdesk" | "auditor" | "software" | "metrics";
             days: number;
             read_only?: boolean;
             /** @description device tags, helpdesk and auditor tokens only */
             scope_tags?: string[];
             /** @description limits the token; empty: everything its role allows */
-            scopes?: ("read" | "commands" | "library" | "audit" | "admin")[];
+            scopes?: ("read" | "commands" | "library" | "audit" | "admin" | "software")[];
         };
         Tenant: {
             id?: number;
@@ -3625,7 +3993,7 @@ export interface components {
         Me: {
             login: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             /** @description null: the global view */
             tenant: null | {
                 id: number;
@@ -4305,6 +4673,23 @@ export interface components {
                 install_state: "" | "installed" | "install_failed";
                 /** @description Why the install failed (install_failed). */
                 install_error: string;
+                flatpak: string;
+                remote: string;
+                /**
+                 * @description Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes.
+                 * @enum {string}
+                 */
+                meta_state: "" | "found" | "not_found" | "error" | "unchecked";
+                /** @description Name on Flathub (found). The name the device sent is untrusted. */
+                meta_name: string;
+                /** @description Summary on Flathub (found). */
+                meta_summary: string;
+                /** @description Developer on Flathub (found). */
+                meta_developer: string;
+                /** @description Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session). */
+                meta_icon: boolean;
+                /** @description Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests. */
+                reaching_catalogs?: number[];
             }[];
             encryption_exempt: string[];
             metrics: {
@@ -4343,6 +4728,31 @@ export interface components {
             tpm_bound: boolean;
             /** @description SHA-256 of the TPM endorsement key's public area, when bound */
             tpm_ek_sha256: string;
+            /** @description The device's live WireGuard tunnel to the hub, null without one. last_handshake comes from the hub interface and is null when the hub is off or the interface cannot be read. */
+            tunnel: {
+                /** @description Tunnel address of the device, e.g. 10.88.0.5. */
+                address: string;
+                /** Format: date-time */
+                last_handshake: string | null;
+            } | null;
+            /** @description App ID to the catalog of its winning entry (device level). */
+            catalog_via: {
+                [key: string]: string;
+            };
+            /** @description Per user catalog sections (flatpak --user). */
+            catalog_users: {
+                username: string;
+                apps: {
+                    id: string;
+                    name: string;
+                    mode: string;
+                    catalog: string;
+                    installed: boolean;
+                    error: string;
+                }[];
+            }[];
+            /** @description User sections exist, but the agent is older than 0.46.0 and does not get them. */
+            catalog_users_unsupported: boolean;
         };
         ConfigDeleted: {
             id: number;
@@ -4372,6 +4782,10 @@ export interface components {
             pilot?: components["schemas"]["ConfigPilot"];
             /** @description this blueprint is the pilot copy of that one */
             pilot_of?: number;
+            /** @description Tenant of the blueprint (1 is the default tenant) */
+            tenant_id?: number;
+            /** @description A default tenant blueprint every tenant may use */
+            shared?: boolean;
         };
         ConfigBlueprints: {
             items: components["schemas"]["ConfigBlueprint"][];
@@ -4438,8 +4852,11 @@ export interface components {
             status: string;
         };
         AppSource: {
-            /** @enum {string} */
-            kind: "flatpak" | "package";
+            /**
+             * @description upload and script, and any hook, make a root risk app: always four eyes, only on devices with allow_scripts.
+             * @enum {string}
+             */
+            kind: "flatpak" | "package" | "upload" | "script";
             flatpak?: string;
             remote?: string;
             debian?: string;
@@ -4454,40 +4871,234 @@ export interface components {
                 key_file?: string;
                 signed_metadata?: boolean;
             }[];
+            /** @description Package names per family (debian, fedora, suse, arch, alpine, void), space separated. When set, a family without a name is not offered. */
+            packages?: {
+                [key: string]: string;
+            };
+            uploads?: components["schemas"]["ArtifactRef"][];
+            /** @description Install script, kind script only. */
+            install?: components["schemas"]["Hook"];
+            /** @description Exit 0 means installed; the rest is skipped. At most 60 seconds. */
+            check?: components["schemas"]["Hook"];
+            pre?: components["schemas"]["Hook"];
+            post?: components["schemas"]["Hook"];
+            /** @description Runs from the last verified local copy before removal. */
+            uninstall?: components["schemas"]["Hook"];
+            /** @description Hook environment as PARAM_<NAME>; visible to admins and approvers, not confidential. */
+            params?: {
+                [key: string]: string;
+            };
+            /** @description Secret params; values are set through InstallerDraft.secret_values and never returned. */
+            secrets?: components["schemas"]["SecretRef"][];
+            /** @description Hooks may ask for a reboot by writing LIMDM_REBOOT_FILE. */
+            allow_reboot?: boolean;
+        };
+        Hook: {
+            /** @description Script with its shebang, for example #!/bin/sh. */
+            body: string;
+            /** @description 0: phase default (10, install 30). */
+            timeout_minutes?: number;
+            /** @description Runs under the package lock with a per run token, at most 15 minutes. */
+            pkg_manager?: boolean;
+        };
+        ArtifactRef: {
+            sha256: string;
+            /** @enum {string} */
+            kind: "deb" | "rpm" | "apk" | "pacman" | "xbps";
+            /** @description x86_64, aarch64 or any. */
+            arch: string;
+            size: number;
+            families: string[];
+            pkgname?: string;
+            version?: string;
+        };
+        SecretRef: {
+            name: string;
+            version: number;
+        };
+        /** @description A secret param as the console sees it: never the value. */
+        SecretStatus: {
+            name: string;
+            version: number;
+            set: boolean;
+            updated_by?: string;
+            /** Format: date-time */
+            updated_at?: string;
+        };
+        InstallerEntry: {
+            catalog_id: number;
+            /**
+             * @description request is refused for root risk apps.
+             * @enum {string}
+             */
+            mode: "available" | "request" | "required";
+        };
+        InstallerDraft: {
+            app: components["schemas"]["CatalogAppInput"];
+            shared?: boolean;
+            entries: components["schemas"]["InstallerEntry"][];
+            /** @description Write only: a value replaces the stored one (new version); a name left out keeps it. */
+            secret_values?: {
+                [key: string]: string;
+            };
+            /** @description The admin confirmed params with secret looking names. */
+            confirm_secret_names?: boolean;
+            reason?: string;
+        };
+        FamilyFit: {
+            family: string;
+            devices: number;
+            offered: boolean;
+            /** @enum {string} */
+            reason?: "no_name" | "no_upload" | "arch_mismatch" | "image_based" | "agent_too_old";
+        };
+        LintWarning: {
+            field: string;
+            line?: number;
+            /** @enum {string} */
+            code: "systemctl_non_systemd" | "interpreter_missing" | "eval" | "uninstall_removes" | "secret_name" | "unquoted_var";
+        };
+        InstallerPreview: {
+            /** @description Field path (app.sources.0.pre.body) to message. */
+            errors?: {
+                [key: string]: string;
+            };
+            /** @enum {string} */
+            first_invalid_step?: "what" | "source" | "name" | "targets" | "hooks" | "review";
+            root_risk: boolean;
+            needs_approval: boolean;
+            single_admin_risk?: boolean;
+            families: components["schemas"]["FamilyFit"][];
+            targets: number;
+            targets_without_scripts: number;
+            agent_too_old: number;
+            warnings?: components["schemas"]["LintWarning"][];
+            secrets?: components["schemas"]["SecretStatus"][];
+        };
+        InstallerSaved: {
+            id: string;
+            applied: boolean;
+            approval_id?: number;
+            single_admin_risk?: boolean;
+        };
+        UploadOpen: {
+            filename: string;
+            size: number;
+            reason?: string;
+            /** @description other tenants' apps may name the upload: global sessions, tenant 1, never kind file */
+            shared?: boolean;
+        };
+        UploadSession: {
+            id: string;
+            chunk: number;
+            received: number;
+            size: number;
+        };
+        UploadResult: {
+            id: number;
+            sha256: string;
+            kind: string;
+            size: number;
+            families: string[];
+            arch: string;
+            pkgname?: string;
+            version?: string;
+            /** @description false: only the device checks the metadata. */
+            meta_checked: boolean;
+            /** @enum {string} */
+            status: "ok" | "pending";
+        };
+        SingleAdminRisk: {
+            accepted: boolean;
+            /** @description Required when switching on. */
+            reason?: string;
+            by?: string;
+            /** Format: date-time */
+            at?: string;
+        };
+        /** @description Who gets the catalog. A tenant account sees the targets of another tenant's shared catalog as {"redacted": true} only. */
+        CatalogTargets: {
+            all_devices?: boolean;
+            devices?: string[];
+            blueprints?: number[];
+            tags?: string[];
+            /** @description Directory group IDs (GET /api/v1/software/groups). */
+            groups?: number[];
+            /** @description Lower case emails of device user entries. */
+            users?: string[];
+            /** @description Response only. */
+            redacted?: boolean;
+        };
+        CatalogEntry: {
+            app: string;
+            /** @description Response only. */
+            name?: string;
+            /** @enum {string} */
+            mode: "available" | "request" | "required";
+        };
+        Catalog: {
+            id: number;
+            tenant_id: number;
+            name: string;
+            description: string;
+            shared: boolean;
+            entries: components["schemas"]["CatalogEntry"][];
+            targets: components["schemas"]["CatalogTargets"];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        CatalogInput: {
+            /** @description On create, global accounts only. Must equal the stored one on update. */
+            tenant_id?: number;
+            name: string;
+            description?: string;
+            /** @description Tenant 1 catalogs, global accounts only. Shared catalogs allow all_devices, shared blueprints and tags only. */
+            shared?: boolean;
+            entries: components["schemas"]["CatalogEntry"][];
+            targets: components["schemas"]["CatalogTargets"];
         };
         CatalogApp: {
             id: string;
             name: string;
             summary?: string;
             category?: string;
-            /** @enum {string} */
-            mode: "available" | "request" | "required";
             sources: components["schemas"]["AppSource"][];
             detect?: string[];
             icon_hash?: string;
             enabled: boolean;
-            scope: number[];
             has_icon: boolean;
             /** Format: date-time */
             updated_at: string;
             installs: number;
+            tenant_id: number;
+            /** @description Tenant 1 app usable by every tenant. */
+            shared: boolean;
+            /** @description Catalogs visible to the caller that hold the app, with the entry's mode. */
+            catalogs: {
+                id: number;
+                name: string;
+                /** @enum {string} */
+                mode: "available" | "request" | "required";
+            }[];
         };
+        /** @description Mode and scope moved to catalogs: a body with mode or a non empty scope is refused (400). */
         CatalogAppInput: {
             id?: string;
             name: string;
             summary?: string;
             category?: string;
-            /** @enum {string} */
-            mode: "available" | "request" | "required";
             sources: components["schemas"]["AppSource"][];
             detect?: string[];
             enabled?: boolean;
-            scope?: number[];
             /** @description PNG */
             icon?: string;
             remove_icon?: boolean;
+            /** @description On create, global accounts only; default the caller's tenant or tenant 1. Cannot change. */
+            tenant_id?: number;
+            /** @description Tenant 1 apps, global accounts only. */
+            shared?: boolean;
         };
-        Catalog: {
+        CatalogAppList: {
             items: components["schemas"]["CatalogApp"][];
             fleet: {
                 id: string;
@@ -4505,6 +5116,10 @@ export interface components {
             icon?: string;
             category?: string;
             developer?: string;
+            /** @description Console search: the caller's library has this Flatpak already (such hits come first). */
+            in_catalog?: boolean;
+            /** @description The library app of an in_catalog hit. */
+            app?: string;
         };
         AppRequest: {
             id: number;
@@ -4532,6 +5147,31 @@ export interface components {
             install_state: "" | "installed" | "install_failed";
             /** @description Why the install failed (install_failed). */
             install_error: string;
+            /**
+             * @description Lookup of a Flatpak outside the catalog on Flathub, done by the server: empty while pending, found, not_found, error (retried), unchecked for other remotes.
+             * @enum {string}
+             */
+            meta_state: "" | "found" | "not_found" | "error" | "unchecked";
+            /** @description Name on Flathub (found). The name the device sent is untrusted. */
+            meta_name: string;
+            /** @description Summary on Flathub (found). */
+            meta_summary: string;
+            /** @description Developer on Flathub (found). */
+            meta_developer: string;
+            /** @description Flathub's icon is stored, at /devices/{device_id}/requests/{id}/icon (console session). */
+            meta_icon: boolean;
+            /** @description Catalog that made the app requestable, or the one it was approved into. */
+            catalog_id: number | null;
+            catalog: string;
+            /** @description Pending request of an app that reaches only the requesting user. */
+            per_user: boolean;
+            /**
+             * Format: int64
+             * @description Tenant of the requesting device: a decision may use only its catalogs and shared ones of the default tenant.
+             */
+            tenant_id: number;
+            /** @description Pending requests: IDs of the catalogs the caller may edit that reach the requesting device or user, the ones approve and approve-all accept as catalog. Empty for decided requests. */
+            reaching_catalogs: number[];
         };
         Remote: {
             name: string;
@@ -4611,7 +5251,7 @@ export interface components {
         RoleGroup: {
             group: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             tags?: string[];
         };
         RemoteShellSettings: {
@@ -4674,6 +5314,10 @@ export interface components {
             remove_logo?: boolean;
             /** @description EAP-TLS certificates carry <device ID>.<domain> as DNS SAN; empty: no DNS SAN */
             network_cert_domain?: string;
+            /** @description New agent releases are fetched, shown and offered only after the hold (default on) */
+            agent_release_hold?: boolean;
+            /** @description Length of the agent release hold in minutes, 1 minute to 90 days (default 10) */
+            agent_release_hold_minutes?: number;
             enrollment?: components["schemas"]["EnrollSettings"];
             cve_feeds?: components["schemas"]["CVEFeedSettings"];
             logs?: components["schemas"]["LogSettings"];
@@ -4727,6 +5371,10 @@ export interface components {
             retention_kinds: components["schemas"]["RetentionKind"][];
             /** @description EAP-TLS certificates carry <device ID>.<domain> as DNS SAN; empty: no DNS SAN */
             network_cert_domain?: string;
+            /** @description New agent releases are fetched, shown and offered only after the hold (default on) */
+            agent_release_hold?: boolean;
+            /** @description Length of the agent release hold in minutes, 1 minute to 90 days (default 10) */
+            agent_release_hold_minutes?: number;
             enrollment: components["schemas"]["EnrollSettings"];
             cve_feeds?: components["schemas"]["CVEFeedSettings"];
             logs?: components["schemas"]["LogSettings"];
@@ -4756,12 +5404,12 @@ export interface components {
             kind: "oidc" | "local";
             login: string;
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             reason?: string;
         };
         ConsoleUserPatch: {
             /** @enum {string} */
-            role: "admin" | "helpdesk" | "auditor";
+            role: "admin" | "helpdesk" | "auditor" | "software";
             disabled?: boolean;
             scope_tags?: string[];
             scope_groups?: string[];
@@ -4916,6 +5564,7 @@ export interface components {
             size: number;
             sha256: string;
             targets: string[];
+            /** @description running, ok or failed */
             status: string;
             error: string;
             /** Format: date-time */
@@ -4926,6 +5575,13 @@ export interface components {
             restore_test_error: string;
             /** Format: date-time */
             deleted_at: string | null;
+            /**
+             * Format: date-time
+             * @description End of the run; null while it is running
+             */
+            finished_at: string | null;
+            /** @description Command key (hex) that signed the archive; restore pins it with -command-key */
+            command_key: string;
         };
         Backup: {
             recipients: string[];
@@ -4938,11 +5594,28 @@ export interface components {
             offsite: boolean;
             locked: boolean;
             rule_321: boolean;
+            /** @description LIMDM_BACKUP_RECIPIENTS in server.env sets the recipients; the console and API cannot change them */
+            recipients_pinned: boolean;
+            /** @description Active command key (hex) that signs new archives */
+            command_key: string;
+        };
+        BackupStarted: {
+            /** @description History row of the run */
+            id: number;
+            /** @enum {string} */
+            status: "running" | "verifying";
+        };
+        BackupState: {
+            outbound_paused: boolean;
+            /** @description restore, or empty */
+            paused_reason: string;
+            /** Format: date-time */
+            paused_at: string | null;
         };
         BackupInput: {
-            /** @description age X25519 public keys (age1...) */
+            /** @description age public keys: all X25519 (age1...) or all hybrid post quantum ML-KEM-768 + X25519 (age1pq1..., age-keygen -pq); the two kinds cannot be mixed */
             recipients: string[];
-            time_zone?: string;
+            time_zone: string;
             keep: components["schemas"]["KeepRule"];
         };
         ChannelConfig: {
@@ -5767,6 +6440,302 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    softwareInstallerCreate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallerDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            /** @description Waits for approval by a second admin (or a software manager other than the author). */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareInstallerPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallerDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerPreview"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareInstallerUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InstallerDraft"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            /** @description Waits for approval by a second admin (or a software manager other than the author). */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InstallerSaved"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareAppSecrets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretStatus"][];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    packageUploadOpen: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UploadOpen"];
+            };
+        };
+        responses: {
+            /** @description Opened */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSession"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    packageUploadChunk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadSession"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            416: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    packageUploadComplete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UploadResult"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    tenantSingleAdminRisk: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SingleAdminRisk"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    tenantSingleAdminRiskSave: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SingleAdminRisk"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SingleAdminRisk"];
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
     listDevices: {
         parameters: {
             query?: {
@@ -7855,6 +8824,7 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -8447,6 +9417,35 @@ export interface operations {
                     "application/json": {
                         id: string;
                         token: string;
+                        /** @description Only while the server runs the WireGuard hub (LIMDM_WG_ENDPOINT): the enrollment bundle to carry to devices. Creating the token added one bootstrap peer (slot) per use that reaches only the enrollment routes of the agent API; a slot ends 10 minutes after an enrollment through it (it answers only that enrollment again meanwhile), all end with the token (revoked, expired or used up). A tenant holds at most 1000 slots, revoked ones counting 10 minutes (409 beyond), and its share of the pool (409): LIMDM_WG_TENANT_QUOTA, or 1000 addresses when it is 0 and more than one tenant exists; slots of revoked tokens count during their 10 minutes, slots used for an enrollment do not; a full pool answers 503, more than 30 tokens within 5 minutes per account 429. The bootstrap private keys are in this answer only; the server keeps just the public keys. Audited as wg.peer.add. */
+                        bundle?: {
+                            /** @description Agent URL inside the tunnel, e.g. https://10.88.0.1:8444. */
+                            server: string;
+                            /** @description SHA256 fingerprint of the device CA to pin. */
+                            fingerprint: string;
+                            token: string;
+                            bootstrap: {
+                                /** @description Empty: each slot brings its own address. */
+                                address: string;
+                                /** @description The hub's WireGuard public key, base64. */
+                                server_public_key: string;
+                                /** @description Public host:port of the hub (LIMDM_WG_ENDPOINT). */
+                                endpoint: string;
+                                /** @description The hub address the agent and console listen on, e.g. 10.88.0.1. */
+                                server_address: string;
+                                /** @description Routed through the tunnel: the hub address /32. */
+                                allowed_ips: string[];
+                                /** @description Persistent keepalive in seconds. */
+                                keepalive: number;
+                            };
+                            /** @description One bootstrap peer per use of the token: an installer picks a random slot and tries the next when the server refuses the slot (403 with the header X-Limdm-Slot: refused: used, unknown, revoked or bound to another token) or after a second network error on it. The same WireGuard key, certificate key and token within 10 minutes get the same enrollment answer again without a second use, also through the slot that made the enrollment: a used slot still reaches /ca, /enroll/check and /enroll for 10 minutes, and /enroll answers there only that repeat. */
+                            slots: {
+                                /** @description CIDR /32 of the slot, e.g. 10.88.0.5/32. */
+                                address: string;
+                                /** @description Base64 WireGuard private key of the slot. */
+                                private_key: string;
+                            }[];
+                        };
                     };
                 };
             };
@@ -8465,6 +9464,148 @@ export interface operations {
             header?: never;
             path: {
                 id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+        };
+    };
+    wireguardState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        enabled: boolean;
+                        /** @description Public host:port written into configs (LIMDM_WG_ENDPOINT). */
+                        endpoint: string;
+                        /** @description The server's tunnel address, where the console and agent listeners belong. */
+                        hub_address: string;
+                        hub_public_key: string;
+                        /** @description LIMDM_WG_POOL */
+                        pool: string;
+                        interface: string;
+                        interface_up: boolean;
+                        /** @description Agents reach the agent API only through the tunnel: always true with the hub. */
+                        required: boolean;
+                        /** @description LIMDM_WG_CONSOLE_ONLY: the console takes only admin peers and the host itself; off, it stays public. */
+                        console_only: boolean;
+                        /** @description Live peers by kind; null unless the caller sees the whole fleet. */
+                        peers: {
+                            device?: number;
+                            bootstrap?: number;
+                            admin?: number;
+                        } | null;
+                        /** @description Devices not retired without a live tunnel, not counting records replaced by a newer enrollment of the same machine ID (retire those): they cannot reach the server while the hub runs and enroll again with a bundle. Null as peers. */
+                        devices_without_tunnel: number | null;
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    wireguardAdminPeers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description The list holds every account's peers. */
+                        all: boolean;
+                        items: {
+                            id: number;
+                            login: string;
+                            note: string;
+                            address: string;
+                            /** Format: date-time */
+                            created_at: string;
+                            /** Format: date-time */
+                            last_handshake: string | null;
+                            mine: boolean;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+        };
+    };
+    createWireguardAdminPeer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /** @description A name for the peer, e.g. the laptop it goes on. */
+                    note?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Created; shown only once */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        id: number;
+                        login: string;
+                        /** @description wg-quick configuration with the private key. */
+                        config: string;
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    revokeWireguardAdminPeer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
             };
             cookie?: never;
         };
@@ -8870,7 +10011,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Catalog"];
+                    "application/json": components["schemas"]["CatalogAppList"];
                 };
             };
             401: components["responses"]["Problem"];
@@ -8901,15 +10042,19 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "pending";
+                    };
                 };
             };
+            400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
@@ -8943,18 +10088,23 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the definition waits for another administrator (catalog.save). The body names no approval: find it under approvals. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @enum {string} */
+                        status: "pending";
+                    };
                 };
             };
+            400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
@@ -8994,6 +10144,7 @@ export interface operations {
             content: {
                 "application/json": {
                     flatpaks: string[];
+                    catalog?: number;
                 };
             };
         };
@@ -9055,6 +10206,7 @@ export interface operations {
                     id: string;
                     /** @enum {string} */
                     mode?: "available" | "request" | "required";
+                    catalog: number;
                 };
             };
         };
@@ -9068,21 +10220,62 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
-            /** @description Four eyes: waits for another administrator */
+            /** @description Four eyes: the app is created, its catalog entry waits for another administrator (catalog.assign). Until then the app is in no catalog; do not add it again. */
             202: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ApprovalPending"];
+                    "application/json": {
+                        /** @description Slug of the new app. */
+                        id: string;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            502: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    softwareRefresh: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description Catalog apps with a Flatpak on Flathub. */
+                        checked: number;
+                        /** @description Of them changed. */
+                        updated: number;
+                        /** @description Flathub did not answer or does not know the app. */
+                        failed: number;
+                        /** @description Flatpaks of open requests looked up again. */
+                        requests: number;
+                    };
                 };
             };
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
-            422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
-            502: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
     };
@@ -9128,6 +10321,8 @@ export interface operations {
                 "application/json": {
                     /** @description Approve and install on the requesting device. */
                     install?: boolean;
+                    /** @description Catalog the app joins; one the caller may edit that reaches the device. */
+                    catalog?: number;
                 };
             };
         };
@@ -9141,9 +10336,243 @@ export interface operations {
                     "application/json": components["schemas"]["ConfigSaved"];
                 };
             };
+            /** @description Four eyes: waits for another administrator (catalog.assign) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description The request, still pending. */
+                        id: number;
+                        /** @description ID of the approval request (catalog.assign). */
+                        approval: number;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listCatalogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: components["schemas"]["Catalog"][];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    createCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogInput"];
+            };
+        };
+        responses: {
+            /** @description Created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            /** @description Four eyes: waits for another administrator (catalog.assign) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description ID of the approval request (catalog.assign). */
+                        approval: number;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    /** @description The catalog's version (updated_at in Unix microseconds, quoted). Send it as If-Match with a PUT or DELETE. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    updateCatalog: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description ETag of the version the change is based on (GET). Another version answers 412 (problem detail "catalog changed, reload"). Without it the change applies to the current version. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CatalogInput"];
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    /** @description The saved version, for the next If-Match. */
+                    ETag?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Catalog"];
+                };
+            };
+            /** @description Four eyes: waits for another administrator (catalog.assign) */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @description ID of the approval request (catalog.assign). */
+                        approval: number;
+                        /** @enum {string} */
+                        status: "pending";
+                    };
+                };
+            };
+            400: components["responses"]["Problem"];
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    deleteCatalog: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description ETag of the version the change is based on (GET). Another version answers 412 (problem detail "catalog changed, reload"). Without it the change applies to the current version. */
+                "If-Match"?: string;
+            };
+            path: {
+                /** @description ID */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            412: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    listCatalogGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        items: {
+                            id: number;
+                            name: string;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -9503,7 +10932,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                section: "general" | "network" | "security" | "remote_shell" | "sso" | "monitoring" | "branding" | "operations" | "retention" | "enrollment" | "cve_feeds" | "logs";
+                section: "general" | "network" | "security" | "remote_shell" | "sso" | "monitoring" | "branding" | "operations" | "retention" | "enrollment" | "cve_feeds" | "logs" | "agents";
             };
             cookie?: never;
         };
@@ -9974,6 +11403,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Four eyes: waits for another administrator */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalPending"];
+                };
+            };
             /** @description Done */
             204: {
                 headers: {
@@ -10000,12 +11438,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Started */
+            /** @description Started: the run is in the history with status running */
             202: {
                 headers: {
+                    /** @description /api/v1/backup, whose history shows the result */
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["BackupStarted"];
+                };
             };
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
@@ -10013,6 +11455,53 @@ export interface operations {
             404: components["responses"]["Problem"];
             409: components["responses"]["Problem"];
             422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    backupState: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Pause state */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupState"];
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    resumeOutbound: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Done */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };
@@ -10028,12 +11517,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Done */
-            204: {
+            /** @description Started: the history shows the result (verified_at or verify_error) */
+            202: {
                 headers: {
+                    /** @description /api/v1/backup, whose history shows the result */
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["BackupStarted"];
+                };
             };
             400: components["responses"]["Problem"];
             401: components["responses"]["Problem"];
@@ -10050,7 +11543,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Lower case letters, digits, underscore */
+                /** @description Lower case letters, digits, - and _, up to 32 characters (upper case is folded) */
                 name: string;
             };
             cookie?: never;
@@ -10061,6 +11554,15 @@ export interface operations {
             };
         };
         responses: {
+            /** @description Four eyes: waits for another administrator */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApprovalPending"];
+                };
+            };
             /** @description Done */
             204: {
                 headers: {
@@ -10083,7 +11585,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Lower case letters, digits, underscore */
+                /** @description Lower case letters, digits, - and _, up to 32 characters (upper case is folded) */
                 name: string;
             };
             cookie?: never;
@@ -10112,7 +11614,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Lower case letters, digits, underscore */
+                /** @description Lower case letters, digits, - and _, up to 32 characters (upper case is folded) */
                 name: string;
             };
             cookie?: never;
@@ -10247,12 +11749,16 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Started */
+            /** @description Started: the run is in the history with status running */
             202: {
                 headers: {
+                    /** @description /api/v1/backup, whose history shows the result */
+                    Location?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["BackupStarted"];
+                };
             };
             /** @description Done */
             204: {
@@ -10831,6 +12337,7 @@ export interface operations {
             content: {
                 "application/json": {
                     current?: string;
+                    /** @description start: a code of the current authenticator app or an unused recovery code; confirm: a code of the new secret */
                     code?: string;
                 };
             };
@@ -10876,6 +12383,8 @@ export interface operations {
             content: {
                 "application/json": {
                     current: string;
+                    /** @description a code of the current authenticator app, or an unused recovery code */
+                    code: string;
                 };
             };
         };

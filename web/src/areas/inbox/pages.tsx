@@ -10,13 +10,17 @@ import { DiffViewer } from '../../components/diff'
 import { Field } from '../../components/form'
 import { SideSheet, SplitView, TabBar } from '../../components/layout'
 import { EmptyState, ErrorState, LoadingState, errorText } from '../../components/states'
+import { RequestApp, requestTitle } from '../../components/requestapp'
 import { copyText, toast } from '../../components/toast'
 import { Badge, Modal, PageHeader } from '../../components/ui'
 import { useT, type MessageKey } from '../../i18n'
 import { ago, dateTime } from '../../i18n/format'
 import { cx } from '../../lib/cx'
+import { assignedSources, readableCatalog, toCatalogInput, useNames } from '../config/catalogs'
+import { AppApprovalPayload, isAppPayload } from '../config/appdiff'
+import { useCatalog, useCatalogs, type CatalogInput } from '../config/api'
 import { useApprovals, useAttention, useAuditStatus, useDecide, useFailedCommands, useLibraryItem, useOpenRequests } from './api'
-import { actionLabel, byRisk, commandType, isMuted, mute, nextAfter, risk, type Approval, type Risk } from './risk'
+import { actionLabel, alwaysSecondAdmin, byRisk, commandType, isMuted, mute, nextAfter, risk, type Approval, type Risk } from './risk'
 
 type Group = 'all' | 'approvals' | 'requests' | 'warnings' | 'commands'
 type Search = { group?: Group; item?: string; hist?: string; muted?: string }
@@ -50,8 +54,8 @@ export function InboxPage() {
   const commands = useFailedCommands()
   const attention = useAttention()
   const audit = useAuditStatus(canAudit)
-  // software requests are fleet wide: global readers without a device scope (as the server checks)
-  const requests = useOpenRequests(canAudit && (me.super || !me.tenant) && !me.scope_tags.length && !me.scope_groups.length)
+  // software requests: readers without a device scope, tenant bound ones see their tenant's (as the server checks)
+  const requests = useOpenRequests(canAudit && !me.scope_tags.length && !me.scope_groups.length)
   const [, setTick] = useState(0) // re-render after muting
   // new credentials of an approved request, shown once; the request leaves the list
   const [creds, setCreds] = useState('')
@@ -68,12 +72,13 @@ export function InboxPage() {
         expires: a.status === 'pending' ? a.expires_at : undefined,
         icon: a.action === 'remote_shell' ? TerminalSquare : ShieldAlert,
         title: `${actionLabel(a, t)} · ${a.target}`,
-        meta: `${a.requested_by} · ${ago(a.created_at)}`,
+        // where the request acts: one tenant, or all tenants for a global request (a.tenant empty)
+        meta: `${me.multi_tenant ? `${a.tenant || t('tenant.all')} · ` : ''}${a.requested_by} · ${ago(a.created_at)}`,
         approval: a,
       })
     }
     for (const r of requests.data ?? []) {
-      const app = r.app_name || r.app || r.flatpak
+      const app = requestTitle(r)
       out.push({ id: `r${r.id}`, group: 'requests', risk: 1, at: r.created_at, icon: PackagePlus, title: t('inbox.reqTitle', { app, host: r.hostname }), meta: `${r.user} · ${ago(r.created_at)}`, request: r })
     }
     for (const c of commands.data ?? []) {
@@ -90,12 +95,14 @@ export function InboxPage() {
     if (a?.exceptions_expiring_7d) warn('w-exc', 2, CircleAlert, t('inbox.w.exceptions', { count: a.exceptions_expiring_7d }), t('inbox.w.exceptionsText'), '/compliance', t('inbox.toCompliance'))
     if (a?.stale) warn('w-stale', 1, WifiOff, t('inbox.w.stale', { count: a.stale }), t('inbox.w.staleText', { hours: me.stale_hours }), '/devices', t('inbox.toDevices'), { q: 'status:stale' })
     return out.sort(byRisk)
-  }, [approvals.data, requests.data, commands.data, attention.data, audit.data, t, me.stale_hours])
+  }, [approvals.data, requests.data, commands.data, attention.data, audit.data, t, me.stale_hours, me.multi_tenant])
 
+  // mutes belong to the account and the tenant view, not to the browser
+  const who = `${me.login}|${me.tenant?.id ?? 0}`
   const showMuted = search.muted === '1'
-  const visible = rows.filter((r) => (group === 'all' || r.group === group) && (showMuted || !r.warning || !isMuted(r.id)))
-  const mutedCount = rows.filter((r) => r.warning && isMuted(r.id)).length
-  const count = (g: Exclude<Group, 'all'>) => rows.filter((r) => r.group === g && (r.group !== 'approvals' || r.approval?.status === 'pending') && !(r.warning && isMuted(r.id))).length
+  const visible = rows.filter((r) => (group === 'all' || r.group === group) && (showMuted || !r.warning || !isMuted(who, r.id)))
+  const mutedCount = rows.filter((r) => r.warning && isMuted(who, r.id)).length
+  const count = (g: Exclude<Group, 'all'>) => rows.filter((r) => r.group === g && (r.group !== 'approvals' || r.approval?.status === 'pending') && !(r.warning && isMuted(who, r.id))).length
   const sel = rows.find((r) => r.id === search.item)
   const idx = sel ? visible.findIndex((r) => r.id === sel.id) : -1
   const err = approvals.error ?? commands.error ?? attention.error
@@ -190,13 +197,13 @@ export function InboxPage() {
                 type="button"
                 className="btn"
                 onClick={() => {
-                  const on = !isMuted(sel.id)
-                  mute(sel.id, on)
+                  const on = !isMuted(who, sel.id)
+                  mute(who, sel.id, on)
                   toast(on ? t('inbox.mutedToast') : t('inbox.unmutedToast'))
                   setTick((n) => n + 1)
                 }}
               >
-                {isMuted(sel.id) ? <Bell size={14} aria-hidden /> : <BellOff size={14} aria-hidden />} {isMuted(sel.id) ? t('inbox.unmute') : t('inbox.mute')}
+                {isMuted(who, sel.id) ? <Bell size={14} aria-hidden /> : <BellOff size={14} aria-hidden />} {isMuted(who, sel.id) ? t('inbox.unmute') : t('inbox.mute')}
               </button>
             </div>
           </div>
@@ -208,7 +215,11 @@ export function InboxPage() {
   return (
     <div>
       <PageHeader title={t('inbox.title')} sub={t('inbox.sub')} />
-      {!me.four_eyes && <p className="mb-3 rounded-lg bg-surface-2 p-3 text-body text-muted">{t('inbox.fourEyesOff')}</p>}
+      {!me.four_eyes && (
+        <p className="mb-3 rounded-lg bg-surface-2 p-3 text-body text-muted">
+          {t('inbox.fourEyesOff')} {alwaysSecondAdmin(approvals.data ?? []) && t('inbox.secondAdmin')}
+        </p>
+      )}
       <SplitView list={list} detail={detail || undefined} />
       <Modal
         open={!!creds}
@@ -293,6 +304,7 @@ function ApprovalDetail({ a, onDone }: { a: Approval; onDone: (credentials?: str
             <span className="font-mono">{a.target}</span>
           )}
         </Prop>
+        {me.multi_tenant && <Prop label={t('tenant.label')}>{a.tenant || <Badge tone="info">{t('tenant.all')}</Badge>}</Prop>}
         <Prop label={t('inbox.requestedBy')}>
           {a.requested_by} · {dateTime(a.created_at)}
         </Prop>
@@ -378,6 +390,23 @@ function Payload({ a }: { a: Approval }) {
     body = <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta whitespace-pre-wrap">{typeof p.payload === 'string' && p.payload ? p.payload : t('inbox.noPayload')}</pre>
   } else if (a.action === 'recovery.view' || a.action === 'remote_shell') {
     body = <p className="text-body text-muted">{a.action === 'remote_shell' ? t('inbox.shellBody') : t('inbox.recoveryBody')}</p>
+  } else if (a.action === 'backup.config') {
+    // the payload holds the whole configuration (secrets sealed); the approver decides on the changes
+    const changes = Array.isArray(p.changes) ? p.changes.filter((c): c is string => typeof c === 'string') : []
+    body = (
+      <>
+        <p className="mb-2 text-body">{t('inbox.backupChanges')}</p>
+        <ul className="list-disc space-y-1 pl-5 font-mono text-meta break-all">
+          {changes.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ul>
+      </>
+    )
+  } else if (a.action === 'catalog.assign') {
+    body = <CatalogPayload p={p} />
+  } else if (isAppPayload(p)) {
+    body = <AppApprovalPayload p={p} />
   } else if (item) {
     body = current.data ? <DiffViewer before={pretty(current.data)} after={pretty({ ...current.data, ...item })} label={t('inbox.diff')} /> : <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(p)}</pre>
   } else {
@@ -388,6 +417,37 @@ function Payload({ a }: { a: Approval }) {
       <h3 className="mb-2 text-meta font-semibold text-muted">{t('inbox.payload')}</h3>
       {body}
     </section>
+  )
+}
+
+/**
+ * A catalog request: the stored catalog against the requested one, names
+ * instead of ids (a new catalog: the request only), and what the required and
+ * vendor repository apps install: the approver decides on their definitions.
+ */
+function CatalogPayload({ p }: { p: Record<string, unknown> }) {
+  const t = useT()
+  const cats = useCatalogs()
+  const apps = useCatalog()
+  const after = p.catalog as CatalogInput | undefined
+  const id = typeof p.id === 'number' ? p.id : 0
+  const cur = id ? cats.data?.find((c) => c.id === id) : undefined
+  const names = useNames(!!(after?.targets?.devices?.length || cur?.targets.devices?.length))
+  if (!after?.targets) return <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(p)}</pre>
+  if (id && !cats.data && !cats.error) return <LoadingState rows={3} />
+  const before = cur && !cur.targets.redacted ? pretty(readableCatalog(toCatalogInput(cur), names)) : ''
+  const sources = assignedSources(after, apps.data?.items ?? [])
+  return (
+    <div className="flex flex-col gap-3">
+      <DiffViewer before={before} after={pretty(readableCatalog(after, names))} label={t('inbox.diff')} />
+      {sources.length > 0 && (
+        <section aria-label={t('inbox.catSources')}>
+          <h4 className="mb-1 text-meta font-semibold text-muted">{t('inbox.catSources')}</h4>
+          <p className="mb-2 text-meta text-muted">{t('inbox.catSourcesNote')}</p>
+          <pre className="max-h-[40vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta">{pretty(sources)}</pre>
+        </section>
+      )}
+    </div>
   )
 }
 
@@ -422,6 +482,7 @@ function RequestDetail({ r }: { r: Schemas['AppRequest'] }) {
   const t = useT()
   return (
     <div className="flex flex-col gap-4">
+      <RequestApp r={r} name={r.app_name || r.app || r.flatpak} deviceId={r.device_id} />
       <dl className="divide-y divide-line">
         <Prop label={t('inbox.device')}>
           <Link to="/devices/$id" params={{ id: r.device_id }} className="text-accent hover:underline">

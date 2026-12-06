@@ -22,14 +22,19 @@ var notifyTexts = []string{"Open in LiMDM", "Agent update failed", "App requeste
 	"Backup failed", "Command failed", "Console role changed", "Device enrolled", "Device user disabled", "Key rotation finished",
 	"Key rotation started", "Key rotation", "Log archive failed", "Log store refuses new lines", "Network CRL token rotated",
 	"Recovery key viewed", "Report ready", "Script sent", "Stored backup damaged or missing", "Test notification", "Wipe sent",
-	"Lost mode sent", "A new device joined the fleet."}
+	"Lost mode sent", "A new device joined the fleet.", "Outbound jobs resumed",
+	"No backup configuration change during the pause. Notices raised during the pause were discarded; check the audit log.",
+	"Notices raised during the pause were discarded; check the audit log for backup configuration changes.",
+	"Notices raised during the pause were discarded; backup configuration changes since the pause"}
 
 // problemArg is the position of the message in the problem helpers.
 var problemArg = map[string]int{"problem": 2, "problemField": 3, "retryLater": 2, "deny": 3}
 
 // literalProblems are the problem details the server writes as literals:
 // problem, problemField, retryLater, deny and the userError and fieldError
-// messages, which apiFail turns into problems.
+// messages, which apiFail turns into problems, and the errors.New texts of
+// validate methods and localTargetProblem, which invalid() turns into 422
+// answers.
 func literalProblems(t *testing.T) map[string]string {
 	t.Helper()
 	out := map[string]string{}
@@ -51,6 +56,22 @@ func literalProblems(t *testing.T) map[string]string {
 		if err != nil {
 			t.Fatal(err)
 		}
+		for _, d := range af.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && (fd.Name.Name == "validate" || fd.Name.Name == "localTargetProblem") && fd.Body != nil {
+				ast.Inspect(fd.Body, func(n ast.Node) bool {
+					if c, ok := n.(*ast.CallExpr); ok && len(c.Args) == 1 {
+						if sel, ok := c.Fun.(*ast.SelectorExpr); ok && sel.Sel.Name == "New" {
+							if x, ok := sel.X.(*ast.Ident); ok && x.Name == "errors" {
+								if s, ok := lit(c.Args[0]); ok {
+									out[s] = fset.Position(c.Pos()).String()
+								}
+							}
+						}
+					}
+					return true
+				})
+			}
+		}
 		ast.Inspect(af, func(n ast.Node) bool {
 			switch n := n.(type) {
 			case *ast.CallExpr:
@@ -67,6 +88,32 @@ func literalProblems(t *testing.T) map[string]string {
 					}
 				}
 			case *ast.CompositeLit:
+				// notice titles and texts: localNotice translates a literal
+				// as a whole, a built one by the literal part before ": "
+				if id, ok := n.Type.(*ast.Ident); ok && id.Name == "notice" {
+					for _, e := range n.Elts {
+						kv, ok := e.(*ast.KeyValueExpr)
+						if k, _ := kv.Key.(*ast.Ident); !ok || k == nil || (k.Name != "Title" && k.Name != "Text") {
+							continue
+						}
+						v := kv.Value
+						whole := true
+						for {
+							b, ok := v.(*ast.BinaryExpr)
+							if !ok {
+								break
+							}
+							v, whole = b.X, false
+						}
+						if s, ok := lit(v); ok {
+							head, _, cut := strings.Cut(s, ": ")
+							if !cut && !whole {
+								continue // a text built from parts without a fixed head is data
+							}
+							out[head] = fset.Position(n.Pos()).String()
+						}
+					}
+				}
 				if id, ok := n.Type.(*ast.Ident); ok && (id.Name == "userError" || id.Name == "fieldError") {
 					for _, e := range n.Elts {
 						if kv, ok := e.(*ast.KeyValueExpr); ok {
@@ -231,6 +278,33 @@ func TestProblemLanguage(t *testing.T) {
 	problem(w, 404, "not found")
 	if !strings.Contains(w.Body.String(), `"detail":"not found"`) {
 		t.Fatal(w.Body.String())
+	}
+}
+
+// The tunnel events of the agent (wgtunnel.go, wgcoexist.go) are found by
+// their key, not by a shorter format with the same start, and come in German.
+func TestTunnelEventText(t *testing.T) {
+	for want, text := range map[string]string{
+		"management_tunnel_not_up":            "management tunnel limdm0 not up: no key",
+		"management_tunnel_filter_not_loaded": "management tunnel limdm0: inbound filter not loaded: nft: exit 1",
+		"management_tunnel_nm_dropin":         "management tunnel limdm0: NetworkManager drop in: read only file system",
+		"management_tunnel_mark_not_set":      "management tunnel limdm0: firewall mark not set: operation not permitted",
+		"management_tunnel_bypass_not_set":    "management tunnel limdm0: routing past other VPNs not set up, another VPN may carry or block its UDP to 203.0.113.7: exit status 2",
+		"management_tunnel_restored":          "management tunnel limdm0: policy rule 42 (from all fwmark 0x1092 lookup 4242), the firewall mark 0x1092 removed since the last check (another program or the network configuration), restored",
+		"management_tunnel_nm_managed":        "management tunnel limdm0: NetworkManager still manages it (state connected) although /etc/NetworkManager/conf.d/90-limdm.conf marks it unmanaged: overridden by /etc/NetworkManager/conf.d/99-x.conf (unmanaged-devices= replaces the list, unmanaged-devices+= adds to it)",
+		"management_tunnel_rpfilter_skip":     "management tunnel limdm0: its UDP to 203.0.113.7 goes through the other VPN, not past it on wlan0: the reverse path filter of wlan0 is strict (rp_filter=1) and the table inet limdm_tunnel, which marks the hub's answers, is not loaded (nftables missing?)",
+		"management_tunnel_bypass_fallback":   "management tunnel limdm0 got no handshake within 3m0s with its UDP routed past the other VPN (203.0.113.7 via 192.168.1.1 dev wlan0): trying again through the other VPN; kept while it works, until the endpoint or uplink changes, for at most 24h0m0s",
+		"management_tunnel_retry_refused":     "management tunnel limdm0 got no handshake within 3m0s: trying the tunnel the server sent last (endpoint hub.example.com:51820)",
+		"management_tunnel_back_to_last":      "management tunnel from the server (endpoint hub.example.com:51820) got no handshake within 3m0s: back to the last working tunnel (endpoint old.example.com:51820)",
+		"management_tunnel_refused":           "management tunnel from the server refused: bad key",
+		"management_tunnel_not_stored":        "management tunnel not stored in agent.json: disk full",
+		"management_tunnel_lan_server":        "management tunnel: the server address 10.0.0.1 lies in the network 10.0.0.0/24: that address of the local network is reached through limdm0 instead (a gateway or DNS server there stops working); IT should choose a WireGuard pool no device network uses",
+		"management_tunnel_lan_device":        "management tunnel: the device's tunnel address 10.0.0.5 lies in the network 10.0.0.0/24: hosts there may reach the device at that address; IT should choose a WireGuard pool no device network uses",
+	} {
+		k, p, out := eventText("de", text)
+		if k != want || out != api.FormatEvent(deCatalog[api.EventFormats[want]], p) || !strings.HasPrefix(out, "Verwaltungstunnel") {
+			t.Errorf("%s: %q %q %q", want, k, p, out)
+		}
 	}
 }
 

@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -87,6 +88,9 @@ func startInSession(life time.Duration, user string, env []string, prog string, 
 func startWithInput(life time.Duration, stdin io.Reader, name string, env []string, prog string, args ...string) (*os.Process, error) {
 	u, err := user.Lookup(name)
 	if err != nil {
+		return nil, err
+	}
+	if err := argvUser(u.Username); err != nil {
 		return nil, err
 	}
 	argv, unit := sessionArgv(u.Username, u.Uid, systemd() && hasCmd("systemd-run"), time.Now(), env, userLabel(u.Uid), prog, args...)
@@ -198,10 +202,27 @@ func parseSessions(props string) []loginSession {
 	return res
 }
 
-// person: a session of a person's account (not root, a greeter or a user manager).
+// person: a session of a person's account (not root, a greeter or a user
+// manager). The name decides nothing here: directory accounts
+// (alice@corp.example, upper case) are people too; argvUser guards the
+// places where a name reaches a command line.
 func (l loginSession) person() bool {
 	uid, err := strconv.Atoi(l.UID)
-	return err == nil && uid >= 1000 && l.Class == "user" && userRe.MatchString(l.User) && l.State != "closing"
+	return err == nil && uid >= 1000 && l.Class == "user" && l.State != "closing"
+}
+
+// argvUserRe: account names safe as an argument of runuser and in
+// systemd-run --machine=<name>@.host: no option look alike, no separators,
+// spaces or control characters.
+var argvUserRe = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.@-]{0,255}$`)
+
+// argvUser fails closed for names argvUserRe refuses: the program is not
+// started for that user (a consent dialog then counts as not shown).
+func argvUser(name string) error {
+	if !argvUserRe.MatchString(name) {
+		return fmt.Errorf("unsupported account name %q", name)
+	}
+	return nil
 }
 
 // graphicalSessions lists running graphical login sessions of people, one
@@ -310,6 +331,11 @@ func (a *Agent) notifyUsers(urgency, title, body string, args ...any) bool {
 // title and body are English catalog keys (internal/locale), translated to
 // the language of each session; body is formatted with args.
 func notifyAs(company, urgency, title, body string, args ...any) bool {
+	return notifyOnly(company, "", urgency, title, body, args...)
+}
+
+// notifyOnly is notifyAs for the sessions of one user ("" for everyone).
+func notifyOnly(company, username, urgency, title, body string, args ...any) bool {
 	sent := false
 	icon := ""
 	if _, err := os.Stat(brandingLogo); err == nil {
@@ -317,6 +343,9 @@ func notifyAs(company, urgency, title, body string, args ...any) bool {
 	}
 	haveNotifySend := hasCmd("notify-send")
 	for _, s := range graphicalSessions() {
+		if username != "" && s.user != username {
+			continue
+		}
 		lang := locale.FromEnv(s.env)
 		// run sets LC_ALL=C, which garbles non ASCII text; the texts are
 		// translated already, notify-send only needs a UTF-8 locale
@@ -502,6 +531,9 @@ func managerArgv(user, unit string, env []string, life time.Duration, prog strin
 // request through the user's own session bus, as that user, then still
 // reaches the user manager.
 func runInManager(user, unit string, env []string, life time.Duration, prog string, args ...string) error {
+	if err := argvUser(user); err != nil {
+		return err
+	}
 	argv := managerArgv(user, unit, env, life, prog, args...)
 	out, err := run(30*time.Second, argv[0], argv[1:]...)
 	if err == nil {

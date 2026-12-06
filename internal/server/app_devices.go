@@ -130,55 +130,65 @@ type apiCatalogRequest struct {
 	Install   bool       `json:"install"`
 	State     string     `json:"install_state"`
 	Error     string     `json:"install_error"`
+	Flatpak   string     `json:"flatpak"`
+	Remote    string     `json:"remote"`
+	apiRequestMeta
+	ReachingCatalogs []int64 `json:"reaching_catalogs"` // pending: catalogs a decision may use (requestReach)
 }
 
 // apiDeviceDetailDoc is everything the device page shows except the
 // package list and the timeline, which are paged on their own.
 type apiDeviceDetailDoc struct {
 	apiDevice
-	Inventory         api.Inventory           `json:"inventory"`
-	CheckResults      []api.CheckResult       `json:"check_results"`
-	Declarations      []declRow               `json:"declarations"`
-	Chain             []apiBlueprintRef       `json:"chain"`
-	Items             []apiLibraryRef         `json:"items"`
-	Blueprints        []apiBlueprintRef       `json:"blueprints"`
-	BlueprintSource   bpSource                `json:"blueprint_source"`
-	PrimaryUser       string                  `json:"primary_user"`
-	DesktopUsers      []api.User              `json:"desktop_users"`
-	Protective        []protective            `json:"protective"`
-	Tampered          *time.Time              `json:"tampered_at"`
-	AutoLocked        bool                    `json:"auto_locked"`
-	FailingSince      *time.Time              `json:"failing_since"`
-	GraceUntil        *time.Time              `json:"grace_until"`
-	LockAt            *time.Time              `json:"lock_at"`
-	NotifyOnGrace     bool                    `json:"notify_on_grace"`
-	CertExpires       time.Time               `json:"cert_expires"`
-	TPMBound          bool                    `json:"tpm_bound"`     // the mTLS key is attested as held by a TPM (tpmattest.go)
-	TPMEK             string                  `json:"tpm_ek_sha256"` // SHA-256 of the TPM's endorsement key, when bound
-	UpdateState       string                  `json:"update_state"`
-	UpdateVersion     string                  `json:"update_version"`
-	UpdateRequested   bool                    `json:"update_requested"`
-	ExternalIP        string                  `json:"external_ip"`
-	Geo               *Geo                    `json:"geo"`
-	Place             string                  `json:"place"`
-	RecoveryKeys      []apiRecoveryKey        `json:"recovery_keys"`
-	AgentVersions     []string                `json:"agent_versions"`
-	AgentUpdate       string                  `json:"agent_update"` // newest available version when newer than the running agent, else ""
-	NetworkCerts      []apiNetCert            `json:"network_certs"`
-	AppNames          map[string]string       `json:"app_names"`
-	AppBusy           map[string]string       `json:"app_busy"`
-	AppNotes          []apiAppNote            `json:"app_notes"`
-	CatalogFlatpaks   map[string]string       `json:"catalog_flatpaks"`
-	CatalogRequests   []apiCatalogRequest     `json:"catalog_requests"`
-	EncryptionExempt  []string                `json:"encryption_exempt"`
-	Metrics           []apiMetric             `json:"metrics"`
-	PackageCount      int                     `json:"package_count"`
-	PasswordMin       int                     `json:"password_min"`
-	Shell             apiShellSettings        `json:"shell"`
-	FourEyesCommands  []string                `json:"four_eyes_commands"`
-	FourEyesRecovery  bool                    `json:"four_eyes_recovery"`
-	Diagnostics       []apiDiagnostics        `json:"diagnostics"`
-	DeclarationStatus []api.DeclarationStatus `json:"-"`
+	Inventory       api.Inventory       `json:"inventory"`
+	CheckResults    []api.CheckResult   `json:"check_results"`
+	Declarations    []declRow           `json:"declarations"`
+	Chain           []apiBlueprintRef   `json:"chain"`
+	Items           []apiLibraryRef     `json:"items"`
+	Blueprints      []apiBlueprintRef   `json:"blueprints"`
+	BlueprintSource bpSource            `json:"blueprint_source"`
+	PrimaryUser     string              `json:"primary_user"`
+	DesktopUsers    []api.User          `json:"desktop_users"`
+	Protective      []protective        `json:"protective"`
+	Tampered        *time.Time          `json:"tampered_at"`
+	AutoLocked      bool                `json:"auto_locked"`
+	FailingSince    *time.Time          `json:"failing_since"`
+	GraceUntil      *time.Time          `json:"grace_until"`
+	LockAt          *time.Time          `json:"lock_at"`
+	NotifyOnGrace   bool                `json:"notify_on_grace"`
+	CertExpires     time.Time           `json:"cert_expires"`
+	TPMBound        bool                `json:"tpm_bound"`     // the mTLS key is attested as held by a TPM (tpmattest.go)
+	TPMEK           string              `json:"tpm_ek_sha256"` // SHA-256 of the TPM's endorsement key, when bound
+	UpdateState     string              `json:"update_state"`
+	UpdateVersion   string              `json:"update_version"`
+	UpdateRequested bool                `json:"update_requested"`
+	ExternalIP      string              `json:"external_ip"`
+	Geo             *Geo                `json:"geo"`
+	Place           string              `json:"place"`
+	RecoveryKeys    []apiRecoveryKey    `json:"recovery_keys"`
+	AgentVersions   []string            `json:"agent_versions"`
+	AgentUpdate     string              `json:"agent_update"` // newest available version when newer than the running agent, else ""
+	NetworkCerts    []apiNetCert        `json:"network_certs"`
+	AppNames        map[string]string   `json:"app_names"`
+	AppBusy         map[string]string   `json:"app_busy"`
+	AppNotes        []apiAppNote        `json:"app_notes"`
+	CatalogFlatpaks map[string]string   `json:"catalog_flatpaks"`
+	CatalogRequests []apiCatalogRequest `json:"catalog_requests"`
+	// CatalogVia names the catalog of the winning entry per app the device
+	// gets; CatalogUsers are the per user sections (catalogs.go).
+	CatalogVia              map[string]string       `json:"catalog_via"`
+	CatalogUsers            []apiCatalogUser        `json:"catalog_users"`
+	CatalogUsersUnsupported bool                    `json:"catalog_users_unsupported"` // the agent is older than userCatalogsSince
+	EncryptionExempt        []string                `json:"encryption_exempt"`
+	Metrics                 []apiMetric             `json:"metrics"`
+	PackageCount            int                     `json:"package_count"`
+	PasswordMin             int                     `json:"password_min"`
+	Shell                   apiShellSettings        `json:"shell"`
+	FourEyesCommands        []string                `json:"four_eyes_commands"`
+	FourEyesRecovery        bool                    `json:"four_eyes_recovery"`
+	Diagnostics             []apiDiagnostics        `json:"diagnostics"`
+	Tunnel                  *apiDeviceTunnel        `json:"tunnel"` // WireGuard tunnel to the hub, null without one (wgconsole.go)
+	DeclarationStatus       []api.DeclarationStatus `json:"-"`
 }
 
 type apiShellSettings struct {
@@ -317,6 +327,10 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 	if len(d.AgentVersions) > 0 && api.NewerVersion(d.AgentVersions[0], d.AgentVersion) && d.WipedAt == nil {
 		d.AgentUpdate = d.AgentVersions[0]
 	}
+	if d.Tunnel, err = s.deviceTunnel(ctx, id); err != nil {
+		s.apiFail(w, err)
+		return
+	}
 	certs, err := s.networkCerts(ctx, id)
 	if err != nil {
 		s.apiFail(w, err)
@@ -328,7 +342,12 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 			State: nc.State(), RevokedAt: nc.RevokedAt, Reason: nc.Reason})
 	}
 	d.AppNames, d.CatalogFlatpaks = map[string]string{}, map[string]string{}
-	if apps, err := s.catalogApps(ctx, s.db, ""); err == nil {
+	if err := s.deviceCatalogUsers(ctx, id, &d); err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	ccond, cargs := appVisibleCond(c.sess(), 0)
+	if apps, err := s.catalogApps(ctx, s.db, `a WHERE `+ccond, cargs...); err == nil {
 		for _, a := range apps {
 			d.AppNames[a.ID] = a.Name
 			for _, src := range a.Sources {
@@ -348,9 +367,26 @@ func (s *Server) apiDeviceDetail(w http.ResponseWriter, r *http.Request, c apiCa
 		d.AppNotes = append(d.AppNotes, apiAppNote(n))
 	}
 	if d.CatalogRequests, err = collect(ctx, s.db, pgx.RowToStructByPos[apiCatalogRequest], `SELECT id, coalesce(app, flatpak), coalesce(nullif(app_name, ''), app, flatpak),
-		username, note, status, decided_by, decided_at, created_at, install AND status='approved', install_state, install_error FROM catalog_requests WHERE device_id=$1 ORDER BY id DESC LIMIT 50`, id); err != nil {
+		username, note, status, decided_by, decided_at, created_at, install AND status='approved', install_state, install_error, flatpak, remote, `+requestMetaCols+`, '{}'::bigint[]
+		FROM catalog_requests q WHERE device_id=$1 ORDER BY id DESC LIMIT 50`, id); err != nil {
 		s.apiFail(w, err)
 		return
+	}
+	var qs []reachQuery
+	var at []int
+	for i, q := range d.CatalogRequests {
+		d.CatalogRequests[i].ReachingCatalogs = []int64{}
+		if q.Status == "pending" {
+			qs, at = append(qs, reachQuery{Device: id, User: q.Username}), append(at, i)
+		}
+	}
+	reach, err := s.requestReach(ctx, c.sess(), qs)
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	for j, i := range at {
+		d.CatalogRequests[i].ReachingCatalogs = reach[j].Catalogs
 	}
 	if d.Metrics, err = collect(ctx, s.db, pgx.RowToStructByPos[apiMetric], `SELECT at, mem_used_mb * 100.0 / greatest(mem_total_mb, 1), root_used_pct::float8, load1::float8
 		FROM device_metrics WHERE device_id=$1 AND at > now() - interval '7 days' ORDER BY at`, id); err != nil {
@@ -400,6 +436,54 @@ func boolInt(b bool) int {
 }
 
 // nonNilSlices makes the lists of the detail document arrays, never null.
+type apiCatalogUser struct {
+	Username string              `json:"username"`
+	Apps     []apiCatalogUserApp `json:"apps"`
+}
+
+type apiCatalogUserApp struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Mode      string `json:"mode"`
+	Catalog   string `json:"catalog"`
+	Installed bool   `json:"installed"`
+	Error     string `json:"error"`
+}
+
+// deviceCatalogUsers fills the catalog of each app the device gets and the
+// per user sections with what the agent reported for them.
+func (s *Server) deviceCatalogUsers(ctx context.Context, id string, d *apiDeviceDetailDoc) error {
+	d.CatalogVia, d.CatalogUsers = map[string]string{}, []apiCatalogUser{}
+	return pgx.BeginTxFunc(ctx, s.db, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		chain, err := deviceChain(ctx, tx, id)
+		if err != nil {
+			return err
+		}
+		c, err := s.deviceCatalog(ctx, tx, id, chain, nil)
+		if err != nil {
+			return err
+		}
+		for _, a := range c.Apps {
+			d.CatalogVia[a.ID] = a.Catalog
+		}
+		for _, u := range c.Users {
+			cu := apiCatalogUser{Username: u.Username, Apps: []apiCatalogUserApp{}}
+			for _, a := range u.Apps {
+				app := apiCatalogUserApp{ID: a.ID, Name: a.Name, Mode: a.Mode, Catalog: a.Catalog}
+				for _, st := range d.Inventory.Apps {
+					if st.ID == a.ID && st.User == u.Username {
+						app.Installed, app.Error = st.Installed, st.Error
+					}
+				}
+				cu.Apps = append(cu.Apps, app)
+			}
+			d.CatalogUsers = append(d.CatalogUsers, cu)
+		}
+		d.CatalogUsersUnsupported = len(c.Users) > 0 && !userCatalogsOK(d.AgentVersion)
+		return nil
+	})
+}
+
 func nonNilSlices(d *apiDeviceDetailDoc) {
 	if d.CheckResults == nil {
 		d.CheckResults = []api.CheckResult{}
@@ -962,7 +1046,8 @@ func (s *Server) apiPrimaryUsers(w http.ResponseWriter, r *http.Request, c apiCa
 // apiDeviceCatalogApps lists the enabled catalog apps for the bulk install
 // and removal of the device list (the console list offers the same).
 func (s *Server) apiDeviceCatalogApps(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	apps, err := s.catalogApps(r.Context(), s.db, `WHERE enabled`)
+	cond, args := appVisibleCond(c.sess(), 0)
+	apps, err := s.catalogApps(r.Context(), s.db, `a WHERE enabled AND `+cond, args...)
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -1048,9 +1133,12 @@ func (s *Server) apiEnrollTokenCreate(w http.ResponseWriter, r *http.Request, c 
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	token, err := s.createEnrollToken(r.Context(), c.sess(), body.Note, body.BlueprintID, body.Uses, body.Days)
+	token, bundle, err := s.createEnrollToken(r.Context(), c.sess(), body.Note, body.BlueprintID, body.Uses, body.Days)
 	var ue *userError
-	if errors.As(err, &ue) {
+	if errors.As(err, &ue) && ue.Status != http.StatusBadRequest {
+		problem(w, ue.Status, ue.Msg) // WireGuard: slots or pool full (409, 503), too many tokens (429)
+		return
+	} else if errors.As(err, &ue) {
 		field := "uses"
 		if strings.Contains(ue.Msg, "blueprint") {
 			field = "blueprint_id"
@@ -1062,7 +1150,11 @@ func (s *Server) apiEnrollTokenCreate(w http.ResponseWriter, r *http.Request, c 
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSONStatus(w, http.StatusCreated, map[string]string{"id": hex.EncodeToString(sha(token)), "token": token})
+	out := map[string]any{"id": hex.EncodeToString(sha(token)), "token": token}
+	if bundle != nil {
+		out["bundle"] = bundle // with the WireGuard hub: the bootstrap tunnel, its key only here
+	}
+	writeJSONStatus(w, http.StatusCreated, out)
 }
 
 func (s *Server) apiEnrollTokenRevoke(w http.ResponseWriter, r *http.Request, c apiCaller) {
