@@ -165,11 +165,7 @@ func writeAuditKeyLines(caDir string, lines []auditKeyLine) error {
 		}
 		b.WriteByte('\n')
 	}
-	tmp := filepath.Join(caDir, auditKeysFile+".tmp")
-	if err := os.WriteFile(tmp, []byte(b.String()), 0o600); err != nil {
-		return err
-	}
-	return os.Rename(tmp, filepath.Join(caDir, auditKeysFile))
+	return writeFileSync(filepath.Join(caDir, auditKeysFile), []byte(b.String()), 0o600, false)
 }
 
 // segments turns the lines into keys: retired segments carry theirs, the
@@ -292,7 +288,7 @@ func initAuditKey(ctx context.Context, db *pgxpool.Pool, caDir string, cmd, prev
 		from, err := ReadAuditKeyedFrom(caDir)
 		if errors.Is(err, os.ErrNotExist) {
 			from = last + 1
-			if err := os.WriteFile(filepath.Join(caDir, auditKeyedFile), []byte(strconv.FormatInt(from, 10)+"\n"), 0o600); err != nil {
+			if err := writeFileSync(filepath.Join(caDir, auditKeyedFile), []byte(strconv.FormatInt(from, 10)+"\n"), 0o600, false); err != nil {
 				return err
 			}
 			entry, action = fmt.Sprintf("entries from id %d on are keyed with HMAC-SHA256", from), "audit.keyed"

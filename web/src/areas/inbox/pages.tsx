@@ -385,6 +385,19 @@ function Payload({ a }: { a: Approval }) {
     body = <pre className="max-h-[50vh] overflow-auto rounded-lg bg-surface-2 p-3 font-mono text-meta whitespace-pre-wrap">{typeof p.payload === 'string' && p.payload ? p.payload : t('inbox.noPayload')}</pre>
   } else if (a.action === 'recovery.view' || a.action === 'remote_shell') {
     body = <p className="text-body text-muted">{a.action === 'remote_shell' ? t('inbox.shellBody') : t('inbox.recoveryBody')}</p>
+  } else if (a.action === 'backup.config') {
+    // the payload holds the whole configuration (secrets sealed); the approver decides on the changes
+    const changes = Array.isArray(p.changes) ? p.changes.filter((c): c is string => typeof c === 'string') : []
+    body = (
+      <>
+        <p className="mb-2 text-body">{t('inbox.backupChanges')}</p>
+        <ul className="list-disc space-y-1 pl-5 font-mono text-meta break-all">
+          {changes.map((c) => (
+            <li key={c}>{c}</li>
+          ))}
+        </ul>
+      </>
+    )
   } else if (a.action === 'catalog.assign') {
     body = <CatalogPayload p={p} />
   } else if (item) {

@@ -203,6 +203,8 @@ func runAs(cred *syscall.Credential, env []string, timeout time.Duration, name s
 			return "", err
 		}
 	}
+	env, endRun := withPkgRun(cred == nil, name, args, env) // the store lock's guards let it pass (pkgguard.go)
+	defer endRun()
 	argv0, argv, unit, unitLog, procCred := name, args, "", "", cred
 	switch {
 	case cred == nil && pkgTransaction(name, args) && txUnits():

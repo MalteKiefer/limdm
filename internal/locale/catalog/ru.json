@@ -71,6 +71,7 @@
  "Action needed": "Требуется действие",
  "active": "активно",
  "Admin rights only for centrally approved users": "Права администратора только для централизованно одобренных пользователей",
+ "No sudo for users while the store lock is on": "Нет sudo для пользователей при включённой блокировке магазинов",
  "after %d hours without the server": [
   "после %d часа без связи с сервером",
   "после %d часов без связи с сервером",

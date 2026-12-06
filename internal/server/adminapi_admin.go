@@ -70,6 +70,12 @@ const apiApprovalCols = `id, action, target, payload, reason, requested_by, stat
 // weakens for callers without the admin scope: the settings it holds carry
 // webhook and feed URLs with credentials, which settingsView hides too.
 func redactApproval(c apiCaller, a *apiApproval) {
+	if a.Action == "backup.config" { // the configuration holds sealed target secrets: what changes is enough
+		var p backupApproval
+		_ = json.Unmarshal(a.Payload, &p)
+		a.Payload, _ = json.Marshal(map[string]any{"what": p.What, "changes": nonNilSlice(p.Changes)})
+		return
+	}
 	if a.Action != "settings.save" || c.adminScope() {
 		return
 	}

@@ -124,6 +124,12 @@ func (s *Server) syslogLoop(ctx context.Context) {
 		if dial == nil {
 			continue
 		}
+		// a restored copy or a drill host must not feed the production
+		// collector; the cursor stays, forwarding goes on after the resume
+		if s.outboundPaused(ctx) {
+			closeConn()
+			continue
+		}
 		if !started {
 			// continue where the last leader stopped (high availability); the
 			// first start begins with new entries

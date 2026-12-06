@@ -80,6 +80,11 @@ func txUnitArgs(unit, logFile string, env []string, name string, args []string) 
 		}
 	}
 	for _, e := range env {
+		if strings.HasPrefix(e, pkgRunEnv+"=") {
+			// argv and the unit's Environment are readable by every user
+			a = append(a, "--property=EnvironmentFile="+pkgRunEnvPath)
+			continue
+		}
 		a = append(a, "--setenv="+e)
 	}
 	return append(append(a, "--", name), args...)

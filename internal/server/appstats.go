@@ -250,7 +250,7 @@ func (s *Server) apiStatsAttention(w http.ResponseWriter, r *http.Request, c api
 	}
 	if sess.Tenant == 0 && !sess.scoped() && c.can("audit") {
 		var b statsBackup
-		err := s.db.QueryRow(ctx, `SELECT status, started_at, size, error FROM backups WHERE deleted_at IS NULL ORDER BY started_at DESC LIMIT 1`).
+		err := s.db.QueryRow(ctx, `SELECT status, started_at, size, error FROM backups WHERE deleted_at IS NULL AND status <> 'running' ORDER BY started_at DESC LIMIT 1`).
 			Scan(&b.Status, &b.StartedAt, &b.Size, &b.Error)
 		switch {
 		case err == nil:

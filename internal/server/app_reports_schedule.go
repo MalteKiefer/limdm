@@ -506,6 +506,9 @@ func (s *Server) accountSession(ctx context.Context, login string, tenant int64)
 // (the last reportRunsKept), a link to the recipients. actor is who started
 // it ("system" for the schedule).
 func (s *Server) runReport(ctx context.Context, id int64, actor string) (reportRun, error) {
+	if s.outboundPaused(ctx) { // Run now would mail production recipients from a restored copy
+		return reportRun{}, errPausedRun
+	}
 	var owner, name, query string
 	var tenant *int64
 	var chanIDs []int64
@@ -659,6 +662,11 @@ func (s *Server) reportLoop(ctx context.Context) {
 }
 
 func (s *Server) runDueReports(ctx context.Context) error {
+	// a pause set while the loop runs: due schedules wait for the resume
+	// instead of being claimed and dropped
+	if s.outboundPaused(ctx) {
+		return nil
+	}
 	type due struct {
 		ID      int64
 		Cadence string

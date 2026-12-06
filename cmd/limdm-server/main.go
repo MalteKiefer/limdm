@@ -65,7 +65,7 @@ func main() {
                      | wg-admin [-env FILE] [-out FILE] add LOGIN | list | revoke ID
                      | audit [-ca DIR] [-key HEX -keyed-from ID] verify FILE.jsonl | audit [-ca DIR] key
                      | keys [-env FILE] status | rotate KIND [-name NAME] | finish KIND [-force]
-                     | backup [-env FILE] create | list | verify | restore | restore-test ...
+                     | backup [-env FILE] create | list | verify | restore | restore-test | pause | resume ...
                      | evidence [-ca DIR | -key HEX] verify FILE
                      | logs [-env FILE] status | archive | restore -day YYYY-MM-DD [-tenant ID]]`)
 	}

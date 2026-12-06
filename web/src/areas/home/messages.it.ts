@@ -65,7 +65,6 @@ export default {
   'home.backup': 'Backup',
   'home.backupOk': 'Ultimo backup riuscito',
   'home.backupFailed': 'Ultimo backup non riuscito',
-  'home.backupNone': 'Ancora nessun backup. Destinazione e pianificazione sono nelle impostazioni.',
   'home.live': 'Appena successo',
   'home.liveSub': 'Live dal registro di audit',
   'home.liveEmpty': 'I nuovi eventi compaiono qui appena accadono.',

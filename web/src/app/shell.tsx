@@ -19,6 +19,7 @@ import { resolvedTheme, setPrefs, usePrefs, type Theme } from '../lib/prefs'
 import type { Area } from './area'
 import { areas } from './areas'
 import { Palette } from './palette'
+import { OutboundPaused } from './restored'
 import { signOut, switchTenant, useTenants } from './tenants'
 
 function useInbox() {
@@ -313,6 +314,7 @@ export function Shell() {
       <div className="flex min-w-0 flex-col">
         <Topbar onMenu={() => setMobileNav(true)} onSearch={() => setPalette(true)} collapsed={collapsed} />
         <main id="main" tabIndex={-1} className="mx-auto w-full max-w-[1600px] min-w-0 flex-1 px-4 pt-5 pb-[calc(1.25rem+var(--bulk-h,0px))] outline-none lg:px-6">
+          <OutboundPaused />
           <ErrorBoundary key={path}>
             <Outlet />
           </ErrorBoundary>

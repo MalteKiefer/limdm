@@ -44,6 +44,8 @@ func (s *Server) appSettingsRoutes(m *http.ServeMux) {
 	m.HandleFunc("GET /api/v1/backup", s.need("admin", s.asGlobal(s.apiBackup)))
 	m.HandleFunc("PUT /api/v1/backup", s.need("admin", s.asGlobal(s.apiBackupSave)))
 	m.HandleFunc("POST /api/v1/backup/run", s.need("admin", s.asGlobal(s.apiBackupRun)))
+	m.HandleFunc("GET /api/v1/backup/state", s.need("admin", s.asGlobal(s.apiBackupState)))
+	m.HandleFunc("POST /api/v1/backup/resume-outbound", s.need("admin", s.asGlobal(s.apiResumeOutbound)))
 	m.HandleFunc("POST /api/v1/backup/{id}/verify", s.need("admin", s.asGlobal(s.apiBackupVerify)))
 	m.HandleFunc("PUT /api/v1/backup/targets/{name}", s.need("admin", s.asGlobal(s.apiTargetSave)))
 	m.HandleFunc("DELETE /api/v1/backup/targets/{name}", s.need("admin", s.asGlobal(s.apiTargetDelete)))
@@ -635,6 +637,8 @@ type apiBackupRow struct {
 	RestoreTestedAt  *time.Time `json:"restore_tested_at"`
 	RestoreTestError string     `json:"restore_test_error"`
 	DeletedAt        *time.Time `json:"deleted_at"`
+	FinishedAt       *time.Time `json:"finished_at"`
+	CommandKey       string     `json:"command_key"` // signing key a restore pins with -command-key
 }
 
 func (s *Server) apiBackup(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -663,30 +667,43 @@ func (s *Server) apiBackup(w http.ResponseWriter, r *http.Request, c apiCaller) 
 		scheds = append(scheds, scheduleOut(sc, now, loc))
 	}
 	history, err := collect(ctx, s.db, pgx.RowToStructByPos[apiBackupRow], `SELECT id, name, reason, actor, started_at, size, sha256, targets, status, error,
-		verified_at, verify_error, restore_tested_at, restore_test_error, deleted_at FROM backups ORDER BY started_at DESC LIMIT 50`)
+		verified_at, verify_error, restore_tested_at, restore_test_error, deleted_at, finished_at, command_key FROM backups ORDER BY started_at DESC LIMIT 50`)
 	if err != nil {
 		s.apiFail(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"recipients": nonNil(cfg.Recipients), "time_zone": cfg.TimeZone, "zone": loc.String(), "keep": cfg.Keep,
 		"targets": targets, "schedules": scheds, "history": history, "offsite": offsite, "locked": locked,
-		"rule_321": len(cfg.Targets) >= 2 && offsite && locked})
+		"rule_321": len(cfg.Targets) >= 2 && offsite && locked, "recipients_pinned": len(recipientPin()) > 0, "command_key": pubHex(s.cmdKey)})
 }
 
 func (s *Server) apiBackupSave(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	var body struct {
-		Recipients []string `json:"recipients"`
-		TimeZone   string   `json:"time_zone"`
-		Keep       KeepRule `json:"keep"`
+		Recipients *[]string `json:"recipients"`
+		TimeZone   *string   `json:"time_zone"`
+		Keep       *KeepRule `json:"keep"`
 	}
 	if !decodeJSON(w, r, &body) {
 		return
 	}
-	s.apiDone(w, s.saveBackupGeneral(r.Context(), c.sess(), body.Recipients, body.TimeZone, body.Keep))
+	// all three are replaced: a missing one would clear the recipients or
+	// prune the archives outside a schedule down to one
+	for i, missing := range []bool{body.Recipients == nil, body.TimeZone == nil, body.Keep == nil} {
+		if missing {
+			problemField(w, http.StatusUnprocessableEntity, []string{"recipients", "time_zone", "keep"}[i], "Send recipients, time_zone and keep together; read them with GET /api/v1/backup first.")
+			return
+		}
+	}
+	s.apiDone(w, s.saveBackupGeneral(r.Context(), c.sess(), *body.Recipients, *body.TimeZone, *body.Keep))
 }
 
-// apiDone answers a change without a body: 204 or the error.
+// apiDone answers a change without a body: 204, 202 with the approval
+// request a four eyes change waits as, or the error.
 func (s *Server) apiDone(w http.ResponseWriter, err error) {
+	if id, ok := pendingApproval(err); ok {
+		accepted(w, id)
+		return
+	}
 	if err != nil {
 		s.apiFail(w, err)
 		return
@@ -694,14 +711,52 @@ func (s *Server) apiDone(w http.ResponseWriter, err error) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// backupStarted answers a run started in the background: 202 with the id
+// of its history row, which shows the result.
+func backupStarted(w http.ResponseWriter, id int64) {
+	w.Header().Set("Location", "/api/v1/backup")
+	writeJSONStatus(w, http.StatusAccepted, map[string]any{"id": id, "status": "running"})
+}
+
 func (s *Server) apiBackupRun(w http.ResponseWriter, r *http.Request, c apiCaller) {
-	if err := s.startBackup(c.sess(), ""); err != nil {
+	id, err := s.startBackup(r.Context(), c.sess(), "")
+	if err != nil {
 		s.apiFail(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusAccepted)
+	backupStarted(w, id)
 }
 
+// apiBackupState tells whether outbound jobs are paused after a restore.
+func (s *Server) apiBackupState(w http.ResponseWriter, r *http.Request, c apiCaller) {
+	if !backupAdmin(c.sess()) {
+		s.apiFail(w, errBackupAdmin)
+		return
+	}
+	st, err := s.outboundState(r.Context())
+	if err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	writeJSON(w, st)
+}
+
+// apiResumeOutbound ends the pause after a restore (audited).
+func (s *Server) apiResumeOutbound(w http.ResponseWriter, r *http.Request, c apiCaller) {
+	if !backupAdmin(c.sess()) {
+		s.apiFail(w, errBackupAdmin)
+		return
+	}
+	resumed, err := s.ResumeOutbound(r.Context(), c.actor())
+	if err == nil && !resumed {
+		err = &userError{http.StatusConflict, "Outbound jobs are not paused."}
+	}
+	s.apiDone(w, err)
+}
+
+// apiBackupVerify downloads the archive from its targets in the background
+// (gigabytes take longer than a request may); the history shows the result
+// and a mismatch is notified.
 func (s *Server) apiBackupVerify(w http.ResponseWriter, r *http.Request, c apiCaller) {
 	id, ok := pathID(w, r)
 	if !ok {
@@ -711,14 +766,35 @@ func (s *Server) apiBackupVerify(w http.ResponseWriter, r *http.Request, c apiCa
 		s.apiFail(w, errBackupAdmin)
 		return
 	}
-	if err := s.verifyStored(r.Context(), id, c.actor()); err != nil {
-		if code, _ := errStatus(err); code == 0 && !overloaded(err) {
-			err = &userError{http.StatusUnprocessableEntity, err.Error()} // verification results explain themselves
+	var stored bool
+	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM backups WHERE id=$1 AND status='ok')`, id).Scan(&stored); err != nil {
+		s.apiFail(w, err)
+		return
+	}
+	if !stored {
+		s.apiFail(w, &userError{http.StatusNotFound, "backup not found"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 6*time.Hour)
+	// one verification of an archive at a time across instances
+	unlock, err := clusterLock(ctx, s.db, lockBackup<<32|id, 0)
+	if err != nil {
+		cancel()
+		if errors.Is(err, errLockBusy) {
+			err = &userError{http.StatusConflict, "This archive is being verified; wait for the result in the history."}
 		}
 		s.apiFail(w, err)
 		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	actor := c.actor()
+	go func() {
+		defer unlock()
+		defer cancel()
+		if err := s.verifyStored(ctx, id, actor); err != nil {
+			s.log.Warn("backup verification", "id", id, "err", err)
+		}
+	}()
+	writeJSONStatus(w, http.StatusAccepted, map[string]any{"id": id, "status": "verifying"})
 }
 
 func (s *Server) apiTargetSave(w http.ResponseWriter, r *http.Request, c apiCaller) {
@@ -786,12 +862,16 @@ func (s *Server) apiScheduleOp(w http.ResponseWriter, r *http.Request, c apiCall
 		problem(w, http.StatusNotFound, "not found")
 		return
 	}
-	err := s.scheduleOp(r.Context(), c.sess(), r.PathValue("name"), op)
-	if err == nil && op == "run" {
-		w.WriteHeader(http.StatusAccepted)
+	if op == "run" {
+		id, err := s.runSchedule(r.Context(), c.sess(), r.PathValue("name"))
+		if err != nil {
+			s.apiFail(w, err)
+			return
+		}
+		backupStarted(w, id)
 		return
 	}
-	s.apiDone(w, err)
+	s.apiDone(w, s.scheduleOp(r.Context(), c.sess(), r.PathValue("name"), op))
 }
 
 // ---- notification channels ----

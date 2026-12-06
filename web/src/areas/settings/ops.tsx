@@ -1,7 +1,7 @@
 // Operations sections: server keys and their rotation, notification
 // channels with the compliance webhook, and backup (targets, schedules with
 // a live preview, recipients, history).
-import { Bell, CalendarClock, CircleCheck, CirclePlay, DatabaseBackup, HardDrive, Pause, Pencil, Play, Plus, Send, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react'
+import { Bell, CalendarClock, Check, CircleCheck, Copy, CirclePlay, DatabaseBackup, HardDrive, Pause, Pencil, Play, Plus, Send, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import type { FieldValues, Path, UseFormReturn } from 'react-hook-form'
 import { z } from '../../lib/zod'
@@ -11,13 +11,14 @@ import { useTenantTarget } from '../../app/tenants'
 import { DataGrid, type GridColumn } from '../../components/datagrid'
 import { FormSection } from '../../components/form'
 import { EmptyState, ErrorState, errorText, LoadingState } from '../../components/states'
+import { toast } from '../../components/toast'
 import { ActionMenu, Badge, Modal } from '../../components/ui'
 import { ago, bytes, dateTime, fmt } from '../../i18n/format'
 import { currentLocale, locales, useT, type MessageKey } from '../../i18n'
 import type { Locale } from '../../lib/prefs'
-import { useAction, useBackup, useChannels, useKeys, useSettings } from './api'
-import { Confirm, Facts, ListField, OnceSecret, SectionHead, SelectField, SettingsForm, TargetHelp, TextField, Toggle } from '../../components/settingsform'
-import { ageRecipients, badTime, cleanSchedule, keepEmpty, lines, parseTimes, unlines, weekOrder, type Keep, type Schedule } from './logic'
+import { queued, useAction, useBackup, useChannels, useKeys, useSettings } from './api'
+import { Confirm, Facts, ListField, NOT_APPLIED, OnceSecret, SectionHead, SelectField, SettingsForm, TargetHelp, TextField, Toggle } from '../../components/settingsform'
+import { absDir, ageRecipients, b2Bucket, b2Region, badTime, cleanSchedule, davEndpoint, objectPrefix, s3Bucket, s3Endpoint, keepEmpty, lines, maxOffset, parseTimes, runActive, secretDropped, unlines, verifyMark, verifyPending, weekOrder, type Checking, type Keep, type Schedule } from './logic'
 import { Monitoring } from './server'
 
 // ---- keys ----
@@ -374,7 +375,10 @@ function AddChannel({ events, onClose }: { events: { type: string; label: string
 // ---- backup ----
 
 type Backup = Schemas['Backup']
+type Run = Schemas['BackupRun']
 type Target = Schemas['BackupTarget']
+
+const DOCS_RESTORE = 'https://docs.limdm.com/operations/backup/restore/'
 
 const keepKeys = ['last', 'days', 'daily', 'weekly', 'monthly', 'yearly'] as const
 
@@ -395,38 +399,52 @@ const keepOut = (k: Record<string, number>): Keep => Object.fromEntries(keepKeys
 
 export function Backup() {
   const t = useT()
-  const q = useBackup()
+  // runs whose verification was requested, with their verify state at the request
+  const [checking, setChecking] = useState<Checking>({})
+  const q = useBackup(checking)
   const [target, setTarget] = useState<Target | 'new' | null>(null)
   const [sched, setSched] = useState<Schedule | 'new' | null>(null)
   const [delTarget, setDelTarget] = useState('')
   const [delSched, setDelSched] = useState('')
   const key = ['settings', 'backup']
-  const run = useAction(key, () => unwrap(api.POST('/api/v1/backup/run')), t('settings.backup.started'))
-  const general = useAction(key, (body: Schemas['BackupInput']) => unwrap(api.PUT('/api/v1/backup', { body })))
+  const run = useAction(key, () => unwrap(api.POST('/api/v1/backup/run')), t('settings.backup.runStarted'))
+  // recipients and targets wait for a second admin with four eyes on (202, inbox)
+  const general = useAction(key, async (body: Schemas['BackupInput']) => (queued(await unwrap(api.PUT('/api/v1/backup', { body }))) ? NOT_APPLIED : undefined))
   const test = useAction(key, (name: string) => unwrap(api.POST('/api/v1/backup/targets/{name}/test', { params: { path: { name } } })), (r) => r.message)
-  const removeT = useAction(key, (name: string) => unwrap(api.DELETE('/api/v1/backup/targets/{name}', { params: { path: { name } } })), t('settings.backup.targetRemoved'))
+  const removeT = useAction(key, async (name: string) => queued(await unwrap(api.DELETE('/api/v1/backup/targets/{name}', { params: { path: { name } } }))), (pending) => (pending ? '' : t('settings.backup.targetRemoved')))
   const removeS = useAction(key, (name: string) => unwrap(api.DELETE('/api/v1/backup/schedules/{name}', { params: { path: { name } } })), t('settings.backup.scheduleRemoved'))
   const op = useAction(key, (v: { name: string; op: 'run' | 'pause' | 'resume' }) => unwrap(api.POST('/api/v1/backup/schedules/{name}/{op}', { params: { path: v } })))
   const verify = useAction(key, (id: number) => unwrap(api.POST('/api/v1/backup/{id}/verify', { params: { path: { id } } })), t('settings.backup.verified'))
+  const startVerify = (r: Run) =>
+    verify.mutate(r.id, { onSuccess: () => setChecking((c) => ({ ...c, [r.id]: { mark: verifyMark(r), at: Date.now() } })) })
   if (q.isPending) return <LoadingState rows={6} />
   if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
   const b: Backup = q.data
+  const running = b.history.some((r) => runActive(r))
+  const signer = b.command_key
   return (
     <>
       <SectionHead
         title={t('settings.nav.backup')}
         sub={t('settings.backup.sub')}
         actions={
-          <button type="button" className="btn btn-primary" disabled={run.isPending || !b.targets.length} onClick={() => void run.mutate(undefined)}>
-            <DatabaseBackup size={14} aria-hidden /> {t('settings.backup.now')}
+          <button type="button" className="btn btn-primary" disabled={run.isPending || running || !b.targets.length || !b.recipients.length} title={!b.recipients.length ? t('settings.backup.needRecipients') : undefined} onClick={() => void run.mutate(undefined)}>
+            <DatabaseBackup size={14} aria-hidden /> {running ? t('settings.backup.running') : t('settings.backup.now')}
           </button>
         }
       />
+      <p className="mt-4 rounded-md bg-sunken p-3 text-body">
+        {t('settings.backup.wholeInstall')}{' '}
+        <a className="text-accent underline" href={DOCS_RESTORE} target="_blank" rel="noreferrer">
+          {t('settings.backup.restoreDocs')}
+        </a>
+      </p>
       <FormSection title={t('settings.backup.state')} description={t('settings.backup.stateHelp')}>
         <Facts
           rows={[
             [t('settings.backup.schedules'), fmt(b.schedules.length)],
             [t('settings.backup.zone'), <span className="font-mono">{b.zone}</span>],
+            [t('settings.backup.commandKey'), signer ? <code className="font-mono text-meta break-all">{signer}</code> : <span className="text-muted">{t('settings.backup.signerNone')}</span>],
             [
               t('settings.backup.rule'),
               b.rule_321 ? (
@@ -443,11 +461,23 @@ export function Backup() {
       <SettingsForm
         schema={z.object({ recipients: z.string().refine((v) => ageRecipients(lines(v)), t('settings.backup.ageBad')), time_zone: z.string(), keep: keepSchema })}
         values={{ recipients: unlines(b.recipients), time_zone: b.time_zone, keep: keepIn(b.keep) }}
-        onSave={(v) => general.mutateAsync({ recipients: lines(v.recipients), time_zone: v.time_zone.trim(), keep: keepOut(v.keep) })}
+        onSave={(v) => general.mutateAsync({ recipients: b.recipients_pinned ? b.recipients : lines(v.recipients), time_zone: v.time_zone.trim(), keep: keepOut(v.keep) })}
       >
         {(f) => (
           <FormSection title={t('settings.backup.general')} description={t('settings.backup.generalHelp')}>
-            <ListField form={f} name="recipients" label={t('settings.backup.recipients')} help={t('settings.backup.recipientsHelp')} placeholder="age1pq1…" />
+            {b.recipients_pinned ? (
+              <div className="flex flex-col gap-1">
+                <span className="text-body font-medium">{t('settings.backup.recipients')}</span>
+                <ul className="flex flex-col gap-0.5 font-mono text-meta break-all">
+                  {b.recipients.map((r) => (
+                    <li key={r}>{r}</li>
+                  ))}
+                </ul>
+                <p className="text-meta text-muted">{t('settings.backup.recipientsPinned')}</p>
+              </div>
+            ) : (
+              <ListField form={f} name="recipients" label={t('settings.backup.recipients')} help={t('settings.backup.recipientsHelp')} placeholder="age1pq1…" />
+            )}
             <TextField form={f} name="time_zone" label={t('settings.backup.tz')} help={t('settings.backup.tzHelp')} placeholder="Europe/Berlin" />
             <fieldset className="flex flex-col gap-2">
               <legend className="text-body font-medium">{t('settings.backup.keepOutside')}</legend>
@@ -499,7 +529,7 @@ export function Backup() {
                 </span>
               </span>
               <span className="flex gap-1">
-                <button type="button" className="btn" onClick={() => void op.mutate({ name: s.name, op: 'run' })}>
+                <button type="button" className="btn" disabled={running || op.isPending} onClick={() => op.mutate({ name: s.name, op: 'run' }, { onSuccess: () => toast(t('settings.backup.runStarted')) })}>
                   <CirclePlay size={14} aria-hidden /> {t('settings.backup.runOne')}
                 </button>
                 <button type="button" className="btn btn-ghost" onClick={() => void op.mutate({ name: s.name, op: s.paused ? 'resume' : 'pause' })} aria-label={`${s.paused ? t('settings.backup.resume') : t('settings.backup.pause')} ${s.name}`}>
@@ -520,12 +550,12 @@ export function Backup() {
         </button>
       </FormSection>
 
-      <History rows={b.history} onVerify={(id) => void verify.mutate(id)} />
+      <History rows={b.history} verifying={(r) => (verify.isPending && verify.variables === r.id) || verifyPending(r, checking)} onVerify={startVerify} />
 
       {target && <TargetForm target={target === 'new' ? null : target} onClose={() => setTarget(null)} />}
       {sched && <ScheduleForm schedule={sched === 'new' ? null : sched} targets={b.targets.map((x) => x.name)} onClose={() => setSched(null)} />}
-      <Confirm open={!!delTarget} onClose={() => setDelTarget('')} title={t('settings.backup.remove')} body={t('settings.backup.removeBody')} confirm={t('settings.backup.remove')} danger busy={removeT.isPending} onConfirm={() => void removeT.mutateAsync(delTarget).finally(() => setDelTarget(''))} />
-      <Confirm open={!!delSched} onClose={() => setDelSched('')} title={t('common.delete')} body={t('settings.backup.deleteSchedule')} confirm={t('common.delete')} danger busy={removeS.isPending} onConfirm={() => void removeS.mutateAsync(delSched).finally(() => setDelSched(''))} />
+      <Confirm open={!!delTarget} onClose={() => setDelTarget('')} title={`${t('settings.backup.remove')} ${delTarget}`} body={t('settings.backup.removeBody')} confirm={t('settings.backup.remove')} danger busy={removeT.isPending} onConfirm={() => void removeT.mutateAsync(delTarget).finally(() => setDelTarget(''))} />
+      <Confirm open={!!delSched} onClose={() => setDelSched('')} title={`${t('common.delete')} ${delSched}`} body={t('settings.backup.deleteSchedule')} confirm={t('common.delete')} danger busy={removeS.isPending} onConfirm={() => void removeS.mutateAsync(delSched).finally(() => setDelSched(''))} />
     </>
   )
 }
@@ -560,50 +590,128 @@ function describe(t: ReturnType<typeof useT>, s: Schedule) {
   }
 }
 
-function History({ rows, onVerify }: { rows: Schemas['BackupRun'][]; onVerify: (id: number) => void }) {
+/** Known run statuses and reasons in the console language; anything else as the server wrote it. */
+function statusText(t: ReturnType<typeof useT>, s: string) {
+  return ['ok', 'failed', 'running'].includes(s) ? t(`settings.backup.status.${s}` as MessageKey) : s
+}
+
+function reasonText(t: ReturnType<typeof useT>, r: string) {
+  const m = r.match(/^(manual, )?schedule (.+)$/)
+  if (m) return t(m[1] ? 'settings.backup.reasonManualSchedule' : 'settings.backup.reasonSchedule', { name: m[2] })
+  return ['manual', 'key rotation', 'upgrade'].includes(r) ? t(`settings.backup.reasonKind.${r.replace(' ', '_')}` as MessageKey) : r
+}
+
+/** Badges and the error of one run, the same in the table and on narrow screens. */
+function RunState({ r }: { r: Run }) {
   const t = useT()
-  type R = Schemas['BackupRun']
-  const columns: GridColumn<R>[] = [
+  return (
+    <span className="flex flex-col gap-0.5">
+      <span className="flex flex-wrap gap-1">
+        {/* a running row past the run limit was cut off by a stop: the next run marks it failed */}
+        <Badge tone={r.status === 'ok' ? 'ok' : runActive(r) ? 'info' : 'bad'}>{statusText(t, r.status === 'running' && !runActive(r) ? 'failed' : r.status)}</Badge>
+        {r.deleted_at && <Badge tone="off">{t('settings.backup.deleted')}</Badge>}
+        {r.verified_at && !r.verify_error && <Badge tone="ok"><ShieldCheck size={12} aria-hidden /> {t('settings.backup.checked')}</Badge>}
+        {r.restore_tested_at && !r.restore_test_error && <Badge tone="ok">{t('settings.backup.restoreTested')}</Badge>}
+      </span>
+      {(r.error || r.verify_error || r.restore_test_error) && (
+        <span className="flex items-start gap-1 text-meta text-bad">
+          <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> {r.error || r.verify_error || r.restore_test_error}
+        </span>
+      )}
+    </span>
+  )
+}
+
+function History({ rows, verifying, onVerify }: { rows: Run[]; verifying: (r: Run) => boolean; onVerify: (r: Run) => void }) {
+  const t = useT()
+  const [restore, setRestore] = useState<Run | null>(null)
+  const actions = (r: Run) =>
+    r.status === 'ok' &&
+    !r.deleted_at && (
+      <span className="flex gap-1">
+        <button type="button" className="btn btn-ghost" disabled={verifying(r)} aria-label={`${t('settings.backup.verify')} ${r.name}`} onClick={() => onVerify(r)}>
+          {verifying(r) ? t('settings.backup.verifying') : t('settings.backup.verify')}
+        </button>
+        <button type="button" className="btn btn-ghost" aria-label={`${t('settings.backup.restore')} ${r.name}`} onClick={() => setRestore(r)}>
+          {t('settings.backup.restore')}
+        </button>
+      </span>
+    )
+  const columns: GridColumn<Run>[] = [
     { id: 'at', header: t('settings.backup.started'), cell: (c) => dateTime(c.row.original.started_at) },
-    { id: 'reason', header: t('settings.backup.reason'), cell: (c) => <span className="flex flex-col"><span>{c.row.original.reason}</span><span className="text-meta text-muted">{c.row.original.actor}</span></span> },
+    { id: 'reason', header: t('settings.backup.reason'), cell: (c) => <span className="flex flex-col"><span>{reasonText(t, c.row.original.reason)}</span><span className="text-meta text-muted">{c.row.original.actor}</span></span> },
     { id: 'size', header: t('settings.backup.size'), cell: (c) => <span className="num">{bytes(c.row.original.size)}</span> },
-    {
-      id: 'status',
-      header: t('settings.tokens.state'),
-      cell: (c) => {
-        const r = c.row.original
-        return (
-          <span className="flex flex-col gap-0.5">
-            <span className="flex flex-wrap gap-1">
-              <Badge tone={r.status === 'ok' ? 'ok' : r.status === 'running' ? 'info' : 'bad'}>{r.status}</Badge>
-              {r.deleted_at && <Badge tone="off">{t('settings.backup.deleted')}</Badge>}
-              {r.verified_at && !r.verify_error && <Badge tone="ok"><ShieldCheck size={12} aria-hidden /> {t('settings.backup.checked')}</Badge>}
-              {r.restore_tested_at && !r.restore_test_error && <Badge tone="ok">{t('settings.backup.restoreTested')}</Badge>}
-            </span>
-            {(r.error || r.verify_error || r.restore_test_error) && (
-              <span className="flex items-start gap-1 text-meta text-bad">
-                <TriangleAlert size={12} className="mt-0.5 shrink-0" aria-hidden /> {r.error || r.verify_error || r.restore_test_error}
-              </span>
-            )}
-          </span>
-        )
-      },
-    },
+    { id: 'status', header: t('settings.tokens.state'), cell: (c) => <RunState r={c.row.original} /> },
     { id: 'targets', header: t('settings.backup.targets'), cell: (c) => c.row.original.targets.join(', ') },
-    { id: 'act', header: '', cell: (c) => c.row.original.status === 'ok' && !c.row.original.deleted_at && <button type="button" className="btn btn-ghost" onClick={() => onVerify(c.row.original.id)}>{t('settings.backup.verify')}</button> },
+    { id: 'act', header: '', cell: (c) => actions(c.row.original) },
   ]
   return (
     <section className="py-6">
       <h3 className="mb-1 font-semibold">{t('settings.backup.history')}</h3>
       <p className="mb-3 text-body text-muted">{t('settings.backup.historyHelp')}</p>
-      <DataGrid label={t('settings.backup.history')} data={rows} columns={columns} getRowId={(r) => String(r.id)} maxHeight="480px" empty={<EmptyState icon={DatabaseBackup} title={t('settings.backup.noHistory')} />} card={(r) => <span>{dateTime(r.started_at)} · {r.status}</span>} />
+      <DataGrid
+        label={t('settings.backup.history')}
+        data={rows}
+        columns={columns}
+        getRowId={(r) => String(r.id)}
+        maxHeight="480px"
+        empty={<EmptyState icon={DatabaseBackup} title={t('settings.backup.noHistory')} />}
+        card={(r) => (
+          <span className="flex flex-col gap-1">
+            <span>
+              {dateTime(r.started_at)} · {reasonText(t, r.reason)} · <span className="num">{bytes(r.size)}</span>
+            </span>
+            <RunState r={r} />
+            {actions(r)}
+          </span>
+        )}
+      />
+      {restore && <RestoreHint run={restore} onClose={() => setRestore(null)} />}
     </section>
+  )
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  const t = useT()
+  const [copied, setCopied] = useState(false)
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-body font-medium">{label}</span>
+      <pre className="overflow-x-auto rounded-md bg-sunken p-3 font-mono text-meta whitespace-pre-wrap break-all">{value}</pre>
+      <button type="button" className="btn self-start" onClick={() => void navigator.clipboard.writeText(value).then(() => setCopied(true), () => toast(t('settings.copyFailed'), 'error'))}>
+        {copied ? <Check size={14} aria-hidden /> : <Copy size={14} aria-hidden />} {copied ? t('settings.copied') : t('settings.copy')}
+      </button>
+    </div>
+  )
+}
+
+/** What a restore of this archive needs: name, checksum, signer and the command to run on the restore host. */
+function RestoreHint({ run, onClose }: { run: Run; onClose: () => void }) {
+  const t = useT()
+  const cmd = `sudo -u limdm limdm-server backup -env /etc/limdm-server/server.env restore -identity limdm-backup.agekey -command-key ${run.command_key || 'HEX'} ${run.name}`
+  return (
+    <Modal open wide onClose={onClose} title={`${t('settings.backup.restore')} ${run.name}`} description={t('settings.backup.restoreHelp')}>
+      <div className="flex flex-col gap-3">
+        <Facts
+          rows={[
+            [t('settings.backup.archive'), <code className="font-mono text-meta break-all">{run.name}</code>],
+            [t('settings.backup.started'), dateTime(run.started_at)],
+            ['SHA-256', <code className="font-mono text-meta break-all">{run.sha256}</code>],
+            [t('settings.backup.signer'), run.command_key ? <code className="font-mono text-meta break-all">{run.command_key}</code> : <span className="text-muted">{t('settings.backup.signerNone')}</span>],
+          ]}
+        />
+        <CopyField label={t('settings.backup.restoreCmd')} value={cmd} />
+        <a className="self-start text-accent underline" href={DOCS_RESTORE} target="_blank" rel="noreferrer">
+          {t('settings.backup.restoreDocs')}
+        </a>
+      </div>
+    </Modal>
   )
 }
 
 function TargetForm({ target, onClose }: { target: Target | null; onClose: () => void }) {
   const t = useT()
-  const save = useAction(['settings', 'backup'], (v: { name: string; body: Schemas['BackupTargetInput'] }) => unwrap(api.PUT('/api/v1/backup/targets/{name}', { params: { path: { name: v.name } }, body: v.body })))
+  const save = useAction(['settings', 'backup'], async (v: { name: string; body: Schemas['BackupTargetInput'] }) => (queued(await unwrap(api.PUT('/api/v1/backup/targets/{name}', { params: { path: { name: v.name } }, body: v.body }))) ? NOT_APPLIED : undefined))
   const x = target
   const schema = z
     .object({
@@ -627,16 +735,33 @@ function TargetForm({ target, onClose }: { target: Target | null; onClose: () =>
     })
     .superRefine((v, ctx) => {
       const need = (k: keyof typeof v) => !String(v[k]).trim() && ctx.addIssue({ code: 'custom', path: [k], message: t('settings.err.required') })
+      const bad = (k: keyof typeof v, m: MessageKey) => ctx.addIssue({ code: 'custom', path: [k], message: t(m) })
       if (v.kind === 'local' || v.kind === 'sftp') need('dir')
       if (v.kind === 's3' || v.kind === 'webdav') need('endpoint')
-      if (v.kind === 's3' || v.kind === 'b2') need('bucket')
-      if (v.kind === 'b2') need('region')
+      if (v.kind === 's3' || v.kind === 'b2') {
+        need('bucket')
+        need('region')
+        need('access_key')
+      }
       if (v.kind === 'sftp') {
         need('host')
         need('user')
         need('host_key')
       }
-      if ((v.kind === 's3' || v.kind === 'webdav') && v.endpoint.trim() && !v.endpoint.trim().startsWith('https://')) ctx.addIssue({ code: 'custom', path: ['endpoint'], message: t('settings.notify.urlBad') })
+      // the server's rules (storage.go validate), so the form refuses what the server would
+      if (v.kind === 'local' && v.dir.trim() && !absDir(v.dir)) bad('dir', 'settings.backup.dirBad')
+      if (v.kind === 'sftp' && v.dir.trim() && !v.dir.trim().startsWith('/')) bad('dir', 'settings.backup.sftpDirBad')
+      const ep = v.endpoint.trim()
+      if (v.kind === 's3' && ep && !s3Endpoint(ep)) bad('endpoint', 'settings.backup.s3EndpointBad')
+      if (v.kind === 'webdav' && ep && !davEndpoint(ep)) bad('endpoint', 'settings.backup.davEndpointBad')
+      const bucket = v.bucket.trim()
+      if (v.kind === 's3' && bucket && !s3Bucket(bucket, v.path_style)) bad('bucket', 'settings.backup.bucketBad')
+      if (v.kind === 'b2' && bucket && !b2Bucket(bucket)) bad('bucket', 'settings.backup.b2BucketBad')
+      if (v.kind === 'b2' && v.region.trim() && !b2Region(v.region.trim())) bad('region', 'settings.backup.b2RegionBad')
+      if ((v.kind === 's3' || v.kind === 'b2') && !objectPrefix(v.prefix.trim())) bad('prefix', 'settings.backup.prefixBad')
+      if ((v.kind === 's3' || v.kind === 'b2') && v.lock_mode && !(v.lock_days >= 1 && v.lock_days <= 3650)) bad('lock_days', 'settings.backup.lockDaysBad')
+      // a stored secret is kept only while the target points at the same server
+      if (!v.secret.trim() && !v.private_key.trim() && secretDropped(x, { ...v, port: v.port || 0 })) bad(v.kind === 'sftp' && x?.has_key ? 'private_key' : 'secret', 'settings.backup.secretAgain')
     })
   return (
     <Modal open wide onClose={onClose} title={x ? `${t('settings.backup.edit')} ${x.name}` : t('settings.backup.addTarget')} description={t('settings.backup.targetHelp')}>
@@ -664,8 +789,9 @@ function TargetForm({ target, onClose }: { target: Target | null; onClose: () =>
         okText={t('settings.saved')}
         onSave={async (v) => {
           const { name, ...rest } = v
-          await save.mutateAsync({ name: x?.name ?? name.trim(), body: { ...rest, kind: rest.kind as 'local', lock_mode: rest.lock_mode as '', lock_days: rest.lock_days || 0, port: rest.port || 0 } })
+          const r = await save.mutateAsync({ name: x?.name ?? name.trim(), body: { ...rest, kind: rest.kind as 'local', lock_mode: rest.lock_mode as '', lock_days: rest.lock_days || 0, port: rest.port || 0 } })
           onClose()
+          return r
         }}
       >
         {(f) => {
@@ -674,15 +800,20 @@ function TargetForm({ target, onClose }: { target: Target | null; onClose: () =>
           return (
             <div className="grid gap-4 md:grid-cols-2">
               <TextField form={f} name="name" label={t('settings.tokens.name')} placeholder="offsite" required mono readOnly={!!x} />
-              <SelectField form={f} name="kind" label={t('settings.notify.kind')} options={(['local', 's3', 'b2', 'sftp', 'webdav'] as const).map((k) => ({ value: k, label: t(`settings.backup.kind.${k}` as MessageKey) }))} />
+              {/* a target keeps its kind: another kind is another target */}
+              {x ? (
+                <TextField form={f} name="kind" label={t('settings.notify.kind')} readOnly />
+              ) : (
+                <SelectField form={f} name="kind" label={t('settings.notify.kind')} options={(['local', 's3', 'b2', 'sftp', 'webdav'] as const).map((k) => ({ value: k, label: t(`settings.backup.kind.${k}` as MessageKey) }))} />
+              )}
               {(kind === 'local' || kind === 'sftp') && <TextField form={f} name="dir" label={t('settings.backup.dir')} placeholder="/srv/backup/limdm" mono required />}
               {(kind === 's3' || kind === 'webdav') && <TextField form={f} name="endpoint" label={t('settings.backup.endpoint')} placeholder={kind === 's3' ? 'https://s3.eu-central-1.amazonaws.com' : 'https://dav.example.com/limdm'} mono required />}
               {s3 && (
                 <>
-                  <TextField form={f} name="region" label={t('settings.backup.region')} placeholder={kind === 'b2' ? 'us-west-004' : 'eu-central-1'} required={kind === 'b2'} />
+                  <TextField form={f} name="region" label={t('settings.backup.region')} placeholder={kind === 'b2' ? 'us-west-004' : 'eu-central-1'} required />
                   <TextField form={f} name="bucket" label={t('settings.backup.bucket')} required />
                   <TextField form={f} name="prefix" label={t('settings.backup.prefix')} placeholder="limdm" />
-                  <TextField form={f} name="access_key" label={t('settings.backup.accessKey')} mono />
+                  <TextField form={f} name="access_key" label={t('settings.backup.accessKey')} mono required />
                 </>
               )}
               {kind === 'sftp' && (
@@ -761,6 +892,7 @@ function ScheduleForm({ schedule, targets, onClose }: { schedule: Schedule | nul
     .superRefine((v, ctx) => {
       if ((v.kind === 'weekly' || v.kind === 'monthly') && (!parseTimes(v.times).length || badTime(v.times))) ctx.addIssue({ code: 'custom', path: ['times'], message: t('settings.backup.timesBad') })
       if (v.kind === 'weekly' && !v.days.length) ctx.addIssue({ code: 'custom', path: ['days'], message: t('settings.backup.daysNeeded') })
+      if (v.kind === 'interval' && v.offset > maxOffset(v.every)) ctx.addIssue({ code: 'custom', path: ['offset'], message: t('settings.backup.offsetBad', { max: maxOffset(v.every) }) })
       if (v.kind === 'cron' && v.cron.trim().split(/\s+/).length !== 5) ctx.addIssue({ code: 'custom', path: ['cron'], message: t('settings.backup.cronBad') })
       if (keepEmpty(keepOut(v.keep))) ctx.addIssue({ code: 'custom', path: ['keep.daily'], message: t('settings.backup.keepNeeded') })
     })
@@ -824,7 +956,7 @@ function ScheduleFields({ f, targets, toSchedule, schema, editing }: { f: UseFor
         {kind === 'interval' && (
           <>
             <TextField form={f} name="every" type="number" label={t('settings.backup.every')} help={t('settings.backup.everyHelp')} />
-            <TextField form={f} name="offset" type="number" label={t('settings.backup.offset')} help={t('settings.backup.offsetHelp')} />
+            <TextField form={f} name="offset" type="number" label={t('settings.backup.offset')} help={t('settings.backup.offsetHelp', { max: maxOffset(Number(v.every) || 1) })} />
           </>
         )}
         {kind === 'monthly' && <TextField form={f} name="day" type="number" label={t('settings.backup.dayOfMonth')} help={t('settings.backup.dayHelp')} />}
@@ -837,11 +969,11 @@ function ScheduleFields({ f, targets, toSchedule, schema, editing }: { f: UseFor
           <div className="flex flex-wrap gap-3">
             {weekOrder.map((d) => (
               <label key={d} className="flex items-center gap-1.5 text-body">
-                <input type="checkbox" value={String(d)} {...f.register('days')} /> {t(dayKey(d))}
+                <input type="checkbox" value={String(d)} aria-invalid={!!f.formState.errors.days || undefined} aria-describedby={f.formState.errors.days ? 'sched-days-err' : undefined} {...f.register('days')} /> {t(dayKey(d))}
               </label>
             ))}
           </div>
-          {f.formState.errors.days && <p className="mt-1 text-meta text-bad">{String(f.formState.errors.days.message)}</p>}
+          {f.formState.errors.days && <p id="sched-days-err" className="mt-1 text-meta text-bad">{String(f.formState.errors.days.message)}</p>}
         </fieldset>
       )}
       <fieldset>
@@ -849,18 +981,18 @@ function ScheduleFields({ f, targets, toSchedule, schema, editing }: { f: UseFor
         <div className="flex flex-wrap gap-3">
           {targets.map((x) => (
             <label key={x} className="flex items-center gap-1.5 font-mono text-body">
-              <input type="checkbox" value={x} {...f.register('targets')} /> {x}
+              <input type="checkbox" value={x} aria-invalid={!!f.formState.errors.targets || undefined} aria-describedby={f.formState.errors.targets ? 'sched-targets-err' : undefined} {...f.register('targets')} /> {x}
             </label>
           ))}
         </div>
-        {f.formState.errors.targets && <p className="mt-1 text-meta text-bad">{String(f.formState.errors.targets.message)}</p>}
+        {f.formState.errors.targets && <p id="sched-targets-err" className="mt-1 text-meta text-bad">{String(f.formState.errors.targets.message)}</p>}
       </fieldset>
       <fieldset className="flex flex-col gap-2">
         <legend className="text-body font-medium">{t('settings.backup.keepSchedule')}</legend>
         <KeepFields form={f} prefix="keep" />
       </fieldset>
       <Toggle form={f} name="paused" label={t('settings.backup.paused')} />
-      <section aria-live="polite" className="rounded-md bg-sunken p-3 text-body">
+      <section className="rounded-md bg-sunken p-3 text-body">
         <h4 className="mb-1 font-semibold">{t('settings.backup.preview')}</h4>
         {!valid && <p className="text-muted">{t('settings.backup.previewWait')}</p>}
         {valid && preview.error && <p className="text-bad">{preview.error}</p>}
@@ -872,7 +1004,7 @@ function ScheduleFields({ f, targets, toSchedule, schema, editing }: { f: UseFor
                 <li key={n}>{dateTime(n)}</li>
               ))}
             </ul>
-            <p>
+            <p aria-live="polite">
               {t('settings.backup.keeps', { kept: preview.data.preview.kept, runs: preview.data.preview.runs })}
               {preview.data.preview.oldest && ` ${t('settings.backup.oldest', { date: dateTime(preview.data.preview.oldest) })}`}
             </p>

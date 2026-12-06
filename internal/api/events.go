@@ -179,6 +179,8 @@ var EventFormats = map[string]string{
 	"software_stores_read_only":                        "software stores read only: %v",
 	"started_the_idle_screen_lock_for":                 "started the idle screen lock for %s (%s session)",
 	"store_lock":                                       "store lock: %v",
+	"store_pkg_outside":                                "package transaction outside LiMDM by %s: %s %s",
+	"store_guard_removed":                              "store lock guard %s removed or changed, restored",
 	"stored_time_in_the_future":                        "stored time in the future (clock jump) reset: %s",
 	"storing_network_certificate_failed":               "storing network certificate failed: %v",
 	"storing_renewed_certificate_failed":               "storing renewed certificate failed: %v",

@@ -65,6 +65,18 @@ release_updates() {
         snap unset system refresh.timer >/dev/null 2>&1 || true
     fi
 }
+# the store lock's package manager guards ("limdm-agent release" removes
+# them; this covers a failed release): without the agent no run ever gets
+# a token, so dnf, apt and pacman would refuse every transaction for good
+release_pkg_guard() {
+    rm -f /etc/limdm/store-lock /usr/libexec/limdm/pkg-guard \
+        /etc/apt/apt.conf.d/50limdm-lock /etc/pacman.d/hooks/00-limdm-lock.hook \
+        /etc/dnf/libdnf5-plugins/actions.d/limdm-lock.actions /etc/dnf/plugins/limdm_lock.conf \
+        /usr/lib/python3*/site-packages/dnf-plugins/limdm_lock.py \
+        /usr/lib/python3*/site-packages/dnf-plugins/__pycache__/limdm_lock.*.pyc \
+        /run/limdm/pkg-run /run/limdm/pkg-run.env /run/limdm/pkg-auto
+    rmdir /usr/libexec/limdm 2>/dev/null || true
+}
 # the agent checks the release: the signed console command, not a file date;
 # an enrolled device whose key was moved away still needs it
 check=1
@@ -100,6 +112,7 @@ if ! [ -d /run/systemd/system ] && command -v sv >/dev/null 2>&1 && [ -d /etc/sv
     restore_pam
     release_access
     release_updates
+    release_pkg_guard
     rm -f /var/lib/limdm/pam.installed
     exit 0
 fi
@@ -111,6 +124,7 @@ if ! [ -d /run/systemd/system ] && command -v rc-service >/dev/null 2>&1; then
     restore_pam
     release_access
     release_updates
+    release_pkg_guard
     rm -f /var/lib/limdm/pam.installed
     exit 0
 fi
@@ -144,4 +158,5 @@ fi
 restore_pam
 release_access
 release_updates
+release_pkg_guard
 rm -f /var/lib/limdm/pam.installed

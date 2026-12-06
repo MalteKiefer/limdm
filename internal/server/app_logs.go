@@ -560,6 +560,10 @@ func (s *Server) apiLogArchiveRun(w http.ResponseWriter, r *http.Request, c apiC
 		problem(w, http.StatusConflict, "archiving is off")
 		return
 	}
+	if s.outboundPaused(r.Context()) {
+		s.apiFail(w, errPausedRun)
+		return
+	}
 	if err := s.auditAction(r.Context(), c.actor(), "logs.archive_run", "logs", set.ArchiveTarget, nil); err != nil {
 		s.apiFail(w, err)
 		return

@@ -63,6 +63,12 @@ ISO/IEC 27001:2022 Annex A.
 * **Governance:** roles (admin, helpdesk, auditor) with device scopes, multi tenancy for
   MSPs, a keyed and hash chained audit log with syslog forwarding, key rotation without
   enrolling devices again and an optional PKCS#11 HSM.
+* **Backup and restore:** encrypted (age, post quantum hybrid) and signed archives of
+  database, keys and local packages on schedules with GFS retention to local, S3, Backblaze
+  B2, SFTP and WebDAV targets with Object Lock, weekly checksum verification, restore tests
+  and an audited command line restore. Backups cover the whole installation: a restore takes
+  every tenant back, there is no per tenant restore or export
+  ([Backup](https://docs.limdm.com/operations/backup/)).
 * **Integrations:** admin REST API with OpenAPI, Prometheus metrics, several server
   instances behind a load balancer.
 * **Security by default:** mTLS only between agent and server (TLS 1.3, private device CA,
@@ -123,6 +129,9 @@ the admin API. The console's help and its **Docs** links open the matching page 
 * Per user catalog apps need agent 0.46.0 or newer and space in the user's home (runtimes
   go to the system installation); homes on NFS are not recommended. They are best effort:
   the user owns the user installation and can change its remotes.
+* Tenants share one database, CA and backup: there is no per tenant backup, restore, export
+  or deletion yet, and a restore takes every tenant back to the archive. Data of a removed
+  tenant stays in the archives until they expire.
 
 ## License
 

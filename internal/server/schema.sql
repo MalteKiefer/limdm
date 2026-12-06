@@ -1,5 +1,9 @@
 -- Idempotent schema applied at startup under an advisory lock; data conversions run in Go at startup (library.go migrate).
 
+-- marks this transaction as run by a binary that knows the restore guard
+-- (guardOldBinaries, server.go); schema.sql of 0.46 and older lacks it
+SELECT set_config('limdm.restore_guard', 'v1', true);
+
 -- Reusable configuration building blocks (one declaration type each).
 CREATE TABLE IF NOT EXISTS library_items (
     id          BIGSERIAL PRIMARY KEY,
@@ -816,6 +820,12 @@ CREATE TABLE IF NOT EXISTS backups (
 );
 CREATE INDEX IF NOT EXISTS backups_started ON backups(started_at DESC);
 ALTER TABLE backups ADD COLUMN IF NOT EXISTS schedule TEXT NOT NULL DEFAULT '';
+-- a run is inserted as running at its start and finished with finished_at;
+-- session_key_id and command_key name the session key and the signing key
+-- the archive needs at a restore
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS finished_at TIMESTAMPTZ;
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS session_key_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE backups ADD COLUMN IF NOT EXISTS command_key TEXT NOT NULL DEFAULT '';
 -- the last restore: while window_until lies ahead, a device certificate of
 -- our CA issued after backup_at is pinned again (restoreRepin)
 CREATE TABLE IF NOT EXISTS restore_state (
@@ -825,6 +835,13 @@ CREATE TABLE IF NOT EXISTS restore_state (
     restored_at  TIMESTAMPTZ NOT NULL,
     window_until TIMESTAMPTZ NOT NULL
 );
+-- after a restore, backups to external targets, log archive uploads and
+-- notifications stay off until a global admin resumes them (backup.go);
+-- incomplete marks a restore that failed after its commit (serve refuses)
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS outbound_paused BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS paused_reason TEXT NOT NULL DEFAULT '';
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS paused_at TIMESTAMPTZ;
+ALTER TABLE restore_state ADD COLUMN IF NOT EXISTS incomplete BOOLEAN NOT NULL DEFAULT false;
 -- uploaded packages (packages.go): content addressed per tenant; approved_by
 -- stays NULL while a four eyes approval is pending
 CREATE TABLE IF NOT EXISTS artifacts (

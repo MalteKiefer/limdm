@@ -14,9 +14,11 @@ RestartSec=5
 TimeoutStopSec=400
 User=limdm
 Group=limdm
-StateDirectory=limdm-server
+StateDirectory=limdm-server limdm-server/tmp
 StateDirectoryMode=0700
 Environment=LIMDM_CA_DIR=/var/lib/limdm-server/ca
+# backup and restore test staging on disk, swept at start and every hour (not the RAM backed /tmp)
+Environment=TMPDIR=/var/lib/limdm-server/tmp
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes

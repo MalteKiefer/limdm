@@ -18,7 +18,8 @@ import (
 // console role changes, root effective library items, required catalog apps
 // or ones with a repository and admin API tokens (foureyes.go), settings
 // changes that weaken four eyes itself (four eyes or its options off, SSO
-// provider or role mapping, local login on; settings.go), and
+// provider or role mapping, local login on; settings.go), new backup
+// recipients and new or changed backup targets (backup_web.go), and
 // optionally recovery key views and remote shells, are stored as a request; another admin approves or rejects it. The requester can never
 // approve their own request, requests expire after a day, every step is
 // audited. With the setting off nothing changes.
@@ -76,6 +77,11 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 		var c settingsApproval
 		_ = json.Unmarshal(b, &c)
 		detail = fmt.Sprintf("section=%s weakens=%s", c.Section, strings.Join(c.Weakens, ","))
+	}
+	if action == "backup.config" { // the configuration holds sealed target secrets
+		var c backupApproval
+		_ = json.Unmarshal(b, &c)
+		detail = fmt.Sprintf("%s: %s", c.What, strings.Join(c.Changes, "; "))
 	}
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `INSERT INTO approvals(action, target, payload, reason, requested_by, expires_at, tenant_id)
@@ -240,7 +246,7 @@ func rootActor(ctx context.Context, q querier, actor string) (string, bool) {
 // against the account in decideApproval.
 func globalRequest(a approval) bool {
 	switch a.Action {
-	case "settings.save":
+	case "settings.save", "backup.config":
 		return true
 	case "catalog.save", "catalog.assign": // tenant 1 apps and catalogs are global
 		var p struct {
@@ -496,6 +502,14 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 				}
 			case "settings.save": // applied under the settings locks; on a refusal the request stays pending
 				if err := s.applySettingsApproval(ctx, sess, a); err != nil {
+					var ue *userError
+					if errors.As(err, &ue) {
+						return errApproval(ue.Msg)
+					}
+					return err
+				}
+			case "backup.config": // backup_web.go; on a refusal the request stays pending
+				if err := s.applyBackupApproval(ctx, sess, a); err != nil {
 					var ue *userError
 					if errors.As(err, &ue) {
 						return errApproval(ue.Msg)

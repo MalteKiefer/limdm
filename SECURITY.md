@@ -14,8 +14,8 @@ impact and steps to reproduce it. You will get an answer within five working day
 
 | Version | Security fixes |
 |---|---|
-| 0.46.x | yes |
-| older than 0.46 | no |
+| 0.47.x | yes |
+| older than 0.47 | no |
 
 Only the latest release line receives security fixes.
 
@@ -45,6 +45,45 @@ signed commands, certificate rotation and revocation, OIDC with optional MFA for
 administrators, four eyes approval, the keyed hash chained audit log, key rotation and HSM
 support, and data minimisation. Key handling and the compromise procedure are in
 [Keys](https://docs.limdm.com/installation/keys/).
+
+## Backups
+
+- Content: one archive holds the whole installation: the database of every tenant (sealed
+  recovery keys, users, audit log), the device and network CA, the command, audit, log
+  archive and WireGuard hub private keys, and locally stored packages. Whoever can decrypt an
+  archive and holds `LIMDM_SESSION_KEY` holds everything. Keep the age private key and the
+  session key (and every retired session key, as long as archives made with it exist) with
+  different custodians, offline and apart from the server.
+- Encryption and authenticity: archives are encrypted with age (X25519 or hybrid ML-KEM-768)
+  to the configured recipients and the manifest is signed with the command key. A restore
+  and a restore test refuse a signer other than `-command-key`; `verify` of a local file
+  needs `-command-key` and exits non zero for an unpinned signer. A restore refuses an archive
+  whose signed name differs from its file name (an older archive copied over a newer name).
+  With `-from` and in a restore test the archive's SHA-256 must also match the recorded one.
+  Keep at least one target with Object Lock against deletion and rollback.
+- Who changes it: only global admins configure, run and verify backups and see their
+  history; global auditors see the last finished run on Home. Adding a recipient or a target,
+  or changing where a target writes or its credentials, waits for a second global admin with
+  four eyes on, is audited with recipient fingerprints and target endpoints (removals too),
+  and sends a critical notification to every enabled global channel, whatever events it
+  chose. `LIMDM_BACKUP_RECIPIENTS` in `server.env` pins the recipients so the console and the
+  API cannot change them.
+- After a restore: backups to targets, log archive uploads and pruning, reports,
+  notifications, webhooks and syslog forwarding stay paused until a global admin resumes them
+  (audited), so a drill or restored copy does not write to production targets; manual runs,
+  tests and package changes on an S3 store answer 409. Notices of the pause are discarded:
+  review the audit log after the resume. A point in time copy needs `limdm-server backup
+  pause` before its first start. Every instance must run this release or newer: older
+  binaries refuse a restored database. `-force` allows only a database or CA directory that
+  is not empty; a wrong session key needs `-ignore-session-key`.
+- Staging: a backup reads the CA in memory and encrypts its table dumps before they touch
+  `TMPDIR`. Only the restore test stages decrypted files (CA private keys, table data), always
+  in `/var/lib/limdm-server/tmp` next to the CA directory (0700, swept at start and every
+  hour), whatever `TMPDIR` says.
+- Tenants: there is no per tenant backup, restore, export or deletion. Data of a removed
+  tenant stays in the archives until they expire by retention or Object Lock.
+- [Backup](https://docs.limdm.com/operations/backup/), [Restore](https://docs.limdm.com/operations/backup/restore/),
+  [Disaster recovery](https://docs.limdm.com/operations/backup/disaster-recovery/).
 
 ## Software catalogs
 
@@ -114,6 +153,51 @@ Apps reach devices through catalogs ([Catalogs](https://docs.limdm.com/console/s
   tenant admin (the group list before and after) and lets the admin target those groups.
   Grant tenant admin roles only where that is acceptable, or keep directory groups out of tenant
   catalogs.
+
+## Store lock
+
+The store lock (`stores_read_only`) keeps users without root from installing software outside
+the catalog ([Store policy](https://docs.limdm.com/console/software/policy/#store-lock)). Its limits:
+
+- The polkit rule denies the store, PackageKit, Flatpak, rpm-ostree and fwupd actions to
+  every user except root. Firmware then comes only through IT. polkit 0.105 reads the `.pkla`
+  file instead, which cannot exempt root; the agent runs package managers without polkit.
+  polkit always allows root: `sudo rpm-ostree install` and `sudo snap install` pass it.
+- Root is not bound by polkit, so `sudo dnf` or `sudo apt` would pass. Package manager
+  guards (apt `DPkg::Pre-Invoke`, pacman hook and dnf5 actions file calling
+  `/usr/libexec/limdm/pkg-guard`, a dnf 4 plugin making the same check itself) refuse
+  transactions whose `LIMDM_PKG_RUN` token does not match `/run/limdm/pkg-run` (mode 0600,
+  root only, one token while agent runs last). Transient units get the token from a 0600
+  file, not from the command line; the guard accepts it only from processes of root. The
+  dnf5 guard needs `libdnf5-plugin-actions` 5.2 with `raise_error`, otherwise dnf5 is
+  detection only. zypper and xbps have no abortable hook and are detection only; on Void,
+  detection needs socklog. The guards stop mistakes and casual use, not root: root can remove
+  or change them, skip them with one flag (`dnf --noplugins`, `apt -o DPkg::Pre-Invoke::=`,
+  `pacman --hookdir`), read the token while an agent run lasts, call `rpm` or `dpkg`
+  directly or copy binaries in.
+- The distribution's automatic update units (`apt-daily-upgrade.service`, `dnf-automatic`,
+  `dnf5-automatic`) pass the guards by their control group, so devices without an OS update
+  rule keep their security updates. Root could start a transaction in such a unit; root can
+  remove the guards as well.
+- Detection reads the package history after the fact. A transaction counts as the agent's
+  only inside an agent run window, without a user in the record and without a sudo call of
+  the tool in the window; every other one is reported with the user the history or the sudo
+  log names and counts as a tamper attempt on the server. A root login without sudo during an
+  agent run is not told apart from the agent. What no history records (`rpm -i`, history or
+  log switched off) shows as a package new or changed in the inventory, without a user; on
+  ostree, packages layered with rpm-ostree are compared. A removed or changed guard is
+  restored and reported the same way. Root can edit the history and the agent's state before
+  the agent reads them. Packages are not rolled back.
+- Not covered at all: `sudo snap install`, system Flatpak installs from an added remote,
+  apk on Alpine, and installs in user space (toolbox and distrobox containers, AppImage, user
+  Flatpak outside the catalog filter, pip and binaries in the home directory). Mounting
+  `/home` with `noexec` or application allowlisting are the controls for those.
+- While IT allowed the uninstall in the console the guards are off, so the agent's removal
+  passes; detection keeps running.
+- The support shell from the console is bound by the lock like any root shell: a package
+  install there is refused or reported. IT installs through the catalog or IT scripts.
+- The compliance check `store.sudo` lists local accounts with a route to root that LiMDM
+  does not manage. Keep it passing: the lock holds only against users without root.
 
 ## WireGuard hub
 
@@ -186,7 +270,8 @@ container has neither `ip`, `nft` nor the capability. Setup: [WireGuard server](
   shown once, for an enabled account in an enabled tenant.
 - Keys: devices and admin peers make or get their private key once (devices keep theirs, the
   server stores only public keys). The hub's private key is wg-hub.key in the CA directory:
-  back it up with the CA (a change triggers a backup), give every instance the same file. It
+  back it up with the CA (with backups configured, a change triggers a backup), give every
+  instance the same file. It
   cannot be rotated by push: a lost or changed hub key means every device enrolls again.
 - Rollout: turning the hub on cuts off every device without a tunnel at once, and so does
   turning it off or moving its pool or port (the server refuses to start then unless

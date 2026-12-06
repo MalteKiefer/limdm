@@ -25,6 +25,12 @@ export default {
   'tenant.all': 'Tous les locataires',
   'tenant.choose': 'Choisir un locataire',
   'tenant.view': 'Vue',
+  'restored.title': 'Installation restaurée : tâches sortantes en pause',
+  'restored.body': 'Les sauvegardes vers les cibles, les envois et la purge de l’archive des journaux, les rapports, les notifications, les webhooks et le transfert syslog ne reprennent qu’après votre confirmation. Les tests de cibles et de canaux et les modifications de paquets dans un stockage S3 sont refusés. Vérifiez d’abord que ce serveur remplace la production et n’est pas une copie d’exercice.',
+  'restored.resume': 'Reprendre les tâches sortantes',
+  'restored.confirm': 'Ce serveur écrit ensuite de nouveau sur les cibles configurées et notifie les canaux. Les notifications émises pendant la pause ont été écartées : consultez ensuite le journal d’audit. L’étape est journalisée.',
+  'restored.unknown': 'Impossible de savoir si les tâches sortantes sont en pause après une restauration : {error}',
+  'restored.resumed': 'Les tâches sortantes reprennent.',
   'tenant.pick': 'Choisissez un locataire pour créer quelque chose ici.',
 
   'user.menu': 'Menu utilisateur',

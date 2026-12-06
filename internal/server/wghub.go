@@ -185,13 +185,9 @@ func loadWGKey(dir string, create bool) (wgtypes.Key, error) {
 		if kerr != nil {
 			return k, kerr
 		}
-		f, ferr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		ferr := writeFileSync(path, []byte(k.String()+"\n"), 0o600, true)
 		if ferr == nil {
-			_, ferr = f.WriteString(k.String() + "\n")
-			if cerr := f.Close(); ferr == nil {
-				ferr = cerr
-			}
-			return k, ferr
+			return k, nil
 		}
 		if !errors.Is(ferr, os.ErrExist) {
 			return k, ferr
@@ -584,6 +580,8 @@ func (st wgState) String() string {
 	return fmt.Sprintf("endpoint %s, listen port %d, pool %s, console only %v, interface %s", st.Endpoint, st.Port, st.Pool, st.ConsoleOnly, st.Iface)
 }
 
+func init() { auditActions["wg.endpoint_change"] = "WireGuard endpoint changed" }
+
 // checkWGState compares this instance's hub settings with the recorded
 // ones (New, under the startup lock; recordWGState records them once the
 // start succeeded). Refused: the hub on while a live instance runs without
@@ -630,7 +628,12 @@ func (s *Server) checkWGState(ctx context.Context) (wgState, error) {
 	}
 	strands := old.On && devices > 0 && (!cur.On || cur.Port != old.Port || cur.Pool != old.Pool)
 	if (strands || outside > 0) && !c.Force {
-		return old, fmt.Errorf("%d devices have a WireGuard tunnel (%d live peers outside the pool) with the settings of the last start (%s); this start (%s) would cut them off for good, the agent reaches the server only through the tunnel. Undo the change, or set LIMDM_WG_FORCE=true for one start and enroll those devices again", devices, outside, old, cur)
+		fix := "Undo the change, or set LIMDM_WG_FORCE=true for one start and enroll those devices again"
+		if paused, _, err := restoreFlags(ctx, s.db); err == nil && paused {
+			// the settings came with the backup: the environment is what differs
+			fix = "This database was restored: set the LIMDM_WG_* values of the backup's host (its server.env). Do not use LIMDM_WG_FORCE here, it cuts off every device for good"
+		}
+		return old, fmt.Errorf("%d devices have a WireGuard tunnel (%d live peers outside the pool) with the settings of the last start (%s); this start (%s) would cut them off for good, the agent reaches the server only through the tunnel. %s", devices, outside, old, cur, fix)
 	}
 	if c.Force && !strands && outside == 0 {
 		return old, errors.New("LIMDM_WG_FORCE=true but this start changes nothing that needs it: remove it from the environment, it is meant for one start only")
@@ -644,6 +647,17 @@ func (s *Server) checkWGState(ctx context.Context) (wgState, error) {
 			}
 			return wgRevoke(ctx, tx, "system", "outside the WireGuard pool after a forced change (LIMDM_WG_FORCE)", `NOT address <<= $1::inet`, c.Pool)
 		}); err != nil {
+			return old, err
+		}
+	}
+	// agents take a new endpoint over the running tunnel; a host restored
+	// elsewhere is reached only through the old one (an IP literal: never)
+	if old.On && cur.On && devices > 0 && cur.Endpoint != old.Endpoint {
+		s.log.Warn("WireGuard: LIMDM_WG_ENDPOINT changed while devices have a tunnel: they move to the new endpoint only while the old one still reaches this server; otherwise keep the old endpoint (repoint its DNS name) or enroll them again",
+			"devices", devices, "was", old.Endpoint, "now", cur.Endpoint)
+		// the log line is gone after the next start records the new endpoint
+		if err := s.auditAction(ctx, "system", "wg.endpoint_change", cur.Endpoint,
+			fmt.Sprintf("was %s, now %s, %d devices with a tunnel", old.Endpoint, cur.Endpoint, devices), nil); err != nil {
 			return old, err
 		}
 	}
