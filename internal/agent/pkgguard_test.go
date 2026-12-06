@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -305,9 +306,10 @@ func TestTxUnitArgsTokenFile(t *testing.T) {
 // and goes at once without one; open runs of the old process close.
 func TestAdoptPkgRun(t *testing.T) {
 	root := fakePkgRoot(t)
-	active := true
+	var active atomic.Bool // read by adoptPkgRun's goroutine
+	active.Store(true)
 	defer func(f func() bool, d time.Duration) { pkgUnitsActive, pkgAdoptPoll = f, d }(pkgUnitsActive, pkgAdoptPoll)
-	pkgUnitsActive, pkgAdoptPoll = func() bool { return active }, 10*time.Millisecond
+	pkgUnitsActive, pkgAdoptPoll = active.Load, 10*time.Millisecond
 	f := filepath.Join(root, pkgRunPath)
 	_ = os.MkdirAll(filepath.Dir(f), 0o755)
 	_ = os.WriteFile(f, []byte("oldtoken"), 0o600)
@@ -320,7 +322,7 @@ func TestAdoptPkgRun(t *testing.T) {
 		t.Fatalf("a running unit's token was replaced: %q", tok)
 	}
 	done()
-	active = false
+	active.Store(false)
 	for i := 0; exists(f) && i < 200; i++ {
 		time.Sleep(10 * time.Millisecond)
 	}
