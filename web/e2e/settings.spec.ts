@@ -136,7 +136,7 @@ test('a backup schedule shows its next runs before saving', async ({ page }) => 
   dialog = page.getByRole('dialog')
   await dialog.getByLabel('Name').fill('e2e_nightly')
   await expect(dialog.getByText('Nächste Läufe:')).toBeVisible()
-  await expect(dialog.getByRole('region').or(dialog.locator('section[aria-live]')).getByRole('listitem')).toHaveCount(5)
+  await expect(dialog.locator('section').filter({ hasText: 'Nächste Läufe:' }).getByRole('listitem')).toHaveCount(5)
   await dialog.getByLabel('Zeitplan').selectOption('cron')
   await dialog.getByLabel('Cron').fill('0 2 *')
   await expect(dialog.getByText('Erscheint, sobald der Plan vollständig ist.')).toBeVisible()
