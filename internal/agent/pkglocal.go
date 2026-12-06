@@ -89,7 +89,8 @@ func refFits(r api.ArtifactRef, family, hostArch string) bool {
 		return false
 	}
 	a := pkgArchOf(r.Arch)
-	return a == "any" || a == hostArch
+	// Alpine is musl: its apk packages say x86_64, an admin may say x86_64-musl
+	return a == "any" || a == hostArch || family == "alpine" && a == hostArch+"-musl"
 }
 
 // pkgDepName is the package name of a relation entry: "foo (>= 1.0)",
@@ -193,6 +194,10 @@ func parsePkgInfo(s string) pkgMeta {
 			m.Arch = pkgArchOf(v)
 		case "conflict", "replaces":
 			m.Removes = append(m.Removes, pkgDepName(strings.TrimPrefix(v, "!")))
+		case "depend": // apk: "!name" is a conflict, apk removes name
+			if n, ok := strings.CutPrefix(v, "!"); ok {
+				m.Removes = append(m.Removes, pkgDepName(n))
+			}
 		case "provides":
 			m.Provides = append(m.Provides, pkgDepName(v))
 		}
@@ -284,9 +289,13 @@ func parseXbpsMeta(out string) (pkgMeta, error) {
 	return m, nil
 }
 
-// xbpsDepName: "foo>=1.0_1" and "foo-1.0_1" (a provides pkgver) name foo.
+// xbpsDepName: "foo>=1.0_1", "foo-1.0_1" (a provides pkgver) and the
+// pattern "foo-[0-9]*" name foo.
 func xbpsDepName(s string) string {
 	s = pkgDepName(s)
+	if i := strings.IndexAny(s, "*?["); i >= 0 {
+		s = strings.TrimRight(s[:i], "-")
+	}
 	if n, v := splitPkgver(s); v != "" {
 		return n
 	}

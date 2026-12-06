@@ -34,9 +34,14 @@ func TestPkgMetaParsers(t *testing.T) {
 	if pac.Name != "mytool" || pac.Arch != "any" || !slices.Equal(pac.Removes, []string{"mytool-git", "oldtool"}) || pac.Provides[0] != "tool" {
 		t.Errorf("pacman: %+v", pac)
 	}
-	apk := parsePkgInfo("pkgname = tool\npkgver = 1.0-r0\narch = x86_64\nreplaces = !limdm-agent\n")
-	if apk.Removes[0] != "limdm-agent" {
+	apk := parsePkgInfo("pkgname = tool\npkgver = 1.0-r0\narch = x86_64\ndepend = !limdm-agent\ndepend = so:libc.musl-x86_64.so.1\n")
+	if !slices.Equal(apk.Removes, []string{"limdm-agent"}) {
 		t.Errorf("apk: %+v", apk)
+	}
+	for in, want := range map[string]string{"glibc-[0-9]*": "glibc", "limdm-agent-[0-9]*": "limdm-agent", "foo>=1.0_1": "foo", "tool-1.0_1": "tool", "foo?": "foo"} {
+		if got := xbpsDepName(in); got != want {
+			t.Errorf("xbpsDepName(%q) = %q", in, got)
+		}
 	}
 	xb, err := parseXbpsMeta("index: added `mytool-1.0_1' (x86_64-musl).\nconflicts: limdm-agent>=0\nprovides: tool-1.0_1\n")
 	if err != nil || xb.Name != "mytool" || xb.Version != "1.0_1" || xb.Arch != "x86_64-musl" || xb.Removes[0] != "limdm-agent" || xb.Provides[0] != "tool" {
@@ -103,6 +108,11 @@ func TestArtifactFitsAndRefs(t *testing.T) {
 	}
 	if !refFits(api.ArtifactRef{Kind: "xbps", Arch: "x86_64-musl"}, "void", "x86_64-musl") || refFits(api.ArtifactRef{Kind: "xbps", Arch: "x86_64"}, "void", "x86_64-musl") {
 		t.Error("xbps libc")
+	}
+	musl := api.ArtifactRef{Kind: "apk", Arch: "x86_64-musl"}
+	if !refFits(musl, "alpine", "x86_64") || !refFits(api.ArtifactRef{Kind: "apk", Arch: "x86_64"}, "alpine", "x86_64") ||
+		refFits(musl, "alpine", "aarch64") || refFits(api.ArtifactRef{Kind: "xbps", Arch: "x86_64-musl"}, "void", "x86_64") {
+		t.Error("musl refs: fit on musl hosts only")
 	}
 	if !refFits(api.ArtifactRef{Kind: "deb", Arch: "any"}, "debian", "aarch64") || !refFits(api.ArtifactRef{Kind: "deb", Arch: "amd64"}, "debian", "x86_64") {
 		t.Error("deb arch names")
