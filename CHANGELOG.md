@@ -4,7 +4,9 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## Unreleased
+## 0.48.0 (2026-12-06)
+
+The add device page sets the installer options with checkboxes.
 
 ### Added
 - Console, add device: checkboxes for the installer options (allow scripts, allow remote shell, keep the enrollment bundle). The checked options go into the install command as `LIMDM_ALLOW_SCRIPTS`, `LIMDM_ALLOW_REMOTE_SHELL` and `LIMDM_KEEP_BUNDLE` through `sudo --preserve-env`, and into the shown enroll.conf.
