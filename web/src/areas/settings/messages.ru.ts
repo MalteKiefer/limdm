@@ -167,7 +167,7 @@ export default {
   'settings.signin.groups': 'Роли консоли из групп',
   'settings.signin.groupsHelp': 'Группы справочника (Google, SCIM) или claim groups OIDC. Явно заданные пользователи консоли имеют приоритет.',
   'settings.signin.groupsField': 'Сопоставления',
-  'settings.signin.groupsFormat': 'По одному на строку: группа; роль; теги устройств. Роли: admin, helpdesk, auditor.',
+  'settings.signin.groupsFormat': 'По одному на строку: группа; роль; теги устройств. Роли: admin, helpdesk, auditor, software.',
   'settings.signin.groupLine': 'Строка «{line}»: ожидается группа; роль; теги',
   'settings.signin.scim': 'SCIM и Google Workspace',
   'settings.signin.scimHelp': 'Токен, синхронизация и группы находятся в справочнике.',

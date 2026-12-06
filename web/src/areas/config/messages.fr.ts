@@ -9,7 +9,7 @@ export default {
   'config.tabBlueprints': 'Blueprints',
   'config.tabLibrary': 'Bibliothèque',
   'config.tabSoftware': 'Logiciels',
-  'config.tabPackages': 'Paquets',
+  'config.tabPackages': 'Fichiers',
   'config.newBlueprint': 'Nouveau blueprint',
   'config.newItem': 'Nouvel élément',
   'config.assignOrder':

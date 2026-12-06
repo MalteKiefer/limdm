@@ -167,7 +167,7 @@ export default {
   'settings.signin.groups': 'Ruoli della console dai gruppi',
   'settings.signin.groupsHelp': 'Gruppi della directory (Google, SCIM) o il claim groups di OIDC. Gli utenti della console espliciti prevalgono.',
   'settings.signin.groupsField': 'Associazioni',
-  'settings.signin.groupsFormat': 'Una per riga: gruppo; ruolo; tag dispositivo. Ruoli: admin, helpdesk, auditor.',
+  'settings.signin.groupsFormat': 'Una per riga: gruppo; ruolo; tag dispositivo. Ruoli: admin, helpdesk, auditor, software.',
   'settings.signin.groupLine': 'Riga “{line}”: atteso gruppo; ruolo; tag',
   'settings.signin.scim': 'SCIM e Google Workspace',
   'settings.signin.scimHelp': 'Token, sincronizzazione e gruppi sono nella directory.',

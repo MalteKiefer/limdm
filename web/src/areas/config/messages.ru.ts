@@ -9,7 +9,7 @@ export default {
   'config.tabBlueprints': 'Блупринты',
   'config.tabLibrary': 'Библиотека',
   'config.tabSoftware': 'ПО',
-  'config.tabPackages': 'Пакеты',
+  'config.tabPackages': 'Файлы',
   'config.newBlueprint': 'Новый блупринт',
   'config.newItem': 'Новый элемент',
   'config.assignOrder':

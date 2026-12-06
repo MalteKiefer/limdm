@@ -167,7 +167,7 @@ export default {
   'settings.signin.groups': 'Rôles de console issus des groupes',
   'settings.signin.groupsHelp': 'Groupes d’annuaire (Google, SCIM) ou claim groups d’OIDC. Les utilisateurs de console créés explicitement sont prioritaires.',
   'settings.signin.groupsField': 'Correspondances',
-  'settings.signin.groupsFormat': 'Une par ligne : groupe; rôle; tags d’appareil. Rôles : admin, helpdesk, auditor.',
+  'settings.signin.groupsFormat': 'Une par ligne : groupe; rôle; tags d’appareil. Rôles : admin, helpdesk, auditor, software.',
   'settings.signin.groupLine': 'Ligne « {line} » : attendu groupe; rôle; tags',
   'settings.signin.scim': 'SCIM et Google Workspace',
   'settings.signin.scimHelp': 'Jeton, synchronisation et groupes se trouvent dans l’annuaire.',
