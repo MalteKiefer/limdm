@@ -304,7 +304,8 @@ func payloadInTenant(a approval, tenant int64) bool {
 // the approved action runs as the requester, who must still be allowed to
 // ask for it now (an enabled account or valid token with the role it
 // needs) and still see the device it is about. tenant is the request's.
-func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64) error {
+// It returns the requester as it is now.
+func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64) (session, error) {
 	need, device := "admin", false
 	switch a.Action {
 	case "recovery.view", "remote_shell":
@@ -326,16 +327,16 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 	if id, ok := tokenActorID(a.RequestedBy); ok {
 		c, refusal, err := s.tokenCaller(ctx, "k.id=$1", id)
 		if err != nil {
-			return err
+			return req, err
 		}
 		if refusal != "" || c.ReadOnly {
-			return errApproval("the requester can no longer make this request")
+			return req, errApproval("the requester can no longer make this request")
 		}
 		req = c.sess()
 	} else {
 		var err error
 		if req, err = s.accountSession(ctx, a.RequestedBy, tenant); err != nil {
-			return errApproval("the requester can no longer make this request")
+			return req, errApproval("the requester can no longer make this request")
 		}
 	}
 	allowed := roleCovers(req.Role, need)
@@ -344,11 +345,54 @@ func (s *Server) requesterRefusal(ctx context.Context, a approval, tenant int64)
 	}
 	switch {
 	case !allowed:
-		return errApproval("the requester can no longer make this request")
+		return req, errApproval("the requester can no longer make this request")
 	case device && !s.inScope(ctx, req, a.Target):
-		return errApproval("the device is no longer in the requester's scope")
+		return req, errApproval("the device is no longer in the requester's scope")
 	}
-	return nil
+	return req, nil
+}
+
+// sharedRequest reports a software request about something shared (it
+// reaches every tenant): a shared catalog, app or upload, as filed or as
+// stored now.
+func sharedRequest(ctx context.Context, tx pgx.Tx, a approval) (bool, error) {
+	var p struct {
+		Catalog struct {
+			Shared bool `json:"shared"`
+		} `json:"catalog"`
+		ID  int64 `json:"id"`
+		App struct {
+			ID     string `json:"id"`
+			Shared bool   `json:"shared"`
+		} `json:"app"`
+		Entries []struct {
+			CatalogID int64 `json:"catalog_id"`
+		} `json:"entries"`
+		Tenant int64 `json:"tenant"`
+	}
+	if err := json.Unmarshal(a.Payload, &p); err != nil {
+		return false, err
+	}
+	var q string
+	var args []any
+	switch a.Action {
+	case "catalog.assign":
+		q, args = `SELECT $1 OR EXISTS(SELECT 1 FROM catalogs WHERE id=$2 AND shared)`, []any{p.Catalog.Shared, p.ID}
+	case "catalog.save", installAction:
+		cats := make([]int64, 0, len(p.Entries))
+		for _, e := range p.Entries {
+			cats = append(cats, e.CatalogID)
+		}
+		q, args = `SELECT $1 OR EXISTS(SELECT 1 FROM catalog_apps WHERE slug=$2 AND shared) OR EXISTS(SELECT 1 FROM catalogs WHERE id = ANY($3) AND shared)`,
+			[]any{p.App.Shared, p.App.ID, cats}
+	case "artifact.upload":
+		q, args = `SELECT EXISTS(SELECT 1 FROM artifacts WHERE tenant_id=$1 AND sha256=$2 AND shared)`, []any{p.Tenant, a.Target}
+	default:
+		return false, nil
+	}
+	var shared bool
+	err := tx.QueryRow(ctx, q, args...).Scan(&shared)
+	return shared, err
 }
 
 // softwareDecides reports the requests a software manager may decide:
@@ -403,7 +447,7 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			return errApproval("you cannot decide your own request")
 		case sess.Role == api.RoleSoftware && !softwareDecides(a.Action):
 			return errApproval("a software manager decides software requests only")
-		case sess.Role == api.RoleSoftware && sess.Tenant == 0 && (derefTenant(tenant) > defaultTenant || !payloadInTenant(a, defaultTenant) && !payloadInTenant(a, 0)):
+		case sess.Role == api.RoleSoftware && !sess.TenantOnly() && (derefTenant(tenant) > defaultTenant || !payloadInTenant(a, defaultTenant) && !payloadInTenant(a, 0)):
 			return errApproval("a global software manager decides requests of the default tenant only")
 		case sess.Tenant != 0 && (globalRequest(a) || (a.Action == "user.update" || a.Action == "user.reset") && !s.userInTenant(ctx, sess, a.Target)):
 			// stored under tenant 1 (or the tenant its name matched), but
@@ -414,8 +458,19 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 			// whose admins decide it
 			return errApproval("this request names another tenant than the one it was filed in")
 		}
+		if sess.Role == api.RoleSoftware {
+			// shared objects reach every tenant: only an admin decides them
+			shared, err := sharedRequest(ctx, tx, a)
+			if err != nil {
+				return err
+			}
+			if shared {
+				return errApproval("a shared change is decided by an administrator")
+			}
+		}
+		var requester session
 		if op == "approve" {
-			if err := s.requesterRefusal(ctx, a, derefTenant(tenant)); err != nil {
+			if requester, err = s.requesterRefusal(ctx, a, derefTenant(tenant)); err != nil {
 				return err
 			}
 		}
@@ -523,7 +578,7 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 					return err
 				}
 			case "catalog.assign": // catalogs.go
-				if err := s.applyCatalogAssignApproval(ctx, tx, a, sess.Email); err != nil {
+				if err := s.applyCatalogAssignApproval(ctx, tx, a, sess.Email, requester.Role); err != nil {
 					return err
 				}
 			case installAction: // installers.go

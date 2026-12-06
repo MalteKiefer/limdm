@@ -100,3 +100,22 @@ func TestValidate049(t *testing.T) {
 		t.Error("PARAM_ prefix accepted")
 	}
 }
+
+// TestHasScriptBodyComments: comments and blank lines after the interpreter
+// line are no commands (an empty check would mark the app installed).
+func TestHasScriptBodyComments(t *testing.T) {
+	for body, want := range map[string]bool{
+		"#!/bin/sh\n# todo":                  false,
+		"#!/bin/sh\n\n  # later\n\t\n":       false,
+		"#!/bin/sh\n# check\ntest -x /bin/x": true,
+		"#!/bin/sh\n  true # ok":             true,
+	} {
+		if got := hasScriptBody(body); got != want {
+			t.Errorf("%q: %v", body, got)
+		}
+	}
+	h := &Hook{Body: "#!/bin/sh\n# todo\n", TimeoutMinutes: 1}
+	if err := validateHook(h, HookCheck); err == nil {
+		t.Fatal("comment only check accepted")
+	}
+}

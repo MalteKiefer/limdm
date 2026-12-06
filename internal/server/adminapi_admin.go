@@ -107,6 +107,9 @@ func approvalCond(c apiCaller, n int) (string, []any) {
 	if c.Role == api.RoleSoftware { // the requests it may decide (softwareDecides) and its own
 		cond += " AND (action LIKE 'catalog.%' OR action LIKE 'software.%' OR action = 'artifact.upload' OR requested_by = $" + strconv.Itoa(n+len(args)+1) + ")"
 		args = append(args, c.actor())
+		if !c.sess().TenantOnly() { // a global software manager acts for the default tenant only (softwareTenant)
+			cond += " AND (tenant_id = 1 OR tenant_id IS NULL)"
+		}
 	}
 	return cond, args
 }

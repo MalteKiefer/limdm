@@ -201,6 +201,12 @@ func (s *Server) loadTenant(ctx context.Context, sess *session) error {
 	if t != nil {
 		sess.Tenant = *t
 	}
+	// only a global admin switches the tenant view: a cookie switched
+	// before a demotion, or by a global software manager, helpdesk or
+	// auditor, acts globally again (each role's own limits then apply)
+	if sess.Super && sess.Role != "admin" {
+		sess.Tenant = 0
+	}
 	if sess.Tenant == 0 {
 		return nil
 	}

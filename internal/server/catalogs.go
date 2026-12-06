@@ -1116,12 +1116,13 @@ func (s *Server) deleteSoftwareCatalog(ctx context.Context, sess session, id int
 
 // applyCatalogAssignApproval writes an approved catalog change, unless the
 // catalog changed since the request.
-func (s *Server) applyCatalogAssignApproval(ctx context.Context, tx pgx.Tx, a approval, approver string) error {
+// role is the requester's current role (requesterRefusal).
+func (s *Server) applyCatalogAssignApproval(ctx context.Context, tx pgx.Tx, a approval, approver, role string) error {
 	var p catalogAssignApproval
 	if err := json.Unmarshal(a.Payload, &p); err != nil {
 		return err
 	}
-	sess := session{Email: a.RequestedBy, Tenant: p.Tenant}
+	sess := session{Email: a.RequestedBy, Role: role, Tenant: p.Tenant}
 	if p.Global {
 		sess.Tenant = 0
 	}
