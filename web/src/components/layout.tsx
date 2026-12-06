@@ -169,28 +169,53 @@ export function SplitView({ list, detail, detailWidth = 'minmax(360px,44%)' }: {
 
 export type WizardStep = { id: string; title: string; content: ReactNode; valid?: boolean }
 
-/** Steps with a progress list; Next stays disabled while the current step is invalid. */
-export function Wizard({ steps, step, onStep, onFinish, finishLabel, busy }: { steps: WizardStep[]; step: number; onStep: (n: number) => void; onFinish: () => void; finishLabel?: string; busy?: boolean }) {
+/**
+ * Steps with a progress list. Without onInvalid, Next stays disabled while
+ * the step is invalid; with it, Next stays clickable and calls onInvalid,
+ * which focuses the first invalid field, and error says why under the step.
+ * onJump makes finished steps clickable. The pill row scrolls on a phone.
+ */
+export function Wizard({ steps, step, onStep, onFinish, finishLabel, busy, error, onJump, onInvalid }: { steps: WizardStep[]; step: number; onStep: (n: number) => void; onFinish: () => void; finishLabel?: string; busy?: boolean; error?: ReactNode; onJump?: (n: number) => void; onInvalid?: () => void }) {
   const t = useT()
   const cur = steps[step]
   const last = step === steps.length - 1
+  const invalid = cur.valid === false
   return (
     <div className="flex flex-col gap-[var(--gap)]">
-      <nav aria-label={t('wizard.steps')}>
-        <ol className="flex flex-wrap gap-2">
-          {steps.map((s, i) => (
-            <li key={s.id} aria-current={i === step ? 'step' : undefined} className={cx('flex items-center gap-2 rounded-full px-3 py-1 text-meta', i === step ? 'bg-accent text-on-accent' : i < step ? 'bg-accent-soft text-on-accent-soft' : 'bg-surface-2 text-muted')}>
-              <span className="num font-semibold">{i + 1}</span> {s.title}
-            </li>
-          ))}
+      <nav aria-label={t('wizard.steps')} className="overflow-x-auto">
+        <ol className="flex w-max gap-2">
+          {steps.map((s, i) => {
+            const cls = cx('flex items-center gap-2 rounded-full px-3 py-1 text-meta whitespace-nowrap', i === step ? 'bg-accent text-on-accent' : i < step ? 'bg-accent-soft text-on-accent-soft' : 'bg-surface-2 text-muted')
+            const label = (
+              <>
+                <span className="num font-semibold">{i + 1}</span> {s.title}
+              </>
+            )
+            return (
+              <li key={s.id} aria-current={i === step ? 'step' : undefined}>
+                {onJump && i < step ? (
+                  <button type="button" className={cx(cls, 'hover:underline')} onClick={() => onJump(i)}>
+                    {label}
+                  </button>
+                ) : (
+                  <span className={cls}>{label}</span>
+                )}
+              </li>
+            )
+          })}
         </ol>
       </nav>
       <section aria-label={t('wizard.step', { n: step + 1, total: steps.length })}>{cur.content}</section>
+      {error && (
+        <p role="alert" className="rounded-lg bg-bad-soft p-3 text-body text-bad">
+          {error}
+        </p>
+      )}
       <div className="flex justify-between gap-2">
         <button type="button" className="btn" disabled={step === 0} onClick={() => onStep(step - 1)}>
           {t('common.back')}
         </button>
-        <button type="button" className="btn btn-primary" disabled={cur.valid === false || busy} onClick={() => (last ? onFinish() : onStep(step + 1))}>
+        <button type="button" className="btn btn-primary" disabled={(invalid && !onInvalid) || busy} onClick={() => (invalid ? onInvalid?.() : last ? onFinish() : onStep(step + 1))}>
           {last ? (finishLabel ?? t('common.done')) : t('common.next')}
         </button>
       </div>

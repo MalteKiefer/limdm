@@ -778,4 +778,13 @@ export default {
   'settings.help.impactText.lost': 'Blocco più messaggio; dopo lo spegnimento solo l’IT può aprire il disco.',
   'settings.help.impactText.retire': 'Termina la gestione, revoca il certificato; i dati restano.',
   'settings.help.impactText.wipe': 'Cancella definitivamente tutti i dati.',
+  'settings.users.roleHelp.software': 'Software manager: catalogs, apps, uploaded files, scripts and variables of its own tenant; approves software changes of others, never its own. No device commands, users or settings.',
+  'settings.tokens.roleHelp.software': 'Manages software, catalogs and uploads of the tenant.',
+  'settings.tenants.singleRisk': 'Accept single admin risk',
+  'settings.tenants.singleRiskHelp': 'Software with scripts or uploaded files otherwise needs a second admin. When on, changes by admins of this tenant apply right away; the audit log records each. Changes by software managers still need approval. A deliberate deviation from ISO 27001 A.5.3.',
+  'settings.tenants.singleRiskOn': 'Accepted by {by} on {at}.',
+  'settings.tenants.singleRiskGlobal': 'Only a global admin can change this.',
+  'settings.tenants.singleRiskConfirm': 'Scripts run with full rights on the devices. Without a second admin a single compromised account can take over every computer of the tenant. Give the reason; it goes into the audit log.',
+  'settings.tenants.singleRiskAccept': 'Accept the risk',
+  'settings.tenants.singleRiskReason': 'Switching on needs a reason.',
 } satisfies Record<keyof typeof de, Msg>

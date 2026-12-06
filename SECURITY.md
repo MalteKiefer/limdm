@@ -179,6 +179,10 @@ beyond the distribution's and Flathub's packages. The release gate of 0.49:
   its tenant. It never runs device commands or scripts, never manages users or settings, and
   never approves its own change.
 - Unsigned apk and openSUSE rpm uploads rely on the SHA-256 pin plus four eyes.
+- The console never keeps hook bodies, params or secret values in browser storage; only the
+  rest of an unsaved stepper draft stays in the tab's sessionStorage. Secret values are sent
+  only with the save, never with the preview, and the console has no way to read them back.
+  The approval view shows every hook body expanded and diffed against the stored app.
 
 ## Store lock
 

@@ -3,7 +3,7 @@
 // the URL.
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
 import { FilePlus2, FlaskConical, GitBranch, Info, Layers, Plus, Search, Share2, ShieldAlert } from 'lucide-react'
-import { useCan } from '../../api/me'
+import { useCan, useMe } from '../../api/me'
 import { TabBar, TabPanel } from '../../components/layout'
 import { EmptyState, ErrorState, LoadingState } from '../../components/states'
 import { Badge, Card, PageHeader } from '../../components/ui'
@@ -24,13 +24,15 @@ export function ConfigPage() {
   const s = useSearch({ strict: false }) as ConfigSearch
   const nav = useNavigate()
   const admin = useCan('admin')
-  const audit = useCan('audit')
+  const me = useMe()
+  // software pages: admins, auditors (read only) and software managers
+  const software = useCan('audit') || me.role === 'software'
   const tab = (['library', 'software', 'packages'].includes(s.tab ?? '') ? s.tab : 'blueprints') as Tab
   const set = (next: ConfigSearch) => void nav({ to: '/config', search: { ...s, ...next }, replace: true })
   const tabs: { value: Tab; label: string }[] = [
     { value: 'blueprints', label: t('config.tabBlueprints') },
     { value: 'library', label: t('config.tabLibrary') },
-    ...(audit ? [{ value: 'software' as Tab, label: t('config.tabSoftware') }, { value: 'packages' as Tab, label: t('config.tabPackages') }] : []),
+    ...(software ? [{ value: 'software' as Tab, label: t('config.tabSoftware') }, { value: 'packages' as Tab, label: t('config.tabPackages') }] : []),
   ]
   return (
     <div>

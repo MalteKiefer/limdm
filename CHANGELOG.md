@@ -12,6 +12,16 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - API contract (`internal/api/software.go`): source kinds `upload` and `script`, package names per family (debian, fedora, suse, arch, alpine, void), hooks (check, pre, install, post, uninstall), params as `PARAM_<NAME>`, secret param references, the `allow_reboot` flag, installer draft, preview, chunked upload and single admin risk shapes, the role `software`. Upload kind `xbps`. Inventory facts `image_based`, `init` and `libc`.
 - Database: upload metadata (families, arch, parsed metadata, shared), chunked upload sessions, hook failures per device, app and phase, sealed secret params, the single admin risk columns of tenants; migration 17 allows the role `software` for console accounts, local accounts and API tokens.
 - OpenAPI: installer, preview, chunked upload, secret status and single admin risk operations; role enums with `software`.
+- Console: "Add software" stepper on `/config/software/new` with one search box for Flathub and five cards; 4 steps for Flathub and distribution packages, 6 for vendor source, upload and custom script. Next says why a step is not done, finished steps are clickable, a deep link (`?step=`) lands on the first invalid step, leaving asks first. Apps with scripts or uploads open in the stepper; other apps get "Advanced: run scripts".
+- Console: chunked upload with progress for several files at once; a broken upload resumes when the same file is picked again. The server's kind, families, arch and package metadata show as a matrix to confirm.
+- Console: extra instructions (check, pre, post, uninstall) with `#!/bin/sh` prefilled, load from file, time limit and the package manager flag; variables shown as `"$PARAM_NAME"`; secret variables write only (masked input, never shown after save, status with version, who and when); the reboot option; lint hints from the preview.
+- Console: the review step sums up targets, the family matrix, devices without script permission or with an old agent, and the scripts collapsed with line count and SHA-256; "Submit for approval" ends on a page that names the approval.
+- Console: approvals of software changes show the app as plain text against the last approved version, every script expanded with its SHA-256, params, secret versions and catalog entries.
+- Console: the role software manager in users, API tokens, group mappings and help; software managers see and edit the software pages of their tenant.
+- Console: tenant setting "Accept single admin risk" (global admins, reason required) and a banner on the software pages while it is on.
+
+### Changed
+- Console: the software page opens on Apps; the Packages tab is called Files; the "From Flathub" dialog is gone (the stepper searches Flathub); remotes and store settings show only to global admins and auditors.
 
 ## 0.48.0 (2026-12-06)
 
