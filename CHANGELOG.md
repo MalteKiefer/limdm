@@ -70,6 +70,7 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - Console: Flathub path e2e test, saving into the shared Standard catalog of a fresh install and previewing an existing script app.
 - Console: users without write access see the stepper read only, without its buttons, and no "Advanced: run scripts" link.
 - Console: preview errors show on the review step with a Change link, and saving waits until they are fixed.
+- Console: Save on the review step waits for the preview of the current draft, so an earlier answer neither blocks nor lets through the save.
 - Console: a quick Next no longer jumps back; only a `?step=` link at load lands on the first invalid step.
 - Console: an app already in the library shows first in the Flathub search ("{name} is already in your library. Change who gets it"); a 409 offers "Open the existing app".
 - Console: software installs with scripts rank as high risk in the inbox and have their own action label.

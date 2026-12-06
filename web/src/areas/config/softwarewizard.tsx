@@ -157,6 +157,8 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
   const serverErrors = preview.data?.errors ?? {}
   // the server's preview errors block the save; the review lists them with a Change link each
   const reviewBlocked = cur === 'review' && Object.keys(serverErrors).length > 0
+  // the save waits for the preview of the current draft: a kept earlier answer may list errors already fixed, or miss new ones
+  const previewStale = cur === 'review' && (debounced !== draft || (preview.isPlaceholderData && preview.isFetching))
   const errorKey: MessageKey | undefined = problem?.msg ?? (newSecretMissing ? 'config.sw.err.secretValue' : reviewBlocked ? 'config.sw.err.server' : undefined)
   const needsConfirm = (preview.data?.warnings ?? []).some((w) => w.code === 'secret_name')
   // the field error under the input, once Next showed the reason
@@ -272,7 +274,7 @@ export function SoftwareWizard({ app }: { app?: CatalogApp }) {
               )
             }
             onFinish={finish}
-            busy={save.isPending}
+            busy={save.isPending || previewStale}
             finishLabel={t(needsApproval ? 'config.submitApproval' : 'common.save')}
           />
         </Card>
