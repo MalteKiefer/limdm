@@ -4,6 +4,11 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## Unreleased
+
+### Added
+- Console, add device: checkboxes for the installer options (allow scripts, allow remote shell, keep the enrollment bundle). The checked options go into the install command as `LIMDM_ALLOW_SCRIPTS`, `LIMDM_ALLOW_REMOTE_SHELL` and `LIMDM_KEEP_BUNDLE` through `sudo --preserve-env`, and into the shown enroll.conf.
+
 ## 0.47.0 (2026-12-06)
 
 Backup and restore become dependable for disaster recovery: archives of older releases restore, outbound jobs pause after every restore, backup settings need four eyes approval. The store lock now also covers firmware and package managers, and installs outside LiMDM are reported.

@@ -24,6 +24,18 @@ describe('enrollment texts', () => {
     expect(installCommand('https://mdm.test')).toBe('if command -v curl >/dev/null; then curl -fsSL https://mdm.test/install.sh; else wget -qO- https://mdm.test/install.sh; fi | sudo sh')
     expect(enrollConf('https://a:8444', 'ab:cd', 'lmt_x').split('\n')).toEqual(['server = "https://a:8444"', 'fingerprint = "ab:cd"', 'token = "lmt_x"', 'allow_scripts = false', 'allow_remote_shell = false'])
   })
+
+  it('passes the checked options to install.sh through sudo', () => {
+    const o = { scripts: true, shell: true, keepBundle: true }
+    expect(installCommand('https://mdm.test', 'lmt_x', o).endsWith(
+      '| LIMDM_TOKEN=lmt_x LIMDM_ALLOW_SCRIPTS=true LIMDM_ALLOW_REMOTE_SHELL=true sudo --preserve-env=LIMDM_TOKEN,LIMDM_ALLOW_SCRIPTS,LIMDM_ALLOW_REMOTE_SHELL sh',
+    )).toBe(true)
+    expect(installCommand('https://mdm.test', 'lmt_x', { shell: true })).toContain('LIMDM_TOKEN=lmt_x LIMDM_ALLOW_REMOTE_SHELL=true sudo --preserve-env=LIMDM_TOKEN,LIMDM_ALLOW_REMOTE_SHELL sh')
+    expect(bundleCommand('https://mdm.test', 'a1b2c3d4ff', o).endsWith(
+      '| LIMDM_BUNDLE=limdm-enroll-a1b2c3d4.json LIMDM_ALLOW_SCRIPTS=true LIMDM_ALLOW_REMOTE_SHELL=true LIMDM_KEEP_BUNDLE=true sudo --preserve-env=LIMDM_BUNDLE,LIMDM_ALLOW_SCRIPTS,LIMDM_ALLOW_REMOTE_SHELL,LIMDM_KEEP_BUNDLE sh',
+    )).toBe(true)
+    expect(enrollConf('https://a:8444', 'ab:cd', 'lmt_x', o)).toContain('allow_scripts = true\nallow_remote_shell = true')
+  })
 })
 
 describe('devices logic', () => {

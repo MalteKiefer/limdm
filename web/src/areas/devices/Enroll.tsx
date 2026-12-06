@@ -16,7 +16,7 @@ import { Card, Modal, PageHeader } from '../../components/ui'
 import { useT } from '../../i18n'
 import { dateTime, fmt } from '../../i18n/format'
 import { useEnrollment, useTokenCreate, useTokenRevoke } from './api'
-import { bundleCommand, bundleName, enrollConf, installCommand } from './enrolltext'
+import { bundleCommand, bundleName, enrollConf, installCommand, type InstallOpts } from './enrolltext'
 
 type Created = operations['createEnrollmentToken']['responses'][201]['content']['application/json']
 
@@ -59,6 +59,8 @@ export function EnrollPage() {
   const [created, setCreated] = useState<Created>()
   const [err, setErr] = useState<string>()
   const [revoking, setRevoking] = useState<string | null>(null)
+  // install.sh options: in the commands as environment, in enroll.conf as settings
+  const [opts, setOpts] = useState<InstallOpts>({})
   if (info.error) return <ErrorState error={info.error} onRetry={() => void info.refetch()} />
   if (!info.data) return <LoadingState rows={6} />
   const i = info.data
@@ -94,6 +96,17 @@ export function EnrollPage() {
       )}
       <div className="grid grid-cols-1 gap-[var(--gap)] xl:grid-cols-[minmax(0,1fr)_380px]">
         <div className="flex min-w-0 flex-col gap-[var(--gap)]">
+          <Card title={t('devices.enroll.options')} sub={t('devices.enroll.optionsSub')} id="en-opts">
+            <fieldset className="flex flex-col gap-2">
+              <legend className="sr-only">{t('devices.enroll.options')}</legend>
+              {(['scripts', 'shell', ...(created?.bundle ? ['keepBundle'] : [])] as (keyof InstallOpts)[]).map((k) => (
+                <label key={k} className="flex items-center gap-2 text-body">
+                  <input type="checkbox" checked={!!opts[k]} onChange={(e) => setOpts({ ...opts, [k]: e.target.checked })} />
+                  {t(`devices.enroll.opt.${k}`)}
+                </label>
+              ))}
+            </fieldset>
+          </Card>
           <Card
             title={t('devices.enroll.single')}
             sub={t('devices.enroll.singleSub', { repo: i.release_repo })}
@@ -109,15 +122,15 @@ export function EnrollPage() {
             {created?.bundle ? (
               <div className="flex flex-col gap-2">
                 <p className="text-meta text-muted">{t('devices.enroll.bundleSub', { repo: i.release_repo })}</p>
-                <CopyBlock id="tok-install" text={bundleCommand(i.public_url, created.id)} label={t('devices.enroll.single')} />
+                <CopyBlock id="tok-install" text={bundleCommand(i.public_url, created.id, opts)} label={t('devices.enroll.single')} />
               </div>
             ) : (
-              <CopyBlock id="tok-install" text={installCommand(i.public_url, shown)} label={t('devices.enroll.single')} />
+              <CopyBlock id="tok-install" text={installCommand(i.public_url, shown, opts)} label={t('devices.enroll.single')} />
             )}
           </Card>
           <Card title={t('devices.enroll.mass')} sub={t('devices.enroll.massSub')} id="en-mass">
             <div className="flex flex-col gap-3">
-              <CopyBlock id="tok-conf" text={enrollConf(i.agent_url, i.fingerprint, shown)} label="enroll.conf" />
+              <CopyBlock id="tok-conf" text={enrollConf(i.agent_url, i.fingerprint, shown, opts)} label="enroll.conf" />
               <CopyBlock id="tok-mass" text={installCommand(i.public_url)} label={t('devices.enroll.mass')} />
               <p className="text-meta text-muted">{t('devices.enroll.other')}</p>
             </div>
