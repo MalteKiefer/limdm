@@ -430,6 +430,9 @@ func (s *Server) decideApproval(ctx context.Context, sess session, id int64, op,
 		var a approval
 		var tenant *int64
 		tcond, targs := tenantCond(sess, "tenant_id", 1)
+		if sess.Role == api.RoleSoftware && !sess.TenantOnly() { // as approvalCond: requests of other tenants are not found
+			tcond += " AND (tenant_id = 1 OR tenant_id IS NULL)"
+		}
 		err = tx.QueryRow(ctx, `SELECT id, action, target, payload, reason, requested_by, status, decided_by, decided_at, created_at, expires_at, tenant_id
 			FROM approvals WHERE id=$1 AND `+tcond+` FOR UPDATE`, append([]any{id}, targs...)...).Scan(&a.ID, &a.Action, &a.Target, &a.Payload, &a.Reason, &a.RequestedBy, &a.Status,
 			&a.DecidedBy, &a.DecidedAt, &a.CreatedAt, &a.ExpiresAt, &tenant)

@@ -62,6 +62,8 @@ Add software stepper, custom installs (uploaded packages and scripts), install h
 - A software manager no longer decides a request about a shared catalog, shared app or shared upload (as filed or as stored now); an admin does. A global software manager lists and opens only requests of the default tenant.
 - An approved shared catalog change applies again (it was refused at approval because the requester's role was missing); it applies with the requester's current role, so a requester demoted meanwhile is refused.
 - The installer preview answers a tenant, sharing or ID refusal without device counts and without the secret status of the app named.
+- The installer preview checks the tenant and sharing of a draft before its fields, so a draft with an invalid field no longer counts devices or shows secret status of another tenant; a global software manager's preview reads the default tenant only. Its error texts follow the console language.
+- A global software manager deciding a request of another tenant gets 404 (not found) instead of a refusal that confirms the request exists.
 - Hook bodies with only comments and blank lines after the interpreter line are refused like empty ones (server and console): an empty check exits 0 and would mark the app installed.
 
 ## 0.48.0 (2026-12-06)

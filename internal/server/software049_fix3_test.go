@@ -240,3 +240,49 @@ func TestFreshInstallStandardSigned(t *testing.T) {
 		t.Fatalf("delivered %d of %d Standard apps", len(c.Apps), seeded)
 	}
 }
+
+// TestPreviewInvalidDraftNoLeak: a draft failing the first checks (no
+// name) with tenant 2 or shared shows a global software manager no device
+// count and no secret state of tenant 2 (R3-M1).
+func TestPreviewInvalidDraftNoLeak(t *testing.T) {
+	f := newSW049(t)
+	_, gsm := gsmFix(t, f)
+	f.app("t2a", 2, false)
+	f.exec(`INSERT INTO catalog_app_secrets(app, name, value, updated_by) VALUES ('t2a', 'TOKEN', 'x', 'a@two.test')`)
+	f.device("dev2", 2, nil, `[]`)
+	for name, body := range map[string]string{
+		"tenant 2": `{"app":{"id":"t2a","name":"","tenant_id":2,"sources":[{"kind":"flatpak","flatpak":"org.test.t2a"}]},"entries":[]}`,
+		"shared":   `{"app":{"id":"t2a","name":"","shared":true,"sources":[{"kind":"flatpak","flatpak":"org.test.t2a"}]},"entries":[]}`,
+		"plain":    `{"app":{"id":"t2a","name":"","sources":[{"kind":"flatpak","flatpak":"org.test.t2a"}]},"entries":[]}`,
+	} {
+		code, out := gsm(http.MethodPost, "/api/v1/software/installers/preview", body)
+		var p api.InstallerPreview
+		if code != http.StatusOK || json.Unmarshal([]byte(out), &p) != nil || len(p.Errors) == 0 {
+			t.Fatalf("%s: %d %s", name, code, out)
+		}
+		n := p.Targets
+		for _, fit := range p.Families {
+			n += fit.Devices
+		}
+		if n != 0 || len(p.Secrets) != 0 || strings.Contains(out, "TOKEN") || strings.Contains(out, "a@two.test") || strings.Contains(out, "dev2") {
+			t.Fatalf("%s leaks: %s", name, out)
+		}
+	}
+}
+
+// TestGlobalSoftwareDecideOtherTenant: a request of tenant 2 is not found
+// for a global software manager (no 403 that confirms it exists).
+func TestGlobalSoftwareDecideOtherTenant(t *testing.T) {
+	f := newSW049(t)
+	_, gsm := gsmFix(t, f)
+	code, out := f.sm(http.MethodPost, "/api/v1/software/installers", f.draft("t2script", scriptSrc, "", ""))
+	if code != http.StatusAccepted {
+		t.Fatalf("tenant request: %d %s", code, out)
+	}
+	aid := f.approvalID(out)
+	for _, op := range []string{"approve", "reject"} {
+		if code, out := gsm(http.MethodPost, fmt.Sprintf("/api/v1/approvals/%d/%s", aid, op), `{"reason":"no"}`); code != http.StatusNotFound {
+			t.Fatalf("%s: %d %s", op, code, out)
+		}
+	}
+}

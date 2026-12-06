@@ -320,7 +320,7 @@ func TestGlobalSoftwareManager(t *testing.T) {
 	if code != http.StatusAccepted {
 		t.Fatalf("tenant request: %d %s", code, out)
 	}
-	if code, out := gsm(http.MethodPost, fmt.Sprintf("/api/v1/approvals/%d/approve", f.approvalID(out)), `{}`); code == http.StatusOK || !strings.Contains(out, "default tenant only") {
+	if code, out := gsm(http.MethodPost, fmt.Sprintf("/api/v1/approvals/%d/approve", f.approvalID(out)), `{}`); code != http.StatusNotFound {
 		t.Fatalf("decided a tenant request: %d %s", code, out)
 	}
 	globalSoftwareManagerTenants(t, f, gsm)

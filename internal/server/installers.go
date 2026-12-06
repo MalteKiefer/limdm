@@ -789,6 +789,11 @@ func (s *Server) apiInstallerPreview(w http.ResponseWriter, r *http.Request, c a
 		s.apiFail(w, err)
 		return
 	}
+	if lang := w.Header().Get("Content-Language"); lang != "" && lang != "en" { // as problemCode
+		for k, v := range out.Errors {
+			out.Errors[k] = friendlyError(lang, v).Text
+		}
+	}
 	writeJSON(w, out)
 }
 
@@ -806,7 +811,14 @@ func (s *Server) previewInstaller(ctx context.Context, sess session, d api.Insta
 	}
 	app := installerApp(d).CatalogApp
 	out.RootRisk = api.RootRisk(app)
-	p, err := s.planInstaller(ctx, tx, sess, d, isNew)
+	// the tenant and shared refusals come before the draft checks: a draft
+	// failing early in planInstaller must not count devices or show secret
+	// state of a tenant the caller may not reach
+	var p *installerPlan
+	err = previewScope(sess, d)
+	if err == nil {
+		p, err = s.planInstaller(ctx, tx, sess, d, isNew)
+	}
 	var fe *fieldError
 	var ue *userError
 	switch {
@@ -841,6 +853,9 @@ func (s *Server) previewInstaller(ctx context.Context, sess session, d api.Insta
 	if p != nil {
 		tenant, shared = p.app.Tenant, p.app.Shared
 	}
+	if sess.Role == api.RoleSoftware && !sess.TenantOnly() { // reads as catalogAPI binds a GET: the default tenant only
+		sess.Tenant, sess.Super = defaultTenant, false
+	}
 	if err := s.previewTargets(ctx, tx, sess, app, tenant, shared, cats, &out); err != nil {
 		return out, err
 	}
@@ -851,6 +866,23 @@ func (s *Server) previewInstaller(ctx context.Context, sess session, d api.Insta
 		}
 	}
 	return out, nil
+}
+
+// previewScope is the tenant and shared part of planInstaller on the
+// draft as sent, checked before anything else of it.
+func previewScope(sess session, d api.InstallerDraft) error {
+	if t := d.App.Tenant; t != 0 {
+		if sess.Tenant != 0 && t != sess.Tenant {
+			return errAppTenant
+		}
+		if err := softwareTenant(sess, t); err != nil {
+			return err
+		}
+	}
+	if (d.Shared || d.App.Shared) && (sess.Role != api.RoleAdmin || sess.TenantOnly()) {
+		return errAppShared
+	}
+	return nil
 }
 
 // previewDevice is what the preview reads of a device of the tenant.
