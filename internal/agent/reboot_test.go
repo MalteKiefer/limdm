@@ -20,7 +20,7 @@ func TestRebootDeferralIsBounded(t *testing.T) {
 	if _, err := a.deferReboot("anna", now); err == nil {
 		t.Fatal("nothing scheduled: deferral must be refused")
 	}
-	if err := a.scheduleReboot(now, a.policy().Updates.RebootDefer); err != nil || a.state.RebootAt != now.Add(10*time.Minute) {
+	if err := a.scheduleReboot(now, a.policy().Updates.RebootDefer, ""); err != nil || a.state.RebootAt != now.Add(10*time.Minute) {
 		t.Fatalf("schedule: %v %v", err, a.state.RebootAt)
 	}
 	for i := range 2 {

@@ -2,9 +2,11 @@ package agent
 
 import (
 	"context"
+	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"os"
 	"os/exec"
@@ -29,19 +31,41 @@ import (
 // dir with an allowlisted environment: built in LIMDM_ variables and the
 // app's params and secret params as PARAM_<NAME>. With systemd it runs in
 // its own transient unit (nothing it starts survives it, an agent restart
-// does not kill it); on OpenRC and runit its process group is killed after
-// every exit. Only the install script and hooks flagged PkgManager get a
-// package run token of their own, under the agent's package lock.
+// does not kill it); on OpenRC and runit it runs in a cgroup of its own
+// (its process group without cgroup v2), killed after every exit. Only
+// hooks flagged PkgManager get a package run token of their own, under the
+// agent's package lock.
 
 var (
 	// hookWorkRoot holds a fresh 0700 work dir per run (TMPDIR): /tmp may
 	// be noexec (CIS). Tests replace it.
 	hookWorkRoot = stateDir + "/work"
-	// hookEnvRoot holds the environment file of a run while the hook's
-	// shell reads it: on tmpfs, so secret values never reach the disk.
+	// hookEnvRoot holds a dir per run with its environment file (while the
+	// hook's shell reads it) and its output: on tmpfs, so secret values
+	// never reach the disk.
 	hookEnvRoot = "/run/limdm/hooks"
 	// hookUnits: hooks run in transient systemd units; tests replace it.
 	hookUnits = txUnits
+	// hookUnitList lists the hook units that run now (nil without units);
+	// tests replace it.
+	hookUnitList = func() ([]string, error) {
+		if !hookUnits() {
+			return nil, nil
+		}
+		out, err := run(30*time.Second, "systemctl", "list-units", "--state=active,activating,deactivating", "--plain", "--no-legend", "limdm-hook-*")
+		if err != nil {
+			return nil, err
+		}
+		var units []string
+		for _, l := range strings.Split(out, "\n") {
+			if f := strings.Fields(l); len(f) > 0 {
+				units = append(units, strings.TrimSuffix(f[0], ".service"))
+			}
+		}
+		return units, nil
+	}
+	// hostShell is the shell whose loader names the C library.
+	hostShell = "/bin/sh"
 	// hooksRunning counts the hooks running now: a self update waits for
 	// them on OpenRC and runit, where a restart would kill them.
 	hooksRunning atomic.Int32
@@ -53,7 +77,16 @@ const hookPath = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 // (env -i left it empty), removes the file and runs the interpreter.
 const hookLoader = `umask 022; . "$0" && rm -f "$0" && cd "$TMPDIR" && exec "$@"`
 
-var errNoScripts = errors.New("software with scripts or uploaded packages installs only on devices enrolled with allow_scripts")
+var (
+	errNoScripts = errors.New("software with scripts or uploaded packages installs only on devices enrolled with allow_scripts")
+	// errRetry: a run that could not start (secret params, a download, a
+	// unit still running, a held package lock) is tried again on the next
+	// check in and is no failed try.
+	errRetry = errors.New("trying again on the next check in")
+	// errSecretGone: the server has no secret param for the app (404) or
+	// another version than the signed one.
+	errSecretGone = errors.New("the secret params of this app are not available")
+)
 
 // hookState is the agent's record of root risk apps; guarded by evMu.
 type hookState struct {
@@ -65,8 +98,12 @@ type hookState struct {
 	// RebootDefer the deferral it got (deferReboot).
 	RebootAt    time.Time          `json:"reboot_at,omitzero"`
 	RebootDefer *api.RebootDefer   `json:"reboot_defer,omitempty"`
-	Refused     []string           `json:"refused,omitempty"` // device apps the last catalog had, refused by verifyCatalog
-	Results     []api.ScriptResult `json:"results,omitempty"` // hook runs not yet moved to ScriptResults
+	RebootApp   string             `json:"reboot_app,omitempty"` // the app the planned reboot finishes, "" for updates
+	Refused     []string           `json:"refused,omitempty"`    // device apps the last catalog had, refused by verifyCatalog
+	Results     []api.ScriptResult `json:"results,omitempty"`    // hook runs not yet moved to ScriptResults
+	// Names are the package names uploads of an app installed, as the
+	// package files said (their removal).
+	Names map[string][]string `json:"names,omitempty"`
 }
 
 // withHooks runs f on the hook state under evMu.
@@ -88,6 +125,9 @@ func (a *Agent) withHooks(f func(h *hookState)) {
 	}
 	if h.Reboot == nil {
 		h.Reboot = map[string]string{}
+	}
+	if h.Names == nil {
+		h.Names = map[string][]string{}
 	}
 	f(h)
 }
@@ -133,7 +173,21 @@ func initSystem() string {
 	return ""
 }
 
+// hostLibc is the C library the shell's loader (ELF PT_INTERP) belongs
+// to; a static shell (busybox) falls back to a musl loader on disk.
 func hostLibc() string {
+	if f, err := elf.Open(hostShell); err == nil {
+		defer func() { _ = f.Close() }()
+		for _, p := range f.Progs {
+			if p.Type == elf.PT_INTERP {
+				b, _ := io.ReadAll(io.LimitReader(p.Open(), 4096))
+				if strings.Contains(string(b), "ld-musl") {
+					return "musl"
+				}
+				return "glibc"
+			}
+		}
+	}
 	for _, g := range []string{"/lib/ld-musl-*", "/usr/lib/ld-musl-*"} {
 		if m, _ := filepath.Glob(g); len(m) > 0 {
 			return "musl"
@@ -147,17 +201,14 @@ func hostArch() string { return xbpsArchOf(runtime.GOARCH, false) }
 
 // ---- sources ----
 
-// fitRefs are the uploads of a source that install on this device: its
-// family, a package kind of that family and its arch (with -musl on musl).
+// fitRefs are the uploads of a source that install on this device: a
+// package kind of its family, its families and its package arch (on Void
+// with the C library, x86_64-musl).
 func (a *Agent) fitRefs(src api.AppSource) []api.ArtifactRef {
-	fam, arch := a.host.family, hostArch()
-	musl := hostLibc() == "musl"
+	arch := a.host.pkgHostArch()
 	var out []api.ArtifactRef
 	for _, r := range src.Uploads {
-		// a plain arch is glibc for xbps
-		archOK := r.Arch == "any" || musl && r.Arch == arch+"-musl" || r.Arch == arch && (!musl || r.Kind != "xbps")
-		if archOK && artifactFits(r.Kind, fam) && r.Kind != "flatpak" && r.Kind != "script" && r.Kind != "file" &&
-			(len(r.Families) == 0 || slices.Contains(r.Families, fam)) {
+		if r.Kind != "flatpak" && r.Kind != "script" && r.Kind != "file" && refFits(r, a.host.family, arch) {
 			out = append(out, r)
 		}
 	}
@@ -195,9 +246,10 @@ func (a *Agent) hookSource(app api.CatalogApp) (api.AppSource, error) {
 	return api.AppSource{}, errors.New("no source for this device")
 }
 
-// removalNames are the names a removal takes: the Flatpak ID, the
-// family's packages or the package names of the fitting uploads.
-func (a *Agent) removalNames(src api.AppSource) []string {
+// removalNames are the names a removal of app id takes: the Flatpak ID,
+// the family's packages or the package names the uploads installed (else
+// those the fitting uploads declare).
+func (a *Agent) removalNames(id string, src api.AppSource) []string {
 	switch src.Kind {
 	case api.AppKindFlatpak:
 		return []string{src.Flatpak}
@@ -205,6 +257,10 @@ func (a *Agent) removalNames(src api.AppSource) []string {
 		return familyPackages(src, a.host.family)
 	case api.AppKindUpload:
 		var names []string
+		a.withHooks(func(h *hookState) { names = slices.Clone(h.Names[id]) })
+		if len(names) > 0 {
+			return names
+		}
 		for _, r := range a.fitRefs(src) {
 			if r.PkgName != "" && !slices.Contains(names, r.PkgName) {
 				names = append(names, r.PkgName)
@@ -218,7 +274,8 @@ func (a *Agent) removalNames(src api.AppSource) []string {
 // ---- state ----
 
 // hookAppState is appState for a root risk app: installed once its whole
-// sequence succeeded for the current sources (C11).
+// sequence succeeded for the current sources (C11) and, for packages and
+// uploads, while its packages are installed.
 func (a *Agent) hookAppState(app api.CatalogApp) api.AppState {
 	st := api.AppState{ID: app.ID}
 	sum := appSum(app)
@@ -232,6 +289,7 @@ func (a *Agent) hookAppState(app api.CatalogApp) api.AppState {
 			st.Via = map[string]string{api.AppKindFlatpak: "flatpak", api.AppKindScript: "script"}[src.Kind]
 			if st.Via == "" {
 				st.Via = "package"
+				st.Installed = !slices.ContainsFunc(a.removalNames(app.ID, src), func(n string) bool { return !a.host.isInstalled(n) })
 			}
 		}
 	}
@@ -252,8 +310,50 @@ func maxFail(h *hookState, id string) (string, int) {
 	return phase, n
 }
 
-func (a *Agent) hookFail(id, phase string) {
-	a.withHooks(func(h *hookState) { h.Fails[id+":"+phase]++ })
+// hookFail counts a failed try of a phase: none for a run that could not
+// start (errRetry, errPkgLocked), all at once for a package the device
+// refused (errPreflight: the same file never fits).
+func (a *Agent) hookFail(id, phase string, err error) {
+	if errors.Is(err, errRetry) || errors.Is(err, errPkgLocked) {
+		return
+	}
+	a.withHooks(func(h *hookState) {
+		k := id + ":" + phase
+		if h.Fails[k]++; errors.Is(err, errPreflight) {
+			h.Fails[k] = max(h.Fails[k], api.MaxHookTries)
+		}
+	})
+}
+
+// hookUnitActive: a hook unit of the app still runs (one an agent restart
+// left behind), so its next run waits.
+func hookUnitActive(id string) bool {
+	units, _ := hookUnitList() // an error: the unit's start says it
+	return slices.ContainsFunc(api.HookPhases, func(p string) bool { return slices.Contains(units, hookUnitName(id, p)) })
+}
+
+var errHookBusy = fmt.Errorf("a script of this app from an earlier run still runs: %w", errRetry)
+
+// sweepHooks removes the work and output dirs of hook runs a crash or an
+// agent restart left behind, unless a hook unit still runs (at start).
+func sweepHooks() {
+	if units, err := hookUnitList(); err != nil || len(units) > 0 {
+		return
+	}
+	old, _ := filepath.Glob(filepath.Join(hookWorkRoot, "run-*"))
+	runs, _ := filepath.Glob(filepath.Join(hookEnvRoot, "*"))
+	for _, d := range append(old, runs...) {
+		_ = os.RemoveAll(d)
+	}
+}
+
+// hookName records a package name an upload of app id installed.
+func (a *Agent) hookName(id, name string) {
+	a.withHooks(func(h *hookState) {
+		if name != "" && !slices.Contains(h.Names[id], name) {
+			h.Names[id] = append(h.Names[id], name)
+		}
+	})
 }
 
 func (a *Agent) hookDone(app api.CatalogApp, reboot string) {
@@ -274,6 +374,7 @@ func (a *Agent) forgetHooked(id string) {
 		delete(h.Done, id)
 		delete(h.Copies, id)
 		delete(h.Reboot, id)
+		delete(h.Names, id)
 		for _, p := range api.HookPhases {
 			delete(h.Fails, id+":"+p)
 		}
@@ -309,6 +410,9 @@ func (a *Agent) installHooked(app api.CatalogApp) error {
 	if !a.cfg.AllowScripts {
 		return errNoScripts
 	}
+	if hookUnitActive(app.ID) {
+		return errHookBusy
+	}
 	var phase string
 	var n int
 	a.withHooks(func(h *hookState) { phase, n = maxFail(h, app.ID) })
@@ -323,10 +427,11 @@ func (a *Agent) installHooked(app api.CatalogApp) error {
 	if src.Check != nil {
 		res, err := s.run(api.HookCheck, src.Check)
 		if err != nil {
-			a.hookFail(app.ID, api.HookCheck)
+			a.hookFail(app.ID, api.HookCheck, err)
 			return fmt.Errorf("check: %w", err)
 		}
 		if res.ExitCode == 0 { // installed already
+			s.rebootIgnored("the check script")
 			a.hookDone(app, "")
 			return nil
 		}
@@ -335,7 +440,7 @@ func (a *Agent) installHooked(app api.CatalogApp) error {
 		return err
 	}
 	if err := s.install(); err != nil {
-		a.hookFail(app.ID, api.HookInstall)
+		a.hookFail(app.ID, api.HookInstall, err)
 		return fmt.Errorf("install: %w", err)
 	}
 	if err := s.step(api.HookPost, src.Post); err != nil {
@@ -353,6 +458,14 @@ func (a *Agent) installHooked(app api.CatalogApp) error {
 	return nil
 }
 
+// rebootIgnored reports a reboot file of a script that may not restart
+// the device.
+func (s *hookSeq) rebootIgnored(script string) {
+	if s.reboot {
+		s.a.refused("restart requested by "+s.app.Name, errors.New("only its install, pre and post scripts may restart the device, not "+script))
+	}
+}
+
 // uninstallHooked removes a root risk app with its last verified copy
 // (never the catalog's current one): its uninstall hook, then the removal
 // of what installed it. also are packages the user confirmed.
@@ -361,10 +474,18 @@ func (a *Agent) uninstallHooked(id string, flatpaks map[string]string, also []st
 	if !ok {
 		return errors.New("not installed through LiMDM on this device; ask IT to remove it")
 	}
+	if hookUnitActive(id) {
+		return errHookBusy
+	}
 	src, err := a.hookSource(app)
 	if err != nil {
 		return err
 	}
+	names := a.removalNames(id, src)
+	if src.Kind == api.AppKindUpload && len(names) == 0 && src.Uninstall == nil {
+		return errors.New("the uploaded package declares no package name and the app has no uninstall script: remove it by hand")
+	}
+	var skipped error
 	if src.Uninstall != nil {
 		if !a.cfg.AllowScripts {
 			return errNoScripts
@@ -375,11 +496,15 @@ func (a *Agent) uninstallHooked(id string, flatpaks map[string]string, also []st
 			return fmt.Errorf("the uninstall step failed %d times, it is not tried again", n)
 		}
 		s := &hookSeq{a: a, app: app, src: src, left: api.MaxAppHookMinutes * time.Minute}
-		if err := s.step(api.HookUninstall, src.Uninstall); err != nil {
+		switch err := s.step(api.HookUninstall, src.Uninstall); {
+		case errors.Is(err, errSecretGone): // the app left the catalog: its secrets went with it
+			skipped = err
+		case err != nil:
 			return err
+		default:
+			s.rebootIgnored("the uninstall script")
 		}
 	}
-	names := a.removalNames(src)
 	switch src.Kind {
 	case api.AppKindFlatpak:
 		if flatpaks[src.Flatpak] == "system" {
@@ -395,6 +520,8 @@ func (a *Agent) uninstallHooked(id string, flatpaks map[string]string, also []st
 	}
 	a.forgetHooked(id)
 	switch {
+	case skipped != nil:
+		a.event("removed %s, its uninstall script was skipped: %v", app.Name, skipped)
 	case src.Kind == api.AppKindFlatpak:
 		a.event("removed %s (Flatpak %s)", app.Name, src.Flatpak)
 	case len(names) > 0:
@@ -436,11 +563,19 @@ func (a *Agent) removeGone(c *api.Catalog, flatpaks map[string]string) {
 		}
 		maps.DeleteFunc(h.Done, func(id, _ string) bool { return !known(id) })
 		maps.DeleteFunc(h.Reboot, func(id, _ string) bool { return !known(id) })
+		maps.DeleteFunc(h.Names, func(id string, _ []string) bool { return !known(id) })
 	})
 	for _, app := range gone {
 		src, err := a.hookSource(app)
-		if app.Mode != api.AppRequired || err != nil || src.Uninstall == nil && len(a.removalNames(src)) == 0 {
+		if app.Mode != api.AppRequired || err != nil || src.Uninstall == nil && len(a.removalNames(app.ID, src)) == 0 {
 			a.forgetHooked(app.ID)
+			continue
+		}
+		var n int
+		a.withHooks(func(h *hookState) { n = h.Fails[app.ID+":"+api.HookUninstall] })
+		if n >= api.MaxHookTries { // no longer assigned: nothing would ever try it again
+			a.forgetHooked(app.ID)
+			a.event("%s of %s requested by %s failed: %v", "remove", app.Name, "IT", fmt.Errorf("its uninstall script failed %d times, it is not tried again: remove the app by hand", n))
 			continue
 		}
 		if j := a.store.job(app.ID); j != nil && (j.Err == "" || time.Since(j.At) < appRetry) {
@@ -464,8 +599,8 @@ func (a *Agent) removeGone(c *api.Catalog, flatpaks map[string]string) {
 
 // hookReboot plans the reboot a hook asked for: at most one per
 // api.HookRebootInterval and not while another one is pending, with the
-// notice and deferrals of the updates declaration, api.HookRebootDefer
-// filling what it leaves unset.
+// notice and deferrals of the updates declaration (its MaxDefers 0 too:
+// IT allows no postponing), api.HookRebootDefer when it declares none.
 func (a *Agent) hookReboot(app api.CatalogApp, now time.Time) string {
 	var last time.Time
 	a.withHooks(func(h *hookState) { last = h.RebootAt })
@@ -474,21 +609,21 @@ func (a *Agent) hookReboot(app api.CatalogApp, now time.Time) string {
 		return api.RebootLimited
 	}
 	d := a.policy().Updates.RebootDefer
+	if d == (api.RebootDefer{}) {
+		d.MaxDefers = api.HookRebootDefer.MaxDefers
+	}
 	if d.NoticeMinutes == 0 {
 		d.NoticeMinutes = api.HookRebootDefer.NoticeMinutes
-	}
-	if d.MaxDefers == 0 {
-		d.MaxDefers = api.HookRebootDefer.MaxDefers
 	}
 	if d.DeferMinutes == 0 {
 		d.DeferMinutes = api.HookRebootDefer.DeferMinutes
 	}
 	now = now.Round(0)
-	a.withHooks(func(h *hookState) { h.RebootAt, h.RebootDefer = now, &d })
-	if err := a.scheduleReboot(now, d); err != nil {
+	if err := a.scheduleReboot(now, d, app.Name); err != nil {
 		a.refused("restart requested by "+app.Name, err)
 		return ""
 	}
+	a.withHooks(func(h *hookState) { h.RebootAt, h.RebootDefer = now, &d })
 	return api.RebootScheduled // scheduleReboot told
 }
 
@@ -526,7 +661,7 @@ func (s *hookSeq) step(phase string, h *api.Hook) error {
 		err = fmt.Errorf("exit code %d%s", res.ExitCode, lastLineOf(res.Stderr))
 	}
 	if err != nil {
-		s.a.hookFail(s.app.ID, phase)
+		s.a.hookFail(s.app.ID, phase, err)
 		return fmt.Errorf("%s: %w", phase, err)
 	}
 	return nil
@@ -550,10 +685,14 @@ func (s *hookSeq) install() error {
 	case api.AppKindUpload:
 		for _, r := range a.fitRefs(src) {
 			art := refArtifact(r)
-			if err := a.installArtifact(art); err != nil {
+			m, err := a.installArtifact(art, r.PkgName)
+			if !errors.Is(err, errPreflight) { // also after a failed install: what it left goes with the app
+				a.hookName(s.app.ID, m.Name)
+			}
+			if err != nil {
 				return err
 			}
-			a.event("installed uploaded %s %s (%s)", art.Kind, art.Name, art.SHA256[:12])
+			a.event("installed uploaded %s %s (%s)", art.Kind, m.Name, art.SHA256[:12])
 		}
 		return nil
 	case api.AppKindScript:
@@ -614,9 +753,9 @@ func (s *hookSeq) run(phase string, h *api.Hook) (api.ScriptResult, error) {
 		return res, err
 	}
 	env := a.hookEnv(s.app, phase, vars)
-	// only the install script and a hook flagged PkgManager may use the
-	// package manager: under the package lock, with a token of their own
-	if h.PkgManager || phase == api.HookInstall {
+	// only a hook flagged PkgManager may use the package manager: under the
+	// package lock, with a token of its own
+	if h.PkgManager {
 		a.host.pkgMu.Lock()
 		defer a.host.pkgMu.Unlock()
 		tok, end := beginOwnRun()
@@ -664,9 +803,16 @@ func (a *Agent) hookSecrets(app api.CatalogApp, src api.AppSource, phase string)
 	defer cancel()
 	var resp api.SecretFetchResponse
 	if err := a.post(ctx, "/api/v1/catalog/secrets", api.SecretFetchRequest{App: app.ID, Phase: phase}, &resp); err != nil {
-		return nil, fmt.Errorf("secret params: %w", err)
+		if strings.Contains(err.Error(), ": 404 ") { // apiError: "<path>: 404 Not Found"
+			return nil, fmt.Errorf("%w (%w): %w", errSecretGone, errRetry, err)
+		}
+		return nil, fmt.Errorf("secret params: %w (%w)", err, errRetry)
 	}
-	return secretValues(src.Secrets, resp.Secrets)
+	v, err := secretValues(src.Secrets, resp.Secrets)
+	if err != nil {
+		return nil, fmt.Errorf("%w (%w): %w", errSecretGone, errRetry, err)
+	}
+	return v, nil
 }
 
 // secretValues takes exactly the signed secrets, each in its signed
@@ -744,46 +890,46 @@ func hookUnitName(app, phase string) string {
 	return "limdm-hook-" + truncate(id, 100) + "-" + phase
 }
 
-// execHook runs a hook body with interp in a fresh work dir. env is the
+// execHook runs a hook body with interp in a fresh work dir; its
+// environment file and output live in a run dir on tmpfs. env is the
 // whole environment; TMPDIR and the reboot file are added. Every value in
 // secrets is removed from the output. reboot: the hook wrote the file.
 func execHook(unit, body string, interp, env []string, timeout time.Duration, secrets []string) (res api.ScriptResult, reboot bool, err error) {
 	res = api.ScriptResult{ExitCode: -1, Start: time.Now().UTC()}
 	defer func() {
 		res.End = time.Now().UTC()
-		for _, v := range secrets {
-			if v != "" {
-				res.Stdout = strings.ReplaceAll(res.Stdout, v, "[secret]")
-				res.Stderr = strings.ReplaceAll(res.Stderr, v, "[secret]")
-				if err != nil {
-					err = errors.New(strings.ReplaceAll(err.Error(), v, "[secret]"))
-				}
-			}
+		res.Stdout, res.Stderr = redactSecrets(res.Stdout, secrets), redactSecrets(res.Stderr, secrets)
+		if err != nil {
+			err = errors.New(redactSecrets(err.Error(), secrets))
 		}
 	}()
-	if err = os.MkdirAll(hookWorkRoot, 0o700); err != nil {
-		return res, false, err
+	var work, runDir string
+	for _, d := range []struct {
+		root string
+		dir  *string
+	}{{hookWorkRoot, &work}, {hookEnvRoot, &runDir}} {
+		if err = os.MkdirAll(d.root, 0o700); err != nil {
+			return res, false, err
+		}
+		if *d.dir, err = os.MkdirTemp(d.root, "run-"); err != nil {
+			return res, false, err
+		}
+		defer os.RemoveAll(*d.dir)
 	}
-	work, err := os.MkdirTemp(hookWorkRoot, "run-")
-	if err != nil {
-		return res, false, err
-	}
-	defer os.RemoveAll(work)
 	script := filepath.Join(work, "hook")
 	if err = os.WriteFile(script, []byte(strings.ReplaceAll(body, "\r\n", "\n")), 0o600); err != nil {
 		return res, false, err
 	}
 	rebootFile := filepath.Join(work, "reboot")
-	envFile, err := writeHookEnv(append(slices.Clone(env), "TMPDIR="+work, api.EnvRebootFile+"="+rebootFile))
-	if err != nil {
+	envFile := filepath.Join(runDir, "env")
+	if err = writeHookEnv(envFile, append(slices.Clone(env), "TMPDIR="+work, api.EnvRebootFile+"="+rebootFile)); err != nil {
 		return res, false, err
 	}
-	defer os.Remove(envFile)
 	argv := slices.Concat([]string{"/usr/bin/env", "-i", "/bin/sh", "-c", hookLoader, envFile}, interp, []string{script})
 	hooksRunning.Add(1)
 	defer hooksRunning.Add(-1)
 	if hookUnits() {
-		err = runHookUnit(&res, unit+".service", work, argv, timeout)
+		err = runHookUnit(&res, unit+".service", runDir, argv, timeout)
 	} else {
 		err = runHookChild(&res, argv, timeout)
 	}
@@ -791,51 +937,88 @@ func execHook(unit, body string, interp, env []string, timeout time.Duration, se
 	return res, rerr == nil, err
 }
 
-// writeHookEnv writes the environment as shell exports, single quoted.
-func writeHookEnv(env []string) (string, error) {
-	if err := os.MkdirAll(hookEnvRoot, 0o700); err != nil {
-		return "", err
+// redactSecrets replaces every secret value in s, also the end of one that
+// a full output buffer cut at its start.
+func redactSecrets(s string, secrets []string) string {
+	for _, v := range secrets {
+		if v == "" {
+			continue
+		}
+		s = strings.ReplaceAll(s, v, "[secret]")
+		if len(s) < api.MaxScriptOutput {
+			continue // not cut
+		}
+		for i := 1; i < len(v); i++ {
+			if strings.HasPrefix(s, v[i:]) {
+				s = "[secret]" + s[len(v)-i:]
+				break
+			}
+		}
 	}
-	f, err := os.CreateTemp(hookEnvRoot, "env-")
-	if err != nil {
-		return "", err
-	}
+	return s
+}
+
+// writeHookEnv writes the environment as shell exports, single quoted, to
+// a new file.
+func writeHookEnv(file string, env []string) error {
 	var b strings.Builder
 	for _, e := range env {
 		k, v, _ := strings.Cut(e, "=")
 		fmt.Fprintf(&b, "export %s='%s'\n", k, strings.ReplaceAll(v, "'", `'\''`))
 	}
+	f, err := os.OpenFile(file, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return err
+	}
 	_, err = f.WriteString(b.String())
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
-	if err != nil {
-		_ = os.Remove(f.Name())
-		return "", err
-	}
-	return f.Name(), nil
+	return err
 }
 
-// runHookChild runs the hook as a child in its own process group, killed
-// after every exit: what the hook started in the background does not
-// outlive it (S4). The cgroup is left alone, the agent's service shares it.
+// runHookChild runs the hook as a child in a cgroup v2 group of its own
+// below the agent's, killed after every exit: what the hook started in the
+// background does not outlive it (S4), and a process that survives the
+// kill fails the run. Without cgroup v2 its process group is killed
+// instead, which a child that calls setsid escapes (a documented limit).
 func runHookChild(res *api.ScriptResult, argv []string, timeout time.Duration) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
-	cmd.Env = []string{}
 	out, errOut := &tailBuffer{max: api.MaxScriptOutput}, &tailBuffer{max: api.MaxScriptOutput}
-	cmd.Stdout, cmd.Stderr = out, errOut
-	cmd.WaitDelay = 5 * time.Second // a background child must not keep the pipes open
+	cg := newHookCgroup()
+	mk := func(into bool) *exec.Cmd {
+		cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if into {
+			cg.attach(cmd.SysProcAttr)
+		}
+		cmd.Cancel = func() error { cg.kill(); return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
+		cmd.Env = []string{}
+		cmd.Stdout, cmd.Stderr = out, errOut
+		cmd.WaitDelay = 5 * time.Second // a background child must not keep the pipes open
+		return cmd
+	}
+	cmd := mk(true)
 	err := cmd.Start()
+	if err != nil && cg != nil { // a kernel before 5.7 cannot start a child in a cgroup: moved right after
+		cmd = mk(false)
+		if err = cmd.Start(); err == nil {
+			cg.add(cmd.Process.Pid)
+		}
+	}
+	var survived error
 	if err == nil {
 		_ = syscall.Setpriority(syscall.PRIO_PROCESS, cmd.Process.Pid, 0) // as runScript
 		err = cmd.Wait()
-		if syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) == nil {
+		left := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) == nil
+		cgLeft, cgErr := cg.end()
+		if left || cgLeft {
 			_, _ = errOut.Write([]byte("limdm: stopped the processes the script left running\n"))
 		}
+		survived = cgErr
+	} else {
+		_, _ = cg.end()
 	}
 	res.Stdout, res.Stderr = string(out.b), string(errOut.b)
 	if cmd.ProcessState != nil {
@@ -846,6 +1029,8 @@ func runHookChild(res *api.ScriptResult, argv []string, timeout time.Duration) e
 	case ctx.Err() != nil:
 		res.ExitCode = -1
 		return fmt.Errorf("timed out after %s", timeout)
+	case survived != nil:
+		return survived
 	case err == nil, errors.Is(err, exec.ErrWaitDelay), errors.As(err, &ee):
 		return nil // the exit code tells
 	}
@@ -854,10 +1039,12 @@ func runHookChild(res *api.ScriptResult, argv []string, timeout time.Duration) e
 
 // runHookUnit runs the hook in a transient unit: its whole control group
 // goes when it exits or times out, and an agent restart does not end it.
-func runHookUnit(res *api.ScriptResult, unit, work string, argv []string, timeout time.Duration) error {
-	outF, errF := filepath.Join(work, "stdout"), filepath.Join(work, "stderr")
+// Its output goes to files in dir.
+func runHookUnit(res *api.ScriptResult, unit, dir string, argv []string, timeout time.Duration) error {
+	outF, errF := filepath.Join(dir, "stdout"), filepath.Join(dir, "stderr")
 	args := []string{"--unit=" + unit, "--wait", "--collect", "--quiet",
-		"--property=KillMode=control-group", fmt.Sprintf("--property=RuntimeMaxSec=%d", int(timeout.Seconds())),
+		"--property=KillMode=control-group", "--property=TimeoutStopSec=10s",
+		fmt.Sprintf("--property=RuntimeMaxSec=%d", int(timeout.Seconds())),
 		"--property=TasksMax=1024", "--property=MemoryMax=50%",
 		"--property=StandardOutput=file:" + outF, "--property=StandardError=file:" + errF, "--"}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout+time.Minute)
@@ -879,7 +1066,7 @@ func runHookUnit(res *api.ScriptResult, unit, work string, argv []string, timeou
 		return fmt.Errorf("timed out after %s", timeout)
 	case err != nil && !exists(outF): // the unit never started (one of this step still runs)
 		res.ExitCode = -1
-		return fmt.Errorf("systemd-run: %s", strings.TrimSpace(string(msg.b)))
+		return fmt.Errorf("systemd-run: %s (%w)", strings.TrimSpace(string(msg.b)), errRetry)
 	case err == nil, errors.As(err, &ee):
 		return nil
 	}

@@ -995,6 +995,7 @@ func (a *Agent) Run(ctx context.Context) error {
 	go a.netWatch(ctx)      // netwatch.go, resume and network changes
 	a.enforceOffline(false) // before anything else: the device may have been off for a long time
 	adoptPkgRun(ctx)        // pkgguard.go: the previous process's package run token
+	sweepHooks()            // hooks.go: work and output dirs of hook runs a restart left behind
 	quick := false
 	for {
 		if a.retired.Load() {

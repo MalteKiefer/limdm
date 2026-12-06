@@ -44,6 +44,7 @@
  "%s needs a recovery key for your disk encryption. A dialog asks for your disk passphrase; the LiMDM app has it on the page Disk Encryption too.": "%s necesita una clave de recuperación para el cifrado de su disco. Un diálogo le pide la contraseña del disco; la aplicación LiMDM también la tiene en la página Cifrado de disco.",
  "%s requested a restart at %s. Save your work.": "%s solicitó un reinicio a las %s. Guarde su trabajo.",
  "%s requested a shutdown at %s. Save your work.": "%s solicitó un apagado a las %s. Guarde su trabajo.",
+ "%s restarts this device at %s to finish installing %s. Save your work.": "%s reiniciará este dispositivo a las %s para terminar de instalar %s. Guarde su trabajo.",
  "%s restarts this device at %s to finish updates. Save your work.": "%s reiniciará este dispositivo a las %s para terminar las actualizaciones. Guarde su trabajo.",
  "%s restarts this device at %s.": "%s reiniciará este dispositivo a las %s.",
  "%s, window %s": "%s, ventana %s",

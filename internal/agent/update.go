@@ -218,6 +218,12 @@ func (a *Agent) installUpdate(ctx context.Context, u api.AgentUpdate) error {
 	if exists(updateMarker) {
 		return nil // an update is in progress
 	}
+	// without units a restart kills the running hooks (hooks.go): the
+	// update waits for them and is offered again on the next check in
+	if n := hooksRunning.Load(); n > 0 && !hookUnits() {
+		a.log.Info("agent update waits for running install scripts", "version", u.Version, "scripts", n)
+		return nil
+	}
 	// fail closed: without a compiled in release key the checksums would only
 	// be as trustworthy as the server, so a self update is refused
 	if UpdatePubKey == "" {
