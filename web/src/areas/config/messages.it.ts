@@ -295,7 +295,7 @@ export default {
   'config.setRestrict': 'Solo app del catalogo',
   'config.setRestrictHelp': 'I remote con Solo catalogo offrono solo app del catalogo.',
   'config.setReadOnly': 'Store in sola lettura',
-  'config.setReadOnlyHelp': 'GNOME Software e KDE Discover non possono installare.',
+  'config.setReadOnlyHelp': 'GNOME Software, KDE Discover e gli altri store non possono installare. Le protezioni in dnf, apt e pacman rifiutano anche le installazioni con sudo, fwupd è negato agli utenti (firmware solo tramite IT). Dettagli: documentazione della policy software, sezione blocco degli store.',
   'config.setManaged': 'Solo remote gestiti',
   'config.setManagedHelp': 'Ogni altro remote Flatpak viene disattivato.',
   'config.settingsSaved': 'Impostazioni salvate e attive',

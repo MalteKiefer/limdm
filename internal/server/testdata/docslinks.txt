@@ -32,6 +32,7 @@ https://docs.limdm.com/console/software/
 https://docs.limdm.com/console/software/catalogs/
 https://docs.limdm.com/console/software/packages/
 https://docs.limdm.com/console/software/policy/#flatpak-remotes
+https://docs.limdm.com/console/software/policy/#store-lock
 https://docs.limdm.com/console/workloads/
 https://docs.limdm.com/development/
 https://docs.limdm.com/development/brand/

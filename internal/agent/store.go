@@ -810,6 +810,20 @@ var storeLockActions = []string{
 	"org.freedesktop.Flatpak.configure-remote",
 	"org.freedesktop.Flatpak.configure",
 	"org.manjaro.pamac.commit",
+	// pamac's other actions write pamac.conf (AUR back on) and the like
+	"org.manjaro.pamac.*",
+	// fwupd: GNOME Software's firmware page, KDE Discover and fwupdmgr
+	// enable remotes (LVFS testing), install, downgrade and change BIOS
+	// settings through it; firmware comes through IT only
+	"org.freedesktop.fwupd.*",
+	// rpm-ostree: GNOME Software on Silverblue and Kinoite layers packages,
+	// upgrades and rebases through it
+	"org.projectatomic.rpmostree1.*",
+	// aptdaemon (Mint's software manager), software-properties (PPAs,
+	// sources) and synaptic on Debian and Ubuntu
+	"org.debian.apt.*",
+	"com.ubuntu.softwareproperties.*",
+	"com.ubuntu.pkexec.synaptic",
 	// dnf5daemon: GNOME Software on Fedora 45 installs through it, wheel
 	// users without a password; the prefix covers actions added later
 	"org.rpm.dnf.v0.rpm.execute_transaction",
@@ -904,6 +918,9 @@ func (a *Agent) applyStoreLock(on, rules bool) {
 			}
 		}
 	}
+	// sudo dnf, apt, pacman (pkgguard.go); open while IT released the
+	// uninstall, or the agent's removal would be refused
+	a.applyPkgGuard(on && !uninstallAllowed(time.Now()))
 	if err := applyGnomeSoftwareDconf(on || osUpdates); err != nil {
 		a.event("store lock: %v", err)
 	}
@@ -953,7 +970,8 @@ func pamacAUR(conf string, lock bool) string {
 	return strings.Join(lines, "\n")
 }
 
-// storeLockPkla is storeLockRule for polkit 0.105. It cannot exempt root;
+// storeLockPkla is storeLockRule for polkit 0.105, whose Action key takes
+// globs, so a prefix entry ending in * works there as is. It cannot exempt root;
 // the agent runs package managers and flatpak as root directly, without
 // polkit.
 func storeLockPkla(actions []string) string {

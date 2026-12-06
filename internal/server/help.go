@@ -114,6 +114,7 @@ var glossary = []struct{ Term, Text, Doc string }{
 	{"Restore test", "Restores an archive into a scratch database on the command line, opens its keys and checks the audit chain; the result appears in the backup history.", "operations/backup/restore/#restore-test"},
 	{"Retire", "Ends management: the client certificate is revoked and the device can no longer check in. Data on the device and its history in the console stay. Not reversible; the device must enroll again.", "concepts/commands/"},
 	{"SCIM", "Standard to sync users and groups from an identity provider into the directory.", "concepts/directory/"},
+	{"Store lock", "Software store policy that makes the stores read only: users install through the catalog only, firmware comes through IT. Package manager guards stop sudo dnf, apt and pacman; installs outside LiMDM are reported as tamper attempts.", "console/software/policy/#store-lock"},
 	{"Version history", "Every saved version of a library item or blueprint, with diff, roll back and restore after deletion.", "concepts/blueprints/#versions-and-preview"},
 	{"Wipe", "Erases the device for good: the disk encryption headers, else a firmware erase of the root disk or, as a best effort, homes, secrets and keys.", "security/wipe/"},
 }

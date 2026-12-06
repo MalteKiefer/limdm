@@ -414,6 +414,10 @@ msgid "Admin rights only for centrally approved users"
 msgstr "Droits d’administration uniquement pour les utilisateurs approuvés centralement"
 
 #. compliance check title sent by the agent (internal/agent/checks.go)
+msgid "No sudo for users while the store lock is on"
+msgstr "Pas de sudo pour les utilisateurs tant que le verrouillage des magasins est actif"
+
+#. compliance check title sent by the agent (internal/agent/checks.go)
 msgid "Automatic updates are declared"
 msgstr "Les mises à jour automatiques sont déclarées"
 
