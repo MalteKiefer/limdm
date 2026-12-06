@@ -74,7 +74,13 @@ func (s *store) finish(id string, err error) {
 	s.jobs[id] = &appJob{Err: err.Error(), At: time.Now()}
 }
 
+// familyPackages are a source's package names on family: Packages when
+// set (a family without a name is not offered), else the legacy Debian
+// and Fedora names with their fallbacks (C6).
 func familyPackages(src api.AppSource, family string) []string {
+	if len(src.Packages) > 0 {
+		return strings.Fields(src.Packages[family])
+	}
 	if family == "debian" {
 		return strings.Fields(src.Debian)
 	}
@@ -156,6 +162,9 @@ func (a *Agent) deviceFlatpaks(apps []api.FlatpakApp) map[string]string {
 
 // appState tells whether and how an app is installed.
 func (a *Agent) appState(app api.CatalogApp, flatpaks map[string]string) api.AppState {
+	if api.RootRisk(app) {
+		return a.hookAppState(app) // hooks.go
+	}
 	st := api.AppState{ID: app.ID}
 	for _, src := range app.Sources {
 		switch src.Kind {
@@ -190,6 +199,7 @@ func (a *Agent) catalogStates(flatpaks []api.FlatpakApp) []api.AppState {
 	if c == nil {
 		return nil
 	}
+	a.drainHookResults()
 	fl := a.deviceFlatpaks(flatpaks)
 	out := make([]api.AppState, 0, len(c.Apps))
 	for _, app := range c.Apps {
@@ -212,6 +222,9 @@ func (a *Agent) catalogApp(id string) (api.CatalogApp, bool) {
 
 // installApp installs from the first source that works.
 func (a *Agent) installApp(app api.CatalogApp) error {
+	if api.RootRisk(app) {
+		return a.installHooked(app) // hooks.go: one source, with its scripts
+	}
 	var errs []error
 	sources := app.Sources
 	if preferPackages() {
@@ -223,37 +236,20 @@ func (a *Agent) installApp(app api.CatalogApp) error {
 	for _, src := range sources {
 		switch src.Kind {
 		case "flatpak":
-			// the remote must not change under the install (applyRemotes)
-			if err := func() error {
-				flatpakSysMu.Lock()
-				defer flatpakSysMu.Unlock()
-				if err := a.ensureRemoteLocked(src.RemoteOf()); err != nil {
-					return err
-				}
-				if _, err := flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", src.RemoteOf(), src.Flatpak); err != nil {
-					return fmt.Errorf("flatpak: %w", err)
-				}
-				return nil
-			}(); err != nil {
+			if err := a.installFlatpak(app, src); err != nil {
 				errs = append(errs, err)
 				continue
 			}
-			a.event("installed %s (Flatpak %s)", app.Name, src.Flatpak)
 			return nil
 		case "package":
 			names := familyPackages(src, a.host.family)
 			if len(names) == 0 {
 				continue
 			}
-			if err := a.setAppRepos(src.Repos, false); err != nil {
-				errs = append(errs, fmt.Errorf("package source: %w", err))
+			if err := a.installPackages(app, src, names); err != nil {
+				errs = append(errs, err)
 				continue
 			}
-			if err := a.host.install(names...); err != nil {
-				errs = append(errs, fmt.Errorf("packages: %w", err))
-				continue
-			}
-			a.event("installed %s (packages %s)", app.Name, strings.Join(names, " "))
 			// a name resolved through provides is never seen as installed:
 			// without this, every cycle would install it again
 			if !a.appState(app, nil).Installed {
@@ -266,6 +262,33 @@ func (a *Agent) installApp(app api.CatalogApp) error {
 		return errors.New("no source for this distribution")
 	}
 	return errors.Join(errs...)
+}
+
+// installFlatpak installs a Flatpak source system wide.
+func (a *Agent) installFlatpak(app api.CatalogApp, src api.AppSource) error {
+	// the remote must not change under the install (applyRemotes)
+	flatpakSysMu.Lock()
+	defer flatpakSysMu.Unlock()
+	if err := a.ensureRemoteLocked(src.RemoteOf()); err != nil {
+		return err
+	}
+	if _, err := flatpakCmd(nil, time.Hour, "install", "-y", "--noninteractive", src.RemoteOf(), src.Flatpak); err != nil {
+		return fmt.Errorf("flatpak: %w", err)
+	}
+	a.event("installed %s (Flatpak %s)", app.Name, src.Flatpak)
+	return nil
+}
+
+// installPackages installs a package source's names with its repositories.
+func (a *Agent) installPackages(app api.CatalogApp, src api.AppSource, names []string) error {
+	if err := a.setAppRepos(src.Repos, false); err != nil {
+		return fmt.Errorf("package source: %w", err)
+	}
+	if err := a.host.install(names...); err != nil {
+		return fmt.Errorf("packages: %w", err)
+	}
+	a.event("installed %s (packages %s)", app.Name, strings.Join(names, " "))
+	return nil
 }
 
 // removalSource is the source a removal of app takes: the first one
@@ -303,6 +326,9 @@ func (a *Agent) removalSource(app api.CatalogApp, flatpaks map[string]string) (s
 // removeApp removes what installed the app (system Flatpak, snap or
 // packages); also are the additional packages the user confirmed.
 func (a *Agent) removeApp(app api.CatalogApp, flatpaks map[string]string, also []string) error {
+	if _, ok := a.hookCopy(app.ID); ok || api.RootRisk(app) {
+		return a.uninstallHooked(app.ID, flatpaks, also) // hooks.go: the last verified copy
+	}
 	src, names, ok := a.removalSource(app, flatpaks)
 	if !ok {
 		return errors.New("installed outside the catalog sources; ask IT to remove it")
@@ -364,6 +390,7 @@ func (a *Agent) applyCatalog(flatpaks []api.FlatpakApp) {
 	a.applyRemotes(c)
 	a.applyStoreLock(c.StoresReadOnly, true)
 	fl := a.deviceFlatpaks(flatpaks)
+	a.removeGone(c, fl) // hooks.go: root risk apps no longer assigned
 	var due []api.CatalogApp
 	for _, app := range c.Apps {
 		installed := a.appState(app, fl).Installed

@@ -1169,6 +1169,7 @@ func (h *host) inventory(priv api.Privacy) api.Inventory {
 	inv.Batteries = batteries("/sys/class/power_supply")
 	inv.TPM = tpmInventory()
 	inv.Wipe = wipeInventory()
+	inv.ImageBased, inv.Init, inv.Libc = h.imageBased(), initSystem(), hostLibc() // hooks.go
 	inv.Accounts, inv.Groups = nssAccounts()
 	annotateSSO(inv.Accounts)
 	annotateAccountAudit(inv.Accounts, priv) // accounts_audit.go

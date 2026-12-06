@@ -179,6 +179,11 @@ beyond the distribution's and Flathub's packages. The release gate of 0.49:
   its tenant. It never runs device commands or scripts, never manages users or settings, and
   never approves its own change.
 - Unsigned apk and openSUSE rpm uploads rely on the SHA-256 pin plus four eyes.
+- On the device a hook's environment file (params and secret values) lives on tmpfs under
+  `/run/limdm/hooks` (0600) only until the hook's shell has read it. The agent redacts exact
+  secret values from the output it reports; a hook that transforms a value can still leak it.
+- The uninstall hook runs only from the copy of the app the agent stored when its install
+  succeeded, never from a later catalog.
 
 ## Store lock
 
