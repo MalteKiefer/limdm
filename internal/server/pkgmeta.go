@@ -292,6 +292,10 @@ func rpmHeader(r io.Reader, sig bool) (map[int][]string, error) {
 
 // ---- apk ----
 
+// gunzipLimit caps what a package parser unpacks: a gzip bomb costs CPU
+// up to this, not without end.
+const gunzipLimit = 256 << 20
+
 // parseAPK reads .PKGINFO from an apk v2 package: concatenated gzip
 // streams (signature, control, data) that read as one tar stream.
 func parseAPK(r io.Reader) (pkgMeta, error) {
@@ -300,7 +304,7 @@ func parseAPK(r io.Reader) (pkgMeta, error) {
 	if err != nil {
 		return m, errNotPackage
 	}
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(io.LimitReader(zr, gunzipLimit))
 	for range 64 { // .PKGINFO comes after the signature entries
 		h, err := tr.Next()
 		if err != nil {
@@ -396,7 +400,7 @@ func debControl(r io.Reader) (pkgMeta, error) {
 	if err != nil {
 		return m, err
 	}
-	tr := tar.NewReader(zr)
+	tr := tar.NewReader(io.LimitReader(zr, gunzipLimit))
 	for range 64 {
 		h, err := tr.Next()
 		if err != nil {

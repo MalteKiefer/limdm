@@ -32,7 +32,9 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 	if err := validateApp(app.CatalogApp); err != nil {
 		return false, invalid("app", err)
 	}
-	var base string // the stored app this change starts from (S3)
+	var base string     // the stored app this change starts from (S3)
+	var shared bool     // the stored app is shared
+	var storedRisk bool // the stored app is root risk (api.RootRisk)
 	if isNew {
 		if sess.Tenant != 0 && app.Tenant != 0 && app.Tenant != sess.Tenant {
 			return false, errAppTenant
@@ -45,7 +47,6 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 		}
 		defer tx.Rollback(ctx)
 		var tenant int64
-		var shared bool
 		cond, args := appVisibleCond(sess, 1)
 		err = tx.QueryRow(ctx, `SELECT tenant_id, shared FROM catalog_apps a WHERE slug=$1 AND `+cond, append([]any{app.ID}, args...)...).Scan(&tenant, &shared)
 		switch {
@@ -67,10 +68,10 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 		if err != nil || len(stored) == 0 {
 			return false, cmpErr(err, errAppExists)
 		}
-		base = appHash(stored[0])
+		base, storedRisk = appHash(stored[0]), api.RootRisk(stored[0].CatalogApp)
 		_ = tx.Rollback(ctx) // read only
 	}
-	if app.Shared && (app.Tenant != defaultTenant || sess.TenantOnly()) {
+	if (app.Shared || shared) && (app.Tenant != defaultTenant || sess.TenantOnly() || sess.Role != api.RoleAdmin) {
 		return false, errAppShared
 	}
 	if err := softwareTenant(sess, app.Tenant); err != nil {
@@ -80,8 +81,12 @@ func (s *Server) saveCatalogApp(ctx context.Context, sess session, app catalogRo
 	if err != nil {
 		return false, err
 	}
+	// a software manager taking the root risk out of an app would then
+	// remove it, running its approved uninstall hook, without a second person
+	storedRisk = storedRisk && sess.Role == api.RoleSoftware
+	need = need || storedRisk
 	single := false
-	if need && api.RootRisk(app.CatalogApp) { // the tenant's accepted single admin risk (section 13)
+	if need && (api.RootRisk(app.CatalogApp) || storedRisk) { // the tenant's accepted single admin risk (section 13)
 		if single, err = singleAdminApplies(ctx, s.db, sess, app.Tenant); err != nil {
 			return false, err
 		}
@@ -200,7 +205,8 @@ func (s *Server) deleteCatalogApp(ctx context.Context, sess session, id string) 
 	return s.auditActionFn(ctx, func(tx pgx.Tx) (string, string, string, string, error) {
 		cond, args := appVisibleCond(sess, 1)
 		var tenant int64
-		err := tx.QueryRow(ctx, `SELECT tenant_id FROM catalog_apps a WHERE slug=$1 AND `+cond, append([]any{id}, args...)...).Scan(&tenant)
+		var shared bool
+		err := tx.QueryRow(ctx, `SELECT tenant_id, shared FROM catalog_apps a WHERE slug=$1 AND `+cond, append([]any{id}, args...)...).Scan(&tenant, &shared)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return "", "", "", "", errAppUnknown
@@ -208,6 +214,8 @@ func (s *Server) deleteCatalogApp(ctx context.Context, sess session, id string) 
 			return "", "", "", "", err
 		case sess.Tenant != 0 && tenant != sess.Tenant:
 			return "", "", "", "", errAppGlobal
+		case shared && sess.Role != api.RoleAdmin: // it reaches every tenant
+			return "", "", "", "", errAppShared
 		}
 		if err := softwareTenant(sess, tenant); err != nil {
 			return "", "", "", "", err
@@ -374,6 +382,9 @@ func (s *Server) decideAppRequest(ctx context.Context, sess session, id int64, o
 			FROM catalog_requests q JOIN devices d ON d.id = q.device_id WHERE q.id=$1 AND q.status='pending' AND `+tcond+` FOR UPDATE OF q`,
 			append([]any{id}, targs...)...).Scan(&device, &app, &flatpak, &remote, &name, &summary, &icon, &user, &deviceTenant)
 		if err != nil {
+			return "", "", "", "", err
+		}
+		if err := softwareTenant(sess, deviceTenant); err != nil {
 			return "", "", "", "", err
 		}
 		if status == "denied" {

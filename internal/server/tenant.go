@@ -600,12 +600,14 @@ func (s *Server) singleAdminRisk(ctx context.Context, sess session, id int64) (a
 	return out, err
 }
 
-// saveSingleAdminRisk switches a tenant's opt out; only a global admin, and
+// saveSingleAdminRisk switches a tenant's opt out; only a global admin
+// signed in (no API token), and
 // switching on needs a reason. Audited with the old and new state.
 func (s *Server) saveSingleAdminRisk(ctx context.Context, sess session, id int64, in api.SingleAdminRisk) (api.SingleAdminRisk, error) {
 	in.Reason = strings.TrimSpace(in.Reason)
+	_, token := tokenActorID(sess.Email)
 	switch {
-	case sess.Role != api.RoleAdmin || sess.TenantOnly() || deviceScoped(sess):
+	case sess.Role != api.RoleAdmin || sess.TenantOnly() || deviceScoped(sess) || token: // a person decides it, not a script
 		return api.SingleAdminRisk{}, &userError{http.StatusForbidden, "only global administrators accept the single admin risk"}
 	case in.Accepted && in.Reason == "":
 		return api.SingleAdminRisk{}, invalid("reason", errors.New("reason: say why this tenant accepts the risk"))
