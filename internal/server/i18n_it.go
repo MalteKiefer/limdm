@@ -1228,6 +1228,7 @@ var itCatalog = map[string]string{
 	"disabled":                                         "disattivato",
 	"disabled %s":                                      "disattivato %s",
 	"disabled Flatpak remote %s (%s)":                  "disattivato remote Flatpak %s (%s)",
+	"deleted Flatpak remote %s (%s): not the managed repository": "eliminato remote Flatpak %s (%s): non è il repository gestito",
 
 	"unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)": "remote Flatpak non gestito %s (%s) mantenuto: %d ref installati (%s)",
 

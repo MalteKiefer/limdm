@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -500,6 +501,7 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 	for _, u := range flatpakUsers(accts, false) {
 		installs = append(installs, &u)
 	}
+	var system map[string]api.FlatpakRemoteInfo // the system remotes, listed first
 	for _, inst := range installs {
 		scope := "system"
 		if inst != nil {
@@ -509,6 +511,12 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		present := map[string]api.FlatpakRemoteInfo{}
 		for _, r := range parseFlatpakRemotes(out, "") {
 			present[r.Name] = r
+		}
+		userManaged := managed
+		if inst == nil {
+			system = present
+		} else {
+			userManaged = a.dropForgedRemotes(inst, c, present, managed, system)
 		}
 		var origins map[string][]string // installed refs by remote, listed once when needed
 		for name, r := range present {
@@ -589,9 +597,48 @@ func (a *Agent) applyRemotes(c *api.Catalog) {
 		for name := range present {
 			setRemoteFilter(inst, c, name, managed[name], a.declaredFlatpaks())
 		}
-		a.enforceUserApps(inst, c, managed, declared)
+		a.enforceUserApps(inst, c, userManaged, declared)
 	}
 	openFilters(c, managed)
+}
+
+// dropForgedRemotes deletes a remote of a user's installation that has a
+// managed remote's name but another repository or no signature check: by
+// the name alone enforceUserApps would keep its apps. They are removed
+// there, and ensureUserRemote adds the managed remote again when needed.
+// It returns managed without those names.
+func (a *Agent) dropForgedRemotes(inst *api.Account, c *api.Catalog, present map[string]api.FlatpakRemoteInfo, managed map[string]api.CatalogRemote, system map[string]api.FlatpakRemoteInfo) map[string]api.CatalogRemote {
+	if !c.StoresReadOnly && !c.OnlyManagedRemotes {
+		return managed // the user's installation is not limited
+	}
+	config := flatpakRepoConfig(inst)
+	out := managed
+	for name, r := range present {
+		m, ok := managed[name]
+		if !ok || m.State != "allowed" {
+			continue
+		}
+		want := m.URL
+		if strings.HasSuffix(want, ".flatpakrepo") {
+			want = system[name].URL // the repository the file points to; unknown while the system remote is missing
+		}
+		badURL := want != "" && remoteURLChanged(r.URL, want)
+		unsigned := config != "" && !remoteVerifies(config, name) // "": unreadable this cycle
+		if !badURL && !unsigned {
+			continue
+		}
+		if len(out) == len(managed) {
+			out = maps.Clone(managed)
+		}
+		delete(out, name)
+		if _, err := flatpakCmd(inst, time.Minute, "remote-delete", "--force", name); err != nil {
+			a.problem(api.TypePackages, "deleting Flatpak remote %s of %s (not the managed repository) failed: %v", name, inst.Name, err)
+			continue
+		}
+		delete(present, name)
+		a.event("deleted Flatpak remote %s (%s): not the managed repository", name, inst.Name)
+	}
+	return out
 }
 
 // allowAllFilter replaces the filter of a remote that no longer needs one.
