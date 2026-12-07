@@ -4,7 +4,7 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
-## Unreleased
+## 0.49.1 (2026-12-07)
 
 Fixes from a source review of 0.49.0: secret params, the audit chain, device lock, SSO confirmations, store lock attribution, user Flatpak remotes, root shells, installer edits and scoped reads.
 
