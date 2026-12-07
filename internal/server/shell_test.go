@@ -12,10 +12,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/maltekiefer/limdm/internal/api"
 )
 
@@ -306,5 +308,61 @@ func TestRelayConsoleParts(t *testing.T) {
 	s := &Server{}
 	if s.openBox("s1", "c") == nil || s.openBox("s1", "c") != nil {
 		t.Fatal("second console mailbox on one instance")
+	}
+}
+
+// A shell opened with root rights ends once the role or the setting no
+// longer grants root, even while the role still may open plain shells.
+func TestShellAccessLostRoot(t *testing.T) {
+	dsn := os.Getenv("LIMDM_TEST_DATABASE_URL")
+	if dsn == "" {
+		t.Skip("LIMDM_TEST_DATABASE_URL not set")
+	}
+	ctx := context.Background()
+	db, err := pgxpool.New(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(ctx, `DROP SCHEMA public CASCADE; CREATE SCHEMA public`); err != nil {
+		t.Fatal(err)
+	}
+	if err := migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	s := &Server{db: db, log: slog.New(slog.NewTextHandler(io.Discard, nil)), cfg: Config{Admins: []string{"admin@firma.de"}}}
+	if err := s.seedConsoleUsers(ctx); err != nil {
+		t.Fatal(err)
+	}
+	shell := func(allowRoot bool) RemoteShellSettings {
+		return RemoteShellSettings{Enabled: true, Helpdesk: true, AllowRoot: allowRoot}
+	}
+	setShell := func(r RemoteShellSettings) {
+		s.rt.Store(&runtimeState{set: Settings{RemoteShell: r}, auth: &oidcAuth{}})
+	}
+	root := newLiveShell("r", "d", "admin@firma.de", 1)
+	root.allowRoot = true
+	plain := newLiveShell("p", "d", "admin@firma.de", 2)
+
+	setShell(shell(true))
+	if r := s.shellAccessLost(ctx, root); r != "" {
+		t.Fatalf("root shell ended while allowed: %s", r)
+	}
+	setShell(shell(false))
+	if r := s.shellAccessLost(ctx, root); r == "" {
+		t.Fatal("root shell kept after AllowRoot was turned off")
+	}
+	if r := s.shellAccessLost(ctx, plain); r != "" {
+		t.Fatalf("plain shell ended by AllowRoot: %s", r)
+	}
+	setShell(shell(true))
+	if _, err := db.Exec(ctx, `UPDATE console_users SET role='helpdesk' WHERE email='admin@firma.de'`); err != nil {
+		t.Fatal(err)
+	}
+	if r := s.shellAccessLost(ctx, root); r == "" {
+		t.Fatal("root shell kept after the role dropped to helpdesk")
+	}
+	if r := s.shellAccessLost(ctx, plain); r != "" {
+		t.Fatalf("plain shell ended for helpdesk: %s", r)
 	}
 }

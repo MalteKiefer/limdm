@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -223,13 +224,13 @@ func consoleSession(l loginSession) bool {
 	if audit == "0" || audit == "4294967295" {
 		audit = "" // cannot be told apart: a compositor of the user anywhere keeps it rather than end a desktop
 	}
-	return l.Remote || !compositorIn(l.UID, audit)
+	return l.Remote || !procIn(l.UID, audit, displayCompositor)
 }
 
-// compositorIn: a verified compositor or X server runs in the audit session
-// (also as root: the setuid X wrapper keeps the session ID), or without one
-// among the processes of uid.
-func compositorIn(uid, audit string) bool {
+// procIn: a process match accepts runs in the audit session (also as root:
+// the setuid X wrapper keeps the session ID), or without one among the
+// processes of uid.
+func procIn(uid, audit string, match func(pid string) bool) bool {
 	dirs, _ := filepath.Glob("/proc/[0-9]*")
 	for _, d := range dirs {
 		var st syscall.Stat_t
@@ -239,7 +240,7 @@ func compositorIn(uid, audit string) bool {
 		case audit == "" && (syscall.Stat(d, &st) != nil || strconv.FormatUint(uint64(st.Uid), 10) != uid):
 			continue
 		}
-		if verifiedCompositor(filepath.Base(d)) {
+		if match(filepath.Base(d)) {
 			return true
 		}
 	}
@@ -296,7 +297,7 @@ func endTTYs() []string {
 
 // procTTYs maps the terminals people's sessions control to the user, from
 // /proc: musl systems keep no utmp. Graphical sessions stay (they are locked,
-// not ended): a virtual console a verified compositor or X server runs on,
+// not ended): a virtual console a verified compositor or X server drives,
 // and a pseudo terminal only when every session on it was started by such a
 // compositor (terminal emulators). Every other terminal ends, SSH included.
 // Per session leader, not per process: a process a user hangs onto an SSH
@@ -323,7 +324,7 @@ func procTTYs(people []string) map[string]string {
 			continue
 		}
 		name, ok := uids[st.Uid]
-		if !ok {
+		if !ok && st.Uid != 0 { // root only for an X server of the setuid wrapper
 			continue
 		}
 		pid := filepath.Base(d)
@@ -337,18 +338,25 @@ func procTTYs(people []string) map[string]string {
 		}
 		info := ttys[tty]
 		if info == nil {
-			info = &ttyInfo{user: name}
+			info = &ttyInfo{}
 			ttys[tty] = info
 		}
-		if !strings.HasPrefix(tty, "pts/") && verifiedCompositor(pid) {
+		if !strings.HasPrefix(tty, "pts/") && displayCompositor(pid) {
 			info.compositor = true
 		}
+		if !ok {
+			continue
+		}
+		info.user = name
 		if f[3] == pid && !underCompositor(pid) { // a session leader on its own
 			info.foreign = true
 		}
 	}
 	out := map[string]string{}
 	for tty, info := range ttys {
+		if info.user == "" {
+			continue
+		}
 		if strings.HasPrefix(tty, "pts/") && info.foreign || !strings.HasPrefix(tty, "pts/") && !info.compositor {
 			out[tty] = info.user
 		}
@@ -425,6 +433,46 @@ func verifiedCompositor(pid string) bool {
 	return err == nil && vtRe.MatchString(t)
 }
 
+// displayCompositor: a verified compositor or X server that drives the
+// seat's display, so its console session has a screen to lock. Started
+// headless from a text console (WLR_BACKENDS=headless, weston
+// --backend=headless, kwin_wayland --virtual) it shows nothing, and the text
+// session stays a console session that ends on a lock. It must hold a
+// display device (DRM card, framebuffer, nvidia).
+// ponytail: an fd the user inherits to a compositor with a backend not
+// named headless (Xorg with a dummy driver config) passes; DRM master is
+// only visible in debugfs.
+func displayCompositor(pid string) bool {
+	if !verifiedCompositor(pid) || headless(readFile("/proc/"+pid+"/cmdline"), readFile("/proc/"+pid+"/environ")) {
+		return false
+	}
+	fds, _ := filepath.Glob("/proc/" + pid + "/fd/*")
+	for _, fd := range fds {
+		if t, err := os.Readlink(fd); err == nil && displayDevRe.MatchString(t) {
+			return true
+		}
+	}
+	return false
+}
+
+var displayDevRe = regexp.MustCompile(`^/dev/(dri/card|fb|nvidia)[0-9]+$`)
+
+// headless: the NUL separated argv or environment of a compositor asks for
+// a backend without a display.
+func headless(cmdline, environ string) bool {
+	for _, a := range strings.Split(cmdline, "\x00") {
+		if strings.Contains(a, "headless") || strings.Contains(a, "virtual") {
+			return true
+		}
+	}
+	for _, kv := range strings.Split(environ, "\x00") {
+		if v, ok := strings.CutPrefix(kv, "WLR_BACKENDS="); ok && !strings.Contains(v, "drm") {
+			return true
+		}
+	}
+	return false
+}
+
 // graphicalExe are compositors and X servers started from a console.
 var graphicalExe = map[string]bool{"sway": true, "Hyprland": true, "Xorg": true, "Xorg.wrap": true, "X": true, "xinit": true,
 	"weston": true, "labwc": true, "river": true, "wayfire": true, "niri": true, "cage": true, "gnome-shell": true,
@@ -445,18 +493,20 @@ func logindLocks(desktop string) bool {
 
 // lockedByDesktop reports whether the session's desktop locked it on
 // loginctl lock-sessions. elogind leaves Desktop empty for GDM sessions
-// (Void Linux): then XDG_CURRENT_DESKTOP of the session's programs names
-// the desktop, but only together with LockedHint read after the request,
-// as both are the user's to set.
-func lockedByDesktop(desktop string, locked bool, env []string) bool {
-	if desktop == "" && locked {
-		for _, kv := range env {
-			if v, ok := strings.CutPrefix(kv, "XDG_CURRENT_DESKTOP="); ok {
-				desktop = v
-			}
-		}
+// (Void Linux): then LockedHint read after the request counts only while a
+// self locking desktop shell drives the display in the session's audit
+// session. XDG_CURRENT_DESKTOP and LockedHint are the user's to set.
+func lockedByDesktop(desktop string, locked bool, uid, audit string) bool {
+	if desktop == "" {
+		return locked && audit != "" && audit != "0" && audit != "4294967295" && procIn(uid, audit, desktopShell)
 	}
 	return logindLocks(desktop)
+}
+
+// desktopShell: a shell that locks itself on logind's request and drives
+// the display, verified like a compositor.
+func desktopShell(pid string) bool {
+	return trustedExe(pid, map[string]bool{"gnome-shell": true, "kwin_wayland": true}) && displayCompositor(pid)
 }
 
 // lockSessions locks every graphical session: through logind first (the
@@ -473,17 +523,17 @@ func (a *Agent) lockSessions() int {
 	if len(sessions) == 0 {
 		return 0
 	}
-	desktops, locked := map[string]string{}, map[string]bool{}
+	desktops, audits, locked := map[string]string{}, map[string]string{}, map[string]bool{}
 	if hasCmd("loginctl") {
 		_, _ = sh("loginctl", "lock-sessions")
 		time.Sleep(3 * time.Second) // give lockers time to show
 		for _, l := range loginSessions() {
-			desktops[l.ID], locked[l.ID] = l.Desktop, l.Locked
+			desktops[l.ID], audits[l.ID], locked[l.ID] = l.Desktop, l.Audit, l.Locked
 		}
 	}
 	n := 0
 	for _, s := range sessions {
-		if lockedByDesktop(desktops[s.id], locked[s.id], s.env) {
+		if lockedByDesktop(desktops[s.id], locked[s.id], s.uid, audits[s.id]) {
 			n++
 			continue
 		}

@@ -56,6 +56,43 @@ func (f *sw049) approvalID(out string) int64 {
 	return s.ApprovalID
 }
 
+// An installer edit that leaves a catalog out takes the app out of it, as
+// the approval shows, and does not keep it there with the newly approved
+// root risk definition.
+func TestInstallerOmittedEntryRemoved(t *testing.T) {
+	f := newSW049(t)
+	plain := `{"kind":"package","debian":"hello"}`
+	hooked := `{"kind":"package","debian":"hello","post":{"body":"#!/bin/sh\necho hi\n"}}`
+	inCat := func() bool {
+		var n int
+		_ = f.db.QueryRow(f.ctx, `SELECT count(*) FROM catalog_entries WHERE app='hello' AND catalog_id=$1`, f.cat2).Scan(&n)
+		return n == 1
+	}
+	if code, out := f.sm(http.MethodPost, "/api/v1/software/installers", f.draft("hello", plain, fmt.Sprintf(`{"catalog_id":%d,"mode":"required"}`, f.cat2), "")); code != http.StatusOK && code != http.StatusCreated {
+		t.Fatalf("plain app: %d %s", code, out)
+	}
+	if !inCat() {
+		t.Fatal("plain app not in the catalog")
+	}
+	code, out := f.sm(http.MethodPut, "/api/v1/software/installers/hello", f.draft("hello", hooked, "", ""))
+	if code != http.StatusAccepted {
+		t.Fatalf("hooked edit: %d %s", code, out)
+	}
+	aid := f.approvalID(out)
+	var raw []byte
+	var payload installApproval
+	_ = f.db.QueryRow(f.ctx, `SELECT payload FROM approvals WHERE id=$1`, aid).Scan(&raw)
+	if err := json.Unmarshal(raw, &payload); err != nil || len(payload.Entries) != 0 || len(payload.Removed) != 1 || payload.Removed[0].CatalogID != f.cat2 {
+		t.Fatalf("payload entries %v removed %v %v", payload.Entries, payload.Removed, err)
+	}
+	if code, out := f.sm2(http.MethodPost, fmt.Sprintf("/api/v1/approvals/%d/approve", aid), `{}`); code != http.StatusOK {
+		t.Fatalf("approve: %d %s", code, out)
+	}
+	if inCat() {
+		t.Fatal("the approved app stayed in the catalog the request left out")
+	}
+}
+
 func TestInstallerRootRiskApproval(t *testing.T) {
 	f := newSW049(t)
 	entry := fmt.Sprintf(`{"catalog_id":%d,"mode":"required"}`, f.cat2)

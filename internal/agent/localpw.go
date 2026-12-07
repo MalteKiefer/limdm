@@ -28,7 +28,7 @@ import (
 // device is locked through /etc/nologin), and always in pure SSO mode.
 
 const (
-	ssoFile          = stateDir + "/sso-verified.json" // username -> last SSO confirmation
+	ssoFile          = stateDir + "/sso-verified.json" // username -> last SSO confirmation and its email
 	offlineText      = "This device is locked because it could not reach the LiMDM server for too long.\nConnect it to the network; it unlocks automatically once the server is reachable.\n"
 	minLocalPassword = 14
 )
@@ -50,24 +50,63 @@ func readPAMPolicy() (pamPolicy, bool) {
 	return p, true
 }
 
-func readSSO() map[string]time.Time {
-	m := map[string]time.Time{}
+// ssoRecord is one stored confirmation: when and for which company account.
+type ssoRecord struct {
+	At    time.Time `json:"at"`
+	Email string    `json:"email,omitempty"`
+}
+
+// UnmarshalJSON also reads a bare time, the format before the email was
+// stored.
+func (r *ssoRecord) UnmarshalJSON(b []byte) error {
+	type plain ssoRecord
+	if json.Unmarshal(b, &r.At) == nil {
+		return nil
+	}
+	return json.Unmarshal(b, (*plain)(r))
+}
+
+func loadSSO() map[string]ssoRecord {
+	m := map[string]ssoRecord{}
 	if b, err := os.ReadFile(ssoFile); err == nil {
 		_ = json.Unmarshal(b, &m) // corrupt file: everybody needs SSO again
 	}
 	return m
 }
 
+func saveSSO(m map[string]ssoRecord) error {
+	b, _ := json.Marshal(m)
+	_, err := writeIfChanged(ssoFile, string(b), 0o600)
+	return err
+}
+
+// readSSO returns the confirmations of the company accounts the users are
+// mapped to now.
+func readSSO() map[string]time.Time { return ssoConfirmed(loadSSO(), readUsers()) }
+
+// ssoConfirmed drops a confirmation made for another email than the one
+// mapped now: after a remap the previous holder's confirmation must not
+// keep the account's local password working, also when the remap came
+// while a flow ran or while the login item was off. Records from before
+// the email was stored are kept.
+func ssoConfirmed(m map[string]ssoRecord, users map[string]string) map[string]time.Time {
+	out := map[string]time.Time{}
+	for name, r := range m {
+		if r.Email == "" || r.Email == users[name] {
+			out[name] = r.At
+		}
+	}
+	return out
+}
+
 // forgetSSO drops the confirmation of a removed user.
 func forgetSSO(user string) {
-	m := readSSO()
+	m := loadSSO()
 	if _, ok := m[user]; !ok {
 		return
 	}
 	delete(m, user)
-	if b, err := json.Marshal(m); err == nil {
-		_, _ = writeIfChanged(ssoFile, string(b), 0o600)
-	}
+	_ = saveSSO(m)
 }
 
 // deviceLocked: locked from the console or by the compliance policy. Local
@@ -80,12 +119,12 @@ func deviceLocked() bool {
 
 func inLostMode() bool { return strings.HasPrefix(readFile(nologinFile), lostPrefix) }
 
-func recordSSO(user string, at time.Time) error {
-	m := readSSO()
-	m[user] = at.UTC()
-	b, _ := json.Marshal(m)
-	_, err := writeIfChanged(ssoFile, string(b), 0o600)
-	return err
+// recordSSO stores a confirmation of user for email, the address mapped
+// when the flow started.
+func recordSSO(user, email string, at time.Time) error {
+	m := loadSSO()
+	m[user] = ssoRecord{At: at.UTC(), Email: email}
+	return saveSSO(m)
 }
 
 // ssoDue reports whether user needs an SSO confirmation before the local password works.

@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -1048,6 +1049,31 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 const enrollAccepts = `token_hash=$1 AND uses_left > 0 AND expires_at > now()
 	AND tenant_id IN (SELECT id FROM tenants WHERE NOT disabled)`
 
+// enrollTokenMAC binds a token row to the session key, which the database
+// does not hold: whoever can only write to the database cannot add a token
+// enroll accepts, so cannot enroll a device of their own and fetch the
+// secret params its catalogs reach (deviceSecrets). A row without a valid
+// MAC (written by hand, or by a release without the column) is refused.
+func (s *Server) enrollTokenMAC(th []byte) string {
+	return s.mac(enrollMACPrefix + hex.EncodeToString(th))
+}
+
+func (s *Server) enrollMACOK(th []byte, mac string) bool {
+	return s.macOK(enrollMACPrefix+hex.EncodeToString(th), mac)
+}
+
+const enrollMACPrefix = "enroll-token:" // ':' keeps it apart from cookie payloads (base64url)
+
+// enrollTokenOK reports whether enroll would accept the token with hash th.
+func (s *Server) enrollTokenOK(ctx context.Context, th []byte) (bool, error) {
+	var mac string
+	err := s.db.QueryRow(ctx, `SELECT mac FROM enroll_tokens WHERE `+enrollAccepts, th).Scan(&mac)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && s.enrollMACOK(th, mac), err
+}
+
 // enrollGate limits unauthenticated token attempts before the database is
 // touched, per address and token (20 tries of one wrong token) and per
 // address (200 failures): only failures count, so a mass rollout behind one
@@ -1104,7 +1130,8 @@ func (s *Server) enrollCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
+	ok, err := s.enrollTokenOK(r.Context(), th)
+	if err != nil {
 		s.failAPI(w, err)
 		return
 	}
@@ -1161,7 +1188,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(ev.Activated) == 0 {
-			if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
+			if ok, err = s.enrollTokenOK(ctx, th); err != nil {
 				s.failAPI(w, err)
 				return
 			}
@@ -1197,11 +1224,11 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	var tenantID int64 // the device joins the tenant of its token
 	var requireTPM bool
 	var usesLeft int
-	var note string
+	var note, mac string
 	err = tx.QueryRow(ctx, `UPDATE enroll_tokens SET uses_left = uses_left - 1
 		WHERE `+enrollAccepts+`
-		RETURNING blueprint_id, tenant_id, uses_left, note, (SELECT require_tpm FROM tenants WHERE id=tenant_id)`, th).Scan(&blueprintID, &tenantID, &usesLeft, &note, &requireTPM)
-	if errors.Is(err, pgx.ErrNoRows) {
+		RETURNING blueprint_id, tenant_id, uses_left, note, (SELECT require_tpm FROM tenants WHERE id=tenant_id), mac`, th).Scan(&blueprintID, &tenantID, &usesLeft, &note, &requireTPM, &mac)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !s.enrollMACOK(th, mac) { // the use above rolls back
 		reject()
 		return
 	}
@@ -1861,13 +1888,15 @@ func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7363)`); err != nil {
 		return err
 	}
-	var prev []byte
+	var prev, headHash, headMAC []byte
+	var prevID, headID *int64
 	var keyID *string
-	if err := tx.QueryRow(ctx, `SELECT (SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1), (SELECT key_id FROM audit_key)`).Scan(&prev, &keyID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT l.id, l.hash, (SELECT key_id FROM audit_key), h.last_id, h.last_hash, h.mac FROM (SELECT 1) one
+		LEFT JOIN LATERAL (SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1) l ON true LEFT JOIN audit_head h ON true`).Scan(&prevID, &prev, &keyID, &headID, &headHash, &headMAC); err != nil {
 		return err
 	}
 	if prev == nil {
-		prev = make([]byte, 32)
+		prev, prevID = make([]byte, 32), new(int64)
 	}
 	// another instance started with a new command key: entries keyed with
 	// the old one would break the chain
@@ -1879,8 +1908,26 @@ func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string)
 		return err
 	}
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	_, err = tx.Exec(ctx, `INSERT INTO audit_log(at, actor, action, target, detail, prev, hash, tenant_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		at, actor, action, target, detail, prev, auditHash(auditKey, prev, at, auditFields(actor, action, target, detail, tenant)...), tenant)
+	hash := auditHash(auditKey, prev, at, auditFields(actor, action, target, detail, tenant)...)
+	var id int64
+	if err := tx.QueryRow(ctx, `INSERT INTO audit_log(at, actor, action, target, detail, prev, hash, tenant_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		at, actor, action, target, detail, prev, hash, tenant).Scan(&id); err != nil {
+		return err
+	}
+	if auditKey == nil || headID == nil || !hmac.Equal(headMAC, chainMAC(auditKey, "audit-head", *headID, headHash)) {
+		return nil // no key, or a missing or forged head: it stays as it is and verification reports it
+	}
+	// The head moves on only from an entry still in the chain: after the
+	// newest entries were deleted it stays at the deleted one, and every
+	// verification reports the chain broken. An entry before the end is
+	// fine: instances of an older version append without moving the head.
+	ok := *headID == *prevID && bytes.Equal(headHash, prev)
+	if !ok {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE id=$1 AND hash=$2)`, *headID, headHash).Scan(&ok); err != nil || !ok {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE audit_head SET last_id=$1, last_hash=$2, mac=$3`, id, hash, chainMAC(auditKey, "audit-head", id, hash))
 	return err
 }
 

@@ -147,7 +147,7 @@ func TestHookRunAudit(t *testing.T) {
 func TestInstallDetailHash(t *testing.T) {
 	app := catalogRow{CatalogApp: api.CatalogApp{ID: "big", Name: "Big", Sources: []api.AppSource{{Kind: api.AppKindScript,
 		Install: &api.Hook{Body: "#!/bin/sh\n" + strings.Repeat("x", api.MaxHookBody-20)}}}}, Enabled: true}
-	d := installDetail(app, []installEntry{{CatalogID: 5, Mode: api.AppRequired}}, map[string]string{"TOKEN": "sealed"}, "")
+	d := installDetail(app, []installEntry{{CatalogID: 5, Mode: api.AppRequired}}, nil, map[string]string{"TOKEN": "sealed"}, "")
 	if !strings.HasPrefix(d, "sha256="+appHash(app)+" entries=5:required secrets=TOKEN sources=") || len(d) > 4000 {
 		t.Fatalf("install detail %q", d[:min(len(d), 200)])
 	}

@@ -331,6 +331,19 @@ func initAuditKey(ctx context.Context, db *pgxpool.Pool, caDir string, cmd, prev
 				return err
 			}
 		}
+		// and so is the chain head
+		var hid int64
+		var hhash, hm []byte
+		err = tx.QueryRow(ctx, `SELECT last_id, last_hash, mac FROM audit_head`).Scan(&hid, &hhash, &hm)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+		case err != nil:
+			return err
+		case hmac.Equal(hm, chainMAC(prevKey, "audit-head", hid, hhash)):
+			if _, err := tx.Exec(ctx, `UPDATE audit_head SET mac=$1`, chainMAC(key, "audit-head", hid, hhash)); err != nil {
+				return err
+			}
+		}
 		entry = fmt.Sprintf("command key rotated: entries from id %d on are keyed with audit key %s (previous %s)", last+1, auditKeyID(key), prevID)
 		action = "audit.key_rotate"
 	}
@@ -345,6 +358,24 @@ func initAuditKey(ctx context.Context, db *pgxpool.Pool, caDir string, cmd, prev
 	auditKey, auditKeyCur, auditKeys, auditKeyedFrom = key, auditKeyID(key), segs, segs[0].From
 	if _, err := tx.Exec(ctx, `INSERT INTO audit_key(one, key_id) VALUES (true, $1) ON CONFLICT (one) DO UPDATE SET key_id=EXCLUDED.key_id`, auditKeyCur); err != nil {
 		return err
+	}
+	// the first start with the signed chain head (audit()) sets it from the
+	// current end of the chain, recorded in an entry.
+	// ponytail: a head row deleted with database rights is set again at the
+	// next start; the audit.head entry is the trace. A key outside the
+	// database could tell a first start apart, if that is ever needed.
+	var tail int64
+	tailHash := make([]byte, 32)
+	if err := tx.QueryRow(ctx, `SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1`).Scan(&tail, &tailHash); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO audit_head(one, last_id, last_hash, mac) VALUES (true, $1, $2, $3) ON CONFLICT (one) DO NOTHING`,
+		tail, tailHash, chainMAC(key, "audit-head", tail, tailHash))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 1 && entry == "" && tail > 0 {
+		entry, action = fmt.Sprintf("the end of the audit chain is signed from entry %d on", tail), "audit.head"
 	}
 	if entry != "" {
 		if err := audit(ctx, tx, "system", action, "", entry); err != nil {

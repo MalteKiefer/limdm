@@ -74,16 +74,17 @@ func (a *Agent) applyUsers() error {
 			continue
 		}
 		cur[u.Username] = strings.ToLower(u.Email)
+		if old, ok := prev[u.Username]; ok && old != cur[u.Username] {
+			// another person now: the previous holder's confirmation and
+			// local password must not carry over (syncPasswordLocks locks
+			// it), also when the remap comes while the login item is off
+			forgetSSO(u.Username)
+		}
 		if !login {
 			if !u.Admin {
 				errs = append(errs, a.revokeAdmin(u.Username))
 			}
 			continue
-		}
-		if old, ok := prev[u.Username]; ok && old != cur[u.Username] {
-			// another person now: the previous holder's confirmation and
-			// local password must not carry over (syncPasswordLocks locks it)
-			forgetSSO(u.Username)
 		}
 		delete(a.state.DirRemoved, u.Username) // back in the list
 		if _, err := user.Lookup(u.Username); err != nil {
@@ -578,7 +579,7 @@ func PAMAuth() int {
 		// with a local password does the record decide anything. The time
 		// of the confirmation, not of the start: the account phase checks
 		// that it is fresh (PAMAccount).
-		if rerr := recordSSO(username, time.Now()); cfg.LocalPassword {
+		if rerr := recordSSO(username, email, time.Now()); cfg.LocalPassword {
 			err = rerr
 		}
 	}

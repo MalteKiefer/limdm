@@ -190,6 +190,64 @@ func TestKeyedAuditChain(t *testing.T) {
 	}
 }
 
+// Deleting the newest entries with database rights and rewinding the
+// checkpoint must break verification: the signed head names the deleted end.
+func TestAuditSuffixTruncation(t *testing.T) {
+	s, db, _ := evidenceServer(t)
+	ctx := context.Background()
+	prevKey, prevFrom, prevKeys, prevCur := auditKey, auditKeyedFrom, auditKeys, auditKeyCur
+	t.Cleanup(func() { auditKey, auditKeyedFrom, auditKeys, auditKeyCur = prevKey, prevFrom, prevKeys, prevCur })
+	auditKey, auditKeyedFrom, auditKeys = nil, 0, nil
+	if err := initAuditKey(ctx, db, t.TempDir(), testCmdKey, nil); err != nil {
+		t.Fatal(err)
+	}
+	for range 10 {
+		if err := s.auditAction(ctx, "admin@test", "test.n", "", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if broken, err := s.verifyAuditFrom(ctx, false); broken != 0 || err != nil {
+		t.Fatalf("intact chain: broken=%d err=%v", broken, err)
+	}
+	if broken, err := s.verifyAuditScan(ctx, true); broken != 0 || err != nil { // sets the checkpoint
+		t.Fatalf("intact chain, incremental: broken=%d err=%v", broken, err)
+	}
+	var last int64
+	db.QueryRow(ctx, `SELECT max(id) FROM audit_log`).Scan(&last)
+	tx, err := db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.Exec(ctx, `SET LOCAL limdm.retention='on'; DELETE FROM audit_log WHERE id > 7;
+		UPDATE audit_checkpoint SET last_id=7, last_hash=(SELECT hash FROM audit_log WHERE id=7);
+		SELECT setval(pg_get_serial_sequence('audit_log', 'id'), 7)`); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.auditAction(ctx, "admin@test", "test.after", "", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	if broken, err := s.verifyAuditFrom(ctx, false); broken != last || err != nil {
+		t.Fatalf("deleted end not detected: broken=%d err=%v, want %d", broken, err, last)
+	}
+	if broken, err := s.verifyAuditScan(ctx, true); broken != last || err != nil {
+		t.Fatalf("deleted end not detected incrementally: broken=%d err=%v, want %d", broken, err, last)
+	}
+	// a stored result changed in the database no longer counts
+	if _, err := s.storeAuditVerification(ctx, last); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(ctx, `UPDATE settings SET value = jsonb_set(value, '{broken}', '0') WHERE key='audit_verification'`)
+	if broken, at := s.auditVerification(ctx); broken != 0 || at != nil {
+		t.Fatalf("forged verification result accepted: %d %v", broken, at)
+	}
+	if prev, err := s.storeAuditVerification(ctx, last); prev != -1 || err != nil {
+		t.Fatalf("forged previous result: %d %v", prev, err)
+	}
+}
+
 func TestComplianceHistory(t *testing.T) {
 	_, db, ui := evidenceServer(t)
 	ctx := context.Background()

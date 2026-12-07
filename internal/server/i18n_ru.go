@@ -1228,6 +1228,7 @@ var ruCatalog = map[string]string{
 	"disabled":                                         "отключено",
 	"disabled %s":                                      "отключено: %s",
 	"disabled Flatpak remote %s (%s)":                  "отключён удалённый репозиторий Flatpak %s (%s)",
+	"deleted Flatpak remote %s (%s): not the managed repository": "удалён удалённый репозиторий Flatpak %s (%s): не управляемый репозиторий",
 
 	"unmanaged Flatpak remote %s (%s) kept: %d installed refs (%s)": "неуправляемый удалённый репозиторий Flatpak %s (%s) сохранён: установлено ссылок: %d (%s)",
 

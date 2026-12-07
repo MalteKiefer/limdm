@@ -48,25 +48,30 @@ func TestBusActivated(t *testing.T) {
 	}
 }
 
-// elogind leaves Desktop empty for GDM sessions: the session's desktop
-// counts together with LockedHint only
+// elogind leaves Desktop empty for GDM sessions: LockedHint counts only with
+// a verified desktop shell in the audit session, never the user's
+// XDG_CURRENT_DESKTOP (this process is none, its audit session no shell's)
 func TestLockedByDesktop(t *testing.T) {
-	gnome := []string{"DISPLAY=:1", "XDG_CURRENT_DESKTOP=GNOME"}
+	audit := strings.TrimSpace(readFile("/proc/self/sessionid"))
+	if audit == "" {
+		audit = "4"
+	}
+	uid := strconv.Itoa(os.Getuid())
 	for _, c := range []struct {
 		desktop string
 		locked  bool
-		env     []string
+		audit   string
 		want    bool
 	}{
-		{"gnome", false, nil, true},
-		{"", true, gnome, true},
-		{"", false, gnome, false},
-		{"", true, []string{"XDG_CURRENT_DESKTOP=sway"}, false},
-		{"", true, nil, false},
-		{"sway", true, gnome, false}, // a Desktop logind knows wins
+		{"gnome", false, audit, true},
+		{"", true, audit, false}, // LockedHint and a user's GNOME environment no longer suffice
+		{"", false, audit, false},
+		{"", true, "", false},
+		{"", true, "4294967295", false},
+		{"sway", true, audit, false}, // a Desktop logind knows wins
 	} {
-		if got := lockedByDesktop(c.desktop, c.locked, c.env); got != c.want {
-			t.Errorf("lockedByDesktop(%q, %v, %q) = %v", c.desktop, c.locked, c.env, got)
+		if got := lockedByDesktop(c.desktop, c.locked, uid, c.audit); got != c.want {
+			t.Errorf("lockedByDesktop(%q, %v, %q) = %v", c.desktop, c.locked, c.audit, got)
 		}
 	}
 }

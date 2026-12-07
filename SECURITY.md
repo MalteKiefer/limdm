@@ -43,7 +43,10 @@ signed releases and downgrades; an agent built without a public key (for example
 See [Security](https://docs.limdm.com/security/) for the trust model: mTLS with a pinned device CA,
 signed commands, certificate rotation and revocation, OIDC with optional MFA for
 administrators, four eyes approval, the keyed hash chained audit log, key rotation and HSM
-support, and data minimisation. Key handling and the compromise procedure are in
+support, and data minimisation. The end of the audit chain (`audit_head`), the incremental
+checkpoint and the stored verification result carry an HMAC under the audit chain key, so
+deleting the newest entries breaks verification. Residual risk: deleting the `audit_head` row
+makes the next start sign the current end again; the only trace is its `audit.head` entry. Key handling and the compromise procedure are in
 [Keys](https://docs.limdm.com/installation/keys/).
 
 ## Backups
@@ -208,6 +211,12 @@ Params:
   values of 8 or more characters before it stores what a device reports: hook output in
   script results, hook failures, and the install errors of apps (in requests and in the
   device inventory). A secret looking name only warns.
+- Enrollment tokens carry an HMAC of their hash under the session key, so a database writer
+  cannot add a token and enroll a device of their own to receive secret params. Residual risk:
+  device tenant, tags, blueprint and catalog targets stay unsigned. Whoever can write to the
+  database and also holds an enrolled device or a plaintext token can still target that device
+  and fetch the secret params of its tenant, and can revive an expired or used up token whose
+  plaintext they hold. Devices enrolled before this binding cannot be told apart.
 - Secret params are sealed with the session key, write only in the console, never in events,
   logs, audit details (`catalog.hook_run` holds the hook body's SHA-256, never values), script
   results, previews, approvals or the signed catalog. The signed

@@ -192,8 +192,14 @@ func (s *Server) pruneAudit(ctx context.Context) error {
 func cutMAC(id int64, hash []byte) []byte { return cutMACWith(auditKey, id, hash) }
 
 func cutMACWith(key []byte, id int64, hash []byte) []byte {
+	return chainMAC(key, "audit-cut", id, hash)
+}
+
+// chainMAC signs a position of the audit chain (an entry's id and hash)
+// with key: the retention cut, the head and the checkpoint, told apart by kind.
+func chainMAC(key []byte, kind string, id int64, hash []byte) []byte {
 	m := hmac.New(sha256.New, key)
-	fmt.Fprintf(m, "audit-cut|%d|%x", id, hash)
+	fmt.Fprintf(m, "%s|%d|%x", kind, id, hash)
 	return m.Sum(nil)
 }
 

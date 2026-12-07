@@ -105,12 +105,18 @@ func TestAppComplianceAPI(t *testing.T) {
 		Policies     []appPolicy
 		CustomChecks []appCustomCheck `json:"custom_checks"`
 	}
-	if code, body := get(admin, "/api/v1/compliance/policies", &pol); code != 200 || len(pol.Policies) != 2 || pol.Policies[1].GraceHours != 72 || pol.Policies[0].Blueprints[0] != "default" ||
+	code, body := get(admin, "/api/v1/compliance/policies", &pol)
+	// the order of names follows the database collation, so look them up by name
+	byName := map[string]appPolicy{}
+	for _, p := range pol.Policies {
+		byName[p.Name] = p
+	}
+	if cis := byName["CIS Level 1 baseline"]; code != 200 || len(pol.Policies) != 2 || byName["base"].GraceHours != 72 || len(cis.Blueprints) == 0 || cis.Blueprints[0] != "default" ||
 		len(pol.CustomChecks) != 1 || pol.CustomChecks[0].Test != "package" {
 		t.Fatalf("policies %d %s", code, body)
 	}
 
-	code, body := get(admin, "/api/v1/exports/compliance.csv", nil)
+	code, body = get(admin, "/api/v1/exports/compliance.csv", nil)
 	if code != 200 || !strings.Contains(body, "ssh.baseline") || !strings.HasPrefix(body, "device_id,") {
 		t.Fatalf("export %d %s", code, body)
 	}

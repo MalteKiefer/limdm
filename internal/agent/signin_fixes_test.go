@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"io"
 	"log/slog"
 	"os/user"
@@ -154,5 +155,24 @@ func TestDirRemovedUnlockRefused(t *testing.T) {
 		if _, err := a.userCommand(c.typ, c.payload); err == nil || !strings.Contains(err.Error(), "removed from the directory") {
 			t.Errorf("%s: %v", c.typ, err)
 		}
+	}
+}
+
+// A confirmation counts only for the email it was made for: after a remap
+// (also one that lands while a flow runs or while the login item is off)
+// the previous holder's confirmation is gone. Records from before the
+// email was stored still count.
+func TestSSOConfirmationBoundToEmail(t *testing.T) {
+	at := time.Date(2026, 5, 1, 12, 0, 0, 0, time.UTC)
+	var m map[string]ssoRecord
+	if err := json.Unmarshal([]byte(`{"alice":{"at":"2026-05-01T12:00:00Z","email":"old@corp"},"bob":"2026-05-01T12:00:00Z"}`), &m); err != nil {
+		t.Fatal(err)
+	}
+	got := ssoConfirmed(m, map[string]string{"alice": "new@corp", "bob": "bob@corp"})
+	if _, ok := got["alice"]; ok || !got["bob"].Equal(at) {
+		t.Fatalf("remapped alice kept or legacy bob dropped: %v", got)
+	}
+	if got := ssoConfirmed(m, map[string]string{"alice": "old@corp"}); !got["alice"].Equal(at) {
+		t.Fatalf("same mapping: %v", got)
 	}
 }

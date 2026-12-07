@@ -132,6 +132,7 @@ type liveShell struct {
 	id, device, owner string
 	cmdID             int64
 	sess              session        // the opening session: its generation, tenant view and scope are checked again
+	allowRoot         bool           // opened with AllowRoot: ends when the role or the setting no longer grants it
 	inR               *io.PipeReader // frames for the agent
 	inW               *io.PipeWriter
 	outR              *io.PipeReader // terminal output for the console
@@ -323,7 +324,7 @@ func (s *Server) startShell(ctx context.Context, sess session, id, localUser str
 		return "", "", err
 	}
 	l := newLiveShell(cmd.Session, id, sess.Email, cmdID)
-	l.sess = sess
+	l.sess, l.allowRoot = sess, allowRoot
 	s.shells.put(l)
 	go s.homeRelay(l, s.openBox(l.id, "h"))
 	go s.watchShell(l, time.Duration(maxM)*time.Minute, time.Duration(idleM)*time.Minute) //nolint:gosec // the session outlives this request
@@ -375,12 +376,16 @@ func (s *Server) watchShell(l *liveShell, maxD, idleD time.Duration) {
 }
 
 // shellAccessLost tells why an open shell must end: the account lost the
-// role, its sessions were ended (sign out everywhere, a password change or
+// role or, for a shell opened with root rights, the right to root, its sessions were ended (sign out everywhere, a password change or
 // reset bumps the generation), or the device left its tenant or scope.
 func (s *Server) shellAccessLost(ctx context.Context, l *liveShell) string {
 	role, gen := s.account(ctx, l.owner)
-	if role == "" || !s.settings().RemoteShell.allows(role) {
+	set := s.settings().RemoteShell
+	if role == "" || !set.allows(role) {
 		return "the console user no longer has access to remote shells"
+	}
+	if l.allowRoot && !set.rootFor(role) {
+		return "the console user may no longer open root shells"
 	}
 	if l.sess.Email == "" { // opened without a session (tests)
 		return ""

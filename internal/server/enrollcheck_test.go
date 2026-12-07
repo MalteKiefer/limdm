@@ -57,6 +57,11 @@ func TestEnrollCheck(t *testing.T) {
 		sha("lmt_good"), sha("lmt_expired"), sha("lmt_used"), sha("lmt_tenantoff")); err != nil {
 		t.Fatal(err)
 	}
+	for _, tok := range []string{"lmt_good", "lmt_expired", "lmt_used", "lmt_tenantoff"} {
+		if _, err := db.Exec(ctx, `UPDATE enroll_tokens SET mac=$2 WHERE token_hash=$1`, sha(tok), s.enrollTokenMAC(sha(tok))); err != nil {
+			t.Fatal(err)
+		}
+	}
 	post := func(h http.HandlerFunc, remote string, body any) (int, string) {
 		t.Helper()
 		b, _ := json.Marshal(body)

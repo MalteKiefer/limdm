@@ -1072,7 +1072,7 @@ func (d *desktopServer) ssoOp(name string, start bool, localPW string, pam bool)
 				err = setLocalPassword(name, localPW)
 			}
 			if err == nil {
-				err = recordSSO(name, time.Now())
+				err = recordSSO(name, email, time.Now())
 			}
 			d.mu.Lock()
 			f.running = false

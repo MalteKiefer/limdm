@@ -849,7 +849,8 @@ type sudoEntry struct {
 var sudoJournalLine = regexp.MustCompile(`^(\S+) \S+ sudo\[\d+\]:\s+(\S+) : .*COMMAND=(\S+)`)
 
 // sudoLog reads the journal's sudo lines from shortly before the oldest
-// transaction, when one has no user.
+// transaction, when one has no user. _UID=0 and _COMM=sudo are set by
+// journald, so lines a user forged with logger -t sudo stay out.
 func sudoLog(txs []pkgTx) []sudoEntry {
 	var oldest time.Time
 	for _, t := range txs {
@@ -860,7 +861,7 @@ func sudoLog(txs []pkgTx) []sudoEntry {
 	if oldest.IsZero() {
 		return nil
 	}
-	out, err := pkgHistCmd("journalctl", "-q", "--no-pager", "-o", "short-iso", "SYSLOG_IDENTIFIER=sudo",
+	out, err := pkgHistCmd("journalctl", "-q", "--no-pager", "-o", "short-iso", "_UID=0", "_COMM=sudo", "SYSLOG_IDENTIFIER=sudo",
 		"--since=@"+strconv.FormatInt(oldest.Add(-time.Hour).Unix(), 10))
 	if err != nil {
 		return nil

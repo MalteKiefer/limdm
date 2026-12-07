@@ -274,6 +274,48 @@ func TestEnforceUserAppsPerUser(t *testing.T) {
 	}
 }
 
+// A user remote named like a managed one but pointing elsewhere or
+// without a signature check is deleted and its apps do not pass.
+func TestDropForgedUserRemotes(t *testing.T) {
+	home := t.TempDir()
+	alice := api.Account{Name: "alice", UID: os.Getuid(), Home: home}
+	writeConfig := func(verify string) {
+		dir := filepath.Join(home, ".local/share/flatpak/repo")
+		os.MkdirAll(dir, 0o755)
+		os.WriteFile(filepath.Join(dir, "config"), []byte("[remote \"flathub\"]\nurl=x\ngpg-verify="+verify+"\n"), 0o644)
+	}
+	system := map[string]api.FlatpakRemoteInfo{"flathub": {Name: "flathub", URL: "https://dl.flathub.org/repo/"}}
+	for _, c := range []struct {
+		name, url, verify string
+		forged            bool
+	}{
+		{"other repository", "https://evil.example/repo/", "true", true},
+		{"no signature check", "https://dl.flathub.org/repo", "false", true},
+		{"the managed remote", "https://dl.flathub.org/repo/", "true", false},
+	} {
+		f := useFakeFlatpak(t, func(who string, args []string) (string, error) {
+			if args[0] == "list" {
+				return "org.mozilla.firefox\tFirefox\t1\tstable\tflathub\n", nil
+			}
+			return "", nil
+		})
+		writeConfig(c.verify)
+		a := userCatalogAgent(t)
+		cat := a.state.Catalog
+		cat.StoresReadOnly = true
+		present := map[string]api.FlatpakRemoteInfo{"flathub": {Name: "flathub", URL: c.url}}
+		managed := a.managedRemotes(cat)
+		got := a.dropForgedRemotes(&alice, cat, present, managed, system)
+		a.enforceUserApps(&alice, cat, got, map[string]bool{})
+		who := "alice:" + strconv.Itoa(alice.UID) + " "
+		deleted := slices.Contains(f.list(), who+"remote-delete --force flathub")
+		removed := slices.Contains(f.list(), who+"uninstall -y --noninteractive org.mozilla.firefox")
+		if _, kept := got["flathub"]; kept == c.forged || deleted != c.forged || removed != c.forged || managed["flathub"].Name == "" {
+			t.Errorf("%s: kept %v deleted %v removed %v: %v", c.name, kept, deleted, removed, f.list())
+		}
+	}
+}
+
 func TestRemoteFilterUnion(t *testing.T) {
 	useFakeFlatpak(t, nil)
 	old := filterDir
