@@ -787,4 +787,7 @@ export default {
   'settings.tenants.singleRiskConfirm': 'Скрипты выполняются на устройствах с полными правами. Без второго администратора одна скомпрометированная учётная запись может захватить все компьютеры арендатора. Укажите причину; она попадёт в журнал аудита.',
   'settings.tenants.singleRiskAccept': 'Принять риск',
   'settings.tenants.singleRiskReason': 'Для включения нужна причина.',
+  'settings.agents.policyFetch': 'Получение библиотеки политик',
+  'settings.agents.policyFetchHelp': 'Сервер ежечасно получает с GitHub последний подписанный пакет библиотеки политик. Выключено: пакеты поступают только через загрузку в конфигурации.',
+  'settings.agents.policyFetchOn': 'Получать библиотеку политик ежечасно',
 } satisfies Record<keyof typeof de, Msg>

@@ -13,15 +13,16 @@ import { cx } from '../../lib/cx'
 import { useBlueprints, useLibrary, useTypes, type BlueprintRow, type LibraryRow } from './api'
 import { DeletedList, TypePicker } from './components'
 import { PackagesTab } from './packages'
+import { PolicyLibraryTab } from './policylib'
 import { SoftwareTab } from './software'
 import { treeItems } from './tree'
 
-type Tab = 'blueprints' | 'library' | 'software' | 'packages'
-type ConfigSearch = { tab?: string; q?: string; type?: string; sub?: string }
+type Tab = 'blueprints' | 'library' | 'policies' | 'software' | 'packages'
+type ConfigSearch = { tab?: string; q?: string; type?: string; sub?: string; fw?: string; status?: string }
 
-/** The tabs a session may read, the default one (Software for software managers) and the open one (an unreadable ?tab= falls back). */
-export function configTabs(requested: string | undefined, role: string | undefined, software: boolean): { tabs: Tab[]; def: Tab; tab: Tab } {
-  const tabs: Tab[] = ['blueprints', 'library', ...(software ? (['software', 'packages'] as Tab[]) : [])]
+/** The tabs a session may read, the default one (Software for software managers) and the open one (an unreadable ?tab= falls back); policies: not device scoped. */
+export function configTabs(requested: string | undefined, role: string | undefined, software: boolean, policies = false): { tabs: Tab[]; def: Tab; tab: Tab } {
+  const tabs: Tab[] = ['blueprints', 'library', ...(policies ? (['policies'] as Tab[]) : []), ...(software ? (['software', 'packages'] as Tab[]) : [])]
   const def: Tab = role === 'software' ? 'software' : 'blueprints'
   return { tabs, def, tab: tabs.includes(requested as Tab) ? (requested as Tab) : def }
 }
@@ -34,9 +35,10 @@ export function ConfigPage() {
   const me = useMe()
   // software pages: admins, auditors (read only) and software managers
   const software = useCan('audit') || me.role === 'software'
-  const { tabs: readable, def, tab } = configTabs(s.tab, me.role, software)
+  const unscoped = !me.scope_tags.length && !me.scope_groups.length
+  const { tabs: readable, def, tab } = configTabs(s.tab, me.role, software, unscoped)
   const set = (next: ConfigSearch) => void nav({ to: '/config', search: { ...s, ...next }, replace: true })
-  const label: Record<Tab, string> = { blueprints: t('config.tabBlueprints'), library: t('config.tabLibrary'), software: t('config.tabSoftware'), packages: t('config.tabPackages') }
+  const label: Record<Tab, string> = { blueprints: t('config.tabBlueprints'), library: t('config.tabLibrary'), policies: t('config.tabPolicies'), software: t('config.tabSoftware'), packages: t('config.tabPackages') }
   const tabs = readable.map((value) => ({ value, label: label[value] }))
   return (
     <div>
@@ -60,6 +62,7 @@ export function ConfigPage() {
       <TabPanel idBase="config" value={tab}>
         {tab === 'blueprints' && <BlueprintsTab q={s.q ?? ''} setQ={(q) => set({ q: q || undefined })} />}
         {tab === 'library' && <LibraryTab q={s.q ?? ''} type={s.type} set={set} />}
+        {tab === 'policies' && <PolicyLibraryTab f={s} set={set} />}
         {tab === 'software' && <SoftwareTab sub={s.sub} setSub={(sub) => set({ sub })} q={s.q ?? ''} setQ={(q) => set({ q: q || undefined })} />}
         {tab === 'packages' && <PackagesTab />}
       </TabPanel>

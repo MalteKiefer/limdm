@@ -786,6 +786,9 @@ export const de = {
   'settings.tenants.singleRiskConfirm': 'Skripte laufen mit vollen Rechten auf den Geräten. Ohne zweiten Admin kann ein einzelnes kompromittiertes Konto jeden Computer des Mandanten übernehmen. Nennen Sie den Grund; er steht im Audit Log.',
   'settings.tenants.singleRiskAccept': 'Risiko akzeptieren',
   'settings.tenants.singleRiskReason': 'Zum Einschalten ist ein Grund nötig.',
+  'settings.agents.policyFetch': 'Policy Library abrufen',
+  'settings.agents.policyFetchHelp': 'Der Server holt stündlich das neueste signierte Bundle der Policy Library von GitHub. Aus: Bundles kommen nur per Upload in der Konfiguration.',
+  'settings.agents.policyFetchOn': 'Policy Library stündlich abrufen',
 } satisfies Catalog
 
 export const en: Record<keyof typeof de, Msg> = {
@@ -1573,4 +1576,7 @@ export const en: Record<keyof typeof de, Msg> = {
   'settings.tenants.singleRiskConfirm': 'Scripts run with full rights on the devices. Without a second admin a single compromised account can take over every computer of the tenant. Give the reason; it goes into the audit log.',
   'settings.tenants.singleRiskAccept': 'Accept the risk',
   'settings.tenants.singleRiskReason': 'Switching on needs a reason.',
+  'settings.agents.policyFetch': 'Fetch the policy library',
+  'settings.agents.policyFetchHelp': 'The server fetches the latest signed policy library bundle from GitHub every hour. Off: bundles arrive only by upload in the configuration.',
+  'settings.agents.policyFetchOn': 'Fetch the policy library every hour',
 }
