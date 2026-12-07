@@ -325,6 +325,10 @@ func TestAppConfigAPI(t *testing.T) {
 	bearer("GET", "/api/v1/packages", "", nil)
 	bearer("GET", "/api/v1/software/catalog", "", nil)
 	bearer("GET", "/api/v1/config/library/"+id+"/versions", "", nil)
+	bearer("GET", "/api/v1/library-items", "", nil)
+	bearer("GET", "/api/v1/library-items/"+id, "", nil)
+	bearer("GET", "/api/v1/blueprints", "", nil)
+	bearer("GET", "/api/v1/blueprints/"+itoa(dev), "", nil)
 	var arts int
 	_ = db.QueryRow(ctx, `SELECT count(*) FROM artifacts`).Scan(&arts)
 	if arts != 1 {
