@@ -646,7 +646,7 @@ func (s *Server) saveLibraryItem(ctx context.Context, actor string, it *api.Libr
 	if err := checkArtifactRefs(ctx, s.db, it); err != nil { // packages.go; again in writeItem
 		return err
 	}
-	return s.storeItem(ctx, actor, "library.save", "save", it, false)
+	return s.storeItem(ctx, actor, "library.save", "save", it, false, nil)
 }
 
 // auditRow is auditAction for a change of a row that belongs to a tenant:
@@ -681,13 +681,34 @@ func itemField(it api.LibraryItem, err error) string {
 
 // storeItem validates, signs and saves an item with its new version and
 // audit entry in one transaction and sets it.ID. restore lets a rollback
-// recreate a deleted item under its old ID.
-func (s *Server) storeItem(ctx context.Context, actor, action, note string, it *api.LibraryItem, restore bool) error {
+// recreate a deleted item under its old ID. up links the row to its policy
+// library entry (policylib.go), nil leaves the link as it is.
+func (s *Server) storeItem(ctx context.Context, actor, action, note string, it *api.LibraryItem, restore bool, up *upstreamRef) error {
 	if it.ID > 0 && !restore { // ownership before anything else, so validation reveals nothing
 		if err := tenantGuard(ctx, s.db, "library_items", it.ID); err != nil {
 			return err
 		}
 	}
+	if err := s.prepareItem(ctx, it); err != nil {
+		return err
+	}
+	if s.itemNeedsApproval(*it) { // four eyes: stored as a request, signed when approved
+		return s.requestItemApproval(ctx, actor, action, note, *it, restore, up)
+	}
+	return s.auditRow(ctx, actor, action, it.Name, itemDetail(*it, note), func(tx pgx.Tx) (int64, error) {
+		if err := writeItem(ctx, tx, actor, note, it, restore); err != nil {
+			return 0, err
+		}
+		if err := setUpstream(ctx, tx, "library_items", it.ID, up, it.Payload); err != nil {
+			return 0, err
+		}
+		return rowTenant(ctx, tx, "library_items", it.ID)
+	})
+}
+
+// prepareItem validates an item and seals its secrets into a compact
+// payload, ready for writeItem or a four eyes request.
+func (s *Server) prepareItem(ctx context.Context, it *api.LibraryItem) error {
 	if err := s.restoreNetworkSecrets(ctx, it); err != nil {
 		return err
 	}
@@ -711,15 +732,7 @@ func (s *Server) storeItem(ctx context.Context, actor, action, note string, it *
 		return invalid("payload", err)
 	}
 	it.Payload = compact.Bytes()
-	if s.itemNeedsApproval(*it) { // four eyes: stored as a request, signed when approved
-		return s.requestItemApproval(ctx, actor, action, note, *it, restore)
-	}
-	return s.auditRow(ctx, actor, action, it.Name, itemDetail(*it, note), func(tx pgx.Tx) (int64, error) {
-		if err := writeItem(ctx, tx, actor, note, it, restore); err != nil {
-			return 0, err
-		}
-		return rowTenant(ctx, tx, "library_items", it.ID)
-	})
+	return nil
 }
 
 // itemDetail is the audit text of an item save.
@@ -952,63 +965,67 @@ func (s *Server) storeBlueprint(ctx context.Context, actor, action, note string,
 	if note != "save" {
 		detail = note + ": " + detail
 	}
-	write := func(tx pgx.Tx) error {
-		id := bp.ID
-		if err := checkInheritance(ctx, tx, id, bp.Parent); err != nil {
-			return err
-		}
-		var exists bool
-		if id > 0 {
-			if err := tenantGuard(ctx, tx, "blueprints", id); err != nil {
-				return err
-			}
-			if err := checkIfMatch(ctx, tx, "blueprints", id); err != nil {
-				return err
-			}
-			if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprints WHERE id=$1)`, id).Scan(&exists); err != nil {
-				return err
-			}
-		}
-		switch {
-		case exists:
-			if err := ensureBlueprintBaseline(ctx, tx, id); err != nil {
-				return err
-			}
-			// the default blueprint applies by name and cannot inherit
-			tag, err := tx.Exec(ctx, `UPDATE blueprints SET name=$2, description=$3, parent_id=CASE WHEN name='default' THEN NULL ELSE $4::bigint END, tree=$5, updated_at=now()
-				WHERE id=$1 AND (name <> 'default' OR $2 = 'default')`, id, bp.Name, bp.Desc, bp.Parent, string(tree))
-			if err == nil && tag.RowsAffected() == 0 {
-				err = &userError{http.StatusNotFound, "blueprint not found, or default cannot be renamed"}
-			}
-			if err != nil {
-				return err
-			}
-		case id > 0 && restore:
-			// back into the tenant the last version recorded (versions before that: the caller's)
-			if _, err := tx.Exec(ctx, `INSERT INTO blueprints(id, name, description, parent_id, tree, tenant_id, shared)
-				SELECT $1,$2,$3,$4,$5, coalesce(t.id, $6), coalesce(v.shared AND t.id IS NOT NULL, false)
-				FROM (SELECT 1) x LEFT JOIN LATERAL (SELECT tenant_id, shared FROM blueprint_versions WHERE blueprint_id=$1 ORDER BY version DESC LIMIT 1) v ON true
-				LEFT JOIN tenants t ON t.id = v.tenant_id`,
-				id, bp.Name, bp.Desc, bp.Parent, string(tree), ownerTenant(ctx)); err != nil {
-				return err
-			}
-		case id > 0:
-			return &userError{http.StatusNotFound, "blueprint not found, or default cannot be renamed"}
-		default:
-			if err := tx.QueryRow(ctx, `INSERT INTO blueprints(name, description, parent_id, tree, tenant_id) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
-				bp.Name, bp.Desc, bp.Parent, string(tree), ownerTenant(ctx)).Scan(&id); err != nil {
-				return err
-			}
-		}
-		bp.ID = id
-		return recordBlueprintVersion(ctx, tx, id, actor, note, false)
-	}
 	return s.auditRow(ctx, actor, action, bp.Name, detail, func(tx pgx.Tx) (int64, error) {
-		if err := write(tx); err != nil {
+		if err := writeBlueprint(ctx, tx, actor, note, bp, restore); err != nil {
 			return 0, err
 		}
 		return rowTenant(ctx, tx, "blueprints", bp.ID)
 	})
+}
+
+// writeBlueprint writes a validated blueprint with its version in tx and
+// sets bp.ID.
+func writeBlueprint(ctx context.Context, tx pgx.Tx, actor, note string, bp *blueprintRec, restore bool) error {
+	tree, _ := json.Marshal(bp.Tree)
+	id := bp.ID
+	if err := checkInheritance(ctx, tx, id, bp.Parent); err != nil {
+		return err
+	}
+	var exists bool
+	if id > 0 {
+		if err := tenantGuard(ctx, tx, "blueprints", id); err != nil {
+			return err
+		}
+		if err := checkIfMatch(ctx, tx, "blueprints", id); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM blueprints WHERE id=$1)`, id).Scan(&exists); err != nil {
+			return err
+		}
+	}
+	switch {
+	case exists:
+		if err := ensureBlueprintBaseline(ctx, tx, id); err != nil {
+			return err
+		}
+		// the default blueprint applies by name and cannot inherit
+		tag, err := tx.Exec(ctx, `UPDATE blueprints SET name=$2, description=$3, parent_id=CASE WHEN name='default' THEN NULL ELSE $4::bigint END, tree=$5, updated_at=now()
+			WHERE id=$1 AND (name <> 'default' OR $2 = 'default')`, id, bp.Name, bp.Desc, bp.Parent, string(tree))
+		if err == nil && tag.RowsAffected() == 0 {
+			err = &userError{http.StatusNotFound, "blueprint not found, or default cannot be renamed"}
+		}
+		if err != nil {
+			return err
+		}
+	case id > 0 && restore:
+		// back into the tenant the last version recorded (versions before that: the caller's)
+		if _, err := tx.Exec(ctx, `INSERT INTO blueprints(id, name, description, parent_id, tree, tenant_id, shared)
+			SELECT $1,$2,$3,$4,$5, coalesce(t.id, $6), coalesce(v.shared AND t.id IS NOT NULL, false)
+			FROM (SELECT 1) x LEFT JOIN LATERAL (SELECT tenant_id, shared FROM blueprint_versions WHERE blueprint_id=$1 ORDER BY version DESC LIMIT 1) v ON true
+			LEFT JOIN tenants t ON t.id = v.tenant_id`,
+			id, bp.Name, bp.Desc, bp.Parent, string(tree), ownerTenant(ctx)); err != nil {
+			return err
+		}
+	case id > 0:
+		return &userError{http.StatusNotFound, "blueprint not found, or default cannot be renamed"}
+	default:
+		if err := tx.QueryRow(ctx, `INSERT INTO blueprints(name, description, parent_id, tree, tenant_id) VALUES ($1,$2,$3,$4,$5) RETURNING id`,
+			bp.Name, bp.Desc, bp.Parent, string(tree), ownerTenant(ctx)).Scan(&id); err != nil {
+			return err
+		}
+	}
+	bp.ID = id
+	return recordBlueprintVersion(ctx, tx, id, actor, note, false)
 }
 
 func identOK(s string) bool {

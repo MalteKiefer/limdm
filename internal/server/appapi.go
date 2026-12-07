@@ -32,6 +32,7 @@ func (s *Server) appAPIRoutes(m *http.ServeMux) {
 	s.appActivityRoutes(m)
 	s.appReportsRoutes(m)
 	s.appConfigRoutes(m)   // configuration area (app_config.go)
+	s.policyRoutes(m)      // policy library (policylib.go)
 	s.appSettingsRoutes(m) // app_settings.go
 	s.appPatchRoutes(m)    // app_patch.go
 	s.appVulnRoutes(m)     // app_vulns.go

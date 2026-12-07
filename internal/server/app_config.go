@@ -609,7 +609,7 @@ func (s *Server) apiConfigRollback(w http.ResponseWriter, r *http.Request, c api
 			err = s.storeBlueprint(ctx, c.actor(), "blueprint.rollback", note, &v.BP, true)
 		}
 	} else {
-		err = s.storeItem(ctx, c.actor(), "library.rollback", note, &v.Item, true)
+		err = s.storeItem(ctx, c.actor(), "library.rollback", note, &v.Item, true, nil)
 	}
 	if aid, ok := pendingApproval(err); ok {
 		w.Header().Set("Location", "/api/v1/approvals/"+strconv.FormatInt(aid, 10))

@@ -60,6 +60,8 @@ type Config struct {
 	AgentHosts     []string // additional names/IPs for the agent certificate, e.g. the IP older agents enrolled with
 	ReleaseRepo    string   // GitHub owner/name the install script downloads agent packages from
 	ReleaseKey     string   // hex Ed25519 public release key /install.sh verifies SHA256SUMS with
+	PolicyRepo     string   // GitHub owner/name of the policy library (LIMDM_POLICY_REPO)
+	PolicyKey      string   // hex Ed25519 public key of policy bundles (LIMDM_POLICY_PUBLIC_KEY)
 	GeoIPURL       string   // location lookup for device addresses, the IP is appended; "" disables
 	CADir          string
 	LocalLogin     bool // local admin accounts with password and TOTP
@@ -133,6 +135,8 @@ func ConfigFromEnv() (Config, error) {
 		AgentHosts:    split(os.Getenv("LIMDM_AGENT_HOSTS")),
 		ReleaseRepo:   os.Getenv("LIMDM_RELEASE_REPO"),
 		ReleaseKey:    envOr("LIMDM_RELEASE_PUBLIC_KEY", ReleasePubKey),
+		PolicyRepo:    envOr("LIMDM_POLICY_REPO", "MalteKiefer/limdm-policies"),
+		PolicyKey:     envOr("LIMDM_POLICY_PUBLIC_KEY", PolicyPubKey),
 		GeoIPURL:      envOr("LIMDM_GEOIP_URL", "https://ipwho.is/"),
 		Syslog:        os.Getenv("LIMDM_SYSLOG"),
 		AccessLog:     os.Getenv("LIMDM_ACCESS_LOG") == "true",
@@ -153,6 +157,12 @@ func ConfigFromEnv() (Config, error) {
 	}
 	if c.ReleaseRepo == "" {
 		c.ReleaseRepo = "MalteKiefer/limdm"
+	}
+	if !repoNameRe.MatchString(c.PolicyRepo) {
+		return c, errors.New("LIMDM_POLICY_REPO must be owner/name")
+	}
+	if c.PolicyKey != "" && !releaseKeyRe.MatchString(c.PolicyKey) {
+		return c, errors.New("LIMDM_POLICY_PUBLIC_KEY must be 64 hex characters")
 	}
 	c.Listen = os.Getenv("LIMDM_LISTEN")
 	if c.Listen == "" {
@@ -683,6 +693,7 @@ func (s *Server) Background(ctx context.Context) {
 		"reports": s.reportLoop, "update rings": s.ringLoop, "cve feeds": s.cveLoop, "logs": s.logsLoop} {
 		go s.background(ctx, name, loop, true)
 	}
+	go s.background(ctx, "policy library", s.policyLoop, true) // leader only: bundles live in the database
 	// every instance serves agent packages from its own release directory
 	go s.background(ctx, "releases", s.releaseLoop, false)
 	go s.background(ctx, "sweep", s.sweepLoop, false) // every host its own directories

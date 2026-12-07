@@ -95,6 +95,9 @@ type Settings struct {
 	// stored, a missing field keeps the default of envSettings.
 	AgentReleaseHold        bool `json:"agent_release_hold"`
 	AgentReleaseHoldMinutes int  `json:"agent_release_hold_minutes"`
+	// PolicyFetch: the policy library bundle is fetched from
+	// LIMDM_POLICY_REPO every hour (policylib.go). No omitempty, as above.
+	PolicyFetch bool `json:"policy_fetch"`
 }
 
 // maxReleaseHold is the longest agent release hold in minutes (90 days).
@@ -248,7 +251,7 @@ func envSettings(c Config) Settings {
 	}
 	return Settings{OIDCIssuer: c.OIDCIssuer, OIDCClientID: c.OIDCClientID, OIDCClientSecret: c.OIDCSecret,
 		AllowedDomain: c.AllowedDomain, LocalLogin: c.LocalLogin, StaleHours: int(c.StaleAfter.Hours()),
-		AgentReleaseHold: true, AgentReleaseHoldMinutes: 10,
+		AgentReleaseHold: true, AgentReleaseHoldMinutes: 10, PolicyFetch: true,
 		Ops: OpsSettings{LogLevel: c.LogLevel, AccessLog: c.AccessLog, AuditAPIReads: c.AuditAPIReads,
 			UpdateDownloads: c.UpdateDownloads, MaxCheckins: c.MaxCheckins, AgentProxyFrom: proxies,
 			Syslog: c.Syslog, SyslogCA: c.SyslogCA}.withDefaults()}
@@ -482,7 +485,7 @@ func consoleAllowed(rt *runtimeState, ip string) bool {
 // ---- settings page ----
 
 // settingsSections are the sections saveSettings accepts.
-var settingsSections = []string{"general", "sso", "monitoring", "network", "branding", "security", "remote_shell", "operations", "retention", "enrollment", "cve_feeds", "logs", "agents"}
+var settingsSections = []string{"general", "sso", "monitoring", "network", "branding", "security", "remote_shell", "operations", "retention", "enrollment", "cve_feeds", "logs", "agents", "policy_library"}
 
 // saveSettings stores the fields of one settings section taken from in and
 // makes them active. The console form and the admin API both call it, so
@@ -672,6 +675,8 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 		} else if in.AgentReleaseHold { // off keeps the last valid length
 			return reject(in, "agent release hold: 1 minute to 90 days")
 		}
+	case "policy_library":
+		set.PolicyFetch = in.PolicyFetch
 	}
 	if approved != nil {
 		var c settingsApproval
@@ -736,7 +741,7 @@ func (s *Server) storeSettings(ctx context.Context, sess session, ip, section st
 			set.Ops.LogLevel, set.Ops.AccessLog, set.Ops.AuditAPIReads, set.Ops.UpdateDownloads, set.Ops.MaxCheckins, set.Ops.AgentProxyFrom, set.Ops.Syslog, len(set.Ops.SyslogCA)) +
 		fmt.Sprintf(" cve_feeds=%+v", set.CVEFeeds.redacted()) + fmt.Sprintf(" logs=%+v", set.Logs.withDefaults()) +
 		fmt.Sprintf(" four_eyes_workloads=%v workloads_helpdesk=%v", set.FourEyesWorkloads, set.WorkloadsHelpdesk) +
-		fmt.Sprintf(" agent_release_hold=%v agent_release_hold_minutes=%d", set.AgentReleaseHold, set.AgentReleaseHoldMinutes)
+		fmt.Sprintf(" agent_release_hold=%v agent_release_hold_minutes=%d policy_fetch=%v", set.AgentReleaseHold, set.AgentReleaseHoldMinutes, set.PolicyFetch)
 	actor := sess.Email
 	if approved != nil {
 		actor, detail = approved.RequestedBy, detail+fmt.Sprintf(" (approval #%d by %s)", approved.ID, sess.Email)
