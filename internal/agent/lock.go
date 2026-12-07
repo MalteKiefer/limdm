@@ -493,18 +493,20 @@ func logindLocks(desktop string) bool {
 
 // lockedByDesktop reports whether the session's desktop locked it on
 // loginctl lock-sessions. elogind leaves Desktop empty for GDM sessions
-// (Void Linux): then XDG_CURRENT_DESKTOP of the session's programs names
-// the desktop, but only together with LockedHint read after the request,
-// as both are the user's to set.
-func lockedByDesktop(desktop string, locked bool, env []string) bool {
-	if desktop == "" && locked {
-		for _, kv := range env {
-			if v, ok := strings.CutPrefix(kv, "XDG_CURRENT_DESKTOP="); ok {
-				desktop = v
-			}
-		}
+// (Void Linux): then LockedHint read after the request counts only while a
+// self locking desktop shell drives the display in the session's audit
+// session. XDG_CURRENT_DESKTOP and LockedHint are the user's to set.
+func lockedByDesktop(desktop string, locked bool, uid, audit string) bool {
+	if desktop == "" {
+		return locked && audit != "" && audit != "0" && audit != "4294967295" && procIn(uid, audit, desktopShell)
 	}
 	return logindLocks(desktop)
+}
+
+// desktopShell: a shell that locks itself on logind's request and drives
+// the display, verified like a compositor.
+func desktopShell(pid string) bool {
+	return trustedExe(pid, map[string]bool{"gnome-shell": true, "kwin_wayland": true}) && displayCompositor(pid)
 }
 
 // lockSessions locks every graphical session: through logind first (the
@@ -521,17 +523,17 @@ func (a *Agent) lockSessions() int {
 	if len(sessions) == 0 {
 		return 0
 	}
-	desktops, locked := map[string]string{}, map[string]bool{}
+	desktops, audits, locked := map[string]string{}, map[string]string{}, map[string]bool{}
 	if hasCmd("loginctl") {
 		_, _ = sh("loginctl", "lock-sessions")
 		time.Sleep(3 * time.Second) // give lockers time to show
 		for _, l := range loginSessions() {
-			desktops[l.ID], locked[l.ID] = l.Desktop, l.Locked
+			desktops[l.ID], audits[l.ID], locked[l.ID] = l.Desktop, l.Audit, l.Locked
 		}
 	}
 	n := 0
 	for _, s := range sessions {
-		if lockedByDesktop(desktops[s.id], locked[s.id], s.env) {
+		if lockedByDesktop(desktops[s.id], locked[s.id], s.uid, audits[s.id]) {
 			n++
 			continue
 		}
