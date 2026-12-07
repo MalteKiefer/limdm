@@ -45,3 +45,6 @@ __pycache__/
 
 # graphify knowledge graph (local)
 graphify-out/
+
+# lokale Claude Regeln, nicht versioniert
+/CLAUDE.md
