@@ -88,7 +88,7 @@ func (s *Server) requestApproval(ctx context.Context, sess session, action, targ
 	if action == installAction { // sealed secret values stay in the payload only
 		var c installApproval
 		_ = json.Unmarshal(b, &c)
-		detail = installDetail(c.App, c.Entries, c.Sealed, "")
+		detail = installDetail(c.App, c.Entries, c.Removed, c.Sealed, "")
 	}
 	if action == "backup.config" { // the configuration holds sealed target secrets
 		var c backupApproval

@@ -266,6 +266,7 @@ type installApproval struct {
 	Hash    string            `json:"hash"`           // appHash of App
 	Base    string            `json:"base,omitempty"` // appHash of the stored app when filed
 	Entries []installEntry    `json:"entries"`
+	Removed []installEntry    `json:"removed,omitempty"` // stored entries the draft leaves out (planOmitted)
 	Tenant  int64             `json:"tenant"`
 	Global  bool              `json:"global"`
 	Sealed  map[string]string `json:"sealed,omitempty"`
@@ -311,9 +312,13 @@ type installerPlan struct {
 	sealed   map[string]string
 	entries  []installEntry
 	catalogs []softwareCatalog
-	icon     []byte // a new uploaded icon, validated
-	noIcon   bool   // remove the icon
-	rootRisk bool
+	// removed: stored entries the draft leaves out, in catalogs sess may
+	// edit, with their catalogs; apply takes the app out of them
+	removed     []installEntry
+	removedCats []softwareCatalog
+	icon        []byte // a new uploaded icon, validated
+	noIcon      bool   // remove the icon
+	rootRisk    bool
 	// storedRisk: a software manager changes a stored root risk app
 	storedRisk bool
 	single     bool // applies under the tenant's accepted single admin risk
@@ -452,6 +457,11 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 		p.entries = append(p.entries, installEntry{CatalogID: c.ID, Mode: e.Mode, UpdatedAt: c.UpdatedAt})
 		p.catalogs = append(p.catalogs, c)
 	}
+	if !isNew { // the draft is the app's full set of entries: what it leaves out goes
+		if err := planOmitted(ctx, tx, sess, p, seen); err != nil {
+			return nil, err
+		}
+	}
 	if p.single, err = singleAdminApplies(ctx, tx, sess, app.Tenant); err != nil {
 		return nil, err
 	}
@@ -465,6 +475,50 @@ func (s *Server) planInstaller(ctx context.Context, tx pgx.Tx, sess session, d a
 		p.need = four || s.settings().FourEyes && slices.ContainsFunc(p.entries, func(e installEntry) bool { return e.Mode == api.AppRequired })
 	}
 	return p, nil
+}
+
+// planOmitted handles the stored entries of the app that the draft leaves
+// out. In a catalog sess may edit (as visibleCatalog) the entry is removed;
+// a software manager removing a Required root risk entry needs a second
+// person already (storedRisk). Any other entry stays and is listed as kept,
+// so the approval shows and binds every catalog the app stays in.
+func planOmitted(ctx context.Context, tx pgx.Tx, sess session, p *installerPlan, seen map[int64]bool) error {
+	rows, err := tx.Query(ctx, `SELECT catalog_id, mode FROM catalog_entries WHERE app=$1 ORDER BY catalog_id`, p.app.ID)
+	if err != nil {
+		return err
+	}
+	var omitted []installEntry
+	for rows.Next() {
+		var e installEntry
+		if err := rows.Scan(&e.CatalogID, &e.Mode); err != nil {
+			rows.Close()
+			return err
+		}
+		if !seen[e.CatalogID] {
+			omitted = append(omitted, e)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, e := range omitted {
+		list, err := loadCatalogs(ctx, tx, `WHERE c.id=$1`, e.CatalogID)
+		if err != nil {
+			return err
+		}
+		if len(list) == 0 {
+			continue
+		}
+		c := list[0]
+		e.UpdatedAt = c.UpdatedAt
+		if (sess.Tenant == 0 || c.Tenant == sess.Tenant) && (!c.Shared || sess.Role == api.RoleAdmin) && softwareTenant(sess, c.Tenant) == nil {
+			p.removed, p.removedCats = append(p.removed, e), append(p.removedCats, c)
+		} else {
+			p.entries, p.catalogs = append(p.entries, e), append(p.catalogs, c)
+		}
+	}
+	return nil
 }
 
 // withSecretVersions is a with every SecretRef version at least 1: a draft
@@ -570,7 +624,7 @@ func (s *Server) saveInstaller(ctx context.Context, sess session, d api.Installe
 		}
 		out.ID = p.app.ID
 		if p.need {
-			pending = &installApproval{App: p.app, New: isNew, Hash: appHash(p.app), Base: p.base, Entries: p.entries, Tenant: p.app.Tenant,
+			pending = &installApproval{App: p.app, New: isNew, Hash: appHash(p.app), Base: p.base, Entries: p.entries, Removed: p.removed, Tenant: p.app.Tenant,
 				Global: !sess.TenantOnly(), Sealed: p.sealed, Note: d.Reason, Icon: p.icon, NoIcon: p.noIcon}
 			for n := range p.sealed {
 				pending.Secrets = append(pending.Secrets, n)
@@ -583,7 +637,7 @@ func (s *Server) saveInstaller(ctx context.Context, sess session, d api.Installe
 			return "", "", "", "", err
 		}
 		out.Applied, out.SingleAdminRisk = true, p.single
-		return sess.Email, "catalog.save", p.app.ID, installDetail(p.app, p.entries, p.sealed, ""), nil
+		return sess.Email, "catalog.save", p.app.ID, installDetail(p.app, p.entries, p.removed, p.sealed, ""), nil
 	})
 	if err != nil || pending == nil {
 		return out, err
@@ -626,6 +680,17 @@ func (s *Server) applyInstaller(ctx context.Context, tx pgx.Tx, sess session, p 
 			return err
 		}
 	}
+	for _, c := range p.removedCats {
+		in := catalogInput{Tenant: c.Tenant, Name: c.Name, Description: c.Description, Shared: c.Shared, Targets: c.Targets}
+		for _, e := range c.Entries {
+			if e.App != p.app.ID {
+				in.Entries = append(in.Entries, catalogEntry{App: e.App, Mode: e.Mode})
+			}
+		}
+		if _, err := s.writeCatalog(ctx, tx, c.ID, c.Tenant, in); err != nil {
+			return err
+		}
+	}
 	if p.single {
 		return s.auditSingleAdmin(ctx, tx, sess, p.app.Tenant, p.app.ID, []string{p.app.ID})
 	}
@@ -658,7 +723,7 @@ func (s *Server) auditSingleAdmin(ctx context.Context, tx pgx.Tx, sess session, 
 // and the names of new secret values first, the sources last, so a long
 // hook cuts the sources, never the hash (secret values never; their names
 // and versions are in the sources).
-func installDetail(app catalogRow, entries []installEntry, sealed map[string]string, note string) string {
+func installDetail(app catalogRow, entries, removed []installEntry, sealed map[string]string, note string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "sha256=%s entries=", appHash(app))
 	for i, e := range entries {
@@ -666,6 +731,15 @@ func installDetail(app catalogRow, entries []installEntry, sealed map[string]str
 			b.WriteByte(',')
 		}
 		fmt.Fprintf(&b, "%d:%s", e.CatalogID, e.Mode)
+	}
+	if len(removed) > 0 {
+		b.WriteString(" removed=")
+		for i, e := range removed {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			fmt.Fprintf(&b, "%d", e.CatalogID)
+		}
 	}
 	names := make([]string, 0, len(sealed))
 	for n := range sealed {
@@ -711,7 +785,8 @@ func (s *Server) applyInstallApproval(ctx context.Context, tx pgx.Tx, a approval
 			return approvalErr(err)
 		}
 	}
-	for _, e := range c.Entries {
+	listed := make([]int64, 0, len(c.Entries)+len(c.Removed))
+	for i, e := range slices.Concat(c.Entries, c.Removed) {
 		if _, err := tx.Exec(ctx, `SELECT 1 FROM catalogs WHERE id=$1 FOR UPDATE`, e.CatalogID); err != nil {
 			return err
 		}
@@ -722,7 +797,21 @@ func (s *Server) applyInstallApproval(ctx context.Context, tx pgx.Tx, a approval
 		if len(list) == 0 || !list[0].UpdatedAt.Equal(e.UpdatedAt) {
 			return errApproval("a catalog of the request changed since; reject it and file it again")
 		}
-		p.catalogs = append(p.catalogs, list[0])
+		if i < len(c.Entries) {
+			p.catalogs = append(p.catalogs, list[0])
+		} else {
+			p.removed, p.removedCats = append(p.removed, e), append(p.removedCats, list[0])
+		}
+		listed = append(listed, e.CatalogID)
+	}
+	// the request binds every catalog of the app: one it does not list
+	// would keep the app with the new definition unseen by the approver
+	var unlisted bool
+	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM catalog_entries WHERE app=$1 AND NOT catalog_id = ANY($2))`, c.App.ID, listed).Scan(&unlisted); err != nil {
+		return err
+	}
+	if unlisted {
+		return errApproval("a catalog of the request changed since; reject it and file it again")
 	}
 	sess := session{Email: a.RequestedBy, Tenant: c.Tenant}
 	if c.Global {
@@ -735,7 +824,7 @@ func (s *Server) applyInstallApproval(ctx context.Context, tx pgx.Tx, a approval
 		}
 		return approvalErr(err)
 	}
-	return audit(withAuditTenant(ctx, c.Tenant), tx, a.RequestedBy, "catalog.save", c.App.ID, installDetail(c.App, c.Entries, c.Sealed, c.Note+note))
+	return audit(withAuditTenant(ctx, c.Tenant), tx, a.RequestedBy, "catalog.save", c.App.ID, installDetail(c.App, c.Entries, c.Removed, c.Sealed, c.Note+note))
 }
 
 // approvalErr shows a refusal of a shared check to the deciding admin.
