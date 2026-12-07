@@ -1502,3 +1502,6 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk BOOLEAN NOT NULL 
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_by TEXT NOT NULL DEFAULT '';
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_at TIMESTAMPTZ;
 ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_reason TEXT NOT NULL DEFAULT '';
+-- MAC of an enrollment token with the session key (enrollTokenMAC): a row
+-- written outside the console, or before this column, is refused.
+ALTER TABLE enroll_tokens ADD COLUMN IF NOT EXISTS mac TEXT NOT NULL DEFAULT '';

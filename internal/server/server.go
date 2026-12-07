@@ -1048,6 +1048,31 @@ func (s *Server) deviceAuth(next http.HandlerFunc, allowExpired bool) http.Handl
 const enrollAccepts = `token_hash=$1 AND uses_left > 0 AND expires_at > now()
 	AND tenant_id IN (SELECT id FROM tenants WHERE NOT disabled)`
 
+// enrollTokenMAC binds a token row to the session key, which the database
+// does not hold: whoever can only write to the database cannot add a token
+// enroll accepts, so cannot enroll a device of their own and fetch the
+// secret params its catalogs reach (deviceSecrets). A row without a valid
+// MAC (written by hand, or by a release without the column) is refused.
+func (s *Server) enrollTokenMAC(th []byte) string {
+	return s.mac(enrollMACPrefix + hex.EncodeToString(th))
+}
+
+func (s *Server) enrollMACOK(th []byte, mac string) bool {
+	return s.macOK(enrollMACPrefix+hex.EncodeToString(th), mac)
+}
+
+const enrollMACPrefix = "enroll-token:" // ':' keeps it apart from cookie payloads (base64url)
+
+// enrollTokenOK reports whether enroll would accept the token with hash th.
+func (s *Server) enrollTokenOK(ctx context.Context, th []byte) (bool, error) {
+	var mac string
+	err := s.db.QueryRow(ctx, `SELECT mac FROM enroll_tokens WHERE `+enrollAccepts, th).Scan(&mac)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil && s.enrollMACOK(th, mac), err
+}
+
 // enrollGate limits unauthenticated token attempts before the database is
 // touched, per address and token (20 tries of one wrong token) and per
 // address (200 failures): only failures count, so a mass rollout behind one
@@ -1104,7 +1129,8 @@ func (s *Server) enrollCheck(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	if err := s.db.QueryRow(r.Context(), `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
+	ok, err := s.enrollTokenOK(r.Context(), th)
+	if err != nil {
 		s.failAPI(w, err)
 		return
 	}
@@ -1161,7 +1187,7 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if len(ev.Activated) == 0 {
-			if err := s.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM enroll_tokens WHERE `+enrollAccepts+`)`, th).Scan(&ok); err != nil {
+			if ok, err = s.enrollTokenOK(ctx, th); err != nil {
 				s.failAPI(w, err)
 				return
 			}
@@ -1197,11 +1223,11 @@ func (s *Server) enroll(w http.ResponseWriter, r *http.Request) {
 	var tenantID int64 // the device joins the tenant of its token
 	var requireTPM bool
 	var usesLeft int
-	var note string
+	var note, mac string
 	err = tx.QueryRow(ctx, `UPDATE enroll_tokens SET uses_left = uses_left - 1
 		WHERE `+enrollAccepts+`
-		RETURNING blueprint_id, tenant_id, uses_left, note, (SELECT require_tpm FROM tenants WHERE id=tenant_id)`, th).Scan(&blueprintID, &tenantID, &usesLeft, &note, &requireTPM)
-	if errors.Is(err, pgx.ErrNoRows) {
+		RETURNING blueprint_id, tenant_id, uses_left, note, (SELECT require_tpm FROM tenants WHERE id=tenant_id), mac`, th).Scan(&blueprintID, &tenantID, &usesLeft, &note, &requireTPM, &mac)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !s.enrollMACOK(th, mac) { // the use above rolls back
 		reject()
 		return
 	}

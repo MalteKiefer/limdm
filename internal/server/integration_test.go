@@ -909,7 +909,7 @@ func TestIntegration(t *testing.T) {
 	// fakeTPMEvidence; the second round answers with the credential the
 	// TPM would have decrypted)
 	tpmToken := "lmt_tpmtest"
-	if _, err := db.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, uses_left, expires_at, created_by) VALUES ($1, 1, now() + interval '1 day', 'test')`, sha(tpmToken)); err != nil {
+	if _, err := db.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, uses_left, expires_at, created_by, mac) VALUES ($1, 1, now() + interval '1 day', 'test', $2)`, sha(tpmToken), s.enrollTokenMAC(sha(tpmToken))); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `UPDATE tenants SET require_tpm=true WHERE id=1`); err != nil {

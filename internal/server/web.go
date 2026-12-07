@@ -579,8 +579,8 @@ func (s *Server) createEnrollToken(ctx context.Context, sess session, note strin
 	// a global request files the entry under the token's tenant
 	actx := withAuditTenant(ctx, ownerTenant(ctx))
 	err = s.auditAction(actx, sess.Email, "token.create", note, fmt.Sprintf("uses=%d days=%d blueprint=%d", uses, days, blueprintID), func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, note, blueprint_id, uses_left, expires_at, created_by, tenant_id)
-			VALUES ($1,$2,$3,$4, now() + make_interval(days => $5), $6, $7)`, sha(token), note, bpID, uses, days, sess.Email, ownerTenant(ctx))
+		_, err := tx.Exec(ctx, `INSERT INTO enroll_tokens(token_hash, note, blueprint_id, uses_left, expires_at, created_by, tenant_id, mac)
+			VALUES ($1,$2,$3,$4, now() + make_interval(days => $5), $6, $7, $8)`, sha(token), note, bpID, uses, days, sess.Email, ownerTenant(ctx), s.enrollTokenMAC(sha(token)))
 		if err == nil && s.wg != nil {
 			bundle, err = s.wgBootstrap(actx, tx, sess.Email, token, uses, ownerTenant(ctx))
 		}
