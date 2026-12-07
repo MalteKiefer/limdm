@@ -8,6 +8,7 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/tls"
@@ -1887,13 +1888,15 @@ func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string)
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(7363)`); err != nil {
 		return err
 	}
-	var prev []byte
+	var prev, headHash, headMAC []byte
+	var prevID, headID *int64
 	var keyID *string
-	if err := tx.QueryRow(ctx, `SELECT (SELECT hash FROM audit_log ORDER BY id DESC LIMIT 1), (SELECT key_id FROM audit_key)`).Scan(&prev, &keyID); err != nil {
+	if err := tx.QueryRow(ctx, `SELECT l.id, l.hash, (SELECT key_id FROM audit_key), h.last_id, h.last_hash, h.mac FROM (SELECT 1) one
+		LEFT JOIN LATERAL (SELECT id, hash FROM audit_log ORDER BY id DESC LIMIT 1) l ON true LEFT JOIN audit_head h ON true`).Scan(&prevID, &prev, &keyID, &headID, &headHash, &headMAC); err != nil {
 		return err
 	}
 	if prev == nil {
-		prev = make([]byte, 32)
+		prev, prevID = make([]byte, 32), new(int64)
 	}
 	// another instance started with a new command key: entries keyed with
 	// the old one would break the chain
@@ -1905,8 +1908,26 @@ func audit(ctx context.Context, tx pgx.Tx, actor, action, target, detail string)
 		return err
 	}
 	at := time.Now().UTC().Truncate(time.Microsecond)
-	_, err = tx.Exec(ctx, `INSERT INTO audit_log(at, actor, action, target, detail, prev, hash, tenant_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)`,
-		at, actor, action, target, detail, prev, auditHash(auditKey, prev, at, auditFields(actor, action, target, detail, tenant)...), tenant)
+	hash := auditHash(auditKey, prev, at, auditFields(actor, action, target, detail, tenant)...)
+	var id int64
+	if err := tx.QueryRow(ctx, `INSERT INTO audit_log(at, actor, action, target, detail, prev, hash, tenant_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+		at, actor, action, target, detail, prev, hash, tenant).Scan(&id); err != nil {
+		return err
+	}
+	if auditKey == nil || headID == nil || !hmac.Equal(headMAC, chainMAC(auditKey, "audit-head", *headID, headHash)) {
+		return nil // no key, or a missing or forged head: it stays as it is and verification reports it
+	}
+	// The head moves on only from an entry still in the chain: after the
+	// newest entries were deleted it stays at the deleted one, and every
+	// verification reports the chain broken. An entry before the end is
+	// fine: instances of an older version append without moving the head.
+	ok := *headID == *prevID && bytes.Equal(headHash, prev)
+	if !ok {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE id=$1 AND hash=$2)`, *headID, headHash).Scan(&ok); err != nil || !ok {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE audit_head SET last_id=$1, last_hash=$2, mac=$3`, id, hash, chainMAC(auditKey, "audit-head", id, hash))
 	return err
 }
 

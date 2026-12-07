@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto"
 	"crypto/ed25519"
+	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -355,19 +357,42 @@ func checkAuditSwitch(ctx context.Context, db *pgxpool.Pool, caDir string) error
 
 // storeAuditVerification records the result of a full audit chain
 // verification for all instances and returns the previous result.
+// A result whose mac (verificationMAC) does not match counts as unknown:
+// prev is then -1, so a break found now is announced.
 func (s *Server) storeAuditVerification(ctx context.Context, broken int64) (prev int64, err error) {
-	err = s.db.QueryRow(ctx, `WITH old AS (SELECT (value->>'broken')::bigint AS b FROM settings WHERE key='audit_verification')
-		INSERT INTO settings(key, value) VALUES ('audit_verification', jsonb_build_object('broken', $1::bigint, 'at', now()))
+	now := time.Now().Truncate(time.Microsecond)
+	var old *int64
+	var oldAt *time.Time
+	var oldMAC []byte
+	err = s.db.QueryRow(ctx, `WITH old AS (SELECT `+auditVerificationCols+` FROM settings WHERE key='audit_verification')
+		INSERT INTO settings(key, value) VALUES ('audit_verification', jsonb_build_object('broken', $1::bigint, 'at', $2::timestamptz, 'mac', $3::text))
 		ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value, updated_at=now()
-		RETURNING coalesce((SELECT b FROM old), 0)`, broken).Scan(&prev)
-	return prev, err
+		RETURNING (SELECT b FROM old), (SELECT a FROM old), (SELECT m FROM old)`, broken, now, hex.EncodeToString(verificationMAC(broken, now))).Scan(&old, &oldAt, &oldMAC)
+	switch {
+	case err != nil || old == nil:
+		return 0, err
+	case oldAt == nil || !hmac.Equal(oldMAC, verificationMAC(*old, *oldAt)):
+		return -1, nil
+	}
+	return *old, nil
+}
+
+const auditVerificationCols = `(value->>'broken')::bigint AS b, (value->>'at')::timestamptz AS a, decode(coalesce(value->>'mac', ''), 'hex') AS m`
+
+// verificationMAC signs a stored verification result with the audit chain
+// key, so it cannot be changed in the database to hide a break.
+func verificationMAC(broken int64, at time.Time) []byte {
+	return chainMAC(auditKey, "audit-verification", broken, binary.BigEndian.AppendUint64(nil, uint64(at.UnixMicro())))
 }
 
 // auditVerification is the last full verification: the first broken entry
-// (0 = intact) and when it ran (nil = not yet).
+// (0 = intact) and when it ran (nil = not yet, or a result changed in the
+// database).
 func (s *Server) auditVerification(ctx context.Context) (broken int64, at *time.Time) {
 	var t time.Time
-	if err := s.db.QueryRow(ctx, `SELECT (value->>'broken')::bigint, (value->>'at')::timestamptz FROM settings WHERE key='audit_verification'`).Scan(&broken, &t); err != nil {
+	var mac []byte
+	if err := s.db.QueryRow(ctx, `SELECT `+auditVerificationCols+` FROM settings WHERE key='audit_verification'`).Scan(&broken, &t, &mac); err != nil ||
+		!hmac.Equal(mac, verificationMAC(broken, t)) {
 		return 0, nil
 	}
 	return broken, &t

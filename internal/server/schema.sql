@@ -1505,3 +1505,16 @@ ALTER TABLE tenants ADD COLUMN IF NOT EXISTS single_admin_risk_reason TEXT NOT N
 -- MAC of an enrollment token with the session key (enrollTokenMAC): a row
 -- written outside the console, or before this column, is refused.
 ALTER TABLE enroll_tokens ADD COLUMN IF NOT EXISTS mac TEXT NOT NULL DEFAULT '';
+
+-- The signed end of the audit chain: audit() moves it with every entry under
+-- the audit lock, with an HMAC under the audit chain key (chainMAC), so
+-- deleting the newest entries breaks verification. initAuditKey sets it at
+-- the first start. The checkpoint of the incremental verification is signed
+-- the same way; one without a valid mac is ignored.
+CREATE TABLE IF NOT EXISTS audit_head (
+    one       BOOLEAN PRIMARY KEY DEFAULT true CHECK (one),
+    last_id   BIGINT NOT NULL,
+    last_hash BYTEA NOT NULL,
+    mac       BYTEA NOT NULL
+);
+ALTER TABLE audit_checkpoint ADD COLUMN IF NOT EXISTS mac BYTEA;

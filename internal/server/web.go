@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"embed"
 	"encoding/csv"
@@ -786,16 +787,25 @@ func (s *Server) verifyAuditScan(ctx context.Context, incremental bool) (int64, 
 	if err != nil {
 		return 0, err
 	}
+	start, startHash := from, prev
 	if incremental {
 		var id int64
-		var hash []byte
-		err := s.db.QueryRow(ctx, `SELECT last_id, last_hash FROM audit_checkpoint`).Scan(&id, &hash)
+		var hash, mac []byte
+		err := s.db.QueryRow(ctx, `SELECT last_id, last_hash, mac FROM audit_checkpoint`).Scan(&id, &hash, &mac)
 		switch {
-		case err == nil && id > from:
+		case err == nil && id > from && hmac.Equal(mac, chainMAC(auditKey, "audit-checkpoint", id, hash)):
 			from, prev = id, hash
 		case err != nil && !errors.Is(err, pgx.ErrNoRows):
 			return 0, err
 		}
+	}
+	// the signed end of the chain (audit()), read before the scan so the
+	// scan reaches it
+	var headID int64
+	var headHash, headMAC []byte
+	headErr := s.db.QueryRow(ctx, `SELECT last_id, last_hash, mac FROM audit_head`).Scan(&headID, &headHash, &headMAC)
+	if headErr != nil && !errors.Is(headErr, pgx.ErrNoRows) {
+		return 0, headErr
 	}
 	// in batches: one statement over millions of rows would hit the pool's statement_timeout
 	last := from
@@ -815,9 +825,27 @@ func (s *Server) verifyAuditScan(ctx context.Context, incremental bool) (int64, 
 			break
 		}
 	}
+	// the head must be an entry of the verified chain: when the newest
+	// entries were deleted it names one that is gone. Without a key
+	// (tools, tests) there is no head.
+	if auditKey != nil {
+		if headErr != nil || !hmac.Equal(headMAC, chainMAC(auditKey, "audit-head", headID, headHash)) {
+			return last + 1, nil
+		}
+		ok := headID == start && bytes.Equal(headHash, startHash)
+		if !ok {
+			if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM audit_log WHERE id=$1 AND hash=$2)`, headID, headHash).Scan(&ok); err != nil {
+				return 0, err
+			}
+		}
+		if !ok {
+			return headID, nil
+		}
+	}
 	if last > from {
-		_, err = s.db.Exec(ctx, `INSERT INTO audit_checkpoint(one, last_id, last_hash, verified_at) VALUES (true, $1, $2, now())
-			ON CONFLICT (one) DO UPDATE SET last_id=EXCLUDED.last_id, last_hash=EXCLUDED.last_hash, verified_at=now()`, last, prev)
+		_, err = s.db.Exec(ctx, `INSERT INTO audit_checkpoint(one, last_id, last_hash, mac, verified_at) VALUES (true, $1, $2, $3, now())
+			ON CONFLICT (one) DO UPDATE SET last_id=EXCLUDED.last_id, last_hash=EXCLUDED.last_hash, mac=EXCLUDED.mac, verified_at=now()`,
+			last, prev, chainMAC(auditKey, "audit-checkpoint", last, prev))
 	}
 	return 0, err
 }
