@@ -4,6 +4,24 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## Unreleased
+
+Add the policy library: signed bundles of reviewed policies and blueprint packs from `MalteKiefer/limdm-policies`, imported through the normal save path and updated on request.
+
+### Added
+- API contract (`internal/api/policies.go`): policy bundle format (`version`, `generated`, `policies`, `packs`), policies with per language `name` and `description` (`en` required), `refs`, `tags`, `min_server` and `payload`, packs with `policies` and a blueprint `tree` over policy IDs. IDs match `^[a-z0-9][a-z0-9._-]{0,63}$`. Lint (every payload through the library item validation, unique IDs, packs over known policies only, valid trees, texts) and verification of a release (`"limdm policies v1\n"` plus SHA256SUMS, Ed25519), bundles up to 8 MiB and payloads up to 256 KiB.
+- Database: `policy_bundles` (version, SHA-256, sums, signature, the signed bundle bytes, source `github` or `upload`), `upstream_id`, `upstream_version` and `upstream_hash` on `library_items` and `blueprints`, unique per tenant.
+- Server: the policy library bundle is fetched every hour from the latest release of `LIMDM_POLICY_REPO` (default `MalteKiefer/limdm-policies`, leader only in a cluster) and can be uploaded (`POST /api/v1/policy-library/bundle`, global administrators). Settings section `policy_library` (`policy_fetch`, default on) switches the fetch off. Audited as `policy.bundle`.
+- Server: `GET /api/v1/policy-library` lists the latest bundle with the status of each policy and pack in the caller's tenant (`available`, `pending`, `imported`, `update`, `forked`, `needs_newer_server`).
+- Server: `POST /api/v1/policy-library/import` imports policies and packs into the caller's tenant through the normal save path (validation, signature, versions, audit, four eyes). Root effective items become approval requests; a pack's blueprint is stored once all its items exist, reusing items imported before. Global administrators import shared entries in the all tenants view. Audited as `policy.import`.
+- Server: `GET /api/v1/policy-library/{items,blueprints}/{id}/diff` and `POST .../update` show and take the latest library version of an imported item or pack blueprint; a row changed locally (forked) is overwritten only with `confirm_forked`. Audited as `policy.update`.
+- CLI: `limdm-server policies lint [-previous BUNDLE] DIR`, `policies bundle DIR VERSION OUTDIR`, `policies sign -key FILE|-key-env VAR|-pkcs11 LABEL SHA256SUMS` and `policies verify [-key HEX] BUNDLE SHA256SUMS SIG` for the policy repository and operators.
+- OpenAPI: policy library operations and the `policy_library` settings section.
+
+### Security
+- Server: policy bundles are signed with a policy key of their own (`PolicyPubKey`, `LIMDM_POLICY_PUBLIC_KEY`), not the release key. Without a key every fetch and upload is refused. Only a higher bundle version than the stored ones is accepted, so an older signed bundle cannot be replayed. The signed bundle bytes are kept and verified again at every read, so a row written to the database alone offers nothing for import.
+- Server: a bundle changes nothing by itself. Every import and update is an admin save with the usual validation, command key signature, version history, audit entry and four eyes rules; library routes refuse device scoped callers.
+
 ## 0.49.1 (2026-12-07)
 
 Fixes from a source review of 0.49.0: secret params, the audit chain, device lock, SSO confirmations, store lock attribution, user Flatpak remotes, root shells, installer edits and scoped reads.
