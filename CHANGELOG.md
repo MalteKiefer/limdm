@@ -4,6 +4,26 @@ All notable changes, newest first. Versions follow [Semantic Versioning](https:/
 Dates are release tag dates. **Breaking** marks changes that need action from operators or
 change behavior they rely on.
 
+## Unreleased
+
+Fixes from a source review of 0.49.0: secret params, the audit chain, device lock, SSO confirmations, store lock attribution, user Flatpak remotes, root shells, installer edits and scoped reads.
+
+### Upgrade notes
+- **Breaking:** enrollment tokens are bound to the session key. Tokens created before this release are refused: create new enrollment tokens after the upgrade (they last at most 30 days anyway). Tokens stop working once a session key rotation ends and the old key is dropped.
+- The first incremental audit verification after the upgrade rescans the whole chain once, because existing checkpoints carry no MAC. The audit page shows "not verified" until the next full verification. The first start records `audit.head`.
+
+### Security
+- Server: an enrollment token row carries an HMAC of its hash under the session key (`enroll_tokens.mac`). Whoever can only write to the database can no longer add a token, enroll a device of their own and target it with a catalog to fetch secret params.
+- Server: the end of the audit chain is signed. `audit_head` keeps the newest entry's id and hash with an HMAC under the audit chain key and moves with every entry, so deleting the newest entries with database rights breaks verification. The incremental checkpoint and the stored full verification result are signed too; an unsigned checkpoint is ignored and a changed result no longer hides a break.
+- Server: a remote shell opened with root rights ends within a minute once the account loses the admin role or AllowRoot is turned off.
+- Server: `GET /api/v1/library-items`, `/library-items/{id}`, `/blueprints` and `/blueprints/{id}` answer 403 for device scoped accounts and tokens, like the `/api/v1/config` reads since 0.42.0. For those accounts the global search no longer lists library items and blueprints.
+- Server: an installer edit takes the app out of the catalogs its entries leave out, as the approval shows, instead of keeping them with the new definition. The request binds those removals (`removed`) and lists entries in catalogs the requester cannot edit as kept. An approval whose app sits in a catalog the request does not list is refused.
+- Agent: device lock ends a text console session in which the person starts a compositor without a display (headless or virtual backend, no DRM device) instead of counting it as graphical.
+- Agent: on sessions without logind's Desktop property, a session counts as locked by its desktop only while gnome-shell or kwin_wayland drives the display in that session; the user's own `XDG_CURRENT_DESKTOP` and LockedHint no longer stop the agent's locker.
+- Agent: an SSO confirmation counts only for the email it was made for. After a remap of an account, also one made while the login item is off or while a confirmation runs, the previous holder's local password no longer works. Confirmations stored before this release keep counting.
+- Agent: the store lock audit takes the user of a package transaction only from journal lines of sudo itself (`_UID=0`, `_COMM=sudo`), not from lines a user writes with `logger -t sudo`.
+- Agent: with the stores read only or only managed remotes allowed, a remote in a user's installation that has a managed remote's name but another repository or no signature check is deleted (event `deleted_forged_flatpak_remote`), and its apps are removed.
+
 ## 0.49.0 (2026-12-06)
 
 Add software stepper, custom installs (uploaded packages and scripts), install hooks, params and secret params, reboots from hooks, the software manager role and the per tenant single admin risk opt out.
