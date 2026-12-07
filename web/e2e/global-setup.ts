@@ -1,10 +1,10 @@
 // Builds and starts a LiMDM server for the end to end tests: TLS on
 // localhost with a throw away certificate, local login, its own database
-// (LIMDM_E2E_DATABASE_URL). Creates two local admins with fresh
+// (LIMDM_E2E_DATABASE_URL), a test policy key. Creates two local admins with fresh
 // credentials and signs the first one in for the tests that need a session.
 import { execFileSync, spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { request } from '@playwright/test'
 import { baseURL, port } from '../playwright.config'
@@ -62,8 +62,12 @@ export default async function globalSetup() {
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== 'EEXIST') throw e
   }
+  // a test policy key: policies.spec.ts signs its bundles with it
+  const policyKey = join(dir, 'policy.key')
+  if (!existsSync(policyKey)) execFileSync(bin, ['keygen', '-out', policyKey], { stdio: 'ignore' })
   const env = {
     ...process.env,
+    LIMDM_POLICY_PUBLIC_KEY: readFileSync(policyKey, 'utf8').trim().slice(64), // an Ed25519 private key ends with its public key
     LIMDM_DATABASE_URL: db,
     LIMDM_PUBLIC_URL: baseURL,
     LIMDM_LISTEN: `localhost:${port}`,

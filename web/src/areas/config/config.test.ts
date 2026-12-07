@@ -184,5 +184,8 @@ describe('config tabs', () => {
     expect(configTabs(undefined, 'admin', true).tab).toBe('blueprints')
     // helpdesk: no software pages, a deep link falls back
     expect(configTabs('software', 'helpdesk', false)).toEqual({ tabs: ['blueprints', 'library'], def: 'blueprints', tab: 'blueprints' })
+    // the policy library: every session without a device scope
+    expect(configTabs('policies', 'auditor', true, true)).toEqual({ tabs: ['blueprints', 'library', 'policies', 'software', 'packages'], def: 'blueprints', tab: 'policies' })
+    expect(configTabs('policies', 'helpdesk', false, false).tab).toBe('blueprints')
   })
 })

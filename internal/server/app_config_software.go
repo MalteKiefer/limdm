@@ -86,6 +86,9 @@ func (s *Server) apiBodyLimit(w http.ResponseWriter, r *http.Request) int64 {
 		_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(15 * time.Minute))
 		return api.UploadChunk
 	}
+	if r.Method == http.MethodPost && r.URL.Path == "/api/v1/policy-library/bundle" { // bundle, sums and signature
+		return api.MaxPolicyBundle + 128<<10
+	}
 	if r.Method != http.MethodPost || r.URL.Path != "/api/v1/packages" {
 		return 1 << 20
 	}

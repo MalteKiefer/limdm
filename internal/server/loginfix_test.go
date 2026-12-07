@@ -35,7 +35,7 @@ func TestLoginItemSecretChecks(t *testing.T) {
 	defer func() { itemSecrets = prev }()
 	it := api.LibraryItem{Name: "sso", Type: api.TypeLogin,
 		Payload: []byte(`{"issuer":"https://accounts.google.com","client_id":"c","client_secret":"` + sealedPrefix + `AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}`)}
-	err = s.storeItem(context.Background(), "a@x.de", "library.save", "save", &it, false)
+	err = s.storeItem(context.Background(), "a@x.de", "library.save", "save", &it, false, nil)
 	if err == nil || !strings.Contains(err.Error(), "does not open") {
 		t.Fatalf("foreign sealed secret stored: %v", err)
 	}

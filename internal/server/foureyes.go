@@ -97,11 +97,13 @@ type itemApproval struct {
 	Note    string          `json:"note"`
 	Restore bool            `json:"restore,omitempty"`
 	Tenant  int64           `json:"tenant,omitempty"` // tenant the requester acted for, 0 global
+	// the policy library entry the item comes from (policylib.go)
+	Upstream *upstreamRef `json:"upstream,omitempty"`
 }
 
-func (s *Server) requestItemApproval(ctx context.Context, actor, action, note string, it api.LibraryItem, restore bool) error {
+func (s *Server) requestItemApproval(ctx context.Context, actor, action, note string, it api.LibraryItem, restore bool, up *upstreamRef) error {
 	id, err := s.requestApproval(ctx, requester(ctx, actor), "library.save", it.Name,
-		itemApproval{Item: it, Action: action, Note: note, Restore: restore, Tenant: ctxTenant(ctx)}, "")
+		itemApproval{Item: it, Action: action, Note: note, Restore: restore, Tenant: ctxTenant(ctx), Upstream: up}, "")
 	if err != nil {
 		return err
 	}
@@ -124,6 +126,9 @@ func applyItemApproval(ctx context.Context, tx pgx.Tx, a approval, approver stri
 		if errors.As(err, &ue) || isUnique(err) || errors.As(err, new(*fieldError)) {
 			return errApproval(firstNonEmpty(errMessage(err), "the item cannot be saved"))
 		}
+		return err
+	}
+	if err := setUpstream(ictx, tx, "library_items", c.Item.ID, c.Upstream, c.Item.Payload); err != nil {
 		return err
 	}
 	if c.Tenant == 0 { // a global request: file the entry under the tenant of the row it changed

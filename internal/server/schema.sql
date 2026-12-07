@@ -1518,3 +1518,28 @@ CREATE TABLE IF NOT EXISTS audit_head (
     mac       BYTEA NOT NULL
 );
 ALTER TABLE audit_checkpoint ADD COLUMN IF NOT EXISTS mac BYTEA;
+
+-- Policy library (policylib.go): signed bundles as released, the body as
+-- the exact signed bytes, so every read verifies it again and a database
+-- write alone cannot offer other policies for import. Only a higher
+-- version than the stored ones is accepted.
+CREATE TABLE IF NOT EXISTS policy_bundles (
+    version    INT PRIMARY KEY,
+    sha256     TEXT NOT NULL,
+    sums       TEXT NOT NULL,
+    sig        TEXT NOT NULL,
+    body       TEXT NOT NULL,
+    source     TEXT NOT NULL CHECK (source IN ('github', 'upload')),
+    fetched_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+-- Items and blueprints imported from the library: the policy or pack ID,
+-- its version and the SHA-256 of the canonical payload (tree) as imported;
+-- another hash now means the row was changed locally (forked).
+ALTER TABLE library_items ADD COLUMN IF NOT EXISTS upstream_id TEXT;
+ALTER TABLE library_items ADD COLUMN IF NOT EXISTS upstream_version INT;
+ALTER TABLE library_items ADD COLUMN IF NOT EXISTS upstream_hash TEXT;
+ALTER TABLE blueprints ADD COLUMN IF NOT EXISTS upstream_id TEXT;
+ALTER TABLE blueprints ADD COLUMN IF NOT EXISTS upstream_version INT;
+ALTER TABLE blueprints ADD COLUMN IF NOT EXISTS upstream_hash TEXT;
+CREATE UNIQUE INDEX IF NOT EXISTS library_items_tenant_upstream ON library_items(tenant_id, upstream_id) WHERE upstream_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS blueprints_tenant_upstream ON blueprints(tenant_id, upstream_id) WHERE upstream_id IS NOT NULL;

@@ -13,7 +13,12 @@ export const configArea: Area = {
       getParentRoute: () => shell,
       path: '/config',
       component: lazyRouteComponent(() => import('./pages'), 'ConfigPage'),
-      validateSearch: (s: Record<string, unknown>) => ({ tab: str(s.tab), q: str(s.q), type: str(s.type), sub: str(s.sub) }),
+      validateSearch: (s: Record<string, unknown>) => ({ tab: str(s.tab), q: str(s.q), type: str(s.type), sub: str(s.sub), fw: str(s.fw), status: str(s.status) }),
+    }),
+    createRoute({
+      getParentRoute: () => shell,
+      path: '/config/policy-library/$kind/$id',
+      component: lazyRouteComponent(() => import('./policylib'), 'PolicyDetailPage'),
     }),
     createRoute({
       getParentRoute: () => shell,

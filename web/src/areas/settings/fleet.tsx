@@ -343,6 +343,24 @@ function ReleaseHold({ readOnly }: { readOnly: boolean }) {
   )
 }
 
+/** Whether the server fetches the policy library bundle every hour (global setting). */
+function PolicyFetch({ readOnly }: { readOnly: boolean }) {
+  const t = useT()
+  const q = useSettings()
+  const save = useSaveSection('policy_library')
+  if (q.isPending) return <LoadingState rows={2} />
+  if (q.isError) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />
+  return (
+    <SettingsForm readOnly={readOnly} schema={z.object({ policy_fetch: z.boolean() })} values={{ policy_fetch: q.data.policy_fetch ?? true }} onSave={(v) => save.mutateAsync(v)}>
+      {(f) => (
+        <FormSection title={t('settings.agents.policyFetch')} description={t('settings.agents.policyFetchHelp')}>
+          <Toggle form={f} name="policy_fetch" label={t('settings.agents.policyFetchOn')} />
+        </FormSection>
+      )}
+    </SettingsForm>
+  )
+}
+
 // Every release that is not blocked reaches the devices on its own (spread
 // over 6 hours) once the server fetched it after the hold; besides the hold
 // the only control is the update per device, one at a time or as a bulk
@@ -408,6 +426,7 @@ export function Agents() {
         </FormSection>
       )}
       <ReleaseHold readOnly={!admin} />
+      <PolicyFetch readOnly={!admin} />
       <section className="py-6">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-semibold">{t('settings.agents.releases')}</h3>

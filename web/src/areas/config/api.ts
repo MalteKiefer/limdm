@@ -379,3 +379,42 @@ export function useSaveSingleAdminRisk(tenant: number) {
     onSuccess: () => qc.invalidateQueries({ queryKey: ['config', 'software', 'single-admin-risk'] }),
   })
 }
+
+// ---- policy library ----
+
+const getPolicyLibrary = () => unwrap(api.GET('/api/v1/policy-library'))
+export type PolicyCatalog = Awaited<ReturnType<typeof getPolicyLibrary>>
+export type PolicyEntry = NonNullable<PolicyCatalog['policies']>[number]
+export type PackEntry = NonNullable<PolicyCatalog['packs']>[number]
+export type PolicyStatus = NonNullable<PolicyEntry['status']>
+export type PolicyKind = 'items' | 'blueprints'
+export type PolicyImport = { policies?: string[]; packs?: string[]; shared?: boolean }
+
+/** The library catalog with the status of each entry in the session's tenant; off for device scoped sessions (403). */
+export const usePolicyLibrary = (enabled = true) => useQuery({ queryKey: ['config', 'policy-library'], enabled, queryFn: getPolicyLibrary })
+
+/** The stored row against the latest library version of its entry. */
+export const usePolicyDiff = (kind: PolicyKind, id: number, enabled: boolean) =>
+  useQuery({
+    queryKey: ['config', 'policy-library', kind, id, 'diff'],
+    enabled,
+    queryFn: () =>
+      unwrap(kind === 'items' ? api.GET('/api/v1/policy-library/items/{id}/diff', { params: { path: { id } } }) : api.GET('/api/v1/policy-library/blueprints/{id}/diff', { params: { path: { id } } })),
+  })
+
+export const importPolicies = (body: PolicyImport) => unwrap(api.POST('/api/v1/policy-library/import', { body }))
+export const updateFromLibrary = ({ kind, id, confirm }: { kind: PolicyKind; id: number; confirm: boolean }) => {
+  const opts = { params: { path: { id } }, body: { confirm_forked: confirm } }
+  return unwrap(kind === 'items' ? api.POST('/api/v1/policy-library/items/{id}/update', opts) : api.POST('/api/v1/policy-library/blueprints/{id}/update', opts))
+}
+/** Uploads an offline bundle (multipart: bundle, sums, sig). */
+export const uploadPolicyBundle = (form: FormData) => xhr('POST', '/api/v1/policy-library/bundle', form).then((r) => r.body)
+
+export function usePolicyActions() {
+  const refresh = useRefresh()
+  return {
+    import: useMutation({ mutationFn: importPolicies, onSuccess: refresh }),
+    update: useMutation({ mutationFn: updateFromLibrary, onSuccess: refresh }),
+    upload: useMutation({ mutationFn: uploadPolicyBundle, onSuccess: refresh }),
+  }
+}

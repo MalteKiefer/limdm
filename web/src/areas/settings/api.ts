@@ -14,7 +14,7 @@ export type Section = 'general' | 'network' | 'security' | 'remote_shell' | 'sso
 
 export const useSettings = () => useQuery({ queryKey: ['settings', 'server'], queryFn: () => unwrap(api.GET('/api/v1/settings')) })
 
-export function useSaveSection(section: Section | 'agents') {
+export function useSaveSection(section: Section | 'agents' | 'policy_library') {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: async (body: SettingsInput) => {

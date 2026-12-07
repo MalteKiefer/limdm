@@ -787,4 +787,7 @@ export default {
   'settings.tenants.singleRiskConfirm': 'Gli script vengono eseguiti con tutti i diritti sui dispositivi. Senza un secondo amministratore, un solo account compromesso può prendere il controllo di ogni computer del tenant. Indica il motivo; finisce nel registro di audit.',
   'settings.tenants.singleRiskAccept': 'Accetta il rischio',
   'settings.tenants.singleRiskReason': 'L’attivazione richiede un motivo.',
+  'settings.agents.policyFetch': 'Recupera la libreria di policy',
+  'settings.agents.policyFetchHelp': 'Il server recupera ogni ora da GitHub l’ultimo pacchetto firmato della libreria di policy. Disattivato: i pacchetti arrivano solo tramite caricamento nella configurazione.',
+  'settings.agents.policyFetchOn': 'Recupera la libreria di policy ogni ora',
 } satisfies Record<keyof typeof de, Msg>

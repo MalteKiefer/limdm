@@ -787,4 +787,7 @@ export default {
   'settings.tenants.singleRiskConfirm': 'Les scripts s’exécutent avec tous les droits sur les appareils. Sans second administrateur, un seul compte compromis peut prendre le contrôle de tous les ordinateurs du locataire. Indiquez le motif ; il est enregistré dans le journal d’audit.',
   'settings.tenants.singleRiskAccept': 'Accepter le risque',
   'settings.tenants.singleRiskReason': 'L’activation demande un motif.',
+  'settings.agents.policyFetch': 'Récupérer la bibliothèque de politiques',
+  'settings.agents.policyFetchHelp': 'Le serveur récupère chaque heure le dernier lot signé de la bibliothèque de politiques sur GitHub. Désactivé : les lots n’arrivent que par téléversement dans la configuration.',
+  'settings.agents.policyFetchOn': 'Récupérer la bibliothèque de politiques chaque heure',
 } satisfies Record<keyof typeof de, Msg>

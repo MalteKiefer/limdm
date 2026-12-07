@@ -59,6 +59,8 @@ func main() {
 		err = evidenceCmd(os.Args[2:])
 	case "logs":
 		err = logsCmd(log, os.Args[2:])
+	case "policies":
+		err = policiesCmd(os.Args[2:], os.Stdout)
 	default:
 		err = errors.New(`usage: limdm-server [serve | keygen -out FILE | sign -key FILE|-key-env VAR|-pkcs11 LABEL SHA256SUMS
                      | local-admin [-env FILE] [-role admin|auditor] [-out FILE] add|reset|disable|enable|list [NAME]
@@ -67,7 +69,8 @@ func main() {
                      | keys [-env FILE] status | rotate KIND [-name NAME] | finish KIND [-force]
                      | backup [-env FILE] create | list | verify | restore | restore-test | pause | resume ...
                      | evidence [-ca DIR | -key HEX] verify FILE
-                     | logs [-env FILE] status | archive | restore -day YYYY-MM-DD [-tenant ID]]`)
+                     | logs [-env FILE] status | archive | restore -day YYYY-MM-DD [-tenant ID]
+                     | policies lint|bundle|sign|verify ...]`)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
@@ -437,17 +440,9 @@ func sign(args []string) error {
 		fmt.Println(hex.EncodeToString(sig))
 		return nil
 	}
-	raw := os.Getenv(*keyEnv)
-	if *keyFile != "" {
-		b, err := os.ReadFile(*keyFile)
-		if err != nil {
-			return err
-		}
-		raw = string(b)
-	}
-	key, err := hex.DecodeString(strings.TrimSpace(raw))
-	if err != nil || len(key) != ed25519.PrivateKeySize {
-		return errors.New("invalid private key")
+	key, err := signingKey(*keyFile, *keyEnv)
+	if err != nil {
+		return err
 	}
 	sums, err := os.ReadFile(fs.Arg(0))
 	if err != nil {
@@ -455,6 +450,24 @@ func sign(args []string) error {
 	}
 	fmt.Println(api.SignSums(key, string(sums)))
 	return nil
+}
+
+// signingKey reads a hex Ed25519 private key from a file or, in CI, from
+// an environment variable.
+func signingKey(keyFile, keyEnv string) (ed25519.PrivateKey, error) {
+	raw := os.Getenv(keyEnv)
+	if keyFile != "" {
+		b, err := os.ReadFile(keyFile)
+		if err != nil {
+			return nil, err
+		}
+		raw = string(b)
+	}
+	key, err := hex.DecodeString(strings.TrimSpace(raw))
+	if err != nil || len(key) != ed25519.PrivateKeySize {
+		return nil, errors.New("invalid private key")
+	}
+	return key, nil
 }
 
 // keysCmd shows and rotates the server keys (https://docs.limdm.com/installation/keys/). It works on the

@@ -2294,7 +2294,7 @@ export interface paths {
         head?: never;
         /**
          * Save one settings section
-         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs), agents (agent_release_hold, agent_release_hold_minutes). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. With four eyes on, a save that weakens it (four eyes or one of its options off, another OIDC issuer, client ID, client secret, allowed domain or role group mapping, local login on) is not applied: it waits as a settings.save approval (202) for another global administrator and is applied with the same checks on approval. Audited as settings.save.
+         * @description Sections: general (local_login, stale_hours), network (console_allow, console_block, scim_allow, network_cert_domain), security (password_policy, four_eyes*, geolocation, fallback_dns), remote_shell, sso (oidc_*, allowed_domain, require_mfa, mfa_acr, role_groups, oidc_client_secret, clear_secret), monitoring (webhook_url, notify_private_networks), branding (company_name, logo_png, remove_logo), operations (ops), retention, enrollment (enrollment), cve_feeds, logs (logs), agents (agent_release_hold, agent_release_hold_minutes), policy_library (policy_fetch). Fields left out keep their value. The same guards as the console: no self lockout, local login only off with an OIDC admin, four eyes needs two admins, OIDC changes are checked against the provider. With four eyes on, a save that weakens it (four eyes or one of its options off, another OIDC issuer, client ID, client secret, allowed domain or role group mapping, local login on) is not applied: it waits as a settings.save approval (202) for another global administrator and is applied with the same checks on approval. Audited as settings.save.
          */
         patch: operations["saveSettings"];
         trace?: never;
@@ -3650,6 +3650,154 @@ export interface paths {
         put?: never;
         /** Count a rule now and send a test notification */
         post: operations["testLogAlert"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policy-library": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Policy library catalog
+         * @description The latest verified bundle with the status of every policy and pack in the caller's tenant: available, pending (a four eyes request waits), imported, update, forked (changed locally) or needs_newer_server. bundle is null before the first bundle. Any API role except metrics; not for device scoped callers.
+         */
+        get: operations["getPolicyLibrary"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policy-library/bundle": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upload a policy bundle
+         * @description Multipart form with the release files bundle (limdm-policies_<N>.json), sums (its SHA256SUMS) and sig (hex Ed25519 signature with the policy key). Verified like a fetched bundle; only a higher version than the stored one is accepted (409 otherwise). Audited as policy.bundle. Global administrators only.
+         */
+        post: operations["uploadPolicyBundle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policy-library/import": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Import policies and packs
+         * @description Imports into the caller's tenant through the normal save path (validation, signature, versions, audit, four eyes). Items of root effective types become approval requests while four eyes is on; a pack's blueprint is stored once all its items exist. Entries imported before are reused. A name taken by another row answers 409 and nothing is written. shared: only in the all tenants view. Audited as policy.import. Role admin.
+         */
+        post: operations["importPolicies"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policy-library/items/{id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Diff of a library item against the library
+         * @description Text diff of the library item against the latest library version. Any API role except metrics.
+         */
+        get: operations["policyItemDiff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policy-library/items/{id}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update a library item from the library
+         * @description Saves the latest library version through the normal save path (four eyes: status approval); a forked row only with confirm_forked (409 otherwise). Audited as policy.update. Role admin.
+         */
+        post: operations["policyItemUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policy-library/blueprints/{id}/diff": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        /**
+         * Diff of a blueprint against the library
+         * @description Text diff of the blueprint against the latest library version. Any API role except metrics.
+         */
+        get: operations["policyBlueprintDiff"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/policy-library/blueprints/{id}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update a blueprint from the library
+         * @description Saves the latest library version through the normal save path, the pack's policies must be imported; a forked row only with confirm_forked (409 otherwise). Audited as policy.update. Role admin.
+         */
+        post: operations["policyBlueprintUpdate"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5318,6 +5466,8 @@ export interface components {
             agent_release_hold?: boolean;
             /** @description Length of the agent release hold in minutes, 1 minute to 90 days (default 10) */
             agent_release_hold_minutes?: number;
+            /** @description Fetch the policy library bundle every hour (default on) */
+            policy_fetch?: boolean;
             enrollment?: components["schemas"]["EnrollSettings"];
             cve_feeds?: components["schemas"]["CVEFeedSettings"];
             logs?: components["schemas"]["LogSettings"];
@@ -5375,6 +5525,8 @@ export interface components {
             agent_release_hold?: boolean;
             /** @description Length of the agent release hold in minutes, 1 minute to 90 days (default 10) */
             agent_release_hold_minutes?: number;
+            /** @description Fetch the policy library bundle every hour (default on) */
+            policy_fetch?: boolean;
             enrollment: components["schemas"]["EnrollSettings"];
             cve_feeds?: components["schemas"]["CVEFeedSettings"];
             logs?: components["schemas"]["LogSettings"];
@@ -10932,7 +11084,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                section: "general" | "network" | "security" | "remote_shell" | "sso" | "monitoring" | "branding" | "operations" | "retention" | "enrollment" | "cve_feeds" | "logs" | "agents";
+                section: "general" | "network" | "security" | "remote_shell" | "sso" | "monitoring" | "branding" | "operations" | "retention" | "enrollment" | "cve_feeds" | "logs" | "agents" | "policy_library";
             };
             cookie?: never;
         };
@@ -13536,6 +13688,370 @@ export interface operations {
             401: components["responses"]["Problem"];
             403: components["responses"]["Problem"];
             404: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    getPolicyLibrary: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        bundle?: {
+                            version?: number;
+                            generated?: string;
+                            sha256?: string;
+                            /** @enum {string} */
+                            source?: "github" | "upload";
+                            /** Format: date-time */
+                            fetched_at?: string;
+                        } | null;
+                        fetch_enabled?: boolean;
+                        key_missing?: boolean;
+                        repo?: string;
+                        policies?: {
+                            id?: string;
+                            version?: number;
+                            type?: string;
+                            /** @description Text per language code; en is always present */
+                            name?: {
+                                [key: string]: string;
+                            };
+                            /** @description Text per language code; en is always present */
+                            description?: {
+                                [key: string]: string;
+                            };
+                            refs?: components["schemas"]["CheckRefs"];
+                            tags?: string[];
+                            min_server?: string;
+                            payload?: Record<string, never>;
+                            /** @enum {string} */
+                            status?: "available" | "pending" | "imported" | "update" | "forked" | "needs_newer_server";
+                            /**
+                             * Format: int64
+                             * @description Library item (policies) or blueprint (packs) in the caller's tenant
+                             */
+                            local_id?: number;
+                            imported_version?: number;
+                            /** @description Changed locally since the import */
+                            forked?: boolean;
+                            update_available?: boolean;
+                            /** @description A shared row of the default tenant, read only for tenants */
+                            shared?: boolean;
+                        }[];
+                        packs?: {
+                            id?: string;
+                            version?: number;
+                            /** @description Text per language code; en is always present */
+                            name?: {
+                                [key: string]: string;
+                            };
+                            /** @description Text per language code; en is always present */
+                            description?: {
+                                [key: string]: string;
+                            };
+                            refs?: components["schemas"]["CheckRefs"];
+                            tags?: string[];
+                            min_server?: string;
+                            policies?: string[];
+                            /** @description Blueprint nodes whose items are policy IDs */
+                            tree?: Record<string, never>[];
+                            /** @enum {string} */
+                            status?: "available" | "pending" | "imported" | "update" | "forked" | "needs_newer_server";
+                            /**
+                             * Format: int64
+                             * @description Library item (policies) or blueprint (packs) in the caller's tenant
+                             */
+                            local_id?: number;
+                            imported_version?: number;
+                            /** @description Changed locally since the import */
+                            forked?: boolean;
+                            update_available?: boolean;
+                            /** @description A shared row of the default tenant, read only for tenants */
+                            shared?: boolean;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    uploadPolicyBundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    bundle: string;
+                    /** Format: binary */
+                    sums: string;
+                    /** Format: binary */
+                    sig: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Stored */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        version?: number;
+                        generated?: string;
+                        sha256?: string;
+                        /** @enum {string} */
+                        source?: "github" | "upload";
+                        /** Format: date-time */
+                        fetched_at?: string;
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            413: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    importPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    policies?: string[];
+                    packs?: string[];
+                    shared?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        bundle?: number;
+                        results?: {
+                            /** @enum {string} */
+                            kind?: "policy" | "pack";
+                            id?: string;
+                            name?: string;
+                            /** @enum {string} */
+                            status?: "created" | "exists" | "approval" | "waiting";
+                            /** Format: int64 */
+                            local_id?: number;
+                            /** Format: int64 */
+                            approval_id?: number;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    policyItemDiff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: int64 */
+                        local_id?: number;
+                        upstream_id?: string;
+                        imported_version?: number;
+                        upstream_version?: number;
+                        forked?: boolean;
+                        update_available?: boolean;
+                        diff?: {
+                            /** @enum {string} */
+                            op?: "same" | "add" | "del";
+                            text?: string;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    policyItemUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Overwrite local changes of a forked row */
+                    confirm_forked?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status?: "updated" | "approval";
+                        /** Format: int64 */
+                        local_id?: number;
+                        version?: number;
+                        /** Format: int64 */
+                        approval_id?: number;
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    policyBlueprintDiff: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** Format: int64 */
+                        local_id?: number;
+                        upstream_id?: string;
+                        imported_version?: number;
+                        upstream_version?: number;
+                        forked?: boolean;
+                        update_available?: boolean;
+                        diff?: {
+                            /** @enum {string} */
+                            op?: "same" | "add" | "del";
+                            text?: string;
+                        }[];
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            429: components["responses"]["Problem"];
+            503: components["responses"]["Problem"];
+        };
+    };
+    policyBlueprintUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Overwrite local changes of a forked row */
+                    confirm_forked?: boolean;
+                };
+            };
+        };
+        responses: {
+            /** @description OK */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        status?: "updated" | "approval";
+                        /** Format: int64 */
+                        local_id?: number;
+                        version?: number;
+                        /** Format: int64 */
+                        approval_id?: number;
+                    };
+                };
+            };
+            401: components["responses"]["Problem"];
+            403: components["responses"]["Problem"];
+            404: components["responses"]["Problem"];
+            409: components["responses"]["Problem"];
+            422: components["responses"]["Problem"];
             429: components["responses"]["Problem"];
             503: components["responses"]["Problem"];
         };

@@ -171,7 +171,8 @@ func TestTenantIsolation(t *testing.T) {
 		"/api/v1/events/stream"} // a stream that stays open
 	ids := map[string]string{"/api/v1/devices/": "devb", "/api/v1/blueprints/": bpB, "/api/v1/library-items/": itemB, "/api/v1/enrollment-tokens/": hex.EncodeToString(tokB),
 		"/api/v1/exceptions/": excB, "/api/v1/approvals/": apprB, "/api/v1/notification-channels/": chanB, "/api/v1/tokens/": apiB, "/api/v1/tenants/": "3",
-		"/api/v1/commands/": cmdB, "/api/v1/users/": "local:userb", "/api/v1/shell-sessions/": "sidb", "/api/v1/config/library/": itemB, "/api/v1/config/blueprints/": bpB}
+		"/api/v1/commands/": cmdB, "/api/v1/users/": "local:userb", "/api/v1/shell-sessions/": "sidb", "/api/v1/config/library/": itemB, "/api/v1/config/blueprints/": bpB,
+		"/api/v1/policy-library/items/": itemB, "/api/v1/policy-library/blueprints/": bpB}
 	// bodies pointing at B's objects for routes that take them from the body
 	bodies := map[string]string{
 		"POST /api/v1/devices/bulk":                `{"ids":["devb"],"action":"tag-add","params":{"tag":"x"}}`,

@@ -18,6 +18,7 @@ import { useT } from '../../i18n'
 import { etagOf, previewItem, useDeleteItem, useTemplate, useLibrary, usePackages, useSaveItem, useSchema, useTypes, type ItemInput } from './api'
 import { Impact, PreviewDiff, Versions } from './components'
 import { HostnameWarning } from './hostname'
+import { UpstreamPanel } from './policylib'
 import { ScriptRuns, TemplatePreview, usesTemplate } from './templates'
 import { usePreview } from './usePreview'
 
@@ -213,6 +214,7 @@ function ItemEditor({ stored, type, prefill }: { stored?: ItemInput & { used_by:
           )}
         </fieldset>
         <aside className="flex flex-col gap-[var(--gap)] xl:sticky xl:top-[72px] xl:self-start" aria-label={t('config.review')}>
+          {stored?.id && <UpstreamPanel kind="items" id={stored.id} readOnly={stored.read_only} />}
           {type === 'com.limdm.hostname' && <HostnameWarning />}
           <div className="card">
             <div className="flex border-b border-line px-2" role="tablist" aria-label={t('config.review')}>

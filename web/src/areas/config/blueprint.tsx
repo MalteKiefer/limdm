@@ -17,6 +17,7 @@ import { useT, type MessageKey } from '../../i18n'
 import { cx } from '../../lib/cx'
 import { etagOf, previewBlueprint, useBlueprints, useDeleteBlueprint, useLibrary, usePilot, useSaveBlueprint, type BlueprintRow, type LibraryRow, type Node } from './api'
 import { Impact, PreviewDiff, Versions } from './components'
+import { UpstreamPanel } from './policylib'
 import { isTree, move, newAssign, newIf, newRule, noValue, removeAt, replaceAt, treeProblems, type Branch, type Rule } from './tree'
 import { usePreview } from './usePreview'
 
@@ -257,6 +258,7 @@ function BlueprintEditor({ stored, all, items, fields }: { stored?: BlueprintRow
           </Card>
         </fieldset>
         <aside className="flex flex-col gap-[var(--gap)] xl:sticky xl:top-[72px] xl:self-start" aria-label={t('config.review')}>
+          {stored?.id && <UpstreamPanel kind="blueprints" id={stored.id} readOnly={stored.read_only || !!stored.pilot_of} />}
           <div className="card">
             <div className="flex border-b border-line px-2" role="tablist" aria-label={t('config.review')}>
               {(['impact', 'diff'] as const).map((p) => (

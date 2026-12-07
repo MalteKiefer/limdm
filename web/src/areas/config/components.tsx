@@ -81,17 +81,22 @@ export function Impact({ preview, busy, error }: { preview?: Preview; busy?: boo
 /** The server's line diff of a preview (stored version against the edit). */
 export function PreviewDiff({ preview }: { preview?: Preview }) {
   const t = useT()
+  if (!preview) return <p className="text-body text-muted">{t('config.noChange')}</p>
+  return <LinesDiff lines={preview.diff} label={t('config.diffLabel')} />
+}
+
+/** A server line diff (same, add, del) in the diff viewer. */
+export function LinesDiff({ lines, label }: { lines: { op?: string; text?: string }[]; label: string }) {
   const [before, after] = useMemo(() => {
     const a: string[] = []
     const b: string[] = []
-    for (const l of preview?.diff ?? []) {
-      if (l.op !== 'add') a.push(l.text)
-      if (l.op !== 'del') b.push(l.text)
+    for (const l of lines) {
+      if (l.op !== 'add') a.push(l.text ?? '')
+      if (l.op !== 'del') b.push(l.text ?? '')
     }
     return [a.join('\n'), b.join('\n')]
-  }, [preview])
-  if (!preview) return <p className="text-body text-muted">{t('config.noChange')}</p>
-  return <DiffViewer before={before} after={after} label={t('config.diffLabel')} />
+  }, [lines])
+  return <DiffViewer before={before} after={after} label={label} />
 }
 
 /** Version history with a diff between two versions and rollback or restore. */

@@ -317,6 +317,33 @@ Console:
   only with the save, never with the preview, and the console has no way to read them back.
   The approval view shows every hook body expanded and diffed against the stored app.
 
+## Policy library
+
+The server fetches reviewed library items (policies) and blueprint templates (packs) from
+`LIMDM_POLICY_REPO` as signed bundles, or takes an uploaded one. Its trust rules:
+
+- Bundles are signed with a separate Ed25519 policy key (`PolicyPubKey`, overridden by
+  `LIMDM_POLICY_PUBLIC_KEY`), not with the release key, so the release key lives in no second
+  repository. The signature covers `"limdm policies v1\n"` plus the SHA256SUMS file, which lists
+  the bundle by file name and SHA-256; the bundle's version must match its signed file name.
+  Without a configured key every fetch and upload is refused, never accepted unsigned.
+- Only a bundle with a higher version than every stored one is accepted (downgrade and replay
+  protection). Bundles are limited to 8 MiB and every payload passes the library item
+  validation of this server; entries for a newer server (`min_server`) are listed but cannot
+  be imported.
+- The server keeps the signed bytes and verifies them again at every read, so whoever can only
+  write to the database cannot offer other policies for import.
+- Nothing is applied automatically. A bundle is data until an admin imports an entry, and an
+  import or update is a normal save: validation, signature with the command key, version
+  history, audit entry and four eyes approval for root effective types, in the admin's
+  tenant. A name taken by another item or blueprint stops the import with nothing written.
+  Locally changed rows (forked) are overwritten only on explicit confirmation.
+- Residual risk: whoever holds the policy key and can publish a release in the policy
+  repository can offer any policy that passes validation; an admin who imports it without
+  reading the payload applies it like a hand written item. Four eyes covers root effective
+  types only. Treat the key like the release key (protected environment, required reviewers)
+  and review the diff before an update.
+
 ## Store lock
 
 The store lock (`stores_read_only`) keeps users without root from installing software outside
