@@ -504,3 +504,24 @@ func TestInventoryTxsInstallonly(t *testing.T) {
 		t.Fatalf("%+v", got)
 	}
 }
+
+// A sudo line a user forged with logger -t sudo has the user's _UID and
+// comm, so the journal query must ask for the trusted fields.
+func TestSudoLogTrustedFields(t *testing.T) {
+	defer func(c func(string, ...string) (string, error)) { pkgHistCmd = c }(pkgHistCmd)
+	at := time.Now().UTC().Truncate(time.Second)
+	line := func(user string) string {
+		return at.Format("2006-01-02T15:04:05-0700") + " pc sudo[1]:    " + user + " : TTY=pts/0 ; PWD=/ ; USER=root ; COMMAND=/usr/bin/pacman -S htop\n"
+	}
+	pkgHistCmd = func(name string, args ...string) (string, error) {
+		out := line("malte") // from sudo itself: _UID=0 _COMM=sudo
+		if !slices.Contains(args, "_UID=0") || !slices.Contains(args, "_COMM=sudo") {
+			out += line("eve") // logger -t sudo as uid 1000: _COMM=logger
+		}
+		return out, nil
+	}
+	got := sudoLog([]pkgTx{{Tool: "pacman", At: at}})
+	if len(got) != 1 || got[0].User != "malte" {
+		t.Fatalf("forged sudo line taken: %+v", got)
+	}
+}
